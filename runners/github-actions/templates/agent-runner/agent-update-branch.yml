@@ -1,0 +1,162 @@
+name: Agent update branch
+
+# After anything merges to the default branch, find the agent's open pull requests
+# that no longer merge cleanly, and have an agent merge the default branch into each
+# one and resolve the conflicts. Tickets can't reliably predict which files they will
+# share, so collisions are fixed when they happen instead.
+#
+# A pull request that had already passed review goes back through it: the agent turns
+# auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
+# before anything merges. "Run workflow" with a pull request number does one by hand.
+# Installed by the home repo's bin/install-agent-action; change the template there.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  # write: a push run dispatches one run per conflicting pull request (see find).
+  actions: write
+
+jobs:
+  find:
+    if: vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      prs: ${{ steps.find.outputs.prs }}
+      runner: ${{ steps.find.outputs.runner }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ONE: ${{ github.event.inputs.pr }}
+      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (home repo docs/adr/0002).
+      MACOS_RUNNER: '@@MACOS_RUNNER@@'
+      MACOS_PATHS: '@@MACOS_PATHS@@'
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - id: find
+        run: |
+          set -euo pipefail
+          if [[ -n "${ONE:-}" ]]; then
+            [[ "$ONE" =~ ^[0-9]+$ ]] || { echo "::error::pr must be a number"; exit 1; }
+            echo "prs=[$ONE]" >> "$GITHUB_OUTPUT"
+            PR=$ONE
+            # The runner: macOS only when the pull request changes the iOS app's paths.
+            runner=ubuntu-latest
+            if [[ -n "$MACOS_RUNNER" ]]; then
+              if files=$(gh pr diff "$PR" --repo "$REPO" --name-only 2>/dev/null); then
+                # Only source changes there: a generated spec or config file (yaml, json, md) under
+              # the iOS paths needs no Xcode (meatgeekv2 #739, #722: an hour of macOS, no xcodebuild).
+              grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . && runner=$MACOS_RUNNER || true
+              else
+                runner=$MACOS_RUNNER   # the diff is too large to list: assume iOS
+              fi
+            fi
+            echo "runner=$runner" >> "$GITHUB_OUTPUT"
+            echo "Runner for #$PR: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # GitHub computes mergeability lazily after a push; ask until it answers.
+          for _ in $(seq 1 12); do
+            list=$(gh pr list --repo "$REPO" --state open --author "app/claude" --limit 100 --json number,mergeable)
+            jq -e 'all(.mergeable != "UNKNOWN")' <<<"$list" >/dev/null && break
+            sleep 15
+          done
+          prs=$(jq -c '[.[] | select(.mergeable == "CONFLICTING") | .number]' <<<"$list")
+          echo "Conflicting agent pull requests: $prs" | tee -a "$GITHUB_STEP_SUMMARY"
+          # claude-code-action refuses a push event ("Unsupported event type: push"), so a
+          # push only finds the pull requests and starts one dispatched run for each.
+          for n in $(jq -r '.[]' <<<"$prs"); do
+            gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$n"
+            echo "Dispatched a run for #$n" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "prs=[]" >> "$GITHUB_OUTPUT"
+
+  resolve:
+    needs: find
+    if: needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.find.outputs.prs) }}
+    # One lock per pull request for every agent run that pushes to it (review, branch update,
+    # @claude), at job level so a run that skips never takes a place in the queue.
+    concurrency:
+      group: agent-pr-${{ matrix.pr }}
+      cancel-in-progress: false
+    # A push run resolves no pull request itself (see find), so one runner serves the single PR.
+    runs-on: ${{ needs.find.outputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ matrix.pr }}
+    steps:
+      - id: pr
+        run: |
+          set -euo pipefail
+          gh pr view "$PR" --repo "$REPO" --json headRefName,isDraft,state \
+            --jq '"branch=\(.headRefName)\ndraft=\(.isDraft)\nstate=\(.state)"' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.pr.outputs.branch }}
+          fetch-depth: 0
+
+@@SETUP@@
+      # The agent's GitHub token is minted when the action starts; the rules tell it this time.
+      - id: start
+        run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
+
+      - id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: "claude,claude[bot],github-actions,github-actions[bot]"
+          restrict_untrusted_prs: "false"
+          plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
+          plugins: mattpocock-skills@claude-plugins-official
+          settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
+          claude_args: |
+            --model claude-opus-5-5
+            --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
+@@APPEND@@
+          prompt: |
+            Pull request #${{ matrix.pr }} in ${{ github.repository }} no longer merges cleanly with
+            `${{ github.event.repository.default_branch }}`. This checkout is its branch. Read AGENTS.md first.
+
+            1. `git fetch origin` and merge `origin/${{ github.event.repository.default_branch }}` into this branch.
+            2. Resolve every conflict so both sides keep working: what the default branch gained, and what this
+               pull request adds (`gh pr view ${{ matrix.pr }}` says what that is). Never drop either side's change.
+            3. Run the checks AGENTS.md lists for CI and fix what fails. Commit the merge and push.
+            4. Comment on the pull request: which files conflicted and how you resolved each.
+            5. ${{ steps.pr.outputs.draft == 'false' && format('It had already passed review, so send it back: run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `gh pr edit {0} --add-label agent-review`.', matrix.pr) || 'It is still a draft; the review that is due will see the merge.' }}
+
+            If you cannot resolve it with the checks passing, push nothing and comment on the pull request with
+            what conflicts and why.
+
+      - name: Check the result
+        if: always()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 12); do
+            m=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable)
+            [[ "$m" != UNKNOWN ]] && break; sleep 10
+          done
+          echo "#$PR mergeable: $m" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$m" == CONFLICTING ]]; then
+            gh pr comment "$PR" --repo "$REPO" --body "This pull request still conflicts with the default branch after the agent's attempt: $RUN_URL. Resolve it by hand, or run \"Agent update branch\" with this number again."
+          fi
+
+@@TRANSCRIPT ${{ matrix.pr }}-update-branch@@

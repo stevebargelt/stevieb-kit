@@ -1,0 +1,499 @@
+#!/usr/bin/env bash
+# install-agent-action — set an app up for the agent runner (docs/adr/0001).
+#
+#   install-agent-action <app>             e.g. install-agent-action pixtron
+#   install-agent-action <app> --dry-run   print the workflows it would write; change nothing
+#
+# <app> is the directory under ~/code. The script:
+#   1. writes .github/workflows/agent.yml (a ready-for-agent label starts a run; it ends in
+#      a draft PR), agent-review.yml (a fresh agent reviews that draft, marks it ready and,
+#      when allowed, turns on auto-merge), agent-update-branch.yml (after a merge to main, an
+#      agent resolves conflicts in the agent's open PRs), agent-mention.yml (an @claude comment starts a
+#      run) and agent-install-workflows.yml (the owner's install-workflows label moves the workflows an
+#      agent staged under .github/staged-workflows/ into place and turns on auto-merge) from
+#      templates/agent-runner/,
+#      with toolchain setup steps for what it finds on the app's main: Node (package.json;
+#      version from .nvmrc, .node-version or CI's NODE_VERSION) and Go (go.mod). An app with
+#      an Xcode project runs its agent on macos-26 when the repository is public (free
+#      there), selecting the Xcode its workflows name in XCODE_APP; a private one stays on Linux.
+#      Even then, only work that touches the iOS app gets macOS (docs/adr/0002): agent.yml
+#      reads the issue, agent-review and agent-update-branch the pull request's changed files,
+#      against MACOS_PATHS (the Xcode project's folder plus the `/**` paths of the workflows
+#      that build it). agent-mention, which can't know ahead, stays on macOS.
+#      It also copies the home repo's docs/coding-standards.md to docs/agents/coding-standards.md,
+#      which the agent and the reviewer read (the home repo is private, so a run cannot).
+#   2. commits them in a worktree under ~/code/worktrees/<app>/ci-agent-runner and opens a
+#      pull request. The owner merges it; GitHub runs issue workflows only from main.
+#   3. creates the ready-for-agent, ready-for-human, agent-working, agent-review, needs-owner,
+#      checks-by-hand and install-workflows labels if missing.
+#   4. sets the AGENT_LOG_KEY variable to the public half of ~/.config/home/agent-logs.key
+#      (age): every run's transcript is encrypted to it and saved as an artifact, which
+#      bin/agent-logs reads. Then it checks the CLAUDE_CODE_OAUTH_TOKEN secret. When it is missing and this is a
+#      terminal, it runs `gh secret set` so the owner can paste the token from
+#      `claude setup-token`; otherwise it prints that command. The same for the
+#      WORKFLOW_INSTALL_TOKEN secret (the install-workflows label's token): it takes the token
+#      from that environment variable when set, so one token can go to every app.
+#   4c. on a public repository, creates the Actions policy that lets agent-install-workflows.yml
+#      run on pull_request_target, which GitHub otherwise blocks there.
+#   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
+#      what lets the agent's pull requests start CI. The script cannot check it.
+#
+# Running it again on an app that is up to date changes nothing.
+
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
+TEMPLATES="$HOME_REPO/templates/agent-runner"
+
+APP="${1:-}"
+DRY=0
+[[ "${2:-}" == "--dry-run" ]] && DRY=1
+[[ -n "$APP" && "$APP" != -* ]] || { echo "usage: install-agent-action <app> [--dry-run]" >&2; exit 2; }
+
+CLONE="$HOME/code/$APP"
+[[ -d "$CLONE/.git" ]] || { echo "no clone at $CLONE; clone it from its pointer in AGENTS.md first" >&2; exit 1; }
+
+REPO="$(git -C "$CLONE" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')"
+git -C "$CLONE" fetch -q origin
+BASE="origin/$(git -C "$CLONE" remote show origin | sed -n 's/.*HEAD branch: //p')"
+FILES="$(git -C "$CLONE" ls-tree -r --name-only "$BASE")"
+has() { grep -Eq "$1" <<<"$FILES"; }
+CI="$(git -C "$CLONE" show "$BASE:.github/workflows/ci.yml" 2>/dev/null || true)"
+ci_env() { sed -nE "s/^[[:space:]]*$1:[[:space:]]*['\"]?([^'\" #]+).*/\1/p" <<<"$CI" | head -1; }
+# Every workflow on main but the agent's own, ci.yml first: an app may pin its Xcode in ios.yml.
+WORKFLOWS="$CI
+$({ grep -E '^\.github/workflows/[^/]+\.ya?ml$' <<<"$FILES" || true; } | { grep -vE '/(ci|agent[^/]*)\.ya?ml$' || true; } | while read -r f; do git -C "$CLONE" show "$BASE:$f"; done)"
+wf_env() { sed -nE "s/^[[:space:]]*$1:[[:space:]]*['\"]?([^'\" #]+).*/\1/p" <<<"$WORKFLOWS" | head -1; }
+VISIBILITY="$(gh repo view "$REPO" --json visibility -q .visibility)"
+RUNS_ON="ubuntu-latest"
+# Empty: every agent job runs on Linux. Set below for a public app with an Xcode project.
+MACOS_RUNNER=""
+MACOS_PATHS=""
+# Standing rules for every agent run, @claude runs included (they have no prompt of
+# their own): no one is watching, the session ends when the agent stops, and the
+# App token lasts an hour. Toolchain notes are added below.
+RULES="No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after \${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+EXTRA=""
+
+# --- toolchain setup steps and the Bash tools the agent may use -----------------
+SETUP=""
+NOTES=()
+
+if has '\.xcodeproj/'; then
+  if [[ "$VISIBILITY" == PUBLIC ]]; then
+    RUNS_ON="macos-26"
+    MACOS_RUNNER="macos-26"
+    xcode="$(wf_env XCODE_APP)"
+    if [[ -n "$xcode" ]]; then
+      SETUP+="      - name: Select Xcode
+        if: runner.os == 'macOS'
+        run: |
+          sudo xcode-select -s \"$xcode/Contents/Developer\"
+          xcodebuild -version
+
+"
+    else
+      NOTES+=("Xcode project found but no workflow names XCODE_APP: the runner's default Xcode is used.")
+    fi
+    # The action hardens git (safe.bareRepository=explicit) before Claude runs, and
+    # SwiftPM keeps its package caches as bare repositories, so packages are resolved
+    # here first into a private folder, and the agent builds from that folder with the
+    # global cache off (-disablePackageRepositoryCache) and resolution off. Checked
+    # locally against MeatGeek under safe.bareRepository=explicit.
+    # The simulator the app's CI tests on (IOS_SIMULATOR), so test runs reuse this build; else a generic one.
+    sim="$(sed -nE "s/^[[:space:]]*IOS_SIMULATOR:[[:space:]]*['\"]?([^'\"#]*[^'\" #]).*/\\1/p" <<<"$WORKFLOWS" | head -1)"
+    dest="generic/platform=iOS Simulator"; [[ -z "$sim" ]] || dest="platform=iOS Simulator,name=$sim,OS=latest"
+    xcproj="$(grep -oE '^.*\.xcodeproj/' <<<"$FILES" | head -1 | sed 's#/$##')"
+    # What counts as iOS work: the Xcode project's folder, plus every `<dir>/**` path filter
+    # of the workflows that trigger on that folder (MeatGeek's ios.yml adds its API spec).
+    xcdir="$(dirname "$xcproj")"
+    [[ "$xcdir" == . ]] && xcdir="$(dirname "$(grep -E '\.swift$' <<<"$FILES" | head -1)")"
+    paths="$xcdir"
+    for f in $({ grep -E '^\.github/workflows/[^/]+\.ya?ml$' <<<"$FILES" || true; } | { grep -vE '/agent[^/]*\.ya?ml$' || true; }); do
+      wf="$(git -C "$CLONE" show "$BASE:$f")"
+      grep -qE "^[[:space:]]*-[[:space:]]*['\"]?$xcdir/\*\*" <<<"$wf" || continue
+      paths+=$'\n'"$(sed -nE "s#^[[:space:]]*-[[:space:]]*['\"]?([^'\" ]+)/\*\*['\"]?[[:space:]]*\$#\1#p" <<<"$wf")"
+    done
+    MACOS_PATHS="$(sort -u <<<"$paths" | grep -v '^$' | sed 's#^#^#; s#$#/#; s#\.#\\.#g' | paste -sd'|' -)"
+    SETUP+="      - name: Resolve Swift packages
+        if: runner.os == 'macOS'
+        run: xcodebuild -resolvePackageDependencies -project $xcproj -clonedSourcePackagesDirPath \"\$RUNNER_TEMP/SourcePackages\" -disablePackageRepositoryCache -skipPackagePluginValidation
+
+"
+    # The path is written in by GitHub (runner.temp): RUNNER_TEMP is not in Claude's shell.
+    # One build before Claude starts, so its test runs reuse it instead of each paying a
+    # cold build (MeatGeek retro 2026-11-30: the 600 s Bash cap was hit 7 times in 9 runs).
+    xcscheme="$(basename "$xcproj" .xcodeproj)"
+    SETUP+="      - name: Build for testing
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: xcodebuild build-for-testing -project $xcproj -scheme $xcscheme -destination '$dest' -derivedDataPath \"\$RUNNER_TEMP/DerivedData\" -clonedSourcePackagesDirPath \"\$RUNNER_TEMP/SourcePackages\" -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackagePluginValidation -quiet
+
+"
+    EXTRA=" \${{ steps.notes.outputs.text }}"
+  else
+    NOTES+=("Swift/Xcode found in a private repo: macOS runners cost 10x minutes there, so the agent runs on Linux and cannot build Swift.")
+  fi
+fi
+
+if has '^package\.json$'; then
+  if has '^\.nvmrc$'; then nodever="node-version-file: .nvmrc"
+  elif has '^\.node-version$'; then nodever="node-version-file: .node-version"
+  elif [[ -n "$(ci_env NODE_VERSION)" ]]; then nodever="node-version: \"$(ci_env NODE_VERSION)\""
+  else nodever="node-version: 24"; fi
+  if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
+  else install="npm install"; cache=""; fi
+  SETUP+="      - uses: actions/setup-node@v5
+        with:
+          $nodever
+${cache}
+      - run: $install
+
+"
+fi
+
+GOMOD="$(grep -E '(^|/)go\.mod$' <<<"$FILES" | head -1 || true)"
+if [[ -n "$GOMOD" ]]; then
+  SETUP+="      - uses: actions/setup-go@v5
+        with:
+          go-version-file: $GOMOD
+          cache: false
+
+"
+  (( $(grep -cE '(^|/)go\.mod$' <<<"$FILES") > 1 )) && NOTES+=("Go version taken from $GOMOD; the app has several go.mod files.")
+fi
+
+[[ -z "$SETUP" ]] && NOTES+=("No Node or Go found: the workflows set up no toolchain.")
+
+# The runner is picked per issue or pull request, so what the agent is told about it is
+# decided on the runner (RUNNER_OS) and passed into its prompt through this step's output.
+if [[ -n "$MACOS_RUNNER" ]]; then
+  IFS= read -r -d '' NOTES_STEP <<'EOF' || true
+      # What the agent is told about its runner, which is picked per issue or pull request.
+      - id: notes
+        env:
+          MACOS_PATHS: '@@MACOS_PATHS@@'
+        run: |
+          q='\"'
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            t="Swift packages are resolved and the app is built for testing in $RUNNER_TEMP/DerivedData. Pass -clonedSourcePackagesDirPath ${q}$RUNNER_TEMP/SourcePackages${q} -derivedDataPath ${q}$RUNNER_TEMP/DerivedData${q} -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackagePluginValidation to every xcodebuild call; use test-without-building when no Swift file changed, and -only-testing: to run one target. Leave git config and package resolution as they are. This runner is macOS: there is no timeout command, and sed is BSD sed."
+          else
+            paths=$(sed 's/\^//g; s/|/, /g; s/\\//g' <<<"$MACOS_PATHS")
+            t="This runner is Linux, picked because this work does not look like it touches $paths. It cannot build or test the iOS app: there is no Xcode here. If your change does touch those paths, say in the pull request that the iOS build was not checked in this run; the app's iOS CI checks it on the pull request."
+          fi
+          echo "text=$t" >> "$GITHUB_OUTPUT"
+EOF
+  SETUP+="$NOTES_STEP"$'\n\n'
+fi
+
+# Paths whose changes always wait for the owner (agent-review.yml): workflows and staged
+# workflows (agent-install-workflows.yml), plus any Terraform roots and database migrations
+# the app has.
+HOLD='^\.github/workflows/|^\.github/staged-workflows/'
+for d in $(grep -E '\.tf$' <<<"$FILES" | awk -F/ 'NF>2{print $1"/"$2} NF<=2{print $1}' | sort -u); do
+  HOLD+="|^${d//./\\.}/"
+done
+has '(^|/)migrations/' && HOLD+='|(^|/)migrations/'
+has '(^|/)supabase/' && HOLD+='|(^|/)supabase/'
+# Mutation testing (wiki/mutation-testing.md): its config decides what is reported, so the owner reviews it.
+has '(^|/)stryker\.(conf|config)\.' && HOLD+='|(^|/)stryker\.'
+has '^tools/mutation/' && HOLD+='|^tools/mutation/'
+
+# With a mutation workflow, the review acts on its findings (step 1's last part).
+MUTATION=''
+if has '^\.github/workflows/mutation\.ya?ml$'; then
+  MUTATION="               Then the mutation findings. When AGENTS.md links a mutation testing doc, read it first: it says
+               where the findings are (the report comment, any findings file in the run's artifacts) and how to
+               suppress an equivalent mutant. Find the mutation run on this commit with
+               \`gh run list --repo \${{ github.repository }} --workflow mutation.yml --commit \"\$(git rev-parse HEAD)\" --json databaseId,status,conclusion\`.
+               None means the pull request changes no mutated source. Otherwise wait for it to finish, then read its
+               comment on the pull request (the one whose first line is an HTML comment ending in \`mutation-report -->\`).
+               Each uncovered or surviving mutant on a changed line is a finding: fix it with a test that fails on that
+               mutant or, only for an equivalent mutant, with the tool's disable comment and a reason. Name every
+               suppression in the diff, with its reason, in the review body. A failed mutation run is itself a finding.
+"
+fi
+
+# Read-only Azure, for an app whose repository holds AZURE_READER_CLIENT_ID (the owner's
+# `bin/azure-reader trust <owner/repo>` sets it): the run signs in as the reader identity
+# with GitHub's OIDC token, through a copy of bin/azread on the agent's path.
+if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
+  azread_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HOME_REPO/bin/azread")"
+  azure_step="$(cat <<'YAML'
+      - name: Read-only Azure for the agent
+        continue-on-error: true
+        env:
+          CLIENT_ID: ${{ vars.AZURE_READER_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_READER_TENANT_ID }}
+        run: |
+          d="$RUNNER_TEMP/azure-reader"; mkdir -p "$d" "$RUNNER_TEMP/bin"
+          printf 'OIDC_URL=%q\nOIDC_TOKEN=%q\nCLIENT_ID=%q\nTENANT_ID=%q\n' \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$CLIENT_ID" "$TENANT_ID" > "$d/oidc.env"
+          cat > "$d/azread" <<'AZREAD'
+@@AZREAD_BODY@@
+          AZREAD
+          printf '#!/usr/bin/env bash\nexport AZREAD_CI_DIR=%q\nexec bash %q "$@"\n' "$d" "$d/azread" > "$RUNNER_TEMP/bin/azread"
+          chmod +x "$RUNNER_TEMP/bin/azread"
+          echo "Resource groups the agent can read:"; "$RUNNER_TEMP/bin/azread" --granted
+YAML
+)"
+  SETUP+="${azure_step/@@AZREAD_BODY@@/"$azread_body"}"$'\n\n'
+  RULES+=" Read Azure (logs, Application Insights, metrics, resource settings) with \${{ runner.temp }}/bin/azread <az arguments>, read-only: --granted lists the resource groups you can read, resource list -g <group> -o table their resources, and monitor app-insights query -g <group> --app <name> --offset 24h --analytics-query '<kusto>' queries logs (without --offset it searches only the last hour, whatever the query says). When an issue asks what the logs or metrics show, query them."
+fi
+
+# Driving the app as a user, for an app whose repository holds AZURE_AGENT_VERIFY_CLIENT_ID
+# (the app's bootstrap creates that zero-role identity and sets the variables): the run gets
+# bin/agent-verify-token, which mints a fresh token for the app's own API, and the optional
+# secret AGENT_VERIFY_KIT (a base64 .tar.gz the app's verify skill defines, such as a test
+# device's key) unpacked to a private directory. The app's verify skill reads both.
+if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
+  avt_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HOME_REPO/bin/agent-verify-token")"
+  verify_step="$(cat <<'YAML'
+      - name: Agent verify identity
+        continue-on-error: true
+        env:
+          CLIENT_ID: ${{ vars.AZURE_AGENT_VERIFY_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_AGENT_VERIFY_TENANT_ID }}
+          SCOPE: ${{ vars.AZURE_AGENT_VERIFY_SCOPE }}
+          KIT: ${{ secrets.AGENT_VERIFY_KIT }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/agent-verify"; mkdir -p "$d/kit" "$RUNNER_TEMP/bin"; chmod 700 "$d"
+          printf 'OIDC_URL=%q\nOIDC_TOKEN=%q\nCLIENT_ID=%q\nTENANT_ID=%q\nSCOPE=%q\n' \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$CLIENT_ID" "$TENANT_ID" "$SCOPE" > "$d/oidc.env"
+          cat > "$d/agent-verify-token" <<'AVT'
+@@AVT_BODY@@
+          AVT
+          printf '#!/usr/bin/env bash\nexport AGENT_VERIFY_DIR=%q\nexec bash %q "$@"\n' "$d" "$d/agent-verify-token" > "$RUNNER_TEMP/bin/agent-verify-token"
+          chmod +x "$RUNNER_TEMP/bin/agent-verify-token"
+          if [ -n "$KIT" ]; then base64 -d <<<"$KIT" | tar -xz -C "$d/kit"; echo "kit: $(ls "$d/kit" | paste -sd' ' -)"; fi
+          { echo "VERIFY_TOKEN_COMMAND=$RUNNER_TEMP/bin/agent-verify-token"; echo "AGENT_VERIFY_KIT_DIR=$d/kit"; } >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/bin/agent-verify-token" >/dev/null && echo "agent verify identity: token OK"
+YAML
+)"
+  SETUP+="${verify_step/@@AVT_BODY@@/"$avt_body"}"$'\n\n'
+  RULES+=" You can drive the real app against dev as your own test user: VERIFY_TOKEN_COMMAND (\${{ runner.temp }}/bin/agent-verify-token) prints a fresh API token for it, and AGENT_VERIFY_KIT_DIR (\${{ runner.temp }}/agent-verify/kit) holds its test kit. When the repository has a verify skill under .claude/skills, use it to prove a user-facing change in the real app and put its evidence in the pull request. Never print the token or copy it into a file, log, comment or pull request."
+fi
+
+APPEND="            --append-system-prompt \"$RULES$EXTRA\"
+"
+
+# The last steps of every job that runs Claude: its transcript, encrypted to the owner's
+# age key (repository variable AGENT_LOG_KEY, set below), saved as a 30-day artifact named
+# agent-transcript-<issue or PR number>-<workflow>-<run>-<attempt>. A public repository's
+# artifacts are public, so the transcript never leaves the runner unencrypted. bin/agent-logs
+# fetches and decrypts them. "@@TRANSCRIPT <label>@@" in a template becomes these steps.
+TRANSCRIPT='      # The transcript, encrypted to the owner'"'"'s age key; bin/agent-logs in the home repo reads it.
+      - name: Save the transcript
+        if: always() && steps.claude.outputs.execution_file != '"''"'
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          KEY: ${{ vars.AGENT_LOG_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
+          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
+          esac
+          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claude.outputs.execution_file != '"''"'
+        with:
+          name: agent-transcript-@LABEL@-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transcript.json.age
+          retention-days: 30
+          if-no-files-found: ignore
+'
+
+# The dev-check run (agent-checks.yml) follows the app's dev deploy when it has one: the first
+# workflow whose name says deploy and dev. Otherwise it runs daily only.
+DEPLOY_TRIGGER=""
+deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space:]]*$/\1/p' <<<"$WORKFLOWS" | grep -iE 'deploy.*dev|dev.*deploy' | head -1 || true)"
+[[ -z "$deploy_wf" ]] || DEPLOY_TRIGGER="  workflow_run:
+    workflows: ['$deploy_wf']
+    types: [completed]
+"
+
+render() { # template -> stdout
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" \
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" \
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+              s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
+              s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
+}
+
+AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
+
+if (( DRY )); then
+  for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
+  for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
+  exit 0
+fi
+
+# --- 1-2. workflows, by pull request ------------------------------------------
+BRANCH="ci/agent-runner"
+WT="$HOME/code/worktrees/$APP/ci-agent-runner"
+if [[ -d "$WT" ]]; then
+  git -C "$WT" checkout -q --detach "$BASE"
+  git -C "$WT" branch -q -f "$BRANCH" "$BASE"
+  git -C "$WT" checkout -q "$BRANCH"
+else
+  mkdir -p "$(dirname "$WT")"
+  git -C "$CLONE" worktree add -q -B "$BRANCH" "$WT" "$BASE"
+fi
+mkdir -p "$WT/.github/workflows"
+for t in "${AGENT_WORKFLOWS[@]}"; do render "$TEMPLATES/$t" > "$WT/.github/workflows/$t"; done
+# The owner's shared coding standards: the home repo is private, so a run cannot read them there.
+mkdir -p "$WT/docs/agents"
+{ echo "<!-- Copied from the home repo's docs/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
+  cat "$HOME_REPO/docs/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
+# The tool that keeps the Owner checks issue (agent-checks.yml).
+mkdir -p "$WT/.github/agent-runner"
+cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
+# The wait for a pull request's required checks that every agent run uses (RULES).
+install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+# An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
+# by file. The newer agent workflows join the agent entries already there: tag pins like the
+# others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).
+if [[ -f "$WT/.github/zizmor.yml" ]]; then
+  python3 - "$WT/.github/zizmor.yml" <<'PY'
+import re, sys
+p = sys.argv[1]; lines = open(p).read().split("\n")
+want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml"],
+        "dangerous-triggers": ["agent-checks.yml"]}
+why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action)."}
+for rule, files in want.items():
+    try:
+        i = lines.index(f"  {rule}:")
+    except ValueError:
+        continue
+    j, last = i + 1, None
+    while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
+        if re.match(r"^      - \S", lines[j]):
+            last = j
+        j += 1
+    have = {l.strip()[2:] for l in lines[i:j] if l.strip().startswith("- ")}
+    add = [f"      - {f}" for f in files if f not in have]
+    if add and last is not None:
+        if rule in why:
+            add = why[rule].split("\n") + add
+        lines[last + 1:last + 1] = add
+open(p, "w").write("\n".join(lines))
+PY
+fi
+
+if [[ -z "$(git -C "$WT" status --porcelain .github/workflows .github/agent-runner .github/zizmor.yml docs/agents/coding-standards.md)" ]]; then
+  echo "workflows: up to date on $BASE"
+else
+  git -C "$WT" add "${AGENT_WORKFLOWS[@]/#/.github/workflows/}" docs/agents/coding-standards.md .github/agent-runner
+  [[ -f "$WT/.github/zizmor.yml" ]] && git -C "$WT" add .github/zizmor.yml
+  git -C "$WT" commit -q -m "ci: agent runner workflows and shared coding standards from the home repo"
+  # Push with gh's credentials: the keychain helper is not always reachable.
+  git -C "$WT" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+    push -q -f -u origin "$BRANCH" 2>&1 | grep -v '^remote' || true
+  [[ "$(git -C "$WT" rev-parse HEAD)" == "$(git -C "$WT" ls-remote origin "refs/heads/$BRANCH" | cut -f1)" ]] \
+    || { echo "push of $BRANCH failed; nothing opened" >&2; exit 1; }
+  existing="$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json url -q '.[0].url' 2>/dev/null || true)"
+  if [[ -n "$existing" ]]; then
+    echo "workflows: updated $existing"
+  else
+    body="Sets this repository up for the agent runner (the home repo's \`docs/adr/0001-github-action-as-agent-runner.md\`), written by \`bin/install-agent-action\`.
+
+- \`agent.yml\`: adding \`ready-for-agent\` to an issue starts Claude Code on it. The run ends in a pull request, or in a comment and \`ready-for-human\`.
+- \`agent-mention.yml\`: an \`@claude\` comment on an issue or pull request, or in a review, starts a run that pushes to that branch.
+- \`agent-checks.yml\`: keeps the one \`Owner checks\` issue: a merged pull request's checks after merge join it, an agent proves the dev checks after each deploy to dev, and a \`fail <id>: ...\` comment becomes a bug.
+- \`agent-architecture.yml\`: where the variable \`AGENT_ARCHITECTURE_REVIEW\` is \`true\`, each weekday an agent proposes one deepening opportunity as a \`grill-ready\` spec, up to 10 open.
+- \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
+- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Adding the \`install-workflows\` label to its pull request moves it into place and turns on auto-merge. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
+
+The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
+    for n in "${NOTES[@]+"${NOTES[@]}"}"; do body+=$'\n\n'"Note: $n"; done
+    echo "workflows: $(gh pr create --repo "$REPO" --base "${BASE#origin/}" --head "$BRANCH" \
+      --title "ci: run Claude Code on ready-for-agent issues and @claude comments" --body "$body" 2>&1 | grep -E 'github.com/.*/pull/' || echo 'PR not created')"
+  fi
+fi
+
+# --- 3. labels -----------------------------------------------------------------
+labels="$(gh label list --repo "$REPO" --limit 200 --json name -q '.[].name')"
+for spec in "ready-for-agent|0e8a16|Fully specified, ready for an AFK agent" \
+            "ready-for-human|d93f0b|Requires human implementation" \
+            "agent-working|fbca04|The agent is working on this now" \
+            "agent-review|5319e7|Run the review agent on this pull request" \
+            "needs-owner|b60205|Reviewed by the agent, but merging needs the owner" \
+            "owner-checks|c5def5|The one issue that lists every check after a merge" \
+            "grill-ready|bfd4f2|Discovery written down: grill it with /grill-with-docs before anyone builds it" \
+            "source:architecture-review|5319e7|Proposed by the weekday architecture review (agent-architecture.yml)" \
+            "install-workflows|1d76db|Owner: move the staged workflows into .github/workflows/ and auto-merge"; do
+  IFS='|' read -r name color desc <<<"$spec"
+  if grep -qx "$name" <<<"$labels"; then echo "label $name: exists"
+  else gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" >/dev/null && echo "label $name: created"; fi
+done
+
+# --- 4. secret -------------------------------------------------------------------
+if gh secret list --repo "$REPO" --json name -q '.[].name' | grep -qx CLAUDE_CODE_OAUTH_TOKEN; then
+  echo "secret CLAUDE_CODE_OAUTH_TOKEN: set"
+elif [[ -t 0 ]]; then
+  echo "secret CLAUDE_CODE_OAUTH_TOKEN: missing. Paste the token from 'claude setup-token' (one line):"
+  gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "$REPO"
+else
+  echo "secret CLAUDE_CODE_OAUTH_TOKEN: missing. Run: gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo $REPO"
+fi
+# The install-workflows label's token (agent-install-workflows.yml): one fine-grained token of the
+# owner's can serve every app, so it comes from WORKFLOW_INSTALL_TOKEN in the environment when set.
+if gh secret list --repo "$REPO" --json name -q '.[].name' | grep -qx WORKFLOW_INSTALL_TOKEN; then
+  echo "secret WORKFLOW_INSTALL_TOKEN: set"
+elif [[ -n "${WORKFLOW_INSTALL_TOKEN:-}" ]]; then
+  gh secret set WORKFLOW_INSTALL_TOKEN --repo "$REPO" --body "$WORKFLOW_INSTALL_TOKEN" && echo "secret WORKFLOW_INSTALL_TOKEN: set from the environment"
+elif [[ -t 0 ]]; then
+  echo "secret WORKFLOW_INSTALL_TOKEN: missing. Paste the fine-grained token (wiki/agent-runner-setup.md, 'The install-workflows token'):"
+  gh secret set WORKFLOW_INSTALL_TOKEN --repo "$REPO"
+else
+  echo "secret WORKFLOW_INSTALL_TOKEN: missing, so the install-workflows label fails. See wiki/agent-runner-setup.md, 'The install-workflows token', then: gh secret set WORKFLOW_INSTALL_TOKEN --repo $REPO"
+fi
+
+# --- 4b. transcript key ---------------------------------------------------------------
+# Public half of the owner's age key; the private half stays in LOG_KEY on this machine.
+LOG_KEY="$HOME/.config/home/agent-logs.key"
+if [[ -f "$LOG_KEY" ]]; then
+  pub="$(age-keygen -y "$LOG_KEY")"
+  if [[ "$(gh variable get AGENT_LOG_KEY --repo "$REPO" 2>/dev/null || true)" == "$pub" ]]; then echo "variable AGENT_LOG_KEY: set"
+  else gh variable set AGENT_LOG_KEY --repo "$REPO" --body "$pub" && echo "variable AGENT_LOG_KEY: set to $pub"; fi
+else
+  echo "variable AGENT_LOG_KEY: no key at $LOG_KEY, so runs save no transcript. Create one: age-keygen -o $LOG_KEY"
+fi
+
+# --- 4c. Actions policy -----------------------------------------------------------
+# Since 2026-12-02 GitHub blocks pull_request_target on a public repository unless an Actions
+# policy allows it: the run fails at startup. agent-install-workflows.yml is the one workflow
+# that uses it, so the policy allows the event for that workflow alone. A policy with no
+# workflow_path would limit every workflow to pull_request_target.
+if [[ "$VISIBILITY" == PUBLIC ]]; then
+  POLICY="Allow pull_request_target for agent-install-workflows"
+  policy_api() { gh api -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2026-03-10" "$@"; }
+  # Both of its triggers: the label (pull_request_target) and the owner's approval
+  # (pull_request_review). A policy listing only the first fails every approval run at
+  # startup (home #28: 74 of 74 in meatgeekv2), so an older policy is updated in place.
+  policy_json="{\"name\":\"$POLICY\",\"enforcement\":\"active\",\"conditions\":{\"workflow_path\":{\"include\":[\".github/workflows/agent-install-workflows.yml\"],\"exclude\":[]}},\"rules\":[{\"type\":\"restrict_action_events\",\"parameters\":{\"allowed_events\":[\"pull_request_target\",\"pull_request_review\"]}}]}"
+  policy_id="$(policy_api "repos/$REPO/actions/policies" --jq ".policies[] | select(.name == \"$POLICY\") | .id" 2>/dev/null | head -1 || true)"
+  if [[ -z "$policy_id" ]]; then
+    if policy_api -X POST "repos/$REPO/actions/policies" --input - >/dev/null 2>&1 <<<"$policy_json"; then
+      echo "policy pull_request_target: now allowed for agent-install-workflows.yml"
+    else
+      echo "policy pull_request_target: could not be created, so the install-workflows label fails at startup. See wiki/agent-runner-setup.md, 'The pull_request_target policy'."
+    fi
+  elif policy_api "repos/$REPO/actions/policies/$policy_id" --jq '.rules[].parameters.allowed_events[]?' 2>/dev/null | grep -qx pull_request_review; then
+    echo "policy pull_request_target: allowed for agent-install-workflows.yml"
+  elif policy_api -X PUT "repos/$REPO/actions/policies/$policy_id" --input - >/dev/null 2>&1 <<<"$policy_json" \
+    || policy_api -X PATCH "repos/$REPO/actions/policies/$policy_id" --input - >/dev/null 2>&1 <<<"$policy_json"; then
+    echo "policy pull_request_target: updated to allow the approval trigger (pull_request_review) too"
+  else
+    echo "policy pull_request_target: it still allows only the label, so an approval fails at startup. Add pull_request_review to its allowed events: https://github.com/$REPO/settings/actions/rules/$policy_id"
+  fi
+fi
+
+# --- 5. app ----------------------------------------------------------------------
+echo "app: make sure the Claude GitHub App can reach $REPO: https://github.com/apps/claude"
+for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
