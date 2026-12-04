@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# agent-logs — fetch the transcripts of the agent's GitHub Actions runs, for /retro.
+#
+#   agent-logs <app> <number>       the runs for one issue or PR, e.g. agent-logs pocket 24
+#   agent-logs --last <n> [app...]  the n most recent runs across the apps (default: every
+#                                   app AGENTS.md points to that has the agent runner)
+#
+# Every agent run (implementing, review, branch update, @claude) saves its transcript as an
+# artifact named agent-transcript-<number>-<workflow>-<run>-<attempt>, encrypted to the
+# owner's age key (bin/install-agent-action sets that up). This downloads them, decrypts
+# them with ~/.config/home/agent-logs.key, and writes each as <name>.json (the raw
+# transcript) and <name>.md (readable) to agent-logs/<app>/<number>/ in this repo, which
+# git ignores. With <number> it also takes every pull request whose body closes it.
+# Both forms end by writing agent-logs/index.md: one row per run with its result, turns,
+# time, tokens, failed tool calls and path. Read that first and open the runs worth reading.
+# Artifacts last 30 days; runs from before the transcript step was installed have none.
+
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
+LOGS="$HOME_REPO/agent-logs"
+KEY="$HOME/.config/home/agent-logs.key"
+usage() { echo "usage: agent-logs <app> <issue or PR number> | agent-logs --last <n> [app...]" >&2; exit 2; }
+[[ -f "$KEY" ]] || { echo "no key at $KEY (restore it from 1Password: see wiki/agent-runner-setup.md)" >&2; exit 1; }
+command -v age >/dev/null || { echo "age is not installed: brew install age" >&2; exit 1; }
+
+repo_of() {
+  [[ -d "$HOME/code/$1/.git" ]] || { echo "no clone at ~/code/$1" >&2; exit 1; }
+  git -C "$HOME/code/$1" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##'
+}
+
+# Every unexpired transcript artifact of <app>, as: created_at  app  repo  id  name
+artifacts() {
+  local repo; repo="$(repo_of "$1")"
+  gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
+    --jq ".artifacts[] | select(.name | startswith(\"agent-transcript-\")) | select(.expired | not)
+          | [.created_at, \"$1\", \"$repo\", .id, .name] | @tsv"
+}
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+FETCHED="$TMP/fetched"; : > "$FETCHED"
+
+# fetch <app> <repo> <id> <name>: download, decrypt and render one transcript.
+fetch() {
+  local app="$1" repo="$2" id="$3" name="$4" num out
+  num="$(sed -E 's/^agent-transcript-([0-9]+)-.*/\1/' <<<"$name")"
+  out="$LOGS/$app/$num"; mkdir -p "$out"
+  echo "$app"$'\t'"$out/$name" >> "$FETCHED"
+  if [[ -f "$out/$name.json" ]]; then echo "  have $app/$num/$name"; return; fi
+  gh api "repos/$repo/actions/artifacts/$id/zip" > "$TMP/a.zip"
+  unzip -p "$TMP/a.zip" transcript.json.age | age -d -i "$KEY" > "$out/$name.json"
+  jq -r --arg name "$name" '
+    def text(c): if (c | type) == "string" then c else ([c[]? | select(.type == "text") | .text] | join("\n")) end;
+    def one(s): s | tostring | gsub("\n"; " ") | .[0:300];
+    "# \($name)\n",
+    (.[] |
+      if .type == "system" and .subtype == "init" then "_model \(.model // "?"), cwd \(.cwd // "?")_\n"
+      elif .type == "assistant" then (.message.content[]? |
+        if .type == "text" then "**Agent:** \(.text)\n"
+        elif .type == "tool_use" then "**→ \(.name)** `\(one(.input.command // .input.file_path // .input.pattern // .input.description // .input))`\n"
+        else empty end)
+      elif .type == "user" then (.message.content | if type == "array" then (.[] | select(.type == "tool_result") |
+        "<details><summary>result\(if .is_error then " (error)" else "" end)</summary>\n\n~~~~\n\(text(.content) | .[0:3000])\n~~~~\n</details>\n") else empty end)
+      elif .type == "result" then "---\n**Result** (\(.subtype)): \(.num_turns) turns, \((.duration_ms // 0) / 1000 | floor)s, \(.usage.output_tokens // "?") output tokens\n\n\(.result // "")\n"
+      else empty end)' "$out/$name.json" > "$out/$name.md"
+  echo "  got  $app/$num/$name"
+}
+
+if [[ "${1:-}" == "--last" ]]; then
+  N="${2:-}"; [[ "$N" =~ ^[0-9]+$ ]] || usage; shift 2
+  apps=("$@")
+  if (( ${#apps[@]} == 0 )); then
+    # The apps AGENTS.md points to whose default branch on GitHub has the agent runner.
+    for a in $(grep -oE '^- [^`]*`~/code/[^`/]+`' "$HOME_REPO/AGENTS.md" | sed -E 's#.*~/code/##; s#`$##'); do
+      [[ -d "$HOME/code/$a/.git" ]] || continue
+      gh api "repos/$(repo_of "$a")/contents/.github/workflows/agent.yml" --silent 2>/dev/null && apps+=("$a")
+    done
+  fi
+  echo "the last $N agent runs across: ${apps[*]}"
+  for a in "${apps[@]}"; do artifacts "$a"; done | sort -r | head -n "$N" > "$TMP/list"
+  [[ -s "$TMP/list" ]] || { echo "no transcripts (none saved yet, or older than 30 days)"; exit 0; }
+  while IFS=$'\t' read -r _ app repo id name; do fetch "$app" "$repo" "$id" "$name"; done < "$TMP/list"
+else
+  APP="${1:-}"; NUM="${2:-}"
+  [[ -n "$APP" && "$NUM" =~ ^[0-9]+$ ]] || usage
+  REPO="$(repo_of "$APP")"
+  # The number itself, plus the pull requests that close it when it is an issue.
+  prs=$(gh pr list --repo "$REPO" --state all --limit 300 --json number,body \
+    --jq "[.[] | select(.body // \"\" | test(\"(?i)\\\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #$NUM\\\\b\")) | .number] | .[]")
+  nums="$(echo "$NUM" $prs | tr ' ' '\n' | sort -un | paste -sd'|' -)"
+  echo "$REPO #$NUM${prs:+ (and PRs $(echo $prs | sed 's/ /, /g'))}"
+  artifacts "$APP" | awk -F'\t' -v re="^agent-transcript-($nums)-" '$5 ~ re' | sort > "$TMP/list"
+  [[ -s "$TMP/list" ]] || { echo "no transcripts (none saved yet, or older than 30 days)"; exit 0; }
+  while IFS=$'\t' read -r _ app repo id name; do fetch "$app" "$repo" "$id" "$name"; done < "$TMP/list"
+fi
+
+# The index: one row per run fetched by this call, newest first as fetched.
+{
+  echo "# Agent runs fetched $(date -u '+%Y-%m-%d %H:%M') UTC"
+  echo
+  echo "Result is the run's end state. Out is output tokens (thinking included); context is input tokens read, mostly cache reads, in millions: together the run's draw on the subscription. Failed is the number of tool calls that returned an error."
+  echo
+  echo "| app | run | result | turns | time | out | context | failed | transcript |"
+  echo "|---|---|---|---|---|---|---|---|---|"
+  while IFS=$'\t' read -r app path; do
+    jq -r --arg app "$app" --arg path "${path#"$HOME_REPO"/}.md" --arg name "$(basename "$path")" '
+      (map(select(.type == "result")) | last) as $r
+      | ([.[] | select(.type == "user") | .message.content | arrays | .[] | select(.type == "tool_result" and .is_error)] | length) as $f
+      | "| \($app) | \($name | sub("^agent-transcript-"; "")) | \($r.subtype // "none") | \($r.num_turns // "?") | \((($r.duration_ms // 0) / 60000 | floor))m | \((($r.usage.output_tokens // 0) / 1000 | round))k | \((($r.usage.cache_read_input_tokens // 0) + ($r.usage.cache_creation_input_tokens // 0) + ($r.usage.input_tokens // 0)) / 100000 | round / 10)M | \($f) | \($path) |"' "$path.json"
+  done < "$FETCHED"
+} > "$LOGS/index.md"
+echo "$LOGS/index.md"
