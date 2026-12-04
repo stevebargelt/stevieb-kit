@@ -1,6 +1,7 @@
 name: CI
 
-# The Kit's one required check: the plugin validates and every shell script passes shellcheck.
+# The Kit's one required check: the plugin validates and every shell script passes shellcheck
+# at severity warning, as meatgeekv2 does.
 on:
   push:
     branches: [main]
@@ -30,4 +31,4 @@ jobs:
             case "$f" in *.sh) echo "$f" ;; *) head -1 "$f" 2>/dev/null | grep -qE '^#!.*(ba|da)?sh' && echo "$f" ;; esac
           done)
           echo "shellcheck: ${#scripts[@]} scripts"
-          if (( ${#scripts[@]} )); then shellcheck "${scripts[@]}"; fi
+          if (( ${#scripts[@]} )); then shellcheck --severity=warning "${scripts[@]}"; fi
