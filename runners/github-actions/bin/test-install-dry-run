@@ -48,6 +48,8 @@ for dir in "$FIXTURES"/*/; do
   fi
   if (( UPDATE )); then
     mkdir -p "$GOLDEN"; cp "$T/$app.txt" "$GOLDEN/$app.txt"; echo "wrote $app"
+  elif [[ ! -f "$GOLDEN/$app.txt" ]]; then
+    echo "FAIL  $app: there is no test/golden/$app.txt (run bin/test-install-dry-run --update to write it)"; FAILED=1
   elif diff -u "$GOLDEN/$app.txt" "$T/$app.txt" > "$T/$app.diff" 2>&1; then
     echo "ok    $app"
   else
@@ -55,5 +57,27 @@ for dir in "$FIXTURES"/*/; do
     sed 's/^/        /' "$T/$app.diff"; FAILED=1
   fi
 done
+
+# An app with the Azure reader variable needs the home's azread: with AGENT_HELPERS unset the
+# dry run refuses up front instead of rendering a workflow without it.
+mkdir -p "$T/azure-bin"
+cat > "$T/azure-bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2 $3" in
+  "repo view"*) echo PRIVATE ;;
+  "variable get AZURE_READER_CLIENT_ID") echo 00000000-0000-0000-0000-000000000000 ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/azure-bin/gh"
+if (( ! UPDATE )); then
+  if PATH="$T/azure-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run > /dev/null 2> "$T/azure.err"; then
+    echo "FAIL  azure: the dry run rendered without AGENT_HELPERS"; FAILED=1
+  elif grep -q 'AGENT_HELPERS (unset) holds no azread' "$T/azure.err"; then
+    echo "ok    azure: refuses without AGENT_HELPERS"
+  else
+    echo "FAIL  azure: failed for another reason"; sed 's/^/        /' "$T/azure.err"; FAILED=1
+  fi
+fi
 
 exit $FAILED

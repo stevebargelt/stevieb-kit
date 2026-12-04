@@ -51,8 +51,9 @@ TEMPLATES="$RUNNER_DIR/templates/agent-runner"
 # Where the owner's app clones live. The default is the one every home has used.
 CLONE_ROOT="${AGENT_CLONE_ROOT:-$HOME/code}"
 # The home's own helpers (azread, agent-verify-token), copied into the workflows of an app that
-# has the Azure variables. They are not in the Kit yet; a home points here at its bin/.
-HELPERS="${AGENT_HELPERS:-$RUNNER_DIR/bin}"
+# has the Azure variables. They are not in the Kit yet, so there is no default: a home sets
+# AGENT_HELPERS to its bin/, and an app with the Azure variables fails without it.
+HELPERS="${AGENT_HELPERS:-}"
 
 APP="${1:-}"
 DRY=0
@@ -227,7 +228,7 @@ fi
 # `bin/azure-reader trust <owner/repo>` sets it): the run signs in as the reader identity
 # with GitHub's OIDC token, through a copy of bin/azread on the agent's path.
 if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
-  [[ -f "$HELPERS/azread" ]] || { echo "$REPO has AZURE_READER_CLIENT_ID but there is no $HELPERS/azread: set AGENT_HELPERS to the home's bin/" >&2; exit 1; }
+  [[ -n "$HELPERS" && -f "$HELPERS/azread" ]] || { echo "$REPO has AZURE_READER_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no azread: set it to the home's bin/" >&2; exit 1; }
   azread_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/azread")"
   azure_step="$(cat <<'YAML'
       - name: Read-only Azure for the agent
@@ -257,7 +258,7 @@ fi
 # secret AGENT_VERIFY_KIT (a base64 .tar.gz the app's verify skill defines, such as a test
 # device's key) unpacked to a private directory. The app's verify skill reads both.
 if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
-  [[ -f "$HELPERS/agent-verify-token" ]] || { echo "$REPO has AZURE_AGENT_VERIFY_CLIENT_ID but there is no $HELPERS/agent-verify-token: set AGENT_HELPERS to the home's bin/" >&2; exit 1; }
+  [[ -n "$HELPERS" && -f "$HELPERS/agent-verify-token" ]] || { echo "$REPO has AZURE_AGENT_VERIFY_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no agent-verify-token: set it to the home's bin/" >&2; exit 1; }
   avt_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/agent-verify-token")"
   verify_step="$(cat <<'YAML'
       - name: Agent verify identity
