@@ -1,0 +1,12 @@
+{
+  "name": "stevieb-skills",
+  "version": "0.1.0",
+  "description": "Steve Bargelt's agent skills: keeping a repository's docs true to its code.",
+  "author": {
+    "name": "Steve Bargelt"
+  },
+  "homepage": "https://github.com/stevebargelt/stevieb-skills",
+  "repository": "https://github.com/stevebargelt/stevieb-skills",
+  "license": "MIT",
+  "skills": "./skills"
+}

@@ -1,0 +1,15 @@
+{
+  "name": "stevieb-skills",
+  "description": "Steve Bargelt's agent skills for Claude Code.",
+  "owner": {
+    "name": "Steve Bargelt",
+    "url": "https://github.com/stevebargelt"
+  },
+  "plugins": [
+    {
+      "name": "stevieb-skills",
+      "source": "./",
+      "description": "Steve Bargelt's agent skills: keeping a repository's docs true to its code (create-doc-map, maintain-docs)."
+    }
+  ]
+}
