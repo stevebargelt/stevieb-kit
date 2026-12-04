@@ -1,5 +1,5 @@
 ---
-name: maintain-docs
+nam maintain-docs
 description: Walk a repository's doc map (docs/doc-map.md) and check each doc against its source of truth, fixing proven drift in one pull request. Use for the scheduled doc pass, after a merge that touched a mapped doc's watch paths, or when a doc looks stale; run /create-doc-map first if the repo has no map.
 ---
 
