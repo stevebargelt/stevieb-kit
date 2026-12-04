@@ -13,7 +13,7 @@ clean when each one was.
 
 Pick one, and say which:
 
-- **clean**: every mapped doc's claims hold. No branch, no PR; update **Last verified** only.
+- **clean**: every mapped doc's claims hold. No branch, no PR; the report is the record.
 - **changed**: one PR fixes proven drift, each fix citing the source line that proves it.
 - **blocked**: a claim could not be checked, or a fix could not ship safely. Say exactly what.
 
@@ -44,7 +44,7 @@ what the code should do and the code is wrong. Report a product gap; never bend 
 
 4. **Fix.** Edit the docs for each confirmed drift, in the doc's own style and conventions (a
    LikeC4 model keeps its honesty tags; a runbook keeps its step format). Re-run every
-   enforcer: all green. Write each entry's **Last verified** line.
+   enforcer: all green. Write each entry's **Last verified** line in the same change.
 
 5. **Escalate the repeats.** When this pass fixes the same kind of drift that an earlier pass
    fixed (read the doc's git log), the doc needs a check, not another fix. Name the check (what
@@ -55,4 +55,5 @@ what the code should do and the code is wrong. Report a product gap; never bend 
    its citation, the enforcer results, and any product gaps found. clean or blocked: no PR;
    report the outcome and what each entry covered.
 
-**Done when** every entry has a **Last verified** line from this run and the outcome is stated.
+**Done when** every entry was walked, the outcome is stated, and on **changed** every entry's
+**Last verified** line names this run.
