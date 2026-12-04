@@ -1,0 +1,25 @@
+# The Kit
+
+Terms the Kit's skills and runners use. A home repo's own glossary may add to them.
+
+## Language
+
+**Kit**:
+What every home repo installs and none owns: the skills, the agent runners, their installers and the baseline coding standards. One repository, one plugin. Nothing flows back into it from a home.
+_Avoid_: system, framework, toolkit, harness
+
+**Home repo**:
+The repository where sessions that span an owner's apps start, one per context (personal, work). It points at each app and holds no app code.
+_Avoid_: monorepo, workspace, instance
+
+**Session**:
+The owner working with a coding agent, watching: grilling, specs, tickets, and implementing a ticket with the owner reading the review and merging. Work done in a session is never an agent runner's, even when the same skills run.
+_Avoid_: run, job
+
+**Agent runner**:
+A tool that takes a unit of work that is ready for an agent and drives a coding agent, with no one watching, until the work is a pull request.
+_Avoid_: orchestrator, agent company, harness
+
+**Doc map**:
+The maintained list of a repository's docs that describe the running system, each paired with the source it must agree with and how to check it.
+_Avoid_: doc index, doc registry
