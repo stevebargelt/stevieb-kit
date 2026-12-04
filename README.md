@@ -1,6 +1,6 @@
-# StevieB Skills
+# StevieB Kit
 
-Agent skills for Claude Code, packaged as a plugin marketplace.
+The Kit: what every home repo installs and none owns. Skills, agent runners, their installers and the baseline coding standards, as one Claude Code plugin.
 
 | Skill | Use it to |
 |---|---|
@@ -12,15 +12,15 @@ Agent skills for Claude Code, packaged as a plugin marketplace.
 Interactive:
 
 ```sh
-claude plugin marketplace add https://github.com/stevebargelt/stevieb-skills.git
-claude plugin install stevieb-skills@stevieb-skills
+claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git
+claude plugin install stevieb-kit@stevieb-kit
 ```
 
 In a `claude-code-action` workflow:
 
 ```yaml
-plugin_marketplaces: https://github.com/stevebargelt/stevieb-skills.git
-plugins: stevieb-skills@stevieb-skills
+plugin_marketplaces: https://github.com/stevebargelt/stevieb-kit.git
+plugins: stevieb-kit@stevieb-kit
 ```
 
 The scheduled doc pass, `agent-docs.yml`, is a template in the home repo, installed by its

@@ -1,12 +1,12 @@
 {
-  "name": "stevieb-skills",
+  "name": "stevieb-kit",
   "version": "0.1.0",
-  "description": "Steve Bargelt's agent skills: keeping a repository's docs true to its code.",
+  "description": "Steve Bargelt's Kit: the skills, agent runners and installers every home repo installs.",
   "author": {
     "name": "Steve Bargelt"
   },
-  "homepage": "https://github.com/stevebargelt/stevieb-skills",
-  "repository": "https://github.com/stevebargelt/stevieb-skills",
+  "homepage": "https://github.com/stevebargelt/stevieb-kit",
+  "repository": "https://github.com/stevebargelt/stevieb-kit",
   "license": "MIT",
   "skills": "./skills"
 }
