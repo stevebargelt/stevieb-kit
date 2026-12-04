@@ -23,5 +23,9 @@ plugin_marketplaces: https://github.com/stevebargelt/stevieb-kit.git
 plugins: stevieb-kit@stevieb-kit
 ```
 
-The scheduled doc pass, `agent-docs.yml`, is a template in the home repo, installed by its
-`bin/install-agent-action`.
+## Agent runner: GitHub Actions
+
+`runners/github-actions/` holds the runner's workflow templates, its installer and the baseline
+coding standards. `runners/github-actions/bin/install-agent-action <app> [--dry-run]` sets up the
+app cloned at `$AGENT_CLONE_ROOT/<app>` (default `~/code/<app>`). Setup:
+[runners/github-actions/docs/agent-runner-setup.md](runners/github-actions/docs/agent-runner-setup.md).
