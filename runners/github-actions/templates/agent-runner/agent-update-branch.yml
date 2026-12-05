@@ -8,7 +8,7 @@ name: Agent update branch
 # A pull request that had already passed review goes back through it: the agent turns
 # auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
 # before anything merges. "Run workflow" with a pull request number does one by hand.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   push:
     branches: [main]
@@ -38,7 +38,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ONE: ${{ github.event.inputs.pr }}
-      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (home repo docs/adr/0002).
+      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: '@@MACOS_RUNNER@@'
       MACOS_PATHS: '@@MACOS_PATHS@@'
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

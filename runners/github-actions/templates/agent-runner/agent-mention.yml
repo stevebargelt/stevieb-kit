@@ -3,7 +3,7 @@ name: Agent mention
 # A comment containing @claude on an issue or pull request, or in a pull request
 # review, starts Claude Code on it. On a pull request it pushes to that branch.
 # Only users with write access can start it.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   issue_comment:
     types: [created]

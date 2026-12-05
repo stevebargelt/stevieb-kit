@@ -6,7 +6,7 @@ name: Agent docs pass
 # agent-review like any other, with the same holds. No drift: no pull request, only a run
 # summary. Runs only where the repository variable AGENT_DOCS is true and the map exists.
 # "Run workflow" runs it by hand.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   schedule:
     - cron: '17 10 * * 1'
