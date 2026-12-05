@@ -222,6 +222,22 @@ check "old copy: a baseline section the home changed is kept as its own" \
   grep -q 'Ours: always.' "$S"
 check "old copy: an unchanged baseline section is not kept twice" test "$(grep -c '^## Tests$' "$S")" = 1
 
+# An old copy whose text above the first section the home edited: that text is its own, but not
+# the copy's title or the comment saying to change it in the Kit.
+{ echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"
+  echo; sed '/^Where a repository.s own docs are stricter/s/$/ Ours: the README wins./' "$BASELINE"; } > "$S"
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
+check "old copy: an edited preamble is kept as its own" grep -q 'Ours: the README wins.' "$S"
+check "old copy: an edited preamble brings no second title" test "$(grep -c '^# Coding standards$' "$S")" = 1
+check "old copy: an edited preamble drops the copy's comment" test "$(grep -c 'Copied from the Kit' "$S")" = 0
+
+# A comment the home wrote above the baseline's preamble is its own: kept.
+{ echo "<!-- Ours: reviewed every quarter. -->"; echo; cat "$BASELINE"; } > "$S"
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
+check "old copy: a comment of the home's own is kept" grep -qx '<!-- Ours: reviewed every quarter. -->' "$S"
+
 # A pointers file with its own Apps section, written by hand without create-home's markers.
 H="$T/ownapps"; M="$T/ownapps-models.md"; mkdir -p "$H"
 printf '# Mine\n\n## Apps\n\n- pocket: github.com/example/pocket\n' > "$H/AGENTS.md"
