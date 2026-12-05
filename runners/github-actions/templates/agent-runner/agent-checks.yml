@@ -154,7 +154,7 @@ jobs:
           plugins: mattpocock-skills@claude-plugins-official
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@          prompt: |
             You keep issue #${{ steps.todo.outputs.issue }} in ${{ github.repository }}, its "Owner checks": every check
@@ -241,7 +241,7 @@ jobs:
           plugins: mattpocock-skills@claude-plugins-official
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@          prompt: |
             The owner reports a failed check on issue #${{ github.event.issue.number }} ("Owner checks") in

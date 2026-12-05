@@ -68,7 +68,7 @@ Smoke test, 2026-11-26, Pocket #21 → PR #24:
 - The first run failed in one turn with nothing spent. It worked once the token secret was set again. The action hides the error text unless `display_report: true` is on.
 - `gh` in the run authenticates as the Claude GitHub App: it opened the PR itself, and that PR started CI, which passed.
 - `mattpocock-skills` installed from the official marketplace. The PR has a second commit of fixes after the first, which is what the review step should leave.
-- 63 turns, about 3 minutes, on the action's default model (Sonnet 5.5). To use a different model, set `--model` in `claude_args`.
+- 63 turns, about 3 minutes, on the action's default model (Sonnet 5.5). To use a different model, set `--model` in `claude_args`, by alias (`opus`, `sonnet`, `haiku`); the templates set `--model opus`.
 - The run's own review missed one failure: its hatch overlay put the hottest key's label at 2.73:1. A `/code-review` from the owner's session caught it.
 
 ## Review fixes: `@claude` on the PR
