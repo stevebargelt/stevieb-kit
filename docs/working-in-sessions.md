@@ -54,9 +54,9 @@ session to go ahead. The agent runner keeps the same hold through `**Door:** one
 request.
 
 The rule lives in the baseline (`runners/github-actions/coding-standards.md`), so every repository
-that carries the baseline as `docs/agents/coding-standards.md` gets it. Today the runner's
-installer, `install-agent-action`, writes that file; `setup-kit` (#7) will write it too once it
-lands.
+that carries the baseline gets it. `setup-kit` writes it into `CODING_STANDARDS.md` at the root,
+between `kit-baseline` markers, and the runner's installer, `install-agent-action`, also copies
+it to `docs/agents/coding-standards.md`.
 
 ## Leaving Forge
 

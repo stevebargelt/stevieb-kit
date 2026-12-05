@@ -52,49 +52,66 @@ tracker_of() {
   esac
 }
 
-# Whether the file has the Kit's markers: a begin line, then an end line after it. Matching the
-# begin line by its prefix keeps a file managed when a Kit release rewords the marker's comment.
+# Prints the lines of the file in one part, where the part is: above (before the begin marker),
+# below (after the end marker that follows it) or markers (managed, broken or none, one word).
+# Matching the begin line by its prefix keeps a file managed when a Kit release rewords the
+# marker's comment; a line's trailing CR is ignored, so a file with CRLF endings is managed too.
 BEGIN_PREFIX='<!-- kit-baseline:begin'
-managed() {
-  awk -v b="$BEGIN_PREFIX" -v e="$END" 'in_b && $0 == e { found = 1; exit } index($0, b) == 1 { in_b = 1 } END { exit !found }' "$1"
+part() {
+  awk -v want="$1" -v b="$BEGIN_PREFIX" -v e="$END" '
+    { l = $0; sub(/\r$/, "", l) }
+    after { if (want == "below") print; next }
+    in_b && l == e { after = 1; next }
+    !in_b && index(l, b) == 1 { in_b = 1; next }
+    !in_b && want == "above" { print }
+    END { if (want == "markers") print (after ? "managed" : in_b ? "broken" : "none") }
+  ' "$2"
 }
 
 # The file standards would write, on stdout. Only the lines from the begin marker to the end
 # marker are the Kit's; whatever the repository put above or below them is kept as it is.
 render_standards() {
-  local f="$1/CODING_STANDARDS.md"
-  [[ -f "$BASELINE" ]] || die "the Kit's baseline is missing: $BASELINE"
-  if [[ -f "$f" ]] && managed "$f"; then
-    awk -v b="$BEGIN_PREFIX" 'index($0, b) == 1 { exit } { print }' "$f"
-  fi
+  local f="$1/CODING_STANDARDS.md" m=none
+  [[ -f "$f" ]] && m="$(part markers "$f")"
+  [[ "$m" == managed ]] && part above "$f"
   echo "$BEGIN"
   cat "$BASELINE"
   echo "$END"
   if [[ ! -f "$f" ]]; then
     printf '\n## This repository\n\nRules for this repository only, added to the baseline above. setup-kit never changes this section.\n'
-  elif managed "$f"; then
-    awk -v b="$BEGIN_PREFIX" -v e="$END" 'after { print } in_b && $0 == e { after = 1 } index($0, b) == 1 { in_b = 1 }' "$f"
+  elif [[ "$m" == managed ]]; then
+    part below "$f"
   else
-    # A file from before the Kit: it all becomes the repository's own section.
+    # A file from before the Kit: it all becomes the repository's own section, ending in a newline
+    # so the next run reads it as current.
     printf '\n## This repository\n\n'
     cat "$f"
+    [[ -z "$(tail -c1 "$f")" ]] || echo
   fi
 }
 
-# missing, current, stale (the baseline changed) or unmanaged (no Kit markers).
+# missing, current, stale (the baseline changed), unmanaged (no Kit markers) or broken (a begin
+# marker with no end marker after it: which lines are the Kit's is unknown, so nothing is written).
 standards_state() {
-  local f="$1/CODING_STANDARDS.md"
-  if [[ ! -f "$f" ]]; then echo missing
-  elif ! managed "$f"; then echo unmanaged
+  local f="$1/CODING_STANDARDS.md" m
+  if [[ ! -f "$f" ]]; then echo missing; return; fi
+  m="$(part markers "$f")"
+  if [[ "$m" == none ]]; then echo unmanaged
+  elif [[ "$m" == broken ]]; then echo broken
   elif render_standards "$1" | cmp -s - "$f"; then echo current
   else echo stale
   fi
 }
 
+# Checked before any command reads it, so a missing baseline stops the script instead of
+# reading as a stale file.
+need_baseline() { [[ -f "$BASELINE" ]] || die "the Kit's baseline is missing: $BASELINE"; }
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   explore)
     r="$(repo_dir "${1:-}")"
+    need_baseline
     read -r kind where <<<"$(remote_of "$r")"
     echo "repository: $r"
     echo "remote: $kind${where:+ $where}"
@@ -107,8 +124,10 @@ case "$cmd" in
     ;;
   standards)
     r="$(repo_dir "${1:-}")"
+    need_baseline
     state="$(standards_state "$r")"
     if [[ "$state" == current ]]; then echo "CODING_STANDARDS.md: unchanged"; exit 0; fi
+    [[ "$state" != broken ]] || die "refused: CODING_STANDARDS.md has the Kit's begin marker but no '$END' line after it, so which lines are the baseline is unknown. Put the end marker back after the baseline (or delete the begin marker to adopt the whole file), then run this again."
     render_standards "$r" > "$r/CODING_STANDARDS.md.new"
     mv "$r/CODING_STANDARDS.md.new" "$r/CODING_STANDARDS.md"
     case "$state" in

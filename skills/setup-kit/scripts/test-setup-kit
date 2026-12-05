@@ -128,6 +128,41 @@ if grep -qxF "Rule A, above the stray marker." "$T/marker-app/CODING_STANDARDS.m
 then ok "stray end marker: every rule kept"; else cp "$T/marker-app/CODING_STANDARDS.md" "$T/out"; fail "stray end marker: a rule lost"; fi
 "$SK" explore "$T/marker-app" > "$T/out" 2>&1; expect "stray end marker, adopted: current" "standards: current"
 
+# A pre-Kit file with no newline at its end: once adopted, it reads as current, not stale.
+repo eol-app
+printf -- '- No trailing newline.' > "$T/eol-app/CODING_STANDARDS.md"
+"$SK" standards "$T/eol-app" > "$T/out" 2>&1
+"$SK" explore "$T/eol-app" > "$T/out" 2>&1; expect "no final newline, adopted: current" "standards: current"
+
+# A managed file with CRLF line endings stays managed: a refresh keeps its rule, and does not
+# adopt the old baseline into the repository's section.
+repo crlf-app
+"$SK" standards "$T/crlf-app" > /dev/null 2>&1
+echo "- A CRLF rule." >> "$T/crlf-app/CODING_STANDARDS.md"
+sed -i.bak 's/$/\r/' "$T/crlf-app/CODING_STANDARDS.md" && rm -f "$T/crlf-app/CODING_STANDARDS.md.bak"
+"$SK" explore "$T/crlf-app" > "$T/out" 2>&1; expect "CRLF endings: still managed" "standards: stale"
+"$SK" standards "$T/crlf-app" > "$T/out" 2>&1; expect "CRLF endings: refreshed" "CODING_STANDARDS.md: baseline refreshed"
+if [[ "$(grep -c 'kit-baseline:begin' "$T/crlf-app/CODING_STANDARDS.md")" -eq 1 ]] && grep -q '^- A CRLF rule\.' "$T/crlf-app/CODING_STANDARDS.md"
+then ok "CRLF endings: one baseline, the rule kept"; else cp "$T/crlf-app/CODING_STANDARDS.md" "$T/out"; fail "CRLF endings: baseline doubled or rule lost"; fi
+
+# A begin marker whose end marker was deleted: which lines are the Kit's is unknown, so nothing is written.
+repo broken-app
+"$SK" standards "$T/broken-app" > /dev/null 2>&1
+grep -vxF '<!-- kit-baseline:end -->' "$T/broken-app/CODING_STANDARDS.md" > "$T/broken.md"; cp "$T/broken.md" "$T/broken-app/CODING_STANDARDS.md"
+"$SK" explore "$T/broken-app" > "$T/out" 2>&1; expect "end marker deleted: broken" "standards: broken"
+if "$SK" standards "$T/broken-app" > "$T/out" 2>&1; then fail "end marker deleted: written"
+elif cmp -s "$T/broken.md" "$T/broken-app/CODING_STANDARDS.md" && grep -q '^setup-kit: refused: CODING_STANDARDS.md has the Kit' "$T/out"; then ok "end marker deleted: refused, file untouched"
+else fail "end marker deleted: failed for another reason, or the file changed"; fi
+
+# --- The Kit's baseline missing: refused, not reported as a stale file.
+mv "$BASELINE" "$BASELINE.gone"
+if "$SK" explore "$T/gh-app" > "$T/out" 2>&1; then fail "baseline missing: explore succeeded"
+else expect "baseline missing: says so" "setup-kit: the Kit's baseline is missing: $BASELINE"; fi
+if "$SK" standards "$T/gh-app" > "$T/out" 2>&1; then fail "baseline missing: standards succeeded"
+elif [[ ! -e "$T/gh-app/CODING_STANDARDS.md.new" ]]; then ok "baseline missing: nothing left behind"
+else fail "baseline missing: CODING_STANDARDS.md.new left behind"; fi
+mv "$BASELINE.gone" "$BASELINE"
+
 # --- Not a repository: refused.
 mkdir "$T/plain"
 if "$SK" explore "$T/plain" > "$T/out" 2>&1; then fail "not a repository: accepted"; else ok "not a repository: refused"; fi

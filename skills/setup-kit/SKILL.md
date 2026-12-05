@@ -29,8 +29,9 @@ Run `"$SK" explore` and read what it prints:
 - `tracker-suggested:` `github` only where the remote is GitHub, otherwise `local`.
 - `tracker:` what `docs/agents/issue-tracker.md` records today (`none` before setup).
 - `runner:`, `doc-map:` what is installed today.
-- `standards:` `missing`, `current`, `stale` (the Kit's baseline changed since), or
-  `unmanaged` (a `CODING_STANDARDS.md` written before the Kit).
+- `standards:` `missing`, `current`, `stale` (the Kit's baseline changed since),
+  `unmanaged` (a `CODING_STANDARDS.md` written before the Kit), or `broken` (the begin marker
+  is there but its end marker is not).
 
 On a re-run where `tracker` is set, `standards` is `current` and the user wants no other
 change, say so and stop: an up-to-date repository is left as it is.
@@ -86,6 +87,9 @@ installer too.
 - `stale`: show `git diff` after running `"$SK" standards`; only the baseline part may change.
 - `unmanaged`: tell the user their file becomes the repository's section, word for word, below
   the baseline; run it only when they agree.
+- `broken`: `"$SK" standards` refuses it and writes nothing. Show the user the file and ask
+  them to put `<!-- kit-baseline:end -->` back after the baseline, or to delete the begin
+  marker so the whole file is adopted as the repository's section; then run it again.
 - `current`: nothing to do.
 
 Ask the user for any rule of this repository's own to add under `## This repository`. Rules a
