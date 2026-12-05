@@ -4,7 +4,7 @@
 #   install-agent-action <app>             e.g. install-agent-action pixtron
 #   install-agent-action <app> --dry-run   print the workflows it would write; change nothing
 #
-# <app> is the directory under ~/code. The script:
+# <app> is the directory under the clone root: AGENT_CLONE_ROOT, default ~/code. The script:
 #   1. writes .github/workflows/agent.yml (a ready-for-agent label starts a run; it ends in
 #      a draft PR), agent-review.yml (a fresh agent reviews that draft, marks it ready and,
 #      when allowed, turns on auto-merge), agent-update-branch.yml (after a merge to main, an
@@ -20,9 +20,9 @@
 #      reads the issue, agent-review and agent-update-branch the pull request's changed files,
 #      against MACOS_PATHS (the Xcode project's folder plus the `/**` paths of the workflows
 #      that build it). agent-mention, which can't know ahead, stays on macOS.
-#      It also copies the home repo's docs/coding-standards.md to docs/agents/coding-standards.md,
-#      which the agent and the reviewer read (the home repo is private, so a run cannot).
-#   2. commits them in a worktree under ~/code/worktrees/<app>/ci-agent-runner and opens a
+#      It also copies the Kit's baseline, runners/github-actions/coding-standards.md, to
+#      docs/agents/coding-standards.md, which the agent and the reviewer read.
+#   2. commits them in a worktree under <clone root>/worktrees/<app>/ci-agent-runner and opens a
 #      pull request. The owner merges it; GitHub runs issue workflows only from main.
 #   3. creates the ready-for-agent, ready-for-human, agent-working, agent-review, needs-owner,
 #      checks-by-hand and install-workflows labels if missing.
@@ -41,17 +41,26 @@
 # Running it again on an app that is up to date changes nothing.
 
 set -euo pipefail
-export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+# The usual tool folders come after the caller's PATH, so a caller's own git or gh (a test's
+# stand-in) is the one used.
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
-HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
-TEMPLATES="$HOME_REPO/templates/agent-runner"
+# The Kit's GitHub Actions runner: its templates and its baseline coding standards.
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TEMPLATES="$RUNNER_DIR/templates/agent-runner"
+# Where the owner's app clones live. The default is the one every home has used.
+CLONE_ROOT="${AGENT_CLONE_ROOT:-$HOME/code}"
+# The home's own helpers (azread, agent-verify-token), copied into the workflows of an app that
+# has the Azure variables. They are not in the Kit yet, so there is no default: a home sets
+# AGENT_HELPERS to its bin/, and an app with the Azure variables fails without it.
+HELPERS="${AGENT_HELPERS:-}"
 
 APP="${1:-}"
 DRY=0
 [[ "${2:-}" == "--dry-run" ]] && DRY=1
 [[ -n "$APP" && "$APP" != -* ]] || { echo "usage: install-agent-action <app> [--dry-run]" >&2; exit 2; }
 
-CLONE="$HOME/code/$APP"
+CLONE="$CLONE_ROOT/$APP"
 [[ -d "$CLONE/.git" ]] || { echo "no clone at $CLONE; clone it from its pointer in AGENTS.md first" >&2; exit 1; }
 
 REPO="$(git -C "$CLONE" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')"
@@ -219,7 +228,8 @@ fi
 # `bin/azure-reader trust <owner/repo>` sets it): the run signs in as the reader identity
 # with GitHub's OIDC token, through a copy of bin/azread on the agent's path.
 if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
-  azread_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HOME_REPO/bin/azread")"
+  [[ -n "$HELPERS" && -f "$HELPERS/azread" ]] || { echo "$REPO has AZURE_READER_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no azread: set it to the home's bin/" >&2; exit 1; }
+  azread_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/azread")"
   azure_step="$(cat <<'YAML'
       - name: Read-only Azure for the agent
         continue-on-error: true
@@ -248,7 +258,8 @@ fi
 # secret AGENT_VERIFY_KIT (a base64 .tar.gz the app's verify skill defines, such as a test
 # device's key) unpacked to a private directory. The app's verify skill reads both.
 if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
-  avt_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HOME_REPO/bin/agent-verify-token")"
+  [[ -n "$HELPERS" && -f "$HELPERS/agent-verify-token" ]] || { echo "$REPO has AZURE_AGENT_VERIFY_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no agent-verify-token: set it to the home's bin/" >&2; exit 1; }
+  avt_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/agent-verify-token")"
   verify_step="$(cat <<'YAML'
       - name: Agent verify identity
         continue-on-error: true
@@ -335,7 +346,7 @@ fi
 
 # --- 1-2. workflows, by pull request ------------------------------------------
 BRANCH="ci/agent-runner"
-WT="$HOME/code/worktrees/$APP/ci-agent-runner"
+WT="$CLONE_ROOT/worktrees/$APP/ci-agent-runner"
 if [[ -d "$WT" ]]; then
   git -C "$WT" checkout -q --detach "$BASE"
   git -C "$WT" branch -q -f "$BRANCH" "$BASE"
@@ -346,10 +357,10 @@ else
 fi
 mkdir -p "$WT/.github/workflows"
 for t in "${AGENT_WORKFLOWS[@]}"; do render "$TEMPLATES/$t" > "$WT/.github/workflows/$t"; done
-# The owner's shared coding standards: the home repo is private, so a run cannot read them there.
+# The Kit's baseline coding standards, copied so every run can read them in the app.
 mkdir -p "$WT/docs/agents"
-{ echo "<!-- Copied from the home repo's docs/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
-  cat "$HOME_REPO/docs/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
+{ echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
+  cat "$RUNNER_DIR/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
 # The tool that keeps the Owner checks issue (agent-checks.yml).
 mkdir -p "$WT/.github/agent-runner"
 cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
@@ -390,7 +401,7 @@ if [[ -z "$(git -C "$WT" status --porcelain .github/workflows .github/agent-runn
 else
   git -C "$WT" add "${AGENT_WORKFLOWS[@]/#/.github/workflows/}" docs/agents/coding-standards.md .github/agent-runner
   [[ -f "$WT/.github/zizmor.yml" ]] && git -C "$WT" add .github/zizmor.yml
-  git -C "$WT" commit -q -m "ci: agent runner workflows and shared coding standards from the home repo"
+  git -C "$WT" commit -q -m "ci: agent runner workflows and shared coding standards from the Kit"
   # Push with gh's credentials: the keychain helper is not always reachable.
   git -C "$WT" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
     push -q -f -u origin "$BRANCH" 2>&1 | grep -v '^remote' || true
@@ -400,7 +411,7 @@ else
   if [[ -n "$existing" ]]; then
     echo "workflows: updated $existing"
   else
-    body="Sets this repository up for the agent runner (the home repo's \`docs/adr/0001-github-action-as-agent-runner.md\`), written by \`bin/install-agent-action\`.
+    body="Sets this repository up for the agent runner (the Kit's \`runners/github-actions/docs/adr/0001-github-action-as-agent-runner.md\`), written by its \`bin/install-agent-action\`.
 
 - \`agent.yml\`: adding \`ready-for-agent\` to an issue starts Claude Code on it. The run ends in a pull request, or in a comment and \`ready-for-human\`.
 - \`agent-mention.yml\`: an \`@claude\` comment on an issue or pull request, or in a review, starts a run that pushes to that branch.

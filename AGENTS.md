@@ -10,6 +10,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 |---|---|
 | `.claude-plugin/` | The plugin and its marketplace (`stevieb-kit@stevieb-kit`) |
 | `skills/<name>/SKILL.md` | The Kit's own skills. A skill another plugin ships (Matt Pocock's, pstack) is never copied here |
+| `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
 
 ## Conventions
 

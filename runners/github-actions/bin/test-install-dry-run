@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# test-install-dry-run — runs `install-agent-action <app> --dry-run` on each fixture app under
+# test/fixtures/ and compares what it prints with test/golden/<app>.txt.
+#
+#   test-install-dry-run            prints one line per fixture; exits 1 if any differs
+#   test-install-dry-run --update   writes the golden files from today's output instead
+#
+# A template change that is meant shows up as a golden file change in the same pull request:
+# run it with --update and read the diff. Nothing leaves this machine: each fixture becomes a
+# clone of a bare repository in a temp directory, and `gh` is a stand-in that says every
+# repository is private and has no variables.
+
+set -uo pipefail
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+FIXTURES="$RUNNER_DIR/test/fixtures"
+GOLDEN="$RUNNER_DIR/test/golden"
+UPDATE=0
+[[ "${1:-}" == "--update" ]] && UPDATE=1
+
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/code" "$T/origins"
+cat > "$T/bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2" in
+  "repo view") echo PRIVATE ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+
+FAILED=0
+for dir in "$FIXTURES"/*/; do
+  app="$(basename "$dir")"
+  origin="$T/origins/$app.git"
+  git init -q --bare "$origin"
+  git clone -q "$origin" "$T/code/$app" 2>/dev/null
+  cp -R "$dir/." "$T/code/$app/"
+  ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) || { echo "FAIL  $app: could not build the fixture"; FAILED=1; continue; }
+
+  if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" "$app" --dry-run > "$T/$app.txt" 2> "$T/$app.err"; then
+    echo "FAIL  $app: the dry run failed"; sed 's/^/        /' "$T/$app.err"; FAILED=1; continue
+  fi
+  if (( UPDATE )); then
+    mkdir -p "$GOLDEN"; cp "$T/$app.txt" "$GOLDEN/$app.txt"; echo "wrote $app"
+  elif [[ ! -f "$GOLDEN/$app.txt" ]]; then
+    echo "FAIL  $app: there is no test/golden/$app.txt (run bin/test-install-dry-run --update to write it)"; FAILED=1
+  elif diff -u "$GOLDEN/$app.txt" "$T/$app.txt" > "$T/$app.diff" 2>&1; then
+    echo "ok    $app"
+  else
+    echo "FAIL  $app: the dry run differs from test/golden/$app.txt (run bin/test-install-dry-run --update if the change is meant)"
+    sed 's/^/        /' "$T/$app.diff"; FAILED=1
+  fi
+done
+
+# An app with the Azure reader variable needs the home's azread: with AGENT_HELPERS unset the
+# dry run refuses up front instead of rendering a workflow without it.
+mkdir -p "$T/azure-bin"
+cat > "$T/azure-bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2 $3" in
+  "repo view"*) echo PRIVATE ;;
+  "variable get AZURE_READER_CLIENT_ID") echo 00000000-0000-0000-0000-000000000000 ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/azure-bin/gh"
+if (( ! UPDATE )); then
+  if PATH="$T/azure-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run > /dev/null 2> "$T/azure.err"; then
+    echo "FAIL  azure: the dry run rendered without AGENT_HELPERS"; FAILED=1
+  elif grep -q 'AGENT_HELPERS (unset) holds no azread' "$T/azure.err"; then
+    echo "ok    azure: refuses without AGENT_HELPERS"
+  else
+    echo "FAIL  azure: failed for another reason"; sed 's/^/        /' "$T/azure.err"; FAILED=1
+  fi
+fi
+
+exit $FAILED
