@@ -170,6 +170,11 @@ jobs:
                with the issue as the spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and every rule in
                docs/agents/coding-standards.md and CODING_STANDARDS.md (when the repository has one) applied to
                the diff. Check claims in the pull request body against the code, not just the code against the issue.
+               Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
+               would notice, including the issue's Verification section when it has one, and find each one's proof
+               (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
+               behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
+               registration or setting) with no test that reads the registration.
 @@MUTATION@@            2. Post the findings as one review with inline comments: write the review as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
