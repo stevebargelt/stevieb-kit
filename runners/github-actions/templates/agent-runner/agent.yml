@@ -17,7 +17,7 @@ name: Agent
 #   still open and ready-for-agent, and at most 3 partial pull requests have merged for it.
 #   Before this, the rest of a partly done issue waited for someone to notice (meatgeekv2 #599, #297).
 # - Setting the repository variable AGENT_PAUSED to true stops all of it.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   issues:
     types: [labeled, closed]
@@ -117,7 +117,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.inputs.issue || github.event.issue.number }}
-      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (home repo docs/adr/0002).
+      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: '@@MACOS_RUNNER@@'
       MACOS_PATHS: '@@MACOS_PATHS@@'
       # Swift work by name. Not a bare "ios": infra and CI issues name ios.yml or iOS alerts
