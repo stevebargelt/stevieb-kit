@@ -23,6 +23,12 @@ plugin_marketplaces: https://github.com/stevebargelt/stevieb-kit.git
 plugins: stevieb-kit@stevieb-kit
 ```
 
+## Working in sessions
+
+Where no agent runner runs, each ticket is implemented in a session: its own branch, `/implement`,
+`/code-review`, a local merge, and a stop before committing a one-way door. How, and how a project
+leaves Forge: [docs/working-in-sessions.md](docs/working-in-sessions.md).
+
 ## Agent runner: GitHub Actions
 
 `runners/github-actions/` holds the runner's workflow templates, its installer and the baseline

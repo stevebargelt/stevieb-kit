@@ -38,6 +38,14 @@ A rule that a tool can check is enforced by that tool (a lint rule, a CI job), a
 - Stage files by name. Nothing that does not belong in the repository: tool caches, watcher or editor artifacts, build output.
 - A pull request that finishes only part of an issue says `Part of #<n>`, and nowhere in its body or commits puts close, fix or resolve (any form) right before `#<n>`: GitHub closes the issue on merge even in "does not close #<n>".
 
+## One-way doors
+
+A one-way door is a change a revert does not undo: a migration, deleted or rewritten data, or a destructive infrastructure change (a removed or replaced resource, a dropped database, shortened retention).
+
+- A one-way door is a blocking review finding, whatever else the review says. A review (`/code-review` in a session, the reviewer on a pull request) reports it as a hard violation of this rule, naming the file and what it destroys.
+- In a session, nothing is committed while a one-way-door finding stands. The agent stops before the commit, says which change is the one-way door and why, and leaves the work uncommitted. Only the owner, in that session, says go ahead.
+- From an agent runner, the pull request says `**Door:** one-way` in its Merge Danger, which holds its merge for the owner.
+
 ## Review
 
 What a reviewer checks beyond the tests. Each was found again and again after CI was green (MeatGeek retro, 2026-11-30). An app's `CODING_STANDARDS.md` adds its own.
