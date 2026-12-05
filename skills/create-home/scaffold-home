@@ -15,16 +15,18 @@
 # list when --app names the apps, CLAUDE.md an import of AGENTS.md, the glossary the Kit terms it
 # lacks, the coding standards a refreshed baseline above the home's own rules, and the
 # pstack-models rule its full model IDs turned into aliases. Any other file that exists is left
-# alone. It refuses a pstack-models rule with a full model ID it cannot turn into an alias, a
-# start marker with no end marker, and an --accept that names no file in the plan.
+# alone. It refuses a pstack-models rule with a full model ID it cannot turn into an alias,
+# markers that are not one start followed by one end, a file to merge with CRLF line ends, a
+# value with a line break, and an --accept that names no file in the plan.
 
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")/../.." && pwd)"
 TEMPLATES="$(cd "$(dirname "$0")" && pwd)/templates"
 KIT_URL="https://github.com/stevebargelt/stevieb-kit.git"
-# A full model ID, Anthropic or Bedrock form. The aliases (opus, sonnet, haiku, fable) never match.
-FULL_ID='claude-(opus|sonnet|haiku|fable|[0-9])[-a-z0-9.@:]*[0-9]|anthropic\.claude'
+# A full model ID, Anthropic or Bedrock form, matched in any case. The aliases (opus, sonnet,
+# haiku, fable) never match.
+FULL_ID='claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude'
 
 die() { echo "scaffold-home: $*" >&2; exit 2; }
 
@@ -54,6 +56,9 @@ done
 [[ -n "$PSTACK_PLUGIN" ]] || die "--pstack-plugin is required: pstack's <plugin>@<marketplace>"
 [[ "$KIT_REF" == main || "$KIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--kit is main or a release tag such as v0.2.0, not '$KIT_REF'"
 [[ "$CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.-]*$ ]] || die "--context is letters, digits, spaces, '.', '_' or '-', not '$CONTEXT'"
+for value in "$HOME_DIR" "$KIT_CLONE" "$PSTACK_MARKETPLACE" "$PSTACK_PLUGIN" "$MODELS_FILE" "${APPS[@]+"${APPS[@]}"}"; do
+  [[ "$value" != *[$'\n\r']* ]] || die "a value cannot hold a line break: '$value'"
+done
 for app in "${APPS[@]+"${APPS[@]}"}"; do
   [[ "$app" == ?*=?* ]] || die "--app is <name>=<where>, not '$app'"
   [[ "$app" != *[\|\`]* ]] || die "--app cannot hold '|' or a backtick (it is a markdown table row): '$app'"
@@ -101,10 +106,14 @@ replace_block() {
 }
 
 # The file $1 with the block between $2 and $3 replaced by the file $4, or $4 appended when $1
-# lacks the block. A start marker with no end marker is refused: replacing it would drop the rest.
+# lacks the block. Anything but one start marker followed by one end marker is refused: replacing
+# it would drop the home's text after the start marker.
 merge_block() {
   if grep -qxF "$2" "$1"; then
-    grep -qxF "$3" "$1" || die "$1 has $2 but no $3; put the end marker back first"
+    local starts ends
+    starts="$(grep -nxF "$2" "$1" | cut -d: -f1)"; ends="$(grep -nxF "$3" "$1" | cut -d: -f1)"
+    [[ "$starts" != *$'\n'* && "$ends" =~ ^[0-9]+$ ]] && (( ends > starts )) \
+      || die "$1 needs one $2 followed by one $3; put the markers right first"
     replace_block "$@"
   else
     cat "$1"; echo; cat "$4"
@@ -112,11 +121,14 @@ merge_block() {
 }
 
 # Each `**Term**:` block in the Kit's glossary whose term the glossary $1 lacks, each after a
-# blank line, copied as is.
+# blank line, copied as is. A term counts as there however the home bolds it (`**Kit**:`,
+# `**Kit:**`, `**kit** :`).
 kit_terms_lacking() {
-  awk 'FILENAME==ARGV[1] { if (match($0, /^\*\*[^*]+\*\*:/)) have[substr($0, 1, RLENGTH)]=1; next }
+  awk 'function term(line) { line = substr(line, 3); sub(/\*\*.*/, "", line); sub(/[ :]+$/, "", line)
+                             return tolower(line) }
+       FILENAME==ARGV[1] { if (/^\*\*[^*]+\*\*/) have[term($0)]=1; next }
        /^## Language/ {on=1; next}
-       on && /^\*\*[^*]+\*\*:$/ {keep = !($0 in have); if (keep) print ""}
+       on && /^\*\*[^*]+\*\*:$/ {keep = !(term($0) in have); if (keep) print ""}
        on && keep && !/^$/ {print}' "$1" "$KIT/GLOSSARY.md"
 }
 
@@ -137,8 +149,9 @@ want_pointers() {  # $1 existing file or empty
     replace_block "$T/pointers2" "{{KIT}}" "{{KIT}}" "$T/kit"
     return
   fi
-  # An existing app list is replaced only when the owner named the apps this time.
-  if (( ${#APPS[@]} )); then merge_block "$1" "<!-- apps:start -->" "<!-- apps:end -->" "$T/apps" > "$T/pointers"
+  # An existing app list is replaced only when the owner named the apps this time; a pointers file
+  # with no app list gets one either way.
+  if (( ${#APPS[@]} )) || ! grep -qxF "<!-- apps:start -->" "$1"; then merge_block "$1" "<!-- apps:start -->" "<!-- apps:end -->" "$T/apps" > "$T/pointers"
   else cat "$1" > "$T/pointers"; fi
   merge_block "$T/pointers" "<!-- kit:start -->" "<!-- kit:end -->" "$T/kit"
 }
@@ -149,10 +162,12 @@ want_glossary() {
     kit_terms_lacking /dev/null
     return
   fi
-  cat "$1"
   kit_terms_lacking "$1" > "$T/lacking"
   if [[ -s "$T/lacking" ]]; then
+    awk 1 "$1"  # ends its last line, so the added terms start on their own
     printf '\n<!-- The Kit'"'"'s terms this glossary lacked, added by create-home. -->\n'; cat "$T/lacking"
+  else
+    cat "$1"
   fi
 }
 
@@ -177,8 +192,9 @@ want_standards() {
 want_models() {
   if [[ -z "$1" ]]; then cat "$TEMPLATES/pstack-models.md"; return; fi
   # Only a whole ID: one inside an ARN or a longer name is left whole, so the check below refuses it.
-  sed -E -e 's#(^|[^[:alnum:]./:_-])((us|eu|apac|global)\.)?anthropic\.claude-(opus|sonnet|haiku|fable)[-a-z0-9.@:]*#\1\4#g' \
-         -e 's#(^|[^[:alnum:]./:_-])claude-(opus|sonnet|haiku|fable)-[-a-z0-9.@:]*[0-9]#\1\2#g' "$1"
+  # The ID runs to its last letter or digit, so a suffix such as `-latest` goes with it.
+  sed -E -e 's#(^|[^[:alnum:]./:_-])((us|eu|apac|global)\.)?anthropic\.claude-(opus|sonnet|haiku|fable)[-a-z0-9.@:]*[a-z0-9]#\1\4#g' \
+         -e 's#(^|[^[:alnum:]./:_-])claude-(opus|sonnet|haiku|fable)-[0-9][-a-z0-9.@:]*[a-z0-9]#\1\2#g' "$1"
 }
 
 want_static() {  # template existing-or-empty
@@ -192,6 +208,11 @@ plan() {  # label path producer [args]
   local label="$1" path="$2"; shift 2
   local want="$T/${#PLANNED[@]}" have=""
   [[ -e "$path" ]] && have="$path"
+  # A file it merges must have plain line ends: in a CRLF file no marker line matches, so a merge
+  # would add a second block instead of replacing the first.
+  if [[ -n "$have" && "$1" != want_static ]] && grep -q $'\r' "$have"; then
+    die "$path has Windows line ends (CRLF); convert it to LF first (dos2unix $path)"
+  fi
   "$@" "$have" > "$want"
   PLANNED+=("$label"$'\t'"$path"$'\t'"$want")
 }
@@ -210,7 +231,7 @@ plan .scratch/README.md "$HOME_DIR/.scratch/README.md" want_static scratch-READM
 plan "$MODELS_FILE" "$MODELS_FILE" want_models
 MODELS_WANT="${PLANNED[${#PLANNED[@]}-1]##*$'\t'}"
 
-if bad="$(grep -nE "$FULL_ID" "$MODELS_WANT")"; then
+if bad="$(grep -niE "$FULL_ID" "$MODELS_WANT")"; then
   echo "scaffold-home: $MODELS_FILE names a full model ID with no alias to turn it into; name the role by alias (opus, sonnet, haiku) by hand:" >&2
   echo "$bad" | sed 's/^/  /' >&2
   exit 1

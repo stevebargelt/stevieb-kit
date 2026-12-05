@@ -1,7 +1,7 @@
 name: CI
 
 # The Kit's one required check: the plugin validates, every shell script passes shellcheck
-# at severity warning, as meatgeekv2 does, and the GitHub Actions runner's installer renders
+# at severity warning, and the GitHub Actions runner's installer renders
 # its golden workflows and its staged-workflow move passes its test, and create-home's proof
 # runs write every file it promises, alias-only, without touching what was not accepted.
 on:

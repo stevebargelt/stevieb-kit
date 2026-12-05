@@ -22,8 +22,8 @@ ok()   { echo "ok    $1"; }
 fail() { echo "FAIL  $1"; FAILED=1; }
 check() { local name="$1"; shift; if "$@" > /dev/null 2>&1; then ok "$name"; else fail "$name"; fi; }
 
-# A full model ID, Anthropic or Bedrock form; the aliases opus, sonnet, haiku, fable never match.
-FULL_ID='claude-(opus|sonnet|haiku|fable|[0-9])[-a-z0-9.@:]*[0-9]|anthropic\.claude'
+# A full model ID, Anthropic or Bedrock form, in any case; the aliases opus, sonnet, haiku, fable never match.
+FULL_ID='claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude'
 
 scaffold() {
   "$SCAFFOLD" "$1" --context personal --kit main --kit-clone /srv/code/stevieb-kit \
@@ -58,8 +58,8 @@ check "empty: the coding standards hold the Kit's baseline" \
 check "empty: the coding standards have the home's own section" grep -q "^## This home's own rules" "$H/docs/coding-standards.md"
 check "empty: the tracker is local markdown under .scratch/" grep -q '\.scratch/<feature-slug>/' "$H/docs/agents/issue-tracker.md"
 check "empty: the pstack-models rule names roles by alias" grep -qE ': (opus|sonnet|haiku)' "$M"
-if grep -qE "$FULL_ID" "$M"; then fail "empty: the pstack-models rule names a full model ID"; else ok "empty: the pstack-models rule names no full model ID"; fi
-if grep -rqE "$FULL_ID" "$H"; then fail "empty: a home file names a full model ID"; else ok "empty: no home file names a full model ID"; fi
+if grep -qiE "$FULL_ID" "$M"; then fail "empty: the pstack-models rule names a full model ID"; else ok "empty: the pstack-models rule names no full model ID"; fi
+if grep -rqiE "$FULL_ID" "$H"; then fail "empty: a home file names a full model ID"; else ok "empty: no home file names a full model ID"; fi
 check "empty: following main installs the Kit from main" grep -qx 'claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git' "$T/write1.txt"
 check "empty: the plugin set has the Kit" grep -qx 'claude plugin install stevieb-kit@stevieb-kit' "$T/write1.txt"
 check "empty: the plugin set has Matt Pocock's skills" grep -qx 'claude plugin install mattpocock-skills@claude-plugins-official' "$T/write1.txt"
@@ -116,7 +116,7 @@ cp "$M" "$T/models-before"
 scaffold "$H" "$M" --write > /dev/null 2>&1
 check "models: an existing rule is not rewritten unaccepted" cmp "$T/models-before" "$M"
 scaffold "$H" "$M" --write --accept "$M" > "$T/write5.txt" 2>&1 || fail "models: the accepted write failed"
-if grep -qE "$FULL_ID" "$M"; then fail "models: a full model ID is left"; else ok "models: full model IDs become aliases"; fi
+if grep -qiE "$FULL_ID" "$M"; then fail "models: a full model ID is left"; else ok "models: full model IDs become aliases"; fi
 check "models: a full ID becomes its alias" grep -qx 'feature: opus' "$M"
 check "models: a Bedrock ID becomes its alias" grep -qx 'how explorer: sonnet' "$M"
 check "models: the owner's own role choices stay" grep -qx 'swarm workers: haiku' "$M"
@@ -130,6 +130,15 @@ else fail "models: refused for another reason: $(cat "$T/plan6.txt")"; fi
 printf '## Claude Code\nfeature: arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-opus-5-5-v1:0\n' > "$M"
 if scaffold "$H" "$M" > "$T/plan8.txt" 2>&1; then fail "models: a Bedrock ARN was rewritten instead of refused"
 else check "models: a Bedrock ARN is refused, not cut to an alias" grep -q 'names a full model ID' "$T/plan8.txt"; fi
+
+for id in claude-3-opus-latest Claude-Opus-4-1; do
+  printf '## Claude Code\nfeature: %s\n' "$id" > "$M"
+  if scaffold "$H" "$M" > "$T/plan13.txt" 2>&1; then fail "models: $id was not refused"
+  else check "models: $id is refused" grep -q 'names a full model ID' "$T/plan13.txt"; fi
+done
+printf '## Claude Code\nfeature: claude-opus-4-1-latest.\n' > "$M"
+scaffold "$H" "$M" --write --accept "$M" > /dev/null 2>&1
+check "models: a suffixed ID becomes its alias, not alias-suffix" grep -qx 'feature: opus.' "$M"
 
 # --- 4. Re-runs and existing pointers -----------------------------------------------------------
 H="$T/rerun"; M="$T/rerun-models.md"; mkdir -p "$H"
@@ -154,6 +163,27 @@ check "existing CLAUDE.md: its own text stays" grep -qx '# Mine' "$H/CLAUDE.md"
 printf '# Coding standards\n<!-- kit-baseline:start -->\nold\n\n## Mine\n- keep me\n' > "$H/docs/coding-standards.md"
 if scaffold "$H" "$M" > /dev/null 2>&1; then fail "markers: a start marker with no end marker was merged"
 else ok "markers: a start marker with no end marker is refused"; fi
+rm "$H/docs/coding-standards.md"
+printf '# x\n<!-- kit:end -->\nmine1\n<!-- kit:start -->\nold\nmine2\n' > "$H/AGENTS.md"
+if scaffold "$H" "$M" > "$T/plan16.txt" 2>&1; then fail "markers: an end marker above the start marker was merged"
+else check "markers: an end marker above the start marker is refused" grep -q 'followed by one' "$T/plan16.txt"; fi
+
+H="$T/bare"; M="$T/bare-models.md"; mkdir -p "$H"
+printf '# Bare\n' > "$H/AGENTS.md"
+printf '# Glossary\n\n**Kit:** mine.\n**Home repo** : mine too.' > "$H/GLOSSARY.md"
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --write --accept AGENTS.md --accept GLOSSARY.md > /dev/null 2>&1
+check "existing pointers: one with no app list gains one with no --app" grep -qx '## Apps' "$H/AGENTS.md"
+check "glossary: a term bolded another way is not repeated" test "$(grep -ci '^\*\*kit' "$H/GLOSSARY.md")" = 1
+check "glossary: a home term with a space before its colon is not repeated" test "$(grep -ci '^\*\*home repo' "$H/GLOSSARY.md")" = 1
+check "glossary: the home's last line is ended, then a blank line before the added terms" \
+  test "$(grep -A1 -x '\*\*Home repo\*\* : mine too.' "$H/GLOSSARY.md" | tail -n 1)" = ""
+check "glossary: the missing Kit terms are still added" grep -q '^\*\*Session\*\*:' "$H/GLOSSARY.md"
+
+H="$T/crlf"; M="$T/crlf-models.md"; mkdir -p "$H"
+printf '# Win\r\n' > "$H/AGENTS.md"
+if scaffold "$H" "$M" > "$T/plan14.txt" 2>&1; then fail "crlf: a CRLF pointers file was merged"
+else check "crlf: a CRLF pointers file is refused" grep -q 'CRLF' "$T/plan14.txt"; fi
 
 H="$T/escapes"; mkdir -p "$H"
 "$SCAFFOLD" "$H" --context work --kit main --kit-clone 'C:\new\tools' --pstack-marketplace m --pstack-plugin p@p \
@@ -174,5 +204,8 @@ check "args: a pinned machine installs the Kit at its tag" grep -qx 'claude plug
 check "args: a pinned machine records its tag" grep -q 'pins the Kit at `v0.2.0`' "$T/plan7.txt"
 if "$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-marketplace m > /dev/null 2>&1; then
   fail "args: runs without pstack's plugin name"; else ok "args: pstack's plugin name is required"; fi
+if "$SCAFFOLD" "$T/w" --context c --kit main --kit-clone $'/a\n<!-- kit:end -->' --pstack-marketplace m \
+  --pstack-plugin p > "$T/plan15.txt" 2>&1; then fail "args: a line break in a value runs"
+else check "args: a line break in a value is refused" grep -q 'line break' "$T/plan15.txt"; fi
 
 exit "$FAILED"

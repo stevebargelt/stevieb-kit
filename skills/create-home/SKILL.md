@@ -72,7 +72,7 @@ make sure that import is there.
 
 Run `scaffold-home` once more without `--write`. **Done when** it prints `== same` for every file
 the owner accepted, `claude plugin list` shows all three plugins, and
-`grep -E 'claude-(opus|sonnet|haiku|fable|[0-9])[-a-z0-9.@:]*[0-9]|anthropic\.claude' <pstack-models file>`
+`grep -iE 'claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude' <pstack-models file>`
 prints nothing (the same pattern `scaffold-home` refuses).
 Tell the owner which changes they declined. Each app is set up next with the Kit's `setup-kit`
 skill, once it ships.
