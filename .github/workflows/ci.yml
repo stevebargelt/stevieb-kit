@@ -1,8 +1,9 @@
 name: CI
 
 # The Kit's one required check: the plugin validates, every shell script passes shellcheck
-# at severity warning, as meatgeekv2 does, and the GitHub Actions runner's installer renders
-# its golden workflows and its staged-workflow move passes its test.
+# at severity warning, as meatgeekv2 does, the GitHub Actions runner's installer renders
+# its golden workflows, its staged-workflow move passes its test, and setup-kit's script
+# passes its test.
 on:
   push:
     branches: [main]
@@ -37,3 +38,5 @@ jobs:
         run: runners/github-actions/bin/test-install-dry-run
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
+      - name: setup-kit script test
+        run: skills/setup-kit/scripts/test-setup-kit

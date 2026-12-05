@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# test-setup-kit: runs scripts/setup-kit against scratch repositories and checks what it reports
+# and writes. Prints one line per case; exits 1 if any fails.
+#
+# Each case builds its repositories in a temp directory; nothing leaves this machine. The Kit is
+# copied into the temp directory too, so a case can change the baseline the way a Kit release
+# would, without touching this checkout.
+
+set -uo pipefail
+
+SRC="$(cd "$(dirname "$0")/../../.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+
+mkdir -p "$T/kit/skills/setup-kit/scripts" "$T/kit/runners/github-actions"
+cp "$SRC/skills/setup-kit/scripts/setup-kit" "$T/kit/skills/setup-kit/scripts/"
+cp "$SRC/runners/github-actions/coding-standards.md" "$T/kit/runners/github-actions/"
+SK="$T/kit/skills/setup-kit/scripts/setup-kit"
+BASELINE="$T/kit/runners/github-actions/coding-standards.md"
+
+FAILED=0
+ok() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; [[ -f "$T/out" ]] && sed 's/^/        /' "$T/out"; FAILED=1; }
+# expect <case> <line> : the last command's output has that exact line
+expect() { if grep -qxF "$2" "$T/out"; then ok "$1"; else fail "$1: no line '$2'"; fi; }
+
+repo() { # repo <name> [remote url]
+  git init -q "$T/$1"
+  [[ -n "${2:-}" ]] && git -C "$T/$1" remote add origin "$2"
+  git -C "$T/$1" commit -q --allow-empty -m init
+}
+# What /setup-matt-pocock-skills writes for each tracker: the first line is what setup-kit reads.
+tracker() { mkdir -p "$T/$1/docs/agents"; echo "# Issue tracker: $2" > "$T/$1/docs/agents/issue-tracker.md"; }
+
+# --- The tracker: GitHub Issues where the remote is GitHub, local markdown with no remote.
+repo gh-app https://github.com/someone/gh-app.git
+repo local-app
+repo lab-app git@gitlab.com:someone/lab-app.git
+
+"$SK" explore "$T/gh-app" > "$T/out" 2>&1
+expect "github remote: seen" "remote: github someone/gh-app"
+expect "github remote: GitHub Issues suggested" "tracker-suggested: github"
+expect "before setup: no tracker" "tracker: none"
+"$SK" explore "$T/local-app" > "$T/out" 2>&1
+expect "no remote: seen" "remote: none"
+expect "no remote: local markdown suggested" "tracker-suggested: local"
+"$SK" explore "$T/lab-app" > "$T/out" 2>&1
+expect "non-GitHub remote: local markdown suggested" "tracker-suggested: local"
+for url in git@github.com:someone/gh-app https://github.com/someone/gh-app/ \
+           https://someone@github.com/someone/gh-app.git ssh://git@github.com:22/someone/gh-app.git; do
+  git -C "$T/gh-app" remote set-url origin "$url"
+  "$SK" explore "$T/gh-app" > "$T/out" 2>&1
+  expect "github remote $url: seen" "remote: github someone/gh-app"
+done
+
+tracker gh-app GitHub
+tracker local-app "Local Markdown"
+"$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "github tracker: read" "tracker: github"
+"$SK" explore "$T/local-app" > "$T/out" 2>&1; expect "local tracker: read" "tracker: local"
+
+# --- The runner: GitHub Actions only on a GitHub Issues tracker.
+if "$SK" runner github-actions "$T/gh-app" > "$T/out" 2>&1; then expect "runner on GitHub Issues: accepted" "runner: github-actions"
+else fail "runner on GitHub Issues: refused"; fi
+for app in local-app lab-app; do
+  if "$SK" runner github-actions "$T/$app" > "$T/out" 2>&1; then fail "runner on $app: accepted"
+  elif grep -q "^setup-kit: refused: the GitHub Actions runner takes its work from GitHub Issues" "$T/out"; then ok "runner on $app: refused"
+  else fail "runner on $app: failed for another reason"; fi
+done
+if "$SK" runner none "$T/local-app" > "$T/out" 2>&1; then ok "no runner: accepted anywhere"; else fail "no runner: refused"; fi
+mkdir "$T/not-a-repo"
+if (cd "$T/not-a-repo" && "$SK" runner) > "$T/out" 2>&1; then fail "runner with no choice: accepted"
+else expect "runner with no choice: says so, not that the directory is wrong" "setup-kit: runner is none or github-actions, not ''"; fi
+
+# --- Coding standards: the baseline, then the repository's section; a re-run refreshes only the baseline.
+"$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "standards before setup: missing" "standards: missing"
+"$SK" standards "$T/gh-app" > "$T/out" 2>&1; expect "standards: written" "CODING_STANDARDS.md: written"
+f="$T/gh-app/CODING_STANDARDS.md"
+if diff -q <(sed -n '2,/^<!-- kit-baseline:end -->$/p' "$f" | sed '$d') "$BASELINE" > /dev/null; then ok "standards: the baseline, verbatim"
+else fail "standards: the baseline is not verbatim"; fi
+if grep -qx '## This repository' "$f"; then ok "standards: a repository section"; else fail "standards: no repository section"; fi
+
+echo "- Every API route has a contract test." >> "$f"
+git -C "$T/gh-app" add -A && git -C "$T/gh-app" commit -q -m setup
+"$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "standards after setup: current" "standards: current"
+"$SK" standards "$T/gh-app" > "$T/out" 2>&1; expect "re-run, up to date: says unchanged" "CODING_STANDARDS.md: unchanged"
+if [[ -z "$(git -C "$T/gh-app" status --porcelain)" ]]; then ok "re-run, up to date: changes nothing"
+else git -C "$T/gh-app" status --porcelain > "$T/out"; fail "re-run, up to date: changed files"; fi
+
+# A Kit release changes the baseline: a re-run changes those lines and nothing else.
+sed -i.bak 's/^- Read the repository.s README.*/- Read the README first (changed baseline)./' "$BASELINE" && rm -f "$BASELINE.bak"
+grep -q 'changed baseline' "$BASELINE" || { echo "FAIL  the test could not change the baseline"; exit 1; }
+"$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "baseline changed: stale" "standards: stale"
+"$SK" standards "$T/gh-app" > "$T/out" 2>&1; expect "baseline changed: refreshed" "CODING_STANDARDS.md: baseline refreshed"
+git -C "$T/gh-app" diff -U0 | grep -E '^[-+]' | grep -vE '^(---|\+\+\+) ' > "$T/out"
+if [[ "$(wc -l < "$T/out")" -eq 2 ]] && grep -q '^+- Read the README first (changed baseline)\.$' "$T/out"; then ok "baseline changed: only the baseline line changed"
+else fail "baseline changed: the diff is not just the baseline line"; fi
+if tail -1 "$f" | grep -qxF -- "- Every API route has a contract test."; then ok "baseline changed: the repository's rule kept"
+else fail "baseline changed: the repository's rule lost"; fi
+"$SK" standards "$T/gh-app" > "$T/out" 2>&1; expect "baseline changed, run twice: unchanged" "CODING_STANDARDS.md: unchanged"
+
+# Text the repository put above the begin marker is its own too: a refresh keeps it.
+git -C "$T/gh-app" add -A && git -C "$T/gh-app" commit -q -m refresh
+{ echo "# Coding standards for gh-app"; cat "$f"; } > "$f.new" && mv "$f.new" "$f"
+"$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "title above the baseline: still current" "standards: current"
+sed -i.bak 's/^- Read the README first (changed baseline)\.$/- Read the README first (changed again)./' "$BASELINE" && rm -f "$BASELINE.bak"
+"$SK" standards "$T/gh-app" > "$T/out" 2>&1; expect "title above the baseline: refreshed" "CODING_STANDARDS.md: baseline refreshed"
+if head -1 "$f" | grep -qxF "# Coding standards for gh-app"; then ok "title above the baseline: kept"
+else head -3 "$f" > "$T/out"; fail "title above the baseline: lost"; fi
+
+# A CODING_STANDARDS.md from before the Kit becomes the repository's section, word for word.
+printf '# Our rules\n\n- Tabs, not spaces.\n' > "$T/local-app/CODING_STANDARDS.md"
+"$SK" explore "$T/local-app" > "$T/out" 2>&1; expect "existing standards: unmanaged" "standards: unmanaged"
+"$SK" standards "$T/local-app" > "$T/out" 2>&1
+if tail -3 "$T/local-app/CODING_STANDARDS.md" | diff -q - <(printf '# Our rules\n\n- Tabs, not spaces.\n') > /dev/null; then ok "existing standards: kept below the baseline"
+else tail -5 "$T/local-app/CODING_STANDARDS.md" > "$T/out"; fail "existing standards: not kept"; fi
+"$SK" explore "$T/local-app" > "$T/out" 2>&1; expect "existing standards, adopted: current" "standards: current"
+
+# A file from before the Kit that happens to hold the end marker, with no begin marker, is not the
+# Kit's: none of it is dropped.
+repo marker-app
+printf 'Rule A, above the stray marker.\n<!-- kit-baseline:end -->\nRule B.\n' > "$T/marker-app/CODING_STANDARDS.md"
+"$SK" explore "$T/marker-app" > "$T/out" 2>&1; expect "stray end marker: unmanaged" "standards: unmanaged"
+"$SK" standards "$T/marker-app" > "$T/out" 2>&1
+if grep -qxF "Rule A, above the stray marker." "$T/marker-app/CODING_STANDARDS.md" && grep -qxF "Rule B." "$T/marker-app/CODING_STANDARDS.md"
+then ok "stray end marker: every rule kept"; else cp "$T/marker-app/CODING_STANDARDS.md" "$T/out"; fail "stray end marker: a rule lost"; fi
+"$SK" explore "$T/marker-app" > "$T/out" 2>&1; expect "stray end marker, adopted: current" "standards: current"
+
+# A pre-Kit file with no newline at its end: once adopted, it reads as current, not stale.
+repo eol-app
+printf -- '- No trailing newline.' > "$T/eol-app/CODING_STANDARDS.md"
+"$SK" standards "$T/eol-app" > "$T/out" 2>&1
+"$SK" explore "$T/eol-app" > "$T/out" 2>&1; expect "no final newline, adopted: current" "standards: current"
+
+# A managed file with CRLF line endings stays managed: a refresh keeps its rule, and does not
+# adopt the old baseline into the repository's section.
+repo crlf-app
+"$SK" standards "$T/crlf-app" > /dev/null 2>&1
+echo "- A CRLF rule." >> "$T/crlf-app/CODING_STANDARDS.md"
+sed -i.bak 's/$/\r/' "$T/crlf-app/CODING_STANDARDS.md" && rm -f "$T/crlf-app/CODING_STANDARDS.md.bak"
+"$SK" explore "$T/crlf-app" > "$T/out" 2>&1; expect "CRLF endings: still managed" "standards: stale"
+"$SK" standards "$T/crlf-app" > "$T/out" 2>&1; expect "CRLF endings: refreshed" "CODING_STANDARDS.md: baseline refreshed"
+if [[ "$(grep -c 'kit-baseline:begin' "$T/crlf-app/CODING_STANDARDS.md")" -eq 1 ]] && grep -q '^- A CRLF rule\.' "$T/crlf-app/CODING_STANDARDS.md"
+then ok "CRLF endings: one baseline, the rule kept"; else cp "$T/crlf-app/CODING_STANDARDS.md" "$T/out"; fail "CRLF endings: baseline doubled or rule lost"; fi
+
+# A begin marker whose end marker was deleted: which lines are the Kit's is unknown, so nothing is written.
+repo broken-app
+"$SK" standards "$T/broken-app" > /dev/null 2>&1
+grep -vxF '<!-- kit-baseline:end -->' "$T/broken-app/CODING_STANDARDS.md" > "$T/broken.md"; cp "$T/broken.md" "$T/broken-app/CODING_STANDARDS.md"
+"$SK" explore "$T/broken-app" > "$T/out" 2>&1; expect "end marker deleted: broken" "standards: broken"
+if "$SK" standards "$T/broken-app" > "$T/out" 2>&1; then fail "end marker deleted: written"
+elif cmp -s "$T/broken.md" "$T/broken-app/CODING_STANDARDS.md" && grep -q '^setup-kit: refused: CODING_STANDARDS.md has the Kit' "$T/out"; then ok "end marker deleted: refused, file untouched"
+else fail "end marker deleted: failed for another reason, or the file changed"; fi
+
+# --- The Kit's baseline missing: refused, not reported as a stale file.
+mv "$BASELINE" "$BASELINE.gone"
+if "$SK" explore "$T/gh-app" > "$T/out" 2>&1; then fail "baseline missing: explore succeeded"
+else expect "baseline missing: says so" "setup-kit: the Kit's baseline is missing: $BASELINE"; fi
+if "$SK" standards "$T/gh-app" > "$T/out" 2>&1; then fail "baseline missing: standards succeeded"
+elif [[ ! -e "$T/gh-app/CODING_STANDARDS.md.new" ]]; then ok "baseline missing: nothing left behind"
+else fail "baseline missing: CODING_STANDARDS.md.new left behind"; fi
+mv "$BASELINE.gone" "$BASELINE"
+
+# --- Not a repository: refused.
+mkdir "$T/plain"
+if "$SK" explore "$T/plain" > "$T/out" 2>&1; then fail "not a repository: accepted"; else ok "not a repository: refused"; fi
+
+exit "$FAILED"

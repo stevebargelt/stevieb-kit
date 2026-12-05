@@ -6,6 +6,7 @@ The Kit: what every home repo installs and none owns. Skills, agent runners, the
 |---|---|
 | `create-doc-map` | Write a repo's `docs/doc-map.md`: each doc that describes the running system, its source of truth, and how to check it |
 | `maintain-docs` | Walk the doc map, check every claim against its source, and fix proven drift in one PR |
+| `setup-kit` | Bring a repository onto the Kit, once: tracker, labels and domain docs (through `/setup-matt-pocock-skills`), runner, verification skill, doc map, and `CODING_STANDARDS.md` as the Kit's baseline plus the repository's own rules. Run it again after a Kit release to refresh the baseline |
 
 ## Install
 
