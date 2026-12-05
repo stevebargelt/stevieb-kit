@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# test-create-home — the proof runs for create-home's scaffold-home, each followed by a check of
+# the files it wrote, on scratch folders in a temp directory. Nothing leaves this machine:
+# scaffold-home only prints the plugin commands, it never runs them.
+#
+#   1. An empty folder gets every file the skill promises: pointers file, glossary with the
+#      Kit's terms, ADR folder, wiki readme, coding standards extending the baseline, the home's
+#      local-markdown tracker, and an alias-only pstack-models rule. A second run changes nothing.
+#   2. An existing home is shown its changes and nothing is written that was not accepted by name.
+#   3. A pstack-models rule with full model IDs is rewritten to aliases; one it cannot rewrite is
+#      refused.
+#
+# Prints one line per check; exits 1 if any fails.
+
+set -uo pipefail
+
+KIT="$(cd "$(dirname "$0")/.." && pwd)"
+SCAFFOLD="$KIT/skills/create-home/scaffold-home"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+FAILED=0
+ok()   { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; FAILED=1; }
+check() { local name="$1"; shift; if "$@" > /dev/null 2>&1; then ok "$name"; else fail "$name"; fi; }
+
+# A full model ID, Anthropic or Bedrock form; the aliases opus, sonnet, haiku, fable never match.
+FULL_ID='claude-(opus|sonnet|haiku|fable|[0-9])[-a-z0-9.@:]*[0-9]|anthropic\.claude'
+
+scaffold() {
+  "$SCAFFOLD" "$1" --context personal --kit main --kit-clone /srv/code/stevieb-kit \
+    --pstack-marketplace 'https://example.invalid/pstack.git' --pstack-plugin 'pstack@pstack' \
+    --app 'pocket=github.com/example/pocket' --app 'gauge=~/code/gauge' \
+    --models-file "$2" "${@:3}"
+}
+
+# --- 1. An empty folder -------------------------------------------------------------------------
+H="$T/empty"; M="$T/empty-models/pstack-models.md"; mkdir -p "$H"
+scaffold "$H" "$M" > "$T/plan1.txt" 2>&1 || fail "empty: the plan failed: $(cat "$T/plan1.txt")"
+check "empty: a plan without --write writes nothing" test -z "$(ls -A "$H")"
+check "empty: a plan without --write writes no pstack-models rule" test ! -e "$M"
+scaffold "$H" "$M" --write > "$T/write1.txt" 2>&1 || fail "empty: the write failed: $(cat "$T/write1.txt")"
+
+for f in AGENTS.md CLAUDE.md GLOSSARY.md docs/adr/README.md wiki/README.md docs/coding-standards.md \
+         docs/agents/issue-tracker.md docs/agents/domain.md .scratch/README.md; do
+  check "empty: wrote $f" test -s "$H/$f"
+done
+check "empty: wrote the pstack-models rule" test -s "$M"
+check "empty: CLAUDE.md imports AGENTS.md" grep -qx '@AGENTS.md' "$H/CLAUDE.md"
+check "empty: the pointers file lists each app" grep -q 'pocket.*github.com/example/pocket' "$H/AGENTS.md"
+check "empty: the pointers file lists the second app" grep -q 'gauge.*~/code/gauge' "$H/AGENTS.md"
+check "empty: the pointers file says where the Kit clone lives" grep -q '/srv/code/stevieb-kit' "$H/AGENTS.md"
+check "empty: the pointers file records that this machine follows main" grep -q 'follows the Kit.s `main`' "$H/AGENTS.md"
+check "empty: the pointers file points at the home's tracker" grep -q 'docs/agents/issue-tracker.md' "$H/AGENTS.md"
+for term in Kit 'Home repo' Session 'Agent runner' 'Doc map'; do
+  check "empty: the glossary has the Kit's term $term" grep -q "^\*\*$term\*\*:" "$H/GLOSSARY.md"
+done
+check "empty: the coding standards hold the Kit's baseline" \
+  grep -qF "$(sed -n 3p "$KIT/runners/github-actions/coding-standards.md")" "$H/docs/coding-standards.md"
+check "empty: the coding standards have the home's own section" grep -q "^## This home's own rules" "$H/docs/coding-standards.md"
+check "empty: the tracker is local markdown under .scratch/" grep -q '\.scratch/<feature-slug>/' "$H/docs/agents/issue-tracker.md"
+check "empty: the pstack-models rule names roles by alias" grep -qE ': (opus|sonnet|haiku)' "$M"
+if grep -qE "$FULL_ID" "$M"; then fail "empty: the pstack-models rule names a full model ID"; else ok "empty: the pstack-models rule names no full model ID"; fi
+if grep -rqE "$FULL_ID" "$H"; then fail "empty: a home file names a full model ID"; else ok "empty: no home file names a full model ID"; fi
+check "empty: following main installs the Kit from main" grep -qx 'claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git' "$T/write1.txt"
+check "empty: the plugin set has the Kit" grep -qx 'claude plugin install stevieb-kit@stevieb-kit' "$T/write1.txt"
+check "empty: the plugin set has Matt Pocock's skills" grep -qx 'claude plugin install mattpocock-skills@claude-plugins-official' "$T/write1.txt"
+check "empty: the plugin set has pstack" grep -qx 'claude plugin install pstack@pstack' "$T/write1.txt"
+
+cp -R "$H" "$T/empty-before"; cp "$M" "$T/models-before"
+scaffold "$H" "$M" --write > "$T/write2.txt" 2>&1 || fail "empty: the second run failed"
+check "empty: a second run changes no file" diff -r "$T/empty-before" "$H"
+check "empty: a second run changes no pstack-models rule" cmp "$T/models-before" "$M"
+if grep -qE '^== (new|change) ' "$T/write2.txt"; then fail "empty: a second run proposes a change"; else ok "empty: a second run proposes no change"; fi
+
+# --- 2. An existing home ------------------------------------------------------------------------
+H="$T/home"; M="$T/home-models.md"; mkdir -p "$H/docs/adr"
+printf '# My home\n\nMy own notes.\n' > "$H/AGENTS.md"
+printf '# Glossary\n\n**Widget**:\nA thing of mine.\n\n**Kit**:\nMy own older definition.\n' > "$H/GLOSSARY.md"
+printf '# Coding standards\n\nMy rule: tabs.\n' > "$H/docs/coding-standards.md"
+printf '# Decisions\n' > "$H/docs/adr/README.md"
+cp -R "$H" "$T/home-before"
+scaffold "$H" "$M" > "$T/plan2.txt" 2>&1 || fail "existing: the plan failed: $(cat "$T/plan2.txt")"
+check "existing: a plan writes nothing" diff -r "$T/home-before" "$H"
+check "existing: the plan shows the pointers file change" grep -qx '== change AGENTS.md' "$T/plan2.txt"
+check "existing: the plan shows it as a diff" grep -q '^+.*/srv/code/stevieb-kit' "$T/plan2.txt"
+check "existing: the plan shows the glossary change" grep -qx '== change GLOSSARY.md' "$T/plan2.txt"
+check "existing: the plan shows the coding-standards change" grep -qx '== change docs/coding-standards.md' "$T/plan2.txt"
+check "existing: the plan leaves an existing file it does not own" grep -qx '== same docs/adr/README.md' "$T/plan2.txt"
+
+scaffold "$H" "$M" --write > "$T/write3.txt" 2>&1 || fail "existing: the write failed"
+for f in AGENTS.md GLOSSARY.md docs/coding-standards.md docs/adr/README.md; do
+  check "existing: --write without --accept leaves $f as it was" cmp "$T/home-before/$f" "$H/$f"
+done
+check "existing: --write says which change it kept back" grep -qx 'kept GLOSSARY.md (not accepted)' "$T/write3.txt"
+check "existing: --write still adds files that did not exist" test -s "$H/wiki/README.md"
+
+scaffold "$H" "$M" --write --accept GLOSSARY.md --accept docs/coding-standards.md > "$T/write4.txt" 2>&1 || fail "existing: the accepted write failed"
+check "existing: only the accepted files change, the pointers file stays" cmp "$T/home-before/AGENTS.md" "$H/AGENTS.md"
+check "existing: the glossary keeps the home's own term" grep -q '^\*\*Widget\*\*:' "$H/GLOSSARY.md"
+check "existing: the glossary keeps the home's own Kit definition" grep -q 'My own older definition' "$H/GLOSSARY.md"
+check "existing: the glossary gains the missing Kit terms" grep -q '^\*\*Agent runner\*\*:' "$H/GLOSSARY.md"
+check "existing: the glossary does not repeat a term it had" test "$(grep -c '^\*\*Kit\*\*:' "$H/GLOSSARY.md")" = 1
+check "existing: the coding standards keep the home's own rule" grep -q 'My rule: tabs.' "$H/docs/coding-standards.md"
+check "existing: the coding standards gain the baseline" grep -q '<!-- kit-baseline:start -->' "$H/docs/coding-standards.md"
+
+# A baseline refresh replaces only the part between the markers.
+sed -i 's/^## Tests$/## Tests (stale)/' "$H/docs/coding-standards.md"
+scaffold "$H" "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
+check "existing: a refresh replaces a stale baseline" test "$(grep -c '^## Tests (stale)$' "$H/docs/coding-standards.md")" = 0
+check "existing: a refresh keeps the home's own rule" grep -q 'My rule: tabs.' "$H/docs/coding-standards.md"
+check "existing: a refresh leaves one baseline" test "$(grep -c 'kit-baseline:start' "$H/docs/coding-standards.md")" = 1
+
+# --- 3. An existing pstack-models rule ----------------------------------------------------------
+H="$T/models-home"; M="$T/models.md"; mkdir -p "$H"
+printf '## Claude Code\nfeature: claude-opus-5-5\nhow explorer: us.anthropic.claude-sonnet-5-5-v1:0\nswarm workers: haiku\n\n## Codex\nfeature: gpt-6-astra\n' > "$M"
+cp "$M" "$T/models-before"
+scaffold "$H" "$M" --write > /dev/null 2>&1
+check "models: an existing rule is not rewritten unaccepted" cmp "$T/models-before" "$M"
+scaffold "$H" "$M" --write --accept "$M" > "$T/write5.txt" 2>&1 || fail "models: the accepted write failed"
+if grep -qE "$FULL_ID" "$M"; then fail "models: a full model ID is left"; else ok "models: full model IDs become aliases"; fi
+check "models: a full ID becomes its alias" grep -qx 'feature: opus' "$M"
+check "models: a Bedrock ID becomes its alias" grep -qx 'how explorer: sonnet' "$M"
+check "models: the owner's own role choices stay" grep -qx 'swarm workers: haiku' "$M"
+check "models: another CLI's section stays" grep -qx 'feature: gpt-6-astra' "$M"
+
+printf '## Claude Code\nfeature: claude-3-5-sonnet-20241022\n' > "$M"
+if scaffold "$H" "$M" > "$T/plan6.txt" 2>&1; then fail "models: a full ID with no alias was not refused"
+elif grep -q 'names a full model ID' "$T/plan6.txt"; then ok "models: a full ID with no alias is refused"
+else fail "models: refused for another reason: $(cat "$T/plan6.txt")"; fi
+
+# --- Arguments ----------------------------------------------------------------------------------
+if "$SCAFFOLD" "$T/x" --context c --kit latest --kit-clone k --pstack-marketplace m --pstack-plugin p > /dev/null 2>&1; then
+  fail "args: --kit accepts something that is neither main nor a tag"; else ok "args: --kit is main or a tag"; fi
+"$SCAFFOLD" "$T/pinned" --context work --kit v0.2.0 --kit-clone k --pstack-marketplace m --pstack-plugin p \
+  --models-file "$T/pinned.md" > "$T/plan7.txt" 2>&1
+check "args: a pinned machine installs the Kit at its tag" grep -qx 'claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git#v0.2.0' "$T/plan7.txt"
+check "args: a pinned machine records its tag" grep -q 'pins the Kit at `v0.2.0`' "$T/plan7.txt"
+if "$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-marketplace m > /dev/null 2>&1; then
+  fail "args: runs without pstack's plugin name"; else ok "args: pstack's plugin name is required"; fi
+
+exit "$FAILED"
