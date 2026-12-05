@@ -52,7 +52,10 @@ Run `scaffold-home` without `--write`:
 ```
 
 It prints each file as a diff: `== new`, `== change` (an existing file, merged) or `== same`.
-Then the plugin commands. Walk the owner through it one section at a time: the new files, then
+A `note:` line under a file's diff tells the owner something the diff cannot show, such as an
+Apps section of the home's own that gets no second app list: read it out with that file. A
+standards file with no baseline markers keeps as its own rules only what an older copy of the
+baseline does not hold. Then the plugin commands. Walk the owner through it one section at a time: the new files, then
 each `== change` on its own, then the pstack-models rule, then the plugin commands. Record which
 changes the owner accepts. If it refuses the pstack-models rule for a full model ID it cannot turn
 into an alias, show the owner the line and fix it with them first.

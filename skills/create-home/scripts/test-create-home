@@ -9,6 +9,8 @@
 #   2. An existing home is shown its changes and nothing is written that was not accepted by name.
 #   3. A pstack-models rule with full model IDs is rewritten to aliases; one it cannot rewrite is
 #      refused.
+#   4. Re-runs and existing homes: an app list is replaced, not repeated, and one the home wrote
+#      itself gets no second; an older copy of the baseline is not kept again as the home's rules.
 #
 # Prints one line per check; exits 1 if any fails.
 
@@ -183,6 +185,56 @@ check "glossary: a home term with a space before its colon is not repeated" test
 check "glossary: the home's last line is ended, then a blank line before the added terms" \
   test "$(grep -A1 -x '\*\*Home repo\*\* : mine too.' "$H/GLOSSARY.md" | tail -n 1)" = ""
 check "glossary: the missing Kit terms are still added" grep -q '^\*\*Session\*\*:' "$H/GLOSSARY.md"
+
+# An older copy of the baseline with no markers: the baseline as it was (one section short, as if
+# the Kit added it since), under the comment install-agent-action writes, plus one rule of its own.
+H="$T/oldcopy"; M="$T/oldcopy-models.md"; mkdir -p "$H/docs"
+BASELINE="$KIT/runners/github-actions/coding-standards.md"
+{ echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"
+  echo
+  awk '/^## /{skip = ($0 == "## Docs")} !skip' "$BASELINE" | grep -vxF -- "$(grep -m1 '^- ' "$BASELINE")"
+  printf '\n## Shell\n\n- Our own rule: every script starts with set -euo pipefail.\n'
+} > "$H/docs/coding-standards.md"
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --write --accept docs/coding-standards.md > "$T/plan18.txt" 2>&1 || fail "old copy: the write failed: $(cat "$T/plan18.txt")"
+S="$H/docs/coding-standards.md"
+check "old copy: the baseline appears once" test "$(grep -c '^## Tests$' "$S")" = 1
+check "old copy: the baseline's title appears once" test "$(grep -c '^# Coding standards$' "$S")" = 1
+check "old copy: the section the old copy lacked appears once" test "$(grep -c '^## Docs$' "$S")" = 1
+check "old copy: the home's own rule is kept" grep -q '^- Our own rule: every script starts' "$S"
+check "old copy: the home's own rule is under its own rules, after the baseline" \
+  test "$(sed -n '/kit-baseline:end/,$p' "$S" | grep -c -e "^## This home's own rules$" -e '^## Shell$')" = 2
+check "old copy: the old copy's comment is not kept" test "$(grep -c 'Copied from the Kit' "$S")" = 0
+
+# An old copy with nothing of its own left gets the template's own-rules section.
+{ echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"
+  echo; cat "$BASELINE"; } > "$S"
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
+check "old copy: with nothing of its own, it gets the template's own-rules section" \
+  test "$(sed -n '/kit-baseline:end/,$p' "$S" | tail -n +3)" = "$(cat "$KIT/skills/create-home/templates/coding-standards-home.md")"
+
+# A baseline section the home changed (not only lacking lines the baseline has) is its own: kept.
+sed '/^Commits and pull requests may carry/s/$/ Ours: always./' "$BASELINE" > "$S"
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
+check "old copy: a baseline section the home changed is kept as its own" \
+  grep -q 'Ours: always.' "$S"
+check "old copy: an unchanged baseline section is not kept twice" test "$(grep -c '^## Tests$' "$S")" = 1
+
+# A pointers file with its own Apps section, written by hand without create-home's markers.
+H="$T/ownapps"; M="$T/ownapps-models.md"; mkdir -p "$H"
+printf '# Mine\n\n## Apps\n\n- pocket: github.com/example/pocket\n' > "$H/AGENTS.md"
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --write --accept AGENTS.md > "$T/plan19.txt" 2>&1 || fail "own apps: the write failed: $(cat "$T/plan19.txt")"
+check "own apps: no second Apps heading" test "$(grep -c '^## Apps$' "$H/AGENTS.md")" = 1
+check "own apps: its own list stays" grep -qx -- '- pocket: github.com/example/pocket' "$H/AGENTS.md"
+check "own apps: it still gains the Kit section" grep -qx '## The Kit' "$H/AGENTS.md"
+check "own apps: the plan says why no app list was added" grep -q '^note: AGENTS.md already has an Apps heading' "$T/plan19.txt"
+printf '# Mine\n\n### Apps\n\n- pocket\n' > "$H/AGENTS.md"
+scaffold "$H" "$M" --write --accept AGENTS.md > "$T/plan20.txt" 2>&1
+check "own apps: with --app, no second Apps heading either" test "$(grep -ciE '^#+ Apps$' "$H/AGENTS.md")" = 1
+check "own apps: with --app, the plan names the apps to add by hand" grep -q '^note: .*gauge=~/code/gauge' "$T/plan20.txt"
 
 H="$T/crlf"; M="$T/crlf-models.md"; mkdir -p "$H"
 printf '# Win\r\n' > "$H/AGENTS.md"
