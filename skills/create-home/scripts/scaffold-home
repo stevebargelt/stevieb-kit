@@ -21,8 +21,8 @@
 
 set -euo pipefail
 
-KIT="$(cd "$(dirname "$0")/../.." && pwd)"
-TEMPLATES="$(cd "$(dirname "$0")" && pwd)/templates"
+KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
+TEMPLATES="$(cd "$(dirname "$0")/.." && pwd)/templates"
 KIT_URL="https://github.com/stevebargelt/stevieb-kit.git"
 # A full model ID, Anthropic or Bedrock form, matched in any case. The aliases (opus, sonnet,
 # haiku, fable) never match.
@@ -63,6 +63,9 @@ for app in "${APPS[@]+"${APPS[@]}"}"; do
   [[ "$app" == ?*=?* ]] || die "--app is <name>=<where>, not '$app'"
   [[ "$app" != *[\|\`]* ]] || die "--app cannot hold '|' or a backtick (it is a markdown table row): '$app'"
 done
+# awk reads a file argument shaped like name=value as an assignment, not a file: a relative home
+# such as `a=b` would lose its text. A path that starts with / or ./ is always a file.
+[[ "$HOME_DIR" == /* ]] || HOME_DIR="./$HOME_DIR"
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
@@ -107,8 +110,12 @@ replace_block() {
 
 # The file $1 with the block between $2 and $3 replaced by the file $4, or $4 appended when $1
 # lacks the block. Anything but one start marker followed by one end marker is refused: replacing
-# it would drop the home's text after the start marker.
+# it would drop the home's text after the start marker, and so is a marker line with anything else
+# on it (a trailing space, an indent): it would not match, and a second block would be appended.
 merge_block() {
+  if grep -F -e "$2" -e "$3" "$1" | grep -qvxF -e "$2" -e "$3"; then
+    die "$1 has a $2 or $3 line with something else on it; leave each marker alone on its line"
+  fi
   if grep -qxF "$2" "$1"; then
     local starts ends
     starts="$(grep -nxF "$2" "$1" | cut -d: -f1)"; ends="$(grep -nxF "$3" "$1" | cut -d: -f1)"
@@ -185,7 +192,7 @@ want_standards() {
     merge_block "$1" "<!-- kit-baseline:start -->" "<!-- kit-baseline:end -->" "$T/baseline"
   else
     baseline_block; echo; echo "## This home's own rules"; echo
-    sed '1{/^# Coding standards$/d}' "$1" | sed '/./,$!d'
+    sed '1{/^# Coding standards$/d;}' "$1" | sed '/./,$!d'
   fi
 }
 
@@ -232,7 +239,7 @@ plan "$MODELS_FILE" "$MODELS_FILE" want_models
 MODELS_WANT="${PLANNED[${#PLANNED[@]}-1]##*$'\t'}"
 
 if bad="$(grep -niE "$FULL_ID" "$MODELS_WANT")"; then
-  echo "scaffold-home: $MODELS_FILE names a full model ID with no alias to turn it into; name the role by alias (opus, sonnet, haiku) by hand:" >&2
+  echo "scaffold-home: $MODELS_FILE names a full model ID with no alias to turn it into; name the role by alias (opus, sonnet, haiku, fable) by hand:" >&2
   echo "$bad" | sed 's/^/  /' >&2
   exit 1
 fi

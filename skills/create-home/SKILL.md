@@ -11,7 +11,7 @@ holds no app code. This skill sets one up, or brings an existing one up to date,
 
 This is a prompt-driven skill. Explore, present what you found, confirm one section at a time,
 then write. **Nothing is written that the owner has not seen**: the files come from
-[scaffold-home](scaffold-home), in this skill's folder, which writes nothing without `--write`
+[scaffold-home](scripts/scaffold-home), in this skill's `scripts/` folder, which writes nothing without `--write`
 and changes an existing file only when `--accept` names it.
 
 ## 1. Explore
@@ -46,7 +46,7 @@ Never write an employer's name, a work repository or anything else from this hom
 Run `scaffold-home` without `--write`:
 
 ```sh
-<this skill's folder>/scaffold-home <home> --context <name> --kit <main|vX.Y.Z> \
+<this skill's folder>/scripts/scaffold-home <home> --context <name> --kit <main|vX.Y.Z> \
   --kit-clone <path> --pstack-marketplace <source> --pstack-plugin <plugin@marketplace> \
   --app <name>=<where> ... [--models-file <path>]
 ```

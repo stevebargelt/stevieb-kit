@@ -42,4 +42,4 @@ jobs:
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
-        run: test/test-create-home
+        run: skills/create-home/scripts/test-create-home
