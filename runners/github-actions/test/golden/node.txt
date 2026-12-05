@@ -220,7 +220,11 @@ jobs:
 
             1. Read the issue with `gh issue view ${{ needs.gate.outputs.issue }} --comments`.
             2. Implement what it asks ("What done looks like", when it has one), test-first where it has
-               behaviour to test. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
+               behaviour to test. Give every behaviour the issue adds or fixes that a User or the owner would
+               notice a named proof: a test, a step in the repository's live or end-to-end proof, or a "Checks
+               after merge" item when only the deployed system can show it. Wiring a unit test cannot see (a
+               route, binding, registration or setting) gets a test that reads the registration. The issue's
+               Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
                names, when it names one, and review your own diff against docs/agents/coding-standards.md and,
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
                or `supabase`, and never deploy: a step that needs the owner's account or device is left undone
@@ -249,7 +253,7 @@ jobs:
                These three sections follow the `pr` skill (load it): the summary is the smallest picture that makes
                the change clear (a call tree, a diff sketch, a file tree, a Mermaid diagram) beside a line or two of
                why; the evidence is before and after (the test that failed and now passes, the command and its
-               output); Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
+               output), plus one line per behaviour the owner would notice, naming its proof; Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
                rewritten data, a destructive infrastructure change, anything a revert does not undo) and
                **Blast Radius:** what could break and for whom. A one-way door holds the merge for the owner.
 
@@ -517,6 +521,11 @@ jobs:
                with the issue as the spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and every rule in
                docs/agents/coding-standards.md and CODING_STANDARDS.md (when the repository has one) applied to
                the diff. Check claims in the pull request body against the code, not just the code against the issue.
+               Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
+               would notice, including the issue's Verification section when it has one, and find each one's proof
+               (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
+               behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
+               registration or setting) with no test that reads the registration.
             2. Post the findings as one review with inline comments: write the review as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
