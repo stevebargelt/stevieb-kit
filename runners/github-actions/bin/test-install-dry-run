@@ -80,4 +80,21 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# Models are named by alias only (opus, sonnet, haiku): each machine maps an alias in its own
+# settings, and on Amazon Bedrock a full Anthropic model ID does not resolve. The templates,
+# the baseline, the Kit's skills and the golden files carry no full model ID; each one found is
+# shown once, at the file and line that holds it, not again in every fixture rendered from it.
+MODEL_ID='claude-((opus|sonnet|haiku|fable|instant)-)?[0-9][a-z0-9.:-]*'
+KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
+if (( ! UPDATE )); then
+  if hits="$(cd "$KIT_DIR" && grep -rnoE "$MODEL_ID" \
+      runners/github-actions/templates runners/github-actions/coding-standards.md \
+      runners/github-actions/test/golden skills)"; then
+    echo "FAIL  model IDs: name models by alias only (opus, sonnet, haiku), not by full ID"
+    sed 's/^/        /' <<< "$hits"; FAILED=1
+  else
+    echo "ok    model IDs: aliases only"
+  fi
+fi
+
 exit $FAILED

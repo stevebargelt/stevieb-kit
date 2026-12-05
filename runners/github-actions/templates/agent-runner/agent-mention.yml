@@ -56,7 +56,7 @@ jobs:
           # Same model and effort as the owner's interactive sessions; the action defaults to Sonnet.
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@
 
