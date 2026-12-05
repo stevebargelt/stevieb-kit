@@ -127,7 +127,45 @@ if scaffold "$H" "$M" > "$T/plan6.txt" 2>&1; then fail "models: a full ID with n
 elif grep -q 'names a full model ID' "$T/plan6.txt"; then ok "models: a full ID with no alias is refused"
 else fail "models: refused for another reason: $(cat "$T/plan6.txt")"; fi
 
+printf '## Claude Code\nfeature: arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-opus-5-5-v1:0\n' > "$M"
+if scaffold "$H" "$M" > "$T/plan8.txt" 2>&1; then fail "models: a Bedrock ARN was rewritten instead of refused"
+else check "models: a Bedrock ARN is refused, not cut to an alias" grep -q 'names a full model ID' "$T/plan8.txt"; fi
+
+# --- 4. Re-runs and existing pointers -----------------------------------------------------------
+H="$T/rerun"; M="$T/rerun-models.md"; mkdir -p "$H"
+scaffold "$H" "$M" --write > /dev/null 2>&1
+scaffold "$H" "$M" --app 'ledger=~/code/ledger' > "$T/plan9.txt" 2>&1
+check "rerun: a new app is shown as a change to the pointers file" grep -qx '== change AGENTS.md' "$T/plan9.txt"
+scaffold "$H" "$M" --app 'ledger=~/code/ledger' --write --accept AGENTS.md > /dev/null 2>&1
+check "rerun: an accepted new app reaches the pointers file" grep -q 'ledger.*~/code/ledger' "$H/AGENTS.md"
+check "rerun: the app list is replaced, not repeated" test "$(grep -c '^## Apps$' "$H/AGENTS.md")" = 1
+"$SCAFFOLD" "$H" --context personal --kit main --kit-clone /srv/code/stevieb-kit --pstack-marketplace m \
+  --pstack-plugin p@p --models-file "$M" > "$T/plan10.txt" 2>&1
+check "rerun: naming no app keeps the app list" grep -qx '== same AGENTS.md' "$T/plan10.txt"
+if scaffold "$H" "$M" --write --accept AGENT.md > "$T/plan11.txt" 2>&1; then fail "rerun: an --accept naming no file was ignored"
+else check "rerun: an --accept naming no file is refused" grep -q 'names no file in the plan' "$T/plan11.txt"; fi
+
+H="$T/old"; M="$T/old-models.md"; mkdir -p "$H/docs"
+printf '# Old\n\nNotes.\n' > "$H/AGENTS.md"; printf '# Mine\n' > "$H/CLAUDE.md"
+scaffold "$H" "$M" --write --accept AGENTS.md --accept CLAUDE.md > /dev/null 2>&1
+check "existing pointers: --app adds the app list" grep -q 'pocket.*github.com/example/pocket' "$H/AGENTS.md"
+check "existing CLAUDE.md: it gains the import of AGENTS.md" grep -qx '@AGENTS.md' "$H/CLAUDE.md"
+check "existing CLAUDE.md: its own text stays" grep -qx '# Mine' "$H/CLAUDE.md"
+printf '# Coding standards\n<!-- kit-baseline:start -->\nold\n\n## Mine\n- keep me\n' > "$H/docs/coding-standards.md"
+if scaffold "$H" "$M" > /dev/null 2>&1; then fail "markers: a start marker with no end marker was merged"
+else ok "markers: a start marker with no end marker is refused"; fi
+
+H="$T/escapes"; mkdir -p "$H"
+"$SCAFFOLD" "$H" --context work --kit main --kit-clone 'C:\new\tools' --pstack-marketplace m --pstack-plugin p@p \
+  --app 'a=b\tc' --models-file "$T/escapes.md" --write > /dev/null 2>&1
+check "escapes: a backslash in the Kit clone path is kept" grep -qF 'C:\new\tools' "$H/AGENTS.md"
+check "escapes: a backslash in an app's place is kept" grep -qF 'b\tc' "$H/AGENTS.md"
+
 # --- Arguments ----------------------------------------------------------------------------------
+if "$SCAFFOLD" "$T/z" --context 'R&D' --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p > /dev/null 2>&1; then
+  fail "args: a context sed would mangle is accepted"; else ok "args: a context sed would mangle is refused"; fi
+if "$SCAFFOLD" "$T/z" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin > "$T/plan12.txt" 2>&1; then
+  fail "args: a flag with no value runs"; else check "args: a flag with no value says so" grep -q 'needs a value' "$T/plan12.txt"; fi
 if "$SCAFFOLD" "$T/x" --context c --kit latest --kit-clone k --pstack-marketplace m --pstack-plugin p > /dev/null 2>&1; then
   fail "args: --kit accepts something that is neither main nor a tag"; else ok "args: --kit is main or a tag"; fi
 "$SCAFFOLD" "$T/pinned" --context work --kit v0.2.0 --kit-clone k --pstack-marketplace m --pstack-plugin p \

@@ -11,10 +11,12 @@
 # With --write it writes every new file, and changes an existing file only when --accept names
 # it (its path as the plan prints it). It never runs the plugin commands.
 #
-# Existing files are merged, never replaced: the pointers file gets its Kit section, the glossary
-# the Kit terms it lacks, the coding standards a refreshed baseline above the home's own rules,
-# and the pstack-models rule its full model IDs turned into aliases. Any other file that exists
-# is left alone. It refuses a pstack-models rule with a full model ID it cannot turn into an alias.
+# Existing files are merged, never replaced: the pointers file gets its Kit section, and its app
+# list when --app names the apps, CLAUDE.md an import of AGENTS.md, the glossary the Kit terms it
+# lacks, the coding standards a refreshed baseline above the home's own rules, and the
+# pstack-models rule its full model IDs turned into aliases. Any other file that exists is left
+# alone. It refuses a pstack-models rule with a full model ID it cannot turn into an alias, a
+# start marker with no end marker, and an --accept that names no file in the plan.
 
 set -euo pipefail
 
@@ -30,6 +32,7 @@ HOME_DIR="" CONTEXT="" KIT_REF="" KIT_CLONE="" PSTACK_MARKETPLACE="" PSTACK_PLUG
 MODELS_FILE="$HOME/.claude/pstack-models.md" WRITE=0
 APPS=() ACCEPT=()
 while (( $# )); do
+  [[ "$1" != --* || "$1" == --write || $# -ge 2 ]] || die "$1 needs a value"
   case "$1" in
     --context) CONTEXT="${2:-}"; shift 2 ;;
     --kit) KIT_REF="${2:-}"; shift 2 ;;
@@ -50,7 +53,11 @@ done
 [[ -n "$PSTACK_MARKETPLACE" ]] || die "--pstack-marketplace is required: the source pstack is installed from"
 [[ -n "$PSTACK_PLUGIN" ]] || die "--pstack-plugin is required: pstack's <plugin>@<marketplace>"
 [[ "$KIT_REF" == main || "$KIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--kit is main or a release tag such as v0.2.0, not '$KIT_REF'"
-for app in "${APPS[@]+"${APPS[@]}"}"; do [[ "$app" == ?*=?* ]] || die "--app is <name>=<where>, not '$app'"; done
+[[ "$CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.-]*$ ]] || die "--context is letters, digits, spaces, '.', '_' or '-', not '$CONTEXT'"
+for app in "${APPS[@]+"${APPS[@]}"}"; do
+  [[ "$app" == ?*=?* ]] || die "--app is <name>=<where>, not '$app'"
+  [[ "$app" != *[\|\`]* ]] || die "--app cannot hold '|' or a backtick (it is a markdown table row): '$app'"
+done
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
@@ -74,15 +81,43 @@ home's own rules. Re-run the Kit's \`create-home\` skill to refresh the baseline
 EOF
 }
 
-app_rows() {
-  if (( ${#APPS[@]} == 0 )); then echo "| (none yet) | |"; return; fi
-  for app in "${APPS[@]}"; do echo "| ${app%%=*} | \`${app#*=}\` |"; done
+apps_section() {
+  echo "<!-- apps:start -->"
+  echo "## Apps"
+  echo
+  echo "| App | Where |"
+  echo "|---|---|"
+  if (( ${#APPS[@]} == 0 )); then echo "| (none yet) | |"; fi
+  for app in "${APPS[@]+"${APPS[@]}"}"; do echo "| ${app%%=*} | \`${app#*=}\` |"; done
+  echo "<!-- apps:end -->"
 }
 
-# Each `**Term**:` block in the Kit's glossary, as "term<TAB>block" lines with \n kept literal.
-kit_terms() {
-  awk '/^## Language/{on=1; next} on && /^\*\*.*\*\*:$/{if (b) print b; t=$0; sub(/^\*\*/, "", t); sub(/\*\*:$/, "", t); b=t "\t" $0; next}
-       on && b && /^$/{print b; b=""; next} on && b {b=b "\\n" $0} END{if (b) print b}' "$KIT/GLOSSARY.md"
+# The file $1 with the block from line $2 to line $3 (or the one line $2, when $3 is the same)
+# replaced by the file $4, as is: its text is never read as escapes or a replacement pattern.
+replace_block() {
+  awk -v start="$2" -v end="$3" -v with="$4" \
+    '$0==start{while ((getline l < with) > 0) print l; close(with); skip=(start!=end); next}
+     skip && $0==end{skip=0; next} !skip' "$1"
+}
+
+# The file $1 with the block between $2 and $3 replaced by the file $4, or $4 appended when $1
+# lacks the block. A start marker with no end marker is refused: replacing it would drop the rest.
+merge_block() {
+  if grep -qxF "$2" "$1"; then
+    grep -qxF "$3" "$1" || die "$1 has $2 but no $3; put the end marker back first"
+    replace_block "$@"
+  else
+    cat "$1"; echo; cat "$4"
+  fi
+}
+
+# Each `**Term**:` block in the Kit's glossary whose term the glossary $1 lacks, each after a
+# blank line, copied as is.
+kit_terms_lacking() {
+  awk 'FILENAME==ARGV[1] { if (match($0, /^\*\*[^*]+\*\*:/)) have[substr($0, 1, RLENGTH)]=1; next }
+       /^## Language/ {on=1; next}
+       on && /^\*\*[^*]+\*\*:$/ {keep = !($0 in have); if (keep) print ""}
+       on && keep && !/^$/ {print}' "$1" "$KIT/GLOSSARY.md"
 }
 
 baseline_block() {
@@ -95,35 +130,44 @@ baseline_block() {
 }
 
 want_pointers() {  # $1 existing file or empty
+  kit_section > "$T/kit"; apps_section > "$T/apps"
   if [[ -z "$1" ]]; then
-    sed -e "s|{{CONTEXT}}|$CONTEXT|g" "$TEMPLATES/AGENTS.md" | awk -v rows="$(app_rows)" -v kit="$(kit_section)" \
-      '$0=="{{APPS}}"{print rows; next} $0=="{{KIT}}"{print kit; next} {print}'
-  elif grep -q '^<!-- kit:start -->$' "$1"; then
-    awk -v kit="$(kit_section)" '/^<!-- kit:start -->$/{print kit; skip=1; next} /^<!-- kit:end -->$/{skip=0; next} !skip' "$1"
-  else
-    cat "$1"; echo; kit_section
+    sed -e "s|{{CONTEXT}}|$CONTEXT|g" "$TEMPLATES/AGENTS.md" > "$T/pointers"
+    replace_block "$T/pointers" "{{APPS}}" "{{APPS}}" "$T/apps" > "$T/pointers2"
+    replace_block "$T/pointers2" "{{KIT}}" "{{KIT}}" "$T/kit"
+    return
   fi
+  # An existing app list is replaced only when the owner named the apps this time.
+  if (( ${#APPS[@]} )); then merge_block "$1" "<!-- apps:start -->" "<!-- apps:end -->" "$T/apps" > "$T/pointers"
+  else cat "$1" > "$T/pointers"; fi
+  merge_block "$T/pointers" "<!-- kit:start -->" "<!-- kit:end -->" "$T/kit"
 }
 
 want_glossary() {
-  local missing="" term block
   if [[ -z "$1" ]]; then
     sed "s|{{CONTEXT}}|$CONTEXT|g" "$TEMPLATES/GLOSSARY.md"
-    while IFS=$'\t' read -r term block; do printf '\n%b\n' "$block"; done < <(kit_terms)
+    kit_terms_lacking /dev/null
     return
   fi
   cat "$1"
-  while IFS=$'\t' read -r term block; do
-    grep -qF "**$term**:" "$1" || missing+="$(printf '\n%b\n' "$block")"$'\n'
-  done < <(kit_terms)
-  [[ -z "$missing" ]] || printf '\n<!-- The Kit'"'"'s terms this glossary lacked, added by create-home. -->\n%s' "$missing"
+  kit_terms_lacking "$1" > "$T/lacking"
+  if [[ -s "$T/lacking" ]]; then
+    printf '\n<!-- The Kit'"'"'s terms this glossary lacked, added by create-home. -->\n'; cat "$T/lacking"
+  fi
+}
+
+want_claude() {  # $1 existing file or empty: it must import the pointers file
+  if [[ -z "$1" ]]; then cat "$TEMPLATES/CLAUDE.md"
+  elif grep -qx '@AGENTS.md' "$1"; then cat "$1"
+  else cat "$1"; echo; echo '@AGENTS.md'; fi
 }
 
 want_standards() {
   if [[ -z "$1" ]]; then
     baseline_block; echo; cat "$TEMPLATES/coding-standards-home.md"
-  elif grep -q '^<!-- kit-baseline:start -->$' "$1"; then
-    awk -v base="$(baseline_block)" '/^<!-- kit-baseline:start -->$/{print base; skip=1; next} /^<!-- kit-baseline:end -->$/{skip=0; next} !skip' "$1"
+  elif grep -qx '<!-- kit-baseline:start -->' "$1"; then
+    baseline_block > "$T/baseline"
+    merge_block "$1" "<!-- kit-baseline:start -->" "<!-- kit-baseline:end -->" "$T/baseline"
   else
     baseline_block; echo; echo "## This home's own rules"; echo
     sed '1{/^# Coding standards$/d}' "$1" | sed '/./,$!d'
@@ -132,8 +176,9 @@ want_standards() {
 
 want_models() {
   if [[ -z "$1" ]]; then cat "$TEMPLATES/pstack-models.md"; return; fi
-  sed -E -e 's/((us|eu|apac|global)\.)?anthropic\.claude-(opus|sonnet|haiku|fable)[-a-z0-9.@:]*/\3/g' \
-         -e 's/claude-(opus|sonnet|haiku|fable)-[-a-z0-9.@:]*[0-9]/\1/g' "$1"
+  # Only a whole ID: one inside an ARN or a longer name is left whole, so the check below refuses it.
+  sed -E -e 's#(^|[^[:alnum:]./:_-])((us|eu|apac|global)\.)?anthropic\.claude-(opus|sonnet|haiku|fable)[-a-z0-9.@:]*#\1\4#g' \
+         -e 's#(^|[^[:alnum:]./:_-])claude-(opus|sonnet|haiku|fable)-[-a-z0-9.@:]*[0-9]#\1\2#g' "$1"
 }
 
 want_static() {  # template existing-or-empty
@@ -154,7 +199,7 @@ plan() {  # label path producer [args]
 POINTERS=AGENTS.md
 [[ -e "$HOME_DIR/CLAUDE.md" && ! -e "$HOME_DIR/AGENTS.md" ]] && POINTERS=CLAUDE.md
 plan "$POINTERS" "$HOME_DIR/$POINTERS" want_pointers
-[[ "$POINTERS" == AGENTS.md ]] && plan CLAUDE.md "$HOME_DIR/CLAUDE.md" want_static CLAUDE.md
+[[ "$POINTERS" == AGENTS.md ]] && plan CLAUDE.md "$HOME_DIR/CLAUDE.md" want_claude
 plan GLOSSARY.md "$HOME_DIR/GLOSSARY.md" want_glossary
 plan docs/adr/README.md "$HOME_DIR/docs/adr/README.md" want_static adr-README.md
 plan wiki/README.md "$HOME_DIR/wiki/README.md" want_static wiki-README.md
@@ -163,14 +208,19 @@ plan docs/agents/issue-tracker.md "$HOME_DIR/docs/agents/issue-tracker.md" want_
 plan docs/agents/domain.md "$HOME_DIR/docs/agents/domain.md" want_static domain.md
 plan .scratch/README.md "$HOME_DIR/.scratch/README.md" want_static scratch-README.md
 plan "$MODELS_FILE" "$MODELS_FILE" want_models
+MODELS_WANT="${PLANNED[${#PLANNED[@]}-1]##*$'\t'}"
 
-if bad="$(grep -nE "$FULL_ID" "$T/$(( ${#PLANNED[@]} - 1 ))")"; then
+if bad="$(grep -nE "$FULL_ID" "$MODELS_WANT")"; then
   echo "scaffold-home: $MODELS_FILE names a full model ID with no alias to turn it into; name the role by alias (opus, sonnet, haiku) by hand:" >&2
   echo "$bad" | sed 's/^/  /' >&2
   exit 1
 fi
 
 accepted() { local a; for a in "${ACCEPT[@]+"${ACCEPT[@]}"}"; do [[ "$a" == "$1" ]] && return 0; done; return 1; }
+# An --accept that names no planned file is a typo: refuse it rather than keep a change silently.
+for a in "${ACCEPT[@]+"${ACCEPT[@]}"}"; do
+  printf '%s\n' "${PLANNED[@]}" | cut -f1 | grep -qxF -- "$a" || die "--accept $a names no file in the plan"
+done
 
 for entry in "${PLANNED[@]}"; do
   IFS=$'\t' read -r label path want <<< "$entry"

@@ -4,10 +4,6 @@ The home repo for the {{CONTEXT}} context: sessions that span its apps start her
 app and holds no app code. Terms: [GLOSSARY.md](GLOSSARY.md). Decisions: [docs/adr/](docs/adr/).
 Notes: [wiki/](wiki/README.md).
 
-## Apps
-
-| App | Where |
-|---|---|
 {{APPS}}
 
 {{KIT}}
