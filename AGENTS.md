@@ -20,8 +20,9 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
   Amazon Bedrock (`CLAUDE_CODE_USE_BEDROCK=1`, where an Anthropic model ID does not resolve), maps
   each alias in its own Claude Code settings (`~/.claude/settings.json`, under `env`):
   `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and
-  `ANTHROPIC_DEFAULT_HAIKU_MODEL`, each set to the Bedrock model ID or inference profile.
-  Enforced by `runners/github-actions/bin/test-install-dry-run`, which fails on a full model ID
+  `ANTHROPIC_DEFAULT_HAIKU_MODEL`, each set to the Bedrock model ID or inference profile. A
+  GitHub Actions runner has no `~/.claude`: it sets the same variables under `env` in its
+  workflow's `settings` input. Enforced by `runners/github-actions/bin/test-install-dry-run`, which fails on a full model ID
   in the templates, the baseline, the skills or the golden files.
 - Nothing from a home flows back into the Kit: no app names, no employer details.
 - Releases are tags (`v0.x.y`). The personal home follows `main`; a work machine pins a tag.
