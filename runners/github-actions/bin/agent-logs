@@ -22,7 +22,7 @@ HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LOGS="$HOME_REPO/agent-logs"
 KEY="$HOME/.config/home/agent-logs.key"
 usage() { echo "usage: agent-logs <app> <issue or PR number> | agent-logs --last <n> [app...]" >&2; exit 2; }
-[[ -f "$KEY" ]] || { echo "no key at $KEY (restore it from 1Password: see wiki/agent-runner-setup.md)" >&2; exit 1; }
+[[ -f "$KEY" ]] || { echo "no key at $KEY (restore it from 1Password: see the Kit's runners/github-actions/docs/agent-runner-setup.md)" >&2; exit 1; }
 command -v age >/dev/null || { echo "age is not installed: brew install age" >&2; exit 1; }
 
 repo_of() {
