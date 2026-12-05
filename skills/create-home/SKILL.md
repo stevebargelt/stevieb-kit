@@ -75,4 +75,4 @@ the owner accepted, `claude plugin list` shows all three plugins, and
 `grep -iE 'claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude' <pstack-models file>`
 prints nothing (the same pattern `scaffold-home` refuses).
 Tell the owner which changes they declined. Each app is set up next with the Kit's `setup-kit`
-skill, once it ships.
+skill.
