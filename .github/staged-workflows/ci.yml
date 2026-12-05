@@ -1,8 +1,11 @@
 name: CI
 
-# The Kit's one required check: the plugin validates, every shell script passes shellcheck
-# at severity warning, as meatgeekv2 does, and the GitHub Actions runner's installer renders
-# its golden workflows and its staged-workflow move passes its test.
+# The Kit's one required check, `check`:
+#   - the plugin validates;
+#   - every shell script passes shellcheck at severity warning, as meatgeekv2 does;
+#   - the GitHub Actions runner's installer renders its golden workflows
+#     (runners/github-actions/bin/test-install-dry-run);
+#   - its staged-workflow move passes its test (runners/github-actions/bin/test-install-workflows).
 on:
   push:
     branches: [main]
