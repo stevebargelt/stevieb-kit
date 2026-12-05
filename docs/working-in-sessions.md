@@ -14,7 +14,7 @@ line and, when another ticket gates it, a `Blocked by:` line. Work that spans re
 belongs to none yet, goes in the home repo's own `.scratch/`.
 
 1. **Pick a ticket.** Its `Status:` is `ready-for-agent` and every ticket on its `Blocked by:` line
-   is done.
+   is `resolved`.
 2. **Give it its own branch in a worktree**, so `main` changes only when the owner merges:
 
    ```sh
@@ -23,8 +23,8 @@ belongs to none yet, goes in the home repo's own `.scratch/`.
    ```
 
 3. **Start a session there and run** `/implement .scratch/<feature>/issues/<NN>-<slug>.md`. It
-   builds the ticket test-first where it can, runs `/code-review` against `main`, then commits on
-   the ticket's branch.
+   builds the ticket test-first where it can, runs `/code-review` (answer `main` when it asks for
+   the fixed point), then commits on the ticket's branch.
 4. **Read the review.** `/code-review` reports two axes, Standards (against
    `docs/agents/coding-standards.md` and the repository's own `CODING_STANDARDS.md`) and Spec
    (against the ticket). Ask for fixes in the same session until it is clean.
@@ -37,24 +37,26 @@ belongs to none yet, goes in the home repo's own `.scratch/`.
    git branch -d ticket/<NN>-<slug>
    ```
 
-   Then set the ticket's `Status:` line to done and commit it.
+   Then set the ticket's `Status:` line to `resolved` and commit it.
 
-A repository that later gains a GitHub Enterprise remote opens a pull request from the ticket's
+A repository that later gains a GitHub remote opens a pull request from the ticket's
 branch instead of step 5. Nothing else in the loop changes.
 
 ### The one-way-door stop
 
 The baseline coding standards make a one-way door a blocking review finding: a migration, deleted or
 rewritten data, or a destructive infrastructure change. In a session, nothing is committed while that
-finding stands. `/implement` stops after `/code-review`, says which change is the one-way door and
-why, and leaves the work uncommitted on the ticket's branch. The owner reads the change (and makes
+finding stands. `/implement` itself has no stop: its last step commits. The rule overrides that
+step, so the agent stops after `/code-review`, says which change is the one-way door and why, and
+leaves the work uncommitted on the ticket's branch. The owner reads the change (and makes
 the backup, or writes the expand-then-contract plan, the change needs) and only then tells the
 session to go ahead. The agent runner keeps the same hold through `**Door:** one-way` on a pull
 request.
 
 The rule lives in the baseline (`runners/github-actions/coding-standards.md`), so every repository
-that carries the baseline as `docs/agents/coding-standards.md` gets it, whether the runner's
-installer wrote that file or a setup skill did.
+that carries the baseline as `docs/agents/coding-standards.md` gets it. Today the runner's
+installer, `install-agent-action`, writes that file; `setup-kit` (#7) will write it too once it
+lands.
 
 ## Leaving Forge
 
