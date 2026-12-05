@@ -1085,8 +1085,8 @@ jobs:
 name: Agent checks
 
 # The repository's one "Owner checks" issue (label owner-checks): every check after a merge
-# in one place, grouped by sitting, the most held-up first (the home repo's
-# docs/adr/0003-owner-checks-issue.md, not in the Kit). .github/agent-runner/owner-checks.py keeps it.
+# in one place, grouped by sitting, the most held-up first (why one issue: the personal
+# home's own ADR on owner checks, not in the Kit). .github/agent-runner/owner-checks.py keeps it.
 # - list: a merged pull request's "## Checks after merge" items join the issue; the owner's
 #   ticks and "wait <id>: ..." / "ready <id>" comments are applied and the order rebuilt.
 # - prove: after each deploy to dev, and daily, an agent proves the [dev] items on dev, ticks

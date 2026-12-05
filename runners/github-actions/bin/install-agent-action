@@ -411,7 +411,7 @@ else
   if [[ -n "$existing" ]]; then
     echo "workflows: updated $existing"
   else
-    body="Sets this repository up for the agent runner (the Kit's \`docs/adr/0001-github-action-as-agent-runner.md\`), written by its \`bin/install-agent-action\`.
+    body="Sets this repository up for the agent runner (the Kit's \`docs/adr/0001-github-action-as-agent-runner.md\`), written by its \`runners/github-actions/bin/install-agent-action\`.
 
 - \`agent.yml\`: adding \`ready-for-agent\` to an issue starts Claude Code on it. The run ends in a pull request, or in a comment and \`ready-for-human\`.
 - \`agent-mention.yml\`: an \`@claude\` comment on an issue or pull request, or in a review, starts a run that pushes to that branch.
