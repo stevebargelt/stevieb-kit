@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# scaffold-home — the files create-home writes into a home repo, and the plugin commands it runs.
+#
+#   scaffold-home <home-dir> --context <name> --kit <main|vX.Y.Z> --kit-clone <path>
+#                 --pstack-marketplace <source> --pstack-plugin <plugin@marketplace>
+#                 [--app <name>=<where>]... [--models-file <path>]
+#                 [--write [--accept <file>]...]
+#
+# Without --write it writes nothing: it prints each file as a diff against what is there now
+# ("== new", "== change", or "== same" when nothing would change), then the plugin commands.
+# With --write it writes every new file, and changes an existing file only when --accept names
+# it (its path as the plan prints it). It never runs the plugin commands.
+#
+# Existing files are merged, never replaced: the pointers file gets its Kit section, and its app
+# list when --app names the apps, CLAUDE.md an import of AGENTS.md, the glossary the Kit terms it
+# lacks, the coding standards a refreshed baseline above the home's own rules, and the
+# pstack-models rule its full model IDs turned into aliases. Any other file that exists is left
+# alone. It refuses a pstack-models rule with a full model ID it cannot turn into an alias,
+# markers that are not one start followed by one end, a file to merge with CRLF line ends, a
+# value with a line break, and an --accept that names no file in the plan.
+
+set -euo pipefail
+
+KIT="$(cd "$(dirname "$0")/../.." && pwd)"
+TEMPLATES="$(cd "$(dirname "$0")" && pwd)/templates"
+KIT_URL="https://github.com/stevebargelt/stevieb-kit.git"
+# A full model ID, Anthropic or Bedrock form, matched in any case. The aliases (opus, sonnet,
+# haiku, fable) never match.
+FULL_ID='claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude'
+
+die() { echo "scaffold-home: $*" >&2; exit 2; }
+
+HOME_DIR="" CONTEXT="" KIT_REF="" KIT_CLONE="" PSTACK_MARKETPLACE="" PSTACK_PLUGIN=""
+MODELS_FILE="$HOME/.claude/pstack-models.md" WRITE=0
+APPS=() ACCEPT=()
+while (( $# )); do
+  [[ "$1" != --* || "$1" == --write || $# -ge 2 ]] || die "$1 needs a value"
+  case "$1" in
+    --context) CONTEXT="${2:-}"; shift 2 ;;
+    --kit) KIT_REF="${2:-}"; shift 2 ;;
+    --kit-clone) KIT_CLONE="${2:-}"; shift 2 ;;
+    --pstack-marketplace) PSTACK_MARKETPLACE="${2:-}"; shift 2 ;;
+    --pstack-plugin) PSTACK_PLUGIN="${2:-}"; shift 2 ;;
+    --app) APPS+=("${2:-}"); shift 2 ;;
+    --models-file) MODELS_FILE="${2:-}"; shift 2 ;;
+    --write) WRITE=1; shift ;;
+    --accept) ACCEPT+=("${2:-}"); shift 2 ;;
+    -*) die "unknown option $1" ;;
+    *) [[ -z "$HOME_DIR" ]] || die "one home directory only"; HOME_DIR="$1"; shift ;;
+  esac
+done
+[[ -n "$HOME_DIR" ]] || die "name the home directory"
+[[ -n "$CONTEXT" ]] || die "--context is required (personal, work, ...)"
+[[ -n "$KIT_CLONE" ]] || die "--kit-clone is required: where this machine's clone of the Kit lives"
+[[ -n "$PSTACK_MARKETPLACE" ]] || die "--pstack-marketplace is required: the source pstack is installed from"
+[[ -n "$PSTACK_PLUGIN" ]] || die "--pstack-plugin is required: pstack's <plugin>@<marketplace>"
+[[ "$KIT_REF" == main || "$KIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--kit is main or a release tag such as v0.2.0, not '$KIT_REF'"
+[[ "$CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.-]*$ ]] || die "--context is letters, digits, spaces, '.', '_' or '-', not '$CONTEXT'"
+for value in "$HOME_DIR" "$KIT_CLONE" "$PSTACK_MARKETPLACE" "$PSTACK_PLUGIN" "$MODELS_FILE" "${APPS[@]+"${APPS[@]}"}"; do
+  [[ "$value" != *[$'\n\r']* ]] || die "a value cannot hold a line break: '$value'"
+done
+for app in "${APPS[@]+"${APPS[@]}"}"; do
+  [[ "$app" == ?*=?* ]] || die "--app is <name>=<where>, not '$app'"
+  [[ "$app" != *[\|\`]* ]] || die "--app cannot hold '|' or a backtick (it is a markdown table row): '$app'"
+done
+
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+# --- What each file should hold ---------------------------------------------------------------
+
+if [[ "$KIT_REF" == main ]]; then
+  FOLLOWS="This machine follows the Kit's \`main\`: a fix reaches it as soon as it merges."
+else
+  FOLLOWS="This machine pins the Kit at \`$KIT_REF\`: nothing changes here until the owner moves the pin."
+fi
+
+kit_section() {
+  cat <<EOF
+<!-- kit:start -->
+## The Kit
+
+$FOLLOWS The Kit's clone on this machine: \`$KIT_CLONE\`.
+Coding standards: [docs/coding-standards.md](docs/coding-standards.md), the Kit's baseline plus this
+home's own rules. Re-run the Kit's \`create-home\` skill to refresh the baseline or move the pin.
+<!-- kit:end -->
+EOF
+}
+
+apps_section() {
+  echo "<!-- apps:start -->"
+  echo "## Apps"
+  echo
+  echo "| App | Where |"
+  echo "|---|---|"
+  if (( ${#APPS[@]} == 0 )); then echo "| (none yet) | |"; fi
+  for app in "${APPS[@]+"${APPS[@]}"}"; do echo "| ${app%%=*} | \`${app#*=}\` |"; done
+  echo "<!-- apps:end -->"
+}
+
+# The file $1 with the block from line $2 to line $3 (or the one line $2, when $3 is the same)
+# replaced by the file $4, as is: its text is never read as escapes or a replacement pattern.
+replace_block() {
+  awk -v start="$2" -v end="$3" -v with="$4" \
+    '$0==start{while ((getline l < with) > 0) print l; close(with); skip=(start!=end); next}
+     skip && $0==end{skip=0; next} !skip' "$1"
+}
+
+# The file $1 with the block between $2 and $3 replaced by the file $4, or $4 appended when $1
+# lacks the block. Anything but one start marker followed by one end marker is refused: replacing
+# it would drop the home's text after the start marker.
+merge_block() {
+  if grep -qxF "$2" "$1"; then
+    local starts ends
+    starts="$(grep -nxF "$2" "$1" | cut -d: -f1)"; ends="$(grep -nxF "$3" "$1" | cut -d: -f1)"
+    [[ "$starts" != *$'\n'* && "$ends" =~ ^[0-9]+$ ]] && (( ends > starts )) \
+      || die "$1 needs one $2 followed by one $3; put the markers right first"
+    replace_block "$@"
+  else
+    cat "$1"; echo; cat "$4"
+  fi
+}
+
+# Each `**Term**:` block in the Kit's glossary whose term the glossary $1 lacks, each after a
+# blank line, copied as is. A term counts as there however the home bolds it (`**Kit**:`,
+# `**Kit:**`, `**kit** :`).
+kit_terms_lacking() {
+  awk 'function term(line) { line = substr(line, 3); sub(/\*\*.*/, "", line); sub(/[ :]+$/, "", line)
+                             return tolower(line) }
+       FILENAME==ARGV[1] { if (/^\*\*[^*]+\*\*/) have[term($0)]=1; next }
+       /^## Language/ {on=1; next}
+       on && /^\*\*[^*]+\*\*:$/ {keep = !(term($0) in have); if (keep) print ""}
+       on && keep && !/^$/ {print}' "$1" "$KIT/GLOSSARY.md"
+}
+
+baseline_block() {
+  echo "<!-- kit-baseline:start -->"
+  echo "<!-- The Kit's baseline (runners/github-actions/coding-standards.md). create-home refreshes everything between these markers: change it in the Kit, and put this home's rules below. -->"
+  echo
+  cat "$KIT/runners/github-actions/coding-standards.md"
+  echo
+  echo "<!-- kit-baseline:end -->"
+}
+
+want_pointers() {  # $1 existing file or empty
+  kit_section > "$T/kit"; apps_section > "$T/apps"
+  if [[ -z "$1" ]]; then
+    sed -e "s|{{CONTEXT}}|$CONTEXT|g" "$TEMPLATES/AGENTS.md" > "$T/pointers"
+    replace_block "$T/pointers" "{{APPS}}" "{{APPS}}" "$T/apps" > "$T/pointers2"
+    replace_block "$T/pointers2" "{{KIT}}" "{{KIT}}" "$T/kit"
+    return
+  fi
+  # An existing app list is replaced only when the owner named the apps this time; a pointers file
+  # with no app list gets one either way.
+  if (( ${#APPS[@]} )) || ! grep -qxF "<!-- apps:start -->" "$1"; then merge_block "$1" "<!-- apps:start -->" "<!-- apps:end -->" "$T/apps" > "$T/pointers"
+  else cat "$1" > "$T/pointers"; fi
+  merge_block "$T/pointers" "<!-- kit:start -->" "<!-- kit:end -->" "$T/kit"
+}
+
+want_glossary() {
+  if [[ -z "$1" ]]; then
+    sed "s|{{CONTEXT}}|$CONTEXT|g" "$TEMPLATES/GLOSSARY.md"
+    kit_terms_lacking /dev/null
+    return
+  fi
+  kit_terms_lacking "$1" > "$T/lacking"
+  if [[ -s "$T/lacking" ]]; then
+    awk 1 "$1"  # ends its last line, so the added terms start on their own
+    printf '\n<!-- The Kit'"'"'s terms this glossary lacked, added by create-home. -->\n'; cat "$T/lacking"
+  else
+    cat "$1"
+  fi
+}
+
+want_claude() {  # $1 existing file or empty: it must import the pointers file
+  if [[ -z "$1" ]]; then cat "$TEMPLATES/CLAUDE.md"
+  elif grep -qx '@AGENTS.md' "$1"; then cat "$1"
+  else cat "$1"; echo; echo '@AGENTS.md'; fi
+}
+
+want_standards() {
+  if [[ -z "$1" ]]; then
+    baseline_block; echo; cat "$TEMPLATES/coding-standards-home.md"
+  elif grep -qx '<!-- kit-baseline:start -->' "$1"; then
+    baseline_block > "$T/baseline"
+    merge_block "$1" "<!-- kit-baseline:start -->" "<!-- kit-baseline:end -->" "$T/baseline"
+  else
+    baseline_block; echo; echo "## This home's own rules"; echo
+    sed '1{/^# Coding standards$/d}' "$1" | sed '/./,$!d'
+  fi
+}
+
+want_models() {
+  if [[ -z "$1" ]]; then cat "$TEMPLATES/pstack-models.md"; return; fi
+  # Only a whole ID: one inside an ARN or a longer name is left whole, so the check below refuses it.
+  # The ID runs to its last letter or digit, so a suffix such as `-latest` goes with it.
+  sed -E -e 's#(^|[^[:alnum:]./:_-])((us|eu|apac|global)\.)?anthropic\.claude-(opus|sonnet|haiku|fable)[-a-z0-9.@:]*[a-z0-9]#\1\4#g' \
+         -e 's#(^|[^[:alnum:]./:_-])claude-(opus|sonnet|haiku|fable)-[0-9][-a-z0-9.@:]*[a-z0-9]#\1\2#g' "$1"
+}
+
+want_static() {  # template existing-or-empty
+  if [[ -n "$2" ]]; then cat "$2"; else cat "$TEMPLATES/$1"; fi
+}
+
+# --- Plan, then write ---------------------------------------------------------------------------
+
+PLANNED=()  # "label<TAB>path<TAB>wantfile"
+plan() {  # label path producer [args]
+  local label="$1" path="$2"; shift 2
+  local want="$T/${#PLANNED[@]}" have=""
+  [[ -e "$path" ]] && have="$path"
+  # A file it merges must have plain line ends: in a CRLF file no marker line matches, so a merge
+  # would add a second block instead of replacing the first.
+  if [[ -n "$have" && "$1" != want_static ]] && grep -q $'\r' "$have"; then
+    die "$path has Windows line ends (CRLF); convert it to LF first (dos2unix $path)"
+  fi
+  "$@" "$have" > "$want"
+  PLANNED+=("$label"$'\t'"$path"$'\t'"$want")
+}
+
+POINTERS=AGENTS.md
+[[ -e "$HOME_DIR/CLAUDE.md" && ! -e "$HOME_DIR/AGENTS.md" ]] && POINTERS=CLAUDE.md
+plan "$POINTERS" "$HOME_DIR/$POINTERS" want_pointers
+[[ "$POINTERS" == AGENTS.md ]] && plan CLAUDE.md "$HOME_DIR/CLAUDE.md" want_claude
+plan GLOSSARY.md "$HOME_DIR/GLOSSARY.md" want_glossary
+plan docs/adr/README.md "$HOME_DIR/docs/adr/README.md" want_static adr-README.md
+plan wiki/README.md "$HOME_DIR/wiki/README.md" want_static wiki-README.md
+plan docs/coding-standards.md "$HOME_DIR/docs/coding-standards.md" want_standards
+plan docs/agents/issue-tracker.md "$HOME_DIR/docs/agents/issue-tracker.md" want_static issue-tracker.md
+plan docs/agents/domain.md "$HOME_DIR/docs/agents/domain.md" want_static domain.md
+plan .scratch/README.md "$HOME_DIR/.scratch/README.md" want_static scratch-README.md
+plan "$MODELS_FILE" "$MODELS_FILE" want_models
+MODELS_WANT="${PLANNED[${#PLANNED[@]}-1]##*$'\t'}"
+
+if bad="$(grep -niE "$FULL_ID" "$MODELS_WANT")"; then
+  echo "scaffold-home: $MODELS_FILE names a full model ID with no alias to turn it into; name the role by alias (opus, sonnet, haiku) by hand:" >&2
+  echo "$bad" | sed 's/^/  /' >&2
+  exit 1
+fi
+
+accepted() { local a; for a in "${ACCEPT[@]+"${ACCEPT[@]}"}"; do [[ "$a" == "$1" ]] && return 0; done; return 1; }
+# An --accept that names no planned file is a typo: refuse it rather than keep a change silently.
+for a in "${ACCEPT[@]+"${ACCEPT[@]}"}"; do
+  printf '%s\n' "${PLANNED[@]}" | cut -f1 | grep -qxF -- "$a" || die "--accept $a names no file in the plan"
+done
+
+for entry in "${PLANNED[@]}"; do
+  IFS=$'\t' read -r label path want <<< "$entry"
+  if [[ ! -e "$path" ]]; then
+    echo "== new $label"; diff -u /dev/null "$want" | tail -n +3 || true
+    if (( WRITE )); then mkdir -p "$(dirname "$path")"; cp "$want" "$path"; echo "wrote $label"; fi
+  elif cmp -s "$path" "$want"; then
+    echo "== same $label"
+  else
+    echo "== change $label"; diff -u "$path" "$want" | tail -n +3 || true
+    if (( WRITE )); then
+      if accepted "$label"; then cp "$want" "$path"; echo "wrote $label"; else echo "kept $label (not accepted)"; fi
+    fi
+  fi
+done
+
+if [[ "$KIT_REF" == main ]]; then kit_source="$KIT_URL"; else kit_source="$KIT_URL#$KIT_REF"; fi
+echo "== plugins (run after the owner confirms them; scaffold-home never runs them)"
+cat <<EOF
+claude plugin marketplace add $kit_source
+claude plugin install stevieb-kit@stevieb-kit
+claude plugin marketplace add https://github.com/anthropics/claude-plugins-official.git
+claude plugin install mattpocock-skills@claude-plugins-official
+claude plugin marketplace add $PSTACK_MARKETPLACE
+claude plugin install $PSTACK_PLUGIN
+EOF
