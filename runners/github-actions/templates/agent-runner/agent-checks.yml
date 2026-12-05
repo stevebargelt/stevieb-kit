@@ -2,14 +2,14 @@ name: Agent checks
 
 # The repository's one "Owner checks" issue (label owner-checks): every check after a merge
 # in one place, grouped by sitting, the most held-up first (the home repo's
-# docs/adr/0003-owner-checks-issue.md). .github/agent-runner/owner-checks.py keeps it.
+# docs/adr/0003-owner-checks-issue.md, not in the Kit). .github/agent-runner/owner-checks.py keeps it.
 # - list: a merged pull request's "## Checks after merge" items join the issue; the owner's
 #   ticks and "wait <id>: ..." / "ready <id>" comments are applied and the order rebuilt.
 # - prove: after each deploy to dev, and daily, an agent proves the [dev] items on dev, ticks
 #   what passes with its evidence, files a ready-for-agent bug for what fails, and closes
 #   older checks a newer one covers.
 # - fail: the owner's "fail <id>: <what they saw>" comment becomes a ready-for-agent bug.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   pull_request:
     types: [closed]
