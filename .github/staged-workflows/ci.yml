@@ -1,0 +1,42 @@
+name: CI
+
+# The Kit's one required check: the plugin validates, every shell script passes shellcheck
+# at severity warning, as meatgeekv2 does, the GitHub Actions runner's installer renders
+# its golden workflows, its staged-workflow move passes its test, and setup-kit's script
+# passes its test.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Plugin validates
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          claude plugin validate .
+      - name: Shell scripts pass shellcheck
+        run: |
+          mapfile -t scripts < <(git ls-files | while read -r f; do
+            case "$f" in *.sh) echo "$f" ;; *) head -1 "$f" 2>/dev/null | grep -qE '^#!.*(ba|da)?sh' && echo "$f" ;; esac
+          done)
+          echo "shellcheck: ${#scripts[@]} scripts"
+          if (( ${#scripts[@]} )); then shellcheck --severity=warning "${scripts[@]}"; fi
+      - name: Installer dry runs match their golden files
+        run: runners/github-actions/bin/test-install-dry-run
+      - name: Staged-workflow move test
+        run: runners/github-actions/bin/test-install-workflows
+      - name: setup-kit script test
+        run: skills/setup-kit/scripts/test-setup-kit

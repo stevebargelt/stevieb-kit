@@ -9,7 +9,7 @@
     {
       "name": "stevieb-kit",
       "source": "./",
-      "description": "The Kit: keeping docs true to code (create-doc-map, maintain-docs); runners and setup skills to come."
+      "description": "The Kit: keeping docs true to code (create-doc-map, maintain-docs), bringing a repository onto the Kit (setup-kit) and the GitHub Actions agent runner."
     }
   ]
 }
