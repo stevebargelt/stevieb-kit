@@ -1,15 +1,15 @@
 name: Agent checks
 
 # The repository's one "Owner checks" issue (label owner-checks): every check after a merge
-# in one place, grouped by sitting, the most held-up first (the home repo's
-# docs/adr/0003-owner-checks-issue.md). .github/agent-runner/owner-checks.py keeps it.
+# in one place, grouped by sitting, the most held-up first (why one issue: the personal
+# home's own ADR on owner checks, not in the Kit). .github/agent-runner/owner-checks.py keeps it.
 # - list: a merged pull request's "## Checks after merge" items join the issue; the owner's
 #   ticks and "wait <id>: ..." / "ready <id>" comments are applied and the order rebuilt.
 # - prove: after each deploy to dev, and daily, an agent proves the [dev] items on dev, ticks
 #   what passes with its evidence, files a ready-for-agent bug for what fails, and closes
 #   older checks a newer one covers.
 # - fail: the owner's "fail <id>: <what they saw>" comment becomes a ready-for-agent bug.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   pull_request:
     types: [closed]
@@ -154,7 +154,7 @@ jobs:
           plugins: mattpocock-skills@claude-plugins-official
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@          prompt: |
             You keep issue #${{ steps.todo.outputs.issue }} in ${{ github.repository }}, its "Owner checks": every check
@@ -241,7 +241,7 @@ jobs:
           plugins: mattpocock-skills@claude-plugins-official
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@          prompt: |
             The owner reports a failed check on issue #${{ github.event.issue.number }} ("Owner checks") in

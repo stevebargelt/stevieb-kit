@@ -6,7 +6,7 @@ name: Agent docs pass
 # agent-review like any other, with the same holds. No drift: no pull request, only a run
 # summary. Runs only where the repository variable AGENT_DOCS is true and the map exists.
 # "Run workflow" runs it by hand.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   schedule:
     - cron: '17 10 * * 1'
@@ -57,7 +57,7 @@ jobs:
             stevieb-kit@stevieb-kit
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@          prompt: |
             You are the weekly docs pass of ${{ github.repository }}. No one is here to answer questions: make

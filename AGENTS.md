@@ -11,10 +11,30 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | `.claude-plugin/` | The plugin and its marketplace (`stevieb-kit@stevieb-kit`) |
 | `skills/<name>/SKILL.md` | The Kit's own skills. A skill another plugin ships (Matt Pocock's, pstack) is never copied here |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
+| `docs/adr/` | The Kit's decisions |
+
+## Docs
+
+| Doc | Read it to |
+|---|---|
+| [runners/github-actions/docs/agent-runner-setup.md](runners/github-actions/docs/agent-runner-setup.md) | Set an app up for the GitHub Actions runner from a clone of the Kit, and use it day to day |
+| [runners/github-actions/docs/agent-runners.md](runners/github-actions/docs/agent-runners.md) | See why the GitHub Action was chosen over the other runners |
+| [docs/adr/0001-github-action-as-agent-runner.md](docs/adr/0001-github-action-as-agent-runner.md) | ADR 0001: the Claude Code GitHub Action is the agent runner |
+| [docs/adr/0002-agent-runner-per-issue.md](docs/adr/0002-agent-runner-per-issue.md) | ADR 0002: an agent run gets macOS only for iOS work |
+| [docs/adr/0003-kit-installed-by-each-home.md](docs/adr/0003-kit-installed-by-each-home.md) | ADR 0003: the Kit is installed by each home, and work runs in sessions on markdown tickets |
 
 ## Conventions
 
-- Skills name models by alias only (`opus`, `sonnet`, `haiku`): each machine decides what an alias means.
+- Skills, templates and installer output name models by alias only (`opus`, `sonnet`, `haiku`),
+  never by full model ID: each machine decides what an alias means. On the Anthropic API an alias
+  resolves to Claude Code's current model for it. A machine that wants another model, or runs on
+  Amazon Bedrock (`CLAUDE_CODE_USE_BEDROCK=1`, where an Anthropic model ID does not resolve), maps
+  each alias in its own Claude Code settings (`~/.claude/settings.json`, under `env`):
+  `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and
+  `ANTHROPIC_DEFAULT_HAIKU_MODEL`, each set to the Bedrock model ID or inference profile. A
+  GitHub Actions runner has no `~/.claude`: it sets the same variables under `env` in its
+  workflow's `settings` input. Enforced by `runners/github-actions/bin/test-install-dry-run`, which fails on a full model ID
+  in the templates, the baseline, the skills or the golden files.
 - Nothing from a home flows back into the Kit: no app names, no employer details.
 - Releases are tags (`v0.x.y`). The personal home follows `main`; a work machine pins a tag.
 - `claude plugin validate .` passes before every push.

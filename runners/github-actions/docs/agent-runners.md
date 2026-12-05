@@ -1,6 +1,6 @@
 # Choosing an agent runner
 
-Which **agent runner** (see `GLOSSARY.md`) takes the apps' `ready-for-agent` issues and turns them into pull requests. Paper comparison, to decide whether a side-by-side test on Pocket is needed. The choice itself goes in an ADR.
+Which **agent runner** (see [GLOSSARY.md](../../../GLOSSARY.md)) takes the apps' `ready-for-agent` issues and turns them into pull requests. Paper comparison, to decide whether a side-by-side test on Pocket is needed. The choice itself goes in an ADR.
 
 Verified: 2026-11-26, including the smoke test below. Sources: Sandcastle repository and docs, `anthropics/claude-code-action` docs, the Forge checkout, the Paperclip archive in `archive/`. Items marked _unconfirmed_ were not found in the docs.
 
@@ -61,14 +61,14 @@ No. Both run the same agent and prompt underneath, so their code should come out
 
 ## Result
 
-The Action was chosen; see `docs/adr/0001-github-action-as-agent-runner.md`. To install and run it: [agent-runner-setup.md](agent-runner-setup.md). The workflows come from `templates/agent-runner/`.
+The Action was chosen; see [ADR 0001](../../../docs/adr/0001-github-action-as-agent-runner.md). To install and run it from a clone of the Kit: [agent-runner-setup.md](agent-runner-setup.md). The workflows come from `runners/github-actions/templates/agent-runner/`.
 
 Smoke test, 2026-11-26, Pocket #21 → PR #24:
 
 - The first run failed in one turn with nothing spent. It worked once the token secret was set again. The action hides the error text unless `display_report: true` is on.
 - `gh` in the run authenticates as the Claude GitHub App: it opened the PR itself, and that PR started CI, which passed.
 - `mattpocock-skills` installed from the official marketplace. The PR has a second commit of fixes after the first, which is what the review step should leave.
-- 63 turns, about 3 minutes, on the action's default model (Sonnet 5.5). To use a different model, set `--model` in `claude_args`.
+- 63 turns, about 3 minutes, on the action's default model (Sonnet 5.5). To use a different model, set `--model` in `claude_args`, by alias (`opus`, `sonnet`, `haiku`); the templates set `--model opus`.
 - The run's own review missed one failure: its hatch overlay put the hottest key's label at 2.73:1. A `/code-review` from the owner's session caught it.
 
 ## Review fixes: `@claude` on the PR

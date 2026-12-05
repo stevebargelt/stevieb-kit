@@ -7,7 +7,7 @@ name: Agent architecture review
 # It publishes only Strong or Worth-exploring proposals, and skips while 10 of its proposals
 # are open. Runs only where the repository variable AGENT_ARCHITECTURE_REVIEW is true.
 # Adapted from mattpocock/course-video-manager's architecture-review.yml.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   schedule:
     - cron: '0 9 * * 1-5'
@@ -65,7 +65,7 @@ jobs:
           plugins: mattpocock-skills@claude-plugins-official
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@          prompt: |
             You are the weekday architecture review of ${{ github.repository }}. Find one fresh **deepening
