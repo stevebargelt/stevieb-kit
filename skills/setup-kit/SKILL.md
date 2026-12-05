@@ -71,9 +71,15 @@ Later: name it and go on.
 
 ## 6. Coding standards
 
-`CODING_STANDARDS.md` at the root is the one file `/code-review` and the runner's review read.
-It is the Kit's baseline between `kit-baseline` markers, then `## This repository`: that
-repository's own rules, which setup-kit never touches.
+`CODING_STANDARDS.md` at the root is the file `/code-review` reads, and the runner's agent and
+review read it too. It is the Kit's baseline between `kit-baseline` markers, then
+`## This repository`: that repository's own rules, which setup-kit never touches. Anything above
+the begin marker (a title, a badge) is kept as well.
+
+With the GitHub Actions runner installed, the repository also has the installer's own copy of
+the baseline, `docs/agents/coding-standards.md`, which the runner reads alongside this file.
+`"$SK" standards` does not refresh that copy: after a Kit release, tell the user to re-run the
+installer too.
 
 - `missing`: show the user the baseline's headings and the empty repository section, then run
   `"$SK" standards`.

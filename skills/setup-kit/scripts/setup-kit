@@ -31,8 +31,9 @@ remote_of() {
   name="$(git -C "$r" remote | grep -x origin || git -C "$r" remote | head -1)" || true
   [[ -n "$name" ]] || { echo none; return; }
   url="$(git -C "$r" remote get-url "$name")"
-  if [[ "$url" =~ ^(https://|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$ ]]; then
-    echo "github ${BASH_REMATCH[2]%.git}"
+  # https or ssh, with or without a user, a port or a trailing slash; scp-style git@github.com:o/r.
+  if [[ "${url%/}" =~ ^(https://([^@/]+@)?|ssh://([^@/]+@)?|git@)github\.com(:[0-9]+)?[:/]([^/]+/[^/]+)$ ]]; then
+    echo "github ${BASH_REMATCH[5]%.git}"
   else
     echo "other $url"
   fi
@@ -51,17 +52,28 @@ tracker_of() {
   esac
 }
 
-# The file standards would write, on stdout.
+# Whether the file has the Kit's markers: a begin line, then an end line after it. Matching the
+# begin line by its prefix keeps a file managed when a Kit release rewords the marker's comment.
+BEGIN_PREFIX='<!-- kit-baseline:begin'
+managed() {
+  awk -v b="$BEGIN_PREFIX" -v e="$END" 'in_b && $0 == e { found = 1; exit } index($0, b) == 1 { in_b = 1 } END { exit !found }' "$1"
+}
+
+# The file standards would write, on stdout. Only the lines from the begin marker to the end
+# marker are the Kit's; whatever the repository put above or below them is kept as it is.
 render_standards() {
   local f="$1/CODING_STANDARDS.md"
   [[ -f "$BASELINE" ]] || die "the Kit's baseline is missing: $BASELINE"
+  if [[ -f "$f" ]] && managed "$f"; then
+    awk -v b="$BEGIN_PREFIX" 'index($0, b) == 1 { exit } { print }' "$f"
+  fi
   echo "$BEGIN"
   cat "$BASELINE"
   echo "$END"
   if [[ ! -f "$f" ]]; then
     printf '\n## This repository\n\nRules for this repository only, added to the baseline above. setup-kit never changes this section.\n'
-  elif grep -qxF "$END" "$f"; then
-    sed -n "\\|^$END\$|,\$p" "$f" | tail -n +2
+  elif managed "$f"; then
+    awk -v b="$BEGIN_PREFIX" -v e="$END" 'after { print } in_b && $0 == e { after = 1 } index($0, b) == 1 { in_b = 1 }' "$f"
   else
     # A file from before the Kit: it all becomes the repository's own section.
     printf '\n## This repository\n\n'
@@ -73,7 +85,7 @@ render_standards() {
 standards_state() {
   local f="$1/CODING_STANDARDS.md"
   if [[ ! -f "$f" ]]; then echo missing
-  elif ! grep -qxF "$END" "$f"; then echo unmanaged
+  elif ! managed "$f"; then echo unmanaged
   elif render_standards "$1" | cmp -s - "$f"; then echo current
   else echo stale
   fi
@@ -106,7 +118,9 @@ case "$cmd" in
     esac
     ;;
   runner)
-    choice="${1:-}"; r="$(repo_dir "${2:-}")"
+    choice="${1:-}"
+    [[ "$choice" == none || "$choice" == github-actions ]] || die "runner is none or github-actions, not '${choice}'"
+    r="$(repo_dir "${2:-}")"
     case "$choice" in
       none) echo "runner: none" ;;
       github-actions)
@@ -115,7 +129,6 @@ case "$cmd" in
         echo "runner: github-actions"
         echo "next: AGENT_CLONE_ROOT=$(dirname "$r") <your Kit clone>/runners/github-actions/bin/install-agent-action $(basename "$r") --dry-run"
         ;;
-      *) die "runner is none or github-actions, not '${choice}'" ;;
     esac
     ;;
   *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; [[ "$cmd" == -h || "$cmd" == --help ]] || exit 2 ;;

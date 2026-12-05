@@ -49,9 +49,12 @@ expect "no remote: seen" "remote: none"
 expect "no remote: local markdown suggested" "tracker-suggested: local"
 "$SK" explore "$T/lab-app" > "$T/out" 2>&1
 expect "non-GitHub remote: local markdown suggested" "tracker-suggested: local"
-git -C "$T/gh-app" remote set-url origin git@github.com:someone/gh-app
-"$SK" explore "$T/gh-app" > "$T/out" 2>&1
-expect "ssh github remote: seen" "remote: github someone/gh-app"
+for url in git@github.com:someone/gh-app https://github.com/someone/gh-app/ \
+           https://someone@github.com/someone/gh-app.git ssh://git@github.com:22/someone/gh-app.git; do
+  git -C "$T/gh-app" remote set-url origin "$url"
+  "$SK" explore "$T/gh-app" > "$T/out" 2>&1
+  expect "github remote $url: seen" "remote: github someone/gh-app"
+done
 
 tracker gh-app GitHub
 tracker local-app "Local Markdown"
@@ -67,6 +70,9 @@ for app in local-app lab-app; do
   else fail "runner on $app: failed for another reason"; fi
 done
 if "$SK" runner none "$T/local-app" > "$T/out" 2>&1; then ok "no runner: accepted anywhere"; else fail "no runner: refused"; fi
+mkdir "$T/not-a-repo"
+if (cd "$T/not-a-repo" && "$SK" runner) > "$T/out" 2>&1; then fail "runner with no choice: accepted"
+else expect "runner with no choice: says so, not that the directory is wrong" "setup-kit: runner is none or github-actions, not ''"; fi
 
 # --- Coding standards: the baseline, then the repository's section; a re-run refreshes only the baseline.
 "$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "standards before setup: missing" "standards: missing"
@@ -95,6 +101,15 @@ if tail -1 "$f" | grep -qxF -- "- Every API route has a contract test."; then ok
 else fail "baseline changed: the repository's rule lost"; fi
 "$SK" standards "$T/gh-app" > "$T/out" 2>&1; expect "baseline changed, run twice: unchanged" "CODING_STANDARDS.md: unchanged"
 
+# Text the repository put above the begin marker is its own too: a refresh keeps it.
+git -C "$T/gh-app" add -A && git -C "$T/gh-app" commit -q -m refresh
+{ echo "# Coding standards for gh-app"; cat "$f"; } > "$f.new" && mv "$f.new" "$f"
+"$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "title above the baseline: still current" "standards: current"
+sed -i.bak 's/^- Read the README first (changed baseline)\.$/- Read the README first (changed again)./' "$BASELINE" && rm -f "$BASELINE.bak"
+"$SK" standards "$T/gh-app" > "$T/out" 2>&1; expect "title above the baseline: refreshed" "CODING_STANDARDS.md: baseline refreshed"
+if head -1 "$f" | grep -qxF "# Coding standards for gh-app"; then ok "title above the baseline: kept"
+else head -3 "$f" > "$T/out"; fail "title above the baseline: lost"; fi
+
 # A CODING_STANDARDS.md from before the Kit becomes the repository's section, word for word.
 printf '# Our rules\n\n- Tabs, not spaces.\n' > "$T/local-app/CODING_STANDARDS.md"
 "$SK" explore "$T/local-app" > "$T/out" 2>&1; expect "existing standards: unmanaged" "standards: unmanaged"
@@ -102,6 +117,16 @@ printf '# Our rules\n\n- Tabs, not spaces.\n' > "$T/local-app/CODING_STANDARDS.m
 if tail -3 "$T/local-app/CODING_STANDARDS.md" | diff -q - <(printf '# Our rules\n\n- Tabs, not spaces.\n') > /dev/null; then ok "existing standards: kept below the baseline"
 else tail -5 "$T/local-app/CODING_STANDARDS.md" > "$T/out"; fail "existing standards: not kept"; fi
 "$SK" explore "$T/local-app" > "$T/out" 2>&1; expect "existing standards, adopted: current" "standards: current"
+
+# A file from before the Kit that happens to hold the end marker, with no begin marker, is not the
+# Kit's: none of it is dropped.
+repo marker-app
+printf 'Rule A, above the stray marker.\n<!-- kit-baseline:end -->\nRule B.\n' > "$T/marker-app/CODING_STANDARDS.md"
+"$SK" explore "$T/marker-app" > "$T/out" 2>&1; expect "stray end marker: unmanaged" "standards: unmanaged"
+"$SK" standards "$T/marker-app" > "$T/out" 2>&1
+if grep -qxF "Rule A, above the stray marker." "$T/marker-app/CODING_STANDARDS.md" && grep -qxF "Rule B." "$T/marker-app/CODING_STANDARDS.md"
+then ok "stray end marker: every rule kept"; else cp "$T/marker-app/CODING_STANDARDS.md" "$T/out"; fail "stray end marker: a rule lost"; fi
+"$SK" explore "$T/marker-app" > "$T/out" 2>&1; expect "stray end marker, adopted: current" "standards: current"
 
 # --- Not a repository: refused.
 mkdir "$T/plain"
