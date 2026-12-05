@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# setup-kit: the parts of the setup-kit skill that must come out the same every time.
+#
+#   setup-kit explore  [repo]                    what the repository has today, one "key: value" a line
+#   setup-kit standards [repo]                   writes CODING_STANDARDS.md: the Kit's baseline, then the
+#                                                repository's own section; a re-run refreshes the baseline only
+#   setup-kit runner <none|github-actions> [repo]  refuses github-actions unless the tracker is GitHub Issues
+#
+# repo defaults to the current directory. Nothing here talks to a network: the remote is read
+# from git config, the tracker from docs/agents/issue-tracker.md (written by
+# /setup-matt-pocock-skills), the baseline from the Kit this script ships in.
+
+set -euo pipefail
+
+KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
+BASELINE="$KIT/runners/github-actions/coding-standards.md"
+BEGIN='<!-- kit-baseline:begin. Written by the Kit'"'"'s setup-kit from its baseline coding standards; a re-run replaces everything up to kit-baseline:end. Add this repository'"'"'s rules below that line, not here. -->'
+END='<!-- kit-baseline:end -->'
+
+die() { echo "setup-kit: $*" >&2; exit 1; }
+
+repo_dir() {
+  local r="${1:-.}"
+  [[ -d "$r" ]] || die "$r is not a directory"
+  git -C "$r" rev-parse --show-toplevel 2>/dev/null || die "$r is not a git repository"
+}
+
+# github <owner/name>, other <url>, or none. origin wins; otherwise the first remote.
+remote_of() {
+  local r="$1" name url
+  name="$(git -C "$r" remote | grep -x origin || git -C "$r" remote | head -1)" || true
+  [[ -n "$name" ]] || { echo none; return; }
+  url="$(git -C "$r" remote get-url "$name")"
+  if [[ "$url" =~ ^(https://|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$ ]]; then
+    echo "github ${BASH_REMATCH[2]%.git}"
+  else
+    echo "other $url"
+  fi
+}
+
+# github, gitlab, local, other, or none: what /setup-matt-pocock-skills recorded.
+tracker_of() {
+  local f="$1/docs/agents/issue-tracker.md" h
+  [[ -f "$f" ]] || { echo none; return; }
+  h="$(head -1 "$f")"
+  case "$h" in
+    "# Issue tracker: GitHub"*) echo github ;;
+    "# Issue tracker: GitLab"*) echo gitlab ;;
+    "# Issue tracker: Local"*) echo local ;;
+    *) echo other ;;
+  esac
+}
+
+# The file standards would write, on stdout.
+render_standards() {
+  local f="$1/CODING_STANDARDS.md"
+  [[ -f "$BASELINE" ]] || die "the Kit's baseline is missing: $BASELINE"
+  echo "$BEGIN"
+  cat "$BASELINE"
+  echo "$END"
+  if [[ ! -f "$f" ]]; then
+    printf '\n## This repository\n\nRules for this repository only, added to the baseline above. setup-kit never changes this section.\n'
+  elif grep -qxF "$END" "$f"; then
+    sed -n "\\|^$END\$|,\$p" "$f" | tail -n +2
+  else
+    # A file from before the Kit: it all becomes the repository's own section.
+    printf '\n## This repository\n\n'
+    cat "$f"
+  fi
+}
+
+# missing, current, stale (the baseline changed) or unmanaged (no Kit markers).
+standards_state() {
+  local f="$1/CODING_STANDARDS.md"
+  if [[ ! -f "$f" ]]; then echo missing
+  elif ! grep -qxF "$END" "$f"; then echo unmanaged
+  elif render_standards "$1" | cmp -s - "$f"; then echo current
+  else echo stale
+  fi
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  explore)
+    r="$(repo_dir "${1:-}")"
+    read -r kind where <<<"$(remote_of "$r")"
+    echo "repository: $r"
+    echo "remote: $kind${where:+ $where}"
+    # GitHub Issues only where the repository is on GitHub; local markdown otherwise.
+    [[ "$kind" == github ]] && echo "tracker-suggested: github" || echo "tracker-suggested: local"
+    echo "tracker: $(tracker_of "$r")"
+    if [[ -f "$r/.github/workflows/agent.yml" ]]; then echo "runner: github-actions"; else echo "runner: none"; fi
+    echo "standards: $(standards_state "$r")"
+    if [[ -f "$r/docs/doc-map.md" ]]; then echo "doc-map: yes"; else echo "doc-map: no"; fi
+    ;;
+  standards)
+    r="$(repo_dir "${1:-}")"
+    state="$(standards_state "$r")"
+    if [[ "$state" == current ]]; then echo "CODING_STANDARDS.md: unchanged"; exit 0; fi
+    render_standards "$r" > "$r/CODING_STANDARDS.md.new"
+    mv "$r/CODING_STANDARDS.md.new" "$r/CODING_STANDARDS.md"
+    case "$state" in
+      missing) echo "CODING_STANDARDS.md: written" ;;
+      stale) echo "CODING_STANDARDS.md: baseline refreshed" ;;
+      unmanaged) echo "CODING_STANDARDS.md: baseline added; the existing rules are now the repository's section" ;;
+    esac
+    ;;
+  runner)
+    choice="${1:-}"; r="$(repo_dir "${2:-}")"
+    case "$choice" in
+      none) echo "runner: none" ;;
+      github-actions)
+        t="$(tracker_of "$r")"
+        [[ "$t" == github ]] || die "refused: the GitHub Actions runner takes its work from GitHub Issues, and this repository's tracker is $t (docs/agents/issue-tracker.md). Choose none, or move the tracker to GitHub Issues first."
+        echo "runner: github-actions"
+        echo "next: AGENT_CLONE_ROOT=$(dirname "$r") <your Kit clone>/runners/github-actions/bin/install-agent-action $(basename "$r") --dry-run"
+        ;;
+      *) die "runner is none or github-actions, not '${choice}'" ;;
+    esac
+    ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; [[ "$cmd" == -h || "$cmd" == --help ]] || exit 2 ;;
+esac
