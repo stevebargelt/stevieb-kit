@@ -1,9 +1,10 @@
 name: CI
 
 # The Kit's one required check: the plugin validates, every shell script passes shellcheck
-# at severity warning, as meatgeekv2 does, the GitHub Actions runner's installer renders
-# its golden workflows, its staged-workflow move passes its test, and setup-kit's script
-# passes its test.
+# at severity warning, the GitHub Actions runner's installer renders its golden workflows,
+# its staged-workflow move passes its test, setup-kit's script passes its test, and
+# create-home's proof runs write every file it promises, alias-only, without touching what
+# was not accepted.
 on:
   push:
     branches: [main]
@@ -40,3 +41,5 @@ jobs:
         run: runners/github-actions/bin/test-install-workflows
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
+      - name: create-home proof runs
+        run: skills/create-home/scripts/test-create-home
