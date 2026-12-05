@@ -3,7 +3,8 @@ name: CI
 # The Kit's one required check, `check`:
 #   - the plugin validates;
 #   - every shell script passes shellcheck at severity warning, as meatgeekv2 does;
-#   - the GitHub Actions runner's installer renders its golden workflows
+#   - the GitHub Actions runner's installer renders its golden workflows, and the templates, the
+#     baseline, the skills and the golden files name models by alias only, never by full model ID
 #     (runners/github-actions/bin/test-install-dry-run);
 #   - the runner's install-workflows move step passes its test
 #     (runners/github-actions/bin/test-install-workflows).
