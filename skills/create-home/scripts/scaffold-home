@@ -12,12 +12,14 @@
 # it (its path as the plan prints it). It never runs the plugin commands.
 #
 # Existing files are merged, never replaced: the pointers file gets its Kit section, and its app
-# list when --app names the apps, CLAUDE.md an import of AGENTS.md, the glossary the Kit terms it
-# lacks, the coding standards a refreshed baseline above the home's own rules, and the
-# pstack-models rule its full model IDs turned into aliases. Any other file that exists is left
-# alone. It refuses a pstack-models rule with a full model ID it cannot turn into an alias,
-# markers that are not one start followed by one end, a file to merge with CRLF line ends, a
-# value with a line break, and an --accept that names no file in the plan.
+# list when --app names the apps (but none when it has an Apps heading of its own, which a
+# "note:" line under its diff says), CLAUDE.md an import of AGENTS.md, the glossary the Kit terms
+# it lacks, the coding standards a refreshed baseline above the home's own rules (from a file with
+# no baseline markers, the sections an older copy of the baseline holds are dropped, not kept as
+# the home's own), and the pstack-models rule its full model IDs turned into aliases. Any other
+# file that exists is left alone. It refuses a pstack-models rule with a full model ID it cannot
+# turn into an alias, markers that are not one start followed by one end, a file to merge with
+# CRLF line ends, a value with a line break, and an --accept that names no file in the plan.
 
 set -euo pipefail
 
@@ -157,8 +159,13 @@ want_pointers() {  # $1 existing file or empty
     return
   fi
   # An existing app list is replaced only when the owner named the apps this time; a pointers file
-  # with no app list gets one either way.
-  if (( ${#APPS[@]} )) || ! grep -qxF "<!-- apps:start -->" "$1"; then merge_block "$1" "<!-- apps:start -->" "<!-- apps:end -->" "$T/apps" > "$T/pointers"
+  # with no app list gets one either way. An Apps heading the home wrote itself, without the
+  # markers, is its app list: a second one is not added, and the plan says so.
+  if ! grep -qxF "<!-- apps:start -->" "$1" && grep -qiE '^#+[[:space:]]+Apps[[:space:]]*$' "$1"; then
+    cat "$1" > "$T/pointers"
+    echo "note: $POINTERS already has an Apps heading without create-home's markers, so no app list is added." > "$NOTE"
+    if (( ${#APPS[@]} )); then echo "note: add these apps to it by hand: ${APPS[*]}" >> "$NOTE"; fi
+  elif (( ${#APPS[@]} )) || ! grep -qxF "<!-- apps:start -->" "$1"; then merge_block "$1" "<!-- apps:start -->" "<!-- apps:end -->" "$T/apps" > "$T/pointers"
   else cat "$1" > "$T/pointers"; fi
   merge_block "$T/pointers" "<!-- kit:start -->" "<!-- kit:end -->" "$T/kit"
 }
@@ -191,9 +198,46 @@ want_standards() {
     baseline_block > "$T/baseline"
     merge_block "$1" "<!-- kit-baseline:start -->" "<!-- kit-baseline:end -->" "$T/baseline"
   else
-    baseline_block; echo; echo "## This home's own rules"; echo
-    sed '1{/^# Coding standards$/d;}' "$1" | sed '/./,$!d'
+    home_own_rules "$1" > "$T/own"
+    baseline_block; echo
+    if [[ -s "$T/own" ]]; then echo "## This home's own rules"; echo; cat "$T/own"
+    else cat "$TEMPLATES/coding-standards-home.md"; fi
   fi
+}
+
+# What a standards file $1 with no baseline markers holds beyond the Kit's baseline, so an older
+# copy of the baseline does not land a second time as the home's own rules. Each `## ` section is
+# dropped when the baseline has a section with the same heading whose lines include the section's
+# own (blank lines aside) in the same order: the old copy, before the Kit added lines to it. So is
+# the text above the first `## ` when the baseline's text there covers it. That text never keeps
+# its `# ` title or the Kit's "Copied from the Kit" comment: the baseline above has its own title,
+# and the home's own rules are the home's to change. Everything else is the home's own, kept as
+# is, without leading blanks.
+home_own_rules() {
+  awk 'function nonblank(text, out,   n, i, k, l) {
+         n = split(text, l, "\n"); k = 0
+         for (i = 1; i <= n; i++) if (l[i] ~ /[^ \t]/) out[++k] = l[i]
+         return k }
+       function covered(old, base,   o, b, no, nb, i, j) {
+         no = nonblank(old, o); nb = nonblank(base, b); j = 1
+         for (i = 1; i <= no; i++) { while (j <= nb && b[j] != o[i]) j++; if (j > nb) return 0; j++ }
+         return 1 }
+       function preamble_body(text,   n, i, l, out) {
+         n = split(text, l, "\n"); out = ""
+         if (n && l[n] == "") n--
+         for (i = 1; i <= n; i++) if (l[i] !~ /^# / && l[i] !~ /^[ \t]*<!-- Copied from the Kit.*-->[ \t]*$/) out = out l[i] "\n"
+         return out }
+       FNR == 1 { file++; sec = 0 }
+       file == 1 { if (/^## /) { head = $0; has[head] = 1 }
+                   base[head] = base[head] $0 "\n"; next }
+       /^## / { heads[++sec] = $0 }
+       { body[sec] = body[sec] $0 "\n" }
+       END {
+         for (s = 0; s <= sec; s++) {
+           if (s == 0) { body[0] = preamble_body(body[0]); if (covered(body[0], base[""])) continue }
+           else if ((heads[s] in has) && covered(body[s], base[heads[s]])) continue
+           out = out body[s] }
+         sub(/^([ \t]*\n)+/, "", out); printf "%s", out }' "$KIT/runners/github-actions/coding-standards.md" "$1"
 }
 
 want_models() {
@@ -220,6 +264,7 @@ plan() {  # label path producer [args]
   if [[ -n "$have" && "$1" != want_static ]] && grep -q $'\r' "$have"; then
     die "$path has Windows line ends (CRLF); convert it to LF first (dos2unix $path)"
   fi
+  NOTE="$want.note"  # what the producer has to tell the owner about this file, printed after its diff
   "$@" "$have" > "$want"
   PLANNED+=("$label"$'\t'"$path"$'\t'"$want")
 }
@@ -263,6 +308,7 @@ for entry in "${PLANNED[@]}"; do
       if accepted "$label"; then cp "$want" "$path"; echo "wrote $label"; else echo "kept $label (not accepted)"; fi
     fi
   fi
+  if [[ -s "$want.note" ]]; then cat "$want.note"; fi
 done
 
 if [[ "$KIT_REF" == main ]]; then kit_source="$KIT_URL"; else kit_source="$KIT_URL#$KIT_REF"; fi
