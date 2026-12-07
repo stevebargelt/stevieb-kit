@@ -76,4 +76,54 @@ session in that project's repository:
 4. **Commit the tickets** (`.scratch/` is committed, never git-ignored, so every worktree sees them)
    and stop adding the project's work to Forge, so there is one backlog.
 
-Closed Forge tickets are not converted: git history and Forge keep them.
+Closed Forge tickets are not converted. Where they are kept depends on where the project kept its
+tickets:
+
+- **As files** (`backlog/`): git history keeps them, so removing `backlog/` loses nothing.
+- **In Forge's database:** only `~/.forge/forge.db` keeps them. Keep that file after Forge is gone,
+  and after its last project has moved; it is the only record of those tickets.
+
+### Removing what Forge left behind
+
+The order keeps `forge backlog` working until it is no longer needed: **tickets first, removal
+second, the machine last.**
+
+1. **Tickets first.** Steps 1 to 4 above, ending in the ticket commit. Nothing is removed before it.
+2. **The repository second, as its own commit after the ticket commit.** The session looks for:
+   - the file backlog folder, `backlog/`;
+   - the project config folder, `.forge/`;
+   - Forge's lines in `.gitignore`;
+   - the Forge orient and handoff skills or commands under `.claude/` and `.agents/`;
+   - each mention of Forge in the pointers file (`AGENTS.md` or `CLAUDE.md`) and the docs.
+
+   **List, then confirm.** The session lists everything it found, with each path and each line it
+   would change, and deletes nothing until the owner confirms the list. The owner may strike items
+   from it; only what is confirmed is removed.
+3. **The machine last, after the last project has moved off Forge.** The user-level `forge-*`
+   skills and the Forge-stamped orient, handoff and status commands, under `~/.claude/` and
+   `~/.agents/`. The same list-then-confirm rule applies. `~/.forge/forge.db` stays (see above)
+   when any project kept its tickets in it.
+
+### The prompt
+
+Paste this into a session in the home repo, with `<path>` set to the project's repository:
+
+```text
+Move the project at <path> off Forge, following "Leaving Forge" in the Kit's
+docs/working-in-sessions.md. Work in that repository.
+
+1. If <path>/docs/agents/issue-tracker.md is missing, run setup-kit there first and choose
+   local markdown as the tracker.
+2. Convert the open tickets: read `forge backlog`, write one local-markdown ticket per open
+   ticket under .scratch/<epic-slug>/issues/, list the blockers you think you see and wait for
+   me to confirm them, then commit the tickets on their own.
+3. Find what Forge left in the repository: backlog/, .forge/, Forge's lines in .gitignore, the
+   Forge orient and handoff skills or commands under .claude/ and .agents/, and every mention of
+   Forge in the pointers file and the docs. List all of it, with paths and lines, and delete
+   nothing until I confirm the list. Then remove what I confirmed, as its own commit after the
+   ticket commit.
+4. If the project kept its tickets in Forge's database, do not touch ~/.forge/forge.db.
+5. Tell me whether any other project on this machine still uses Forge. Do not remove the
+   user-level forge-* skills or Forge's orient, handoff and status commands unless I say this was
+   the last project.
+```
