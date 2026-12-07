@@ -949,6 +949,8 @@ jobs:
 # An installed workflow first runs on main, not on the pull request: a broken one shows as a red
 # main. The pull request's own linters still read the staged file.
 # Both jobs run none of the pull request's code: they read files with git, move them and push.
+# The owner's token is given only to the steps that use it (the stale job's comment, the install's
+# move), never in a job's env: a step added later does not get it.
 #
 # WORKFLOW_INSTALL_TOKEN: a fine-grained personal access token of the owner's with read and write
 # access to Contents, Workflows, Pull requests and Issues on this repository. A push made with it
@@ -971,7 +973,6 @@ jobs:
     permissions:
       contents: read
     env:
-      GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -1010,18 +1011,30 @@ jobs:
           was=$(printf '`%s`, ' "${stale[@]}"); was=${was%, }
           echo "::error::${was} changed on ${BASE_REF} after the staged copy was written; merging would install a copy that undoes that change"
           # One request per stale copy: a push that leaves it stale does not ask again.
-          marker="<!-- stale-staged: ${marks% } -->"
+          { echo "stale=${was}"; echo "marker=<!-- stale-staged: ${marks% } -->"; } >> "$GITHUB_OUTPUT"
+          exit 1
+
+      # The only step given the owner's token: the check above reads the pull request's history
+      # and gets none.
+      - name: Ask @claude to write the stale copies again
+        id: ask
+        if: failure() && steps.check.outputs.stale != ''
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          STALE: ${{ steps.check.outputs.stale }}
+          MARKER: ${{ steps.check.outputs.marker }}
+        run: |
+          set -euo pipefail
           if [[ -z "${GH_TOKEN:-}" ]]; then
             echo "::warning::the WORKFLOW_INSTALL_TOKEN secret is not set, so @claude is not asked"
-          elif ! gh pr view "$PR" --repo "$REPO" --json comments --jq '.comments[].body' | grep -qF -- "$marker"; then
-            gh pr comment "$PR" --repo "$REPO" --body "${marker}
-          Stale: ${was} changed on \`${BASE_REF}\` after the staged copy was written. The staged copy is the whole file, so installing it would undo that change, and the merge would refuse to install it.
+          elif ! gh pr view "$PR" --repo "$REPO" --json comments --jq '.comments[].body' | grep -qF -- "$MARKER"; then
+            gh pr comment "$PR" --repo "$REPO" --body "${MARKER}
+          Stale: ${STALE} changed on \`${BASE_REF}\` after the staged copy was written. The staged copy is the whole file, so installing it would undo that change, and the merge would refuse to install it.
 
           @claude Merge \`${BASE_REF}\` into this branch. Then write each staged copy named above again: start from the file of the same name in \`.github/workflows/\` on \`${BASE_REF}\` and make this pull request's change to it. Say in your reply what you carried over.
 
           Owner: when that is pushed, read the staged workflow in the diff again, then merge."
           fi
-          exit 1
 
   install:
     if: github.event_name == 'push'
@@ -1033,7 +1046,6 @@ jobs:
       group: agent-install-workflows
       cancel-in-progress: false
     env:
-      GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
       REPO: ${{ github.repository }}
       BRANCH: ${{ github.ref_name }}
       OWNER: ${{ github.repository_owner }}
@@ -1044,8 +1056,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The only step given the owner's token: it fetches, looks up the pull request, files the
+      # issue and pushes.
       - name: Move the staged workflows into place
         id: move
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
         run: |
           set -euo pipefail
           shopt -s nullglob
