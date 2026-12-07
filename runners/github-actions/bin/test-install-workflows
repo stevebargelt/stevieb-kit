@@ -140,11 +140,24 @@ where=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
   y["jobs"].each do |job, j|
     puts "job #{job}" if (j["env"] || {}).to_s.include?("WORKFLOW_INSTALL_TOKEN")
     (j["steps"] || []).each { |s| puts "step #{job}.#{s["id"] || s["uses"]}" if s.to_s.include?("WORKFLOW_INSTALL_TOKEN") }
-  end
-  ask = y["jobs"]["stale"]["steps"].find { |s| s["id"] == "ask" }
-  puts "ask runs #{ask && ask["if"].inspect}" unless ask && ask["if"].to_s.include?("steps.check.outputs.stale")' \
+  end' \
   "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
 [[ "$where" == $'step stale.ask\nstep install.move' ]] && ok || no "the token is in: $(echo "$where" | paste -sd, -)"
+
+# check() below runs the ask step itself, so this reads how Actions would: the ask step runs only
+# after the check failed (without failure() it is always skipped), and takes the check's outputs.
+CASE="the ask step runs after the failed check, given the check's stale copies and marker"
+: > "$T/step.log"; : > "$T/gh.log"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
+  ask = y["jobs"]["stale"]["steps"].find { |s| s["id"] == "ask" } or abort "no step with id ask"
+  cond = ask["if"].to_s.gsub(/\s+/, " ").strip
+  puts "if: #{cond}" unless cond == "failure() && steps.check.outputs.stale != '"''"'"
+  env = ask["env"] || {}
+  { "STALE" => "stale", "MARKER" => "marker" }.each do |k, out|
+    puts "#{k}: #{env[k].inspect}" unless env[k] == "${{ steps.check.outputs.#{out} }}"
+  end' \
+  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || no "$(echo "$wrong" | paste -sd, -)"
 
 # --- The install, on a push to main ---
 
