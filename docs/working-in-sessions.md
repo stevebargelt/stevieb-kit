@@ -61,7 +61,8 @@ it to `docs/agents/coding-standards.md`.
 ## Leaving Forge
 
 There is no migration tool. A project moves off Forge the next time the owner works on it, in a
-session in that project's repository:
+session in that project's repository. When the repository has no `docs/agents/issue-tracker.md`,
+run `setup-kit` there first and choose local markdown (`.scratch/`) as the tracker. Then:
 
 1. **Read the open tickets:** `forge backlog`. Note each ticket's epic, its status and any ticket
    its text says it waits for.
@@ -99,9 +100,9 @@ second, the machine last.**
    **List, then confirm.** The session lists everything it found, with each path and each line it
    would change, and deletes nothing until the owner confirms the list. The owner may strike items
    from it; only what is confirmed is removed.
-3. **The machine last, after the last project has moved off Forge.** The user-level `forge-*`
-   skills and the Forge-stamped orient, handoff and status commands, under `~/.claude/` and
-   `~/.agents/`. The same list-then-confirm rule applies. `~/.forge/forge.db` stays (see above)
+3. **The machine last, after the last project has moved off Forge.** The session looks for the
+   user-level `forge-*` skills and Forge's orient, handoff and status commands, under `~/.claude/`
+   and `~/.agents/`. The same list-then-confirm rule applies. `~/.forge/forge.db` stays (see above)
    when any project kept its tickets in it.
 
 ### The prompt
@@ -113,17 +114,18 @@ Move the project at <path> off Forge, following "Leaving Forge" in the Kit's
 docs/working-in-sessions.md. Work in that repository.
 
 1. If <path>/docs/agents/issue-tracker.md is missing, run setup-kit there first and choose
-   local markdown as the tracker.
-2. Convert the open tickets: read `forge backlog`, write one local-markdown ticket per open
-   ticket under .scratch/<epic-slug>/issues/, list the blockers you think you see and wait for
-   me to confirm them, then commit the tickets on their own.
+   local markdown (.scratch/) as the tracker.
+2. Convert the open tickets as steps 1 to 4 of "Leaving Forge" say: one local-markdown ticket
+   per open ticket from `forge backlog`. List the blockers you think you see, each with the
+   ticket it seems to wait for, and wait for me to confirm them. Commit the tickets on their
+   own, and add no more of the project's work to Forge.
 3. Find what Forge left in the repository: backlog/, .forge/, Forge's lines in .gitignore, the
    Forge orient and handoff skills or commands under .claude/ and .agents/, and every mention of
-   Forge in the pointers file and the docs. List all of it, with paths and lines, and delete
-   nothing until I confirm the list. Then remove what I confirmed, as its own commit after the
-   ticket commit.
+   Forge in the pointers file (AGENTS.md or CLAUDE.md) and the docs. List all of it, with paths
+   and lines, and delete nothing until I confirm the list. Then remove what I confirmed, as its
+   own commit after the ticket commit.
 4. If the project kept its tickets in Forge's database, do not touch ~/.forge/forge.db.
-5. Tell me whether any other project on this machine still uses Forge. Do not remove the
-   user-level forge-* skills or Forge's orient, handoff and status commands unless I say this was
-   the last project.
+5. Tell me whether any other project on this machine still uses Forge. Only if I say this was
+   the last project, list the user-level forge-* skills and Forge's orient, handoff and status
+   commands under ~/.claude/ and ~/.agents/, and delete nothing until I confirm that list.
 ```
