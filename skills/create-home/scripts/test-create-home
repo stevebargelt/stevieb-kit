@@ -309,8 +309,11 @@ check "args: --pstack-marketplace alone overrides only the marketplace" \
   > "$T/plan-pplugin.txt" 2>&1
 check "args: --pstack-plugin alone overrides only the plugin" \
   test "$(pstack_cmds "$T/plan-pplugin.txt")" = $'claude plugin marketplace add cursor/plugins\nclaude plugin install p@p'
-if "$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-plugin '' > "$T/plan-pempty.txt" 2>&1; then
-  fail "args: an empty --pstack-plugin runs"; else ok "args: an empty --pstack-plugin is refused"; fi
+for flag in --pstack-marketplace --pstack-plugin; do
+  if "$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k "$flag" '' --models-file "$T/y.md" \
+    > "$T/plan-pempty.txt" 2>&1; then fail "args: an empty $flag runs"
+  else check "args: an empty $flag is refused" grep -q -- "$flag cannot be empty" "$T/plan-pempty.txt"; fi
+done
 if "$SCAFFOLD" "$T/w" --context c --kit main --kit-clone $'/a\n<!-- kit:end -->' --pstack-marketplace m \
   --pstack-plugin p > "$T/plan15.txt" 2>&1; then fail "args: a line break in a value runs"
 else check "args: a line break in a value is refused" grep -q 'line break' "$T/plan15.txt"; fi
