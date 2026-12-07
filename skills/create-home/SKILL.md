@@ -1,6 +1,6 @@
 ---
 name: create-home
-description: Set up a home repo for a context (personal, work) on this machine, once per context. Scaffolds its pointers file and app list, glossary with the Kit's terms, ADR folder, wiki readme, coding standards extending the Kit's baseline and local-markdown tracker; installs the Kit, Matt Pocock's skills and pstack; writes the alias-only pstack-models rule; and records whether this machine follows the Kit's main or pins a tag. Re-run it to refresh the baseline or move the pin.
+description: Set up a home repo for a context (personal, work) on this machine, once per context. Scaffolds its pointers file, app list and reference repos (read, never changed), glossary with the Kit's terms, ADR folder, wiki readme, coding standards extending the Kit's baseline and local-markdown tracker; installs the Kit, Matt Pocock's skills and pstack; writes the alias-only pstack-models rule; and records whether this machine follows the Kit's main or pins a tag. Re-run it to refresh the baseline or move the pin.
 disable-model-invocation: true
 ---
 
@@ -33,6 +33,9 @@ Lead each with the recommended answer, so the owner can accept it in a word.
 
 - **Context**: the name the home is for (`personal`, `work`). It titles the pointers file and glossary.
 - **Apps**: each app's name and where it lives (a remote, or a local path). Zero is fine.
+- **Reference repos**: repositories the owner reads to understand and never changes, each with
+  its name, what it is and its remote. Zero is fine. Never run `setup-kit` on one. Ask, too, where
+  their clones live: one folder, `~/code/ref` unless the owner names another (a `~/` or `/` path).
 - **Kit ref**: does this machine follow the Kit's `main` (recommended for a personal machine) or
   pin a release tag (recommended for a work machine)? A pin is a tag such as `v0.2.0`; list them
   with `git ls-remote --tags https://github.com/stevebargelt/stevieb-kit.git`.
@@ -48,7 +51,8 @@ Run `scaffold-home` without `--write`:
 ```sh
 <this skill's folder>/scripts/scaffold-home <home> --context <name> --kit <main|vX.Y.Z> \
   --kit-clone <path> --pstack-marketplace <source> --pstack-plugin <plugin@marketplace> \
-  --app <name>=<where> ... [--models-file <path>]
+  --app <name>=<where> ... [--models-file <path>] \
+  [--ref <name>=<remote>=<what it is> ... --ref-dir <~/code/ref>]
 ```
 
 It prints each file as a diff: `== new`, `== change` (an existing file, merged) or `== same`,
@@ -78,5 +82,9 @@ Run `scaffold-home` once more without `--write`. **Done when** it prints `== sam
 the owner accepted, `claude plugin list` shows all three plugins, and
 `grep -iE 'claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude' <pstack-models file>`
 prints nothing (the same pattern `scaffold-home` refuses).
+For each reference repo, clone it read-only with the command the pointers file's Reference repos
+section prints (`clone-ref`, in this skill's `scripts/` folder; on an existing clone it only
+disables the push URL), and check that `git -C <clone> remote get-url --push origin` prints
+`/dev/null/reference-repo-read-only`.
 Tell the owner which changes they declined. Each app is set up next with the Kit's `setup-kit`
 skill.
