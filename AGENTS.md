@@ -12,6 +12,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | `skills/<name>/SKILL.md` | The Kit's own skills. A skill another plugin ships (Matt Pocock's, pstack) is never copied here |
 | `skills/<name>/scripts/` | A skill's scripts and their tests (`test-<name>`), run by CI. Not a root `bin/`: a plugin's `bin/` ships as commands |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
+| `.github/release/` | The release-tag version check and its test, run by CI |
 | `docs/adr/` | The Kit's decisions |
 
 ## Docs
@@ -38,6 +39,8 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
   in the templates, the baseline, the skills or the golden files.
 - Nothing from a home flows back into the Kit: no app names, no employer details.
 - Releases are tags (`v0.x.y`). The personal home follows `main`; a work machine pins a tag.
+- Bump `.claude-plugin/plugin.json`'s `version` to the release's in a pull request before tagging
+  `v<x.y.z>`. Enforced by `.github/release/check-plugin-version`, which fails CI on a tag the version does not match.
 - `claude plugin validate .` passes before every push.
 
 ## Agent skills

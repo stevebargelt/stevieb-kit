@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# check-plugin-version: on a release tag, the plugin says the tag's version.
+#
+#   check-plugin-version <git ref> [plugin root, default this checkout]
+#
+# On a ref refs/tags/v<x.y.z>, exits 1 unless .claude-plugin/plugin.json's version is x.y.z,
+# and unless every marketplace.json plugin entry that carries a version says x.y.z too. Any other
+# ref (a branch, a pull request, a tag not shaped v<x.y.z>) passes. CI passes $GITHUB_REF.
+# Needs jq.
+
+set -euo pipefail
+
+ref="${1:?usage: check-plugin-version <git ref> [plugin root]}"
+root="${2:-$(cd "$(dirname "$0")/../.." && pwd)}"
+
+if [[ ! $ref =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  echo "not a release tag ($ref): nothing to check"
+  exit 0
+fi
+want="${BASH_REMATCH[1]}"
+
+plugin="$root/.claude-plugin/plugin.json"
+if [[ ! -f $plugin ]]; then
+  echo "no $plugin" >&2
+  exit 1
+fi
+
+bad=0
+have="$(jq -r '.version // "nothing"' "$plugin")"
+if [[ $have == "$want" ]]; then
+  echo "plugin.json says $have, as tag v$want does"
+else
+  echo "tag v$want, but plugin.json says $have: bump .claude-plugin/plugin.json before tagging" >&2
+  bad=1
+fi
+
+market="$root/.claude-plugin/marketplace.json"
+if [[ -f $market ]]; then
+  while IFS=$'\t' read -r name version; do
+    if [[ $version != "$want" ]]; then
+      echo "tag v$want, but marketplace.json's $name entry says $version" >&2
+      bad=1
+    fi
+  done < <(jq -r '.plugins[]? | select(.version) | [.name, .version] | @tsv' "$market")
+fi
+
+exit "$bad"
