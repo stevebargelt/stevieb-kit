@@ -69,8 +69,8 @@ accepted. If the home folder is not a git repository, ask before `git init`.
 Then run the plugin commands it printed, once the owner confirms them, exactly as printed.
 `claude plugin marketplace add 'https://github.com/stevebargelt/stevieb-kit.git#<tag>'` pins the
 Kit; without `#<tag>` it follows `main`. Keep the quotes: zsh reads an unquoted `#` as a glob and
-refuses the command with `no matches found`. If pstack's own setup imports the pstack-models rule into `~/.claude/CLAUDE.md`,
-make sure that import is there.
+refuses the command with `no matches found`. If pstack's own setup imports the pstack-models rule
+into `~/.claude/CLAUDE.md`, make sure that import is there.
 
 ## 5. Prove it
 
