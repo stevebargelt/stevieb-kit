@@ -8,8 +8,8 @@ The owner's merge is the approval. A pull request that stages a workflow is alwa
 
 A staged copy is a whole file, so a copy written before `main` changed that workflow would undo the change. The refusal stays, earlier and later:
 
-- On the pull request, the `stale` job fails while a staged copy is stale, and comments once (as the owner, so it starts a run) asking `@claude` to write the copy again from `main`'s file.
-- After a merge, a stale copy is never installed: the install fails, installs nothing, and files one `ready-for-agent` issue to write it again. Which commit wrote the copy comes from the merged pull request's head, since a squash merge leaves only its own commit on `main`.
+- On the pull request, the `stale` job fails while a staged copy that pull request writes is stale, and comments once (as the owner, so it starts a run) asking `@claude` to write the copy again from `main`'s file.
+- After a merge, a stale copy is never installed: the install fails, installs nothing, and files one `ready-for-agent` issue to write it again. Which commit wrote the copy comes from the merged pull request's head, since a squash merge leaves only its own commit on `main`; when that lookup fails, the install fails and installs nothing rather than guess.
 
 ## Considered Options
 

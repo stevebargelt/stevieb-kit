@@ -27,7 +27,9 @@ awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit
 [[ -s "$T/hold.sh" ]] || { echo "FAIL  could not find the hold rules in agent-review.yml"; exit 1; }
 
 # The gh stand-in: logs every call. `pr comment` also keeps the comment, which `pr view` prints;
-# `api` (a commit's pull requests) prints $PULLS; `issue list` prints $OPEN_ISSUE;
+# `api` (a commit's pull requests) prints $PULLS, or fails when $API_FAILS is set; `issue list`
+# prints $OPEN_ISSUE, the one open issue, titled $OPEN_TITLE (default: the one asked for), unless
+# its --jq keeps only issues titled $TITLE and that is another title;
 # `pr view --json files` prints $FILES.
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
@@ -41,8 +43,10 @@ case "$1 $2" in
       *files*) printf '%s\n' "${FILES:-}" ;;
       *) printf '%s\n' "${BODY:-}" ;;
     esac ;;
-  "api "*) [[ -n "${PULLS:-}" ]] && echo "$PULLS" ;;
-  "issue list") [[ -n "${OPEN_ISSUE:-}" ]] && echo "$OPEN_ISSUE" ;;
+  "api "*) [[ -n "${API_FAILS:-}" ]] && exit 1; [[ -n "${PULLS:-}" ]] && echo "$PULLS" ;;
+  "issue list")
+    [[ -n "${OPEN_ISSUE:-}" ]] || exit 0
+    [[ "$*" == *env.TITLE* && -n "${OPEN_TITLE:-}" && "$OPEN_TITLE" != "${TITLE:-}" ]] || echo "$OPEN_ISSUE" ;;
 esac
 exit 0
 GH
@@ -93,11 +97,12 @@ run_step() { # <script> <ref>
   ( cd "$W/run" && git checkout -q --detach "$(tip "$2")" \
     && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" GITHUB_OUTPUT="$T/out" \
        GITHUB_STEP_SUMMARY="$T/summary" GH_TOKEN=tok REPO=o/r PR=7 BRANCH=main BASE_REF=main \
-       OWNER=owner PULLS="${PULLS-7}" OPEN_ISSUE="${OPEN_ISSUE:-}" bash "$1" ) > "$T/step.log" 2>&1
+       OWNER=owner PULLS="${PULLS-7}" OPEN_ISSUE="${OPEN_ISSUE:-}" OPEN_TITLE="${OPEN_TITLE:-}" \
+       API_FAILS="${API_FAILS:-}" bash "$1" ) > "$T/step.log" 2>&1
   RC=$?
 }
 install() { run_step "$T/move.sh" main; }
-check() { run_step "$T/check.sh" feat; }
+check() { run_step "$T/check.sh" "${1:-feat}"; }
 
 FAILED=0
 ok() { echo "ok    $CASE"; }
@@ -171,6 +176,25 @@ elif [[ "$(tip main)" != "$before" ]]; then no "it installed"
 elif grep -q 'issue create' "$T/gh.log"; then no "filed a second issue"
 else ok; fi
 
+CASE="a stale copy left on main files its own issue when the open one names another copy"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_pr; : > "$T/gh.log"; OPEN_ISSUE=12 OPEN_TITLE='Write the stale staged workflows again: `b.yml`' install
+[[ $RC -eq 1 ]] && grep -q 'gh issue create' "$T/gh.log" && ok || no "exit $RC, or no issue filed"
+
+CASE="installs nothing when the merged pull request cannot be looked up"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_pr; before=$(tip main); : > "$T/gh.log"; API_FAILS=1 install
+if (( RC != 1 )); then no "exit $RC, wanted 1"
+elif [[ "$(tip main)" != "$before" ]]; then no "it installed"
+elif ! grep -q 'could not look up' "$T/step.log"; then no "it did not say why"
+else ok; fi
+
+CASE="installs nothing when the merged pull request's head cannot be fetched"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_pr; git -C "$ORIGIN" update-ref -d refs/pull/7/head
+before=$(tip main); install
+if (( RC != 1 )); then no "exit $RC, wanted 1"
+elif [[ "$(tip main)" != "$before" ]]; then no "it installed"
+elif ! grep -q "could not fetch pull request #7" "$T/step.log"; then no "it did not say why"
+else ok; fi
+
 CASE="refuses both when only one of two staged copies is stale, and names only that one"
 world; change main $WF/b.yml 'b1\n' "b"; merge_main; change feat $ST/b.yml 'b1\nfeature\n' "stage b.yml"
 change main $WF/b.yml 'b2\n' "b v2"; merge_pr; before=$(tip main); install
@@ -227,6 +251,12 @@ world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_main; check
 CASE="the check passes once the copy is written again"
 change feat $ST/ci.yml 'v2\nfeature\n' "restage ci.yml"; check
 [[ $RC -eq 0 ]] && ok || no "exit $RC, wanted 0"
+
+CASE="the check passes a pull request that stages nothing, while main holds a stale copy"
+world; merge_pr; change main $WF/ci.yml 'v2\n' "ci v2"
+dev git checkout -q -b other main; printf 'o\n' > "$DEV/other.txt"; dev git commit -q -am "other"; dev git push -q origin other
+: > "$T/gh.log"; : > "$T/comments"; check other
+[[ $RC -eq 0 && ! -s "$T/comments" ]] && ok || no "exit $RC, wanted 0"
 
 # --- The hold: an agent's pull request that stages a workflow never auto-merges ---
 

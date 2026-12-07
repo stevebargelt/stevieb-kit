@@ -935,8 +935,8 @@ jobs:
 # A pull request that stages a workflow is always held from auto-merge (agent-review.yml's held
 # paths), so no agent merges one.
 #
-#   stale (pull_request): fails while a staged copy is stale, that is, while its workflow changed
-#     on the base branch after the copy was written. The copy is the whole file, so installing
+#   stale (pull_request): fails while a staged copy the pull request writes is stale, that is,
+#     while its workflow changed on the base branch after the copy was written. The copy is the whole file, so installing
 #     it would undo that change (home #24). It comments once per stale copy, as the owner, asking
 #     @claude to write the copy again from the base branch's workflow.
 #   install (push to main): when main holds files under .github/staged-workflows/, moves each into
@@ -987,9 +987,11 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          staged=(.github/staged-workflows/*.yml .github/staged-workflows/*.yaml)
-          [[ ${#staged[@]} -gt 0 ]] || { echo "nothing staged"; exit 0; }
+          # Only the copies this pull request writes: a stale copy already on the base branch is
+          # the install's issue to fix, not every open pull request's.
+          mapfile -t staged < <(git diff --name-only --diff-filter=d "origin/${BASE_REF}...HEAD" -- \
+            ':(glob).github/staged-workflows/*.yml' ':(glob).github/staged-workflows/*.yaml')
+          [[ ${#staged[@]} -gt 0 ]] || { echo "nothing staged by this pull request"; exit 0; }
           # Stale: the workflow changed on the base branch after the commit that last wrote its
           # staged copy could see it. That commit, not the branch's newest: a later merge of
           # main brings the change into the branch without anyone writing the copy again.
@@ -1062,13 +1064,21 @@ jobs:
             # Stale: the workflow changed after the commit that last wrote its staged copy could
             # see it. That commit is on the pull request that brought the copy in (a squash merge
             # leaves only its own commit on main); with no pull request, the commit on main.
+            # A failed lookup stops the install: guessing would compare against the wrong commit
+            # and install a stale copy.
             stale=(); from=()
             for f in "${staged[@]}"; do
               name=$(basename "$f")
               landed=$(git log -1 --format=%H "$head" -- "$f")
               written=$landed
-              pr=$(gh api "repos/${REPO}/commits/${landed}/pulls" --jq '.[0].number // empty' 2>/dev/null || true)
-              if [[ -n "$pr" ]] && git fetch -q "$url" "+refs/pull/${pr}/head:refs/staged-from/${pr}"; then
+              if ! pr=$(gh api "repos/${REPO}/commits/${landed}/pulls" \
+                  --jq "[.[] | select(.merged_at != null and .base.ref == \"${BRANCH}\") | .number][0] // empty"); then
+                echo "::error::Not installed: could not look up the pull request that brought $f in (commit $landed)."
+                exit 1
+              fi
+              if [[ -n "$pr" ]]; then
+                git fetch -q "$url" "+refs/pull/${pr}/head:refs/staged-from/${pr}" \
+                  || { echo "::error::Not installed: could not fetch pull request #${pr}'s head to see when $f was written."; exit 1; }
                 written=$(git log -1 --format=%H "refs/staged-from/${pr}" -- "$f")
                 written=${written:-$landed}
                 from+=("#$pr")
@@ -1082,7 +1092,9 @@ jobs:
               prs=$(printf '%s\n' "${from[@]}" | sort -u | paste -sd, - | sed 's/,/, /g')
               echo "::error::Not installed: ${was} changed on ${BRANCH} after the staged copy was written. Installing it would undo that change."
               title="Write the stale staged workflows again: ${was}"
-              open=$(gh issue list --repo "$REPO" --state open --search "\"Write the stale staged workflows again\" in:title" --json number --jq '.[0].number // empty' || true)
+              # One issue per set of stale copies: another copy going stale gets its own.
+              open=$(TITLE="$title" gh issue list --repo "$REPO" --state open --search "\"Write the stale staged workflows again\" in:title" \
+                --json number,title --jq '[.[] | select(.title == env.TITLE) | .number][0] // empty' || true)
               if [[ -n "$open" ]]; then
                 echo "already filed: #$open"
               else
