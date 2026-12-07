@@ -11,6 +11,8 @@ name: CI
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);
+#   - leave-forge's forge-to-scratch, run against a fake `forge`, writes each open ticket once
+#     and nothing when `forge` fails (skills/leave-forge/scripts/test-leave-forge);
 #   - on a release tag v<x.y.z>, plugin.json says x.y.z (.github/release/check-plugin-version, and its test).
 on:
   push:
@@ -51,6 +53,8 @@ jobs:
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
         run: skills/create-home/scripts/test-create-home
+      - name: leave-forge script test
+        run: skills/leave-forge/scripts/test-leave-forge
       - name: Plugin version check test
         run: .github/release/test-check-plugin-version
       - name: plugin.json says the release tag's version

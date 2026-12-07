@@ -83,20 +83,44 @@ it from the home.
 
 ## Leaving Forge
 
-There is no migration tool. A project moves off Forge the next time the owner works on it, in a
-session in that project's repository. When the repository has no `docs/agents/issue-tracker.md`,
-run `setup-kit` there first and choose local markdown (`.scratch/`) as the tracker. Then:
+Run `/stevieb-kit:leave-forge` in the project's repository, in a session, once per project. It
+does everything below up to the machine: the tickets, their blockers as one table for the owner,
+the tickets' commit, and the list-then-confirm removal of what Forge left in the repository, as a
+second commit. The steps stay here as reference for what it does.
 
-1. **Read the open tickets:** `forge backlog`. Note each ticket's epic, its status and any ticket
-   its text says it waits for.
-2. **Write one local-markdown ticket per open Forge ticket.** The epic becomes the feature folder,
-   `.scratch/<epic-slug>/`, and the tickets become `.scratch/<epic-slug>/issues/NN-<slug>.md`,
-   numbered from `01` with blockers first. Keep the title, the description and the acceptance
-   criteria. Set `Status:` from the triage vocabulary (`ready-for-agent`, `ready-for-human`,
-   `needs-info`, `needs-triage`). A ticket with no epic goes in a folder named for what it is about.
-3. **Confirm the blockers with the owner.** Forge's ticket files have no blocker field, so a ticket
-   that looks blocked is listed for the owner first, with the ticket it seems to wait for. Only a
-   blocker the owner confirms becomes a `Blocked by: NN` line.
+A project moves off Forge the next time the owner works on it. When the repository has no
+`docs/agents/issue-tracker.md`, run `setup-kit` there first and choose local markdown (`.scratch/`)
+as the tracker. Then:
+
+1. **Read the open tickets.** Open means three statuses:
+
+   ```sh
+   forge backlog list --status active --json
+   forge backlog list --status blocked --json
+   forge backlog list --status deferred --json
+   ```
+
+   `forge backlog show <id> --json` prints one ticket whole: its body, its epic and its related
+   tickets.
+2. **Write one local-markdown ticket per open Forge ticket**, with the skill's script, from the
+   repository's root:
+
+   ```sh
+   <Kit>/skills/leave-forge/scripts/forge-to-scratch
+   ```
+
+   Each epic becomes the feature folder, `.scratch/<epic-id>-<epic-slug>/` with a `spec.md`, and
+   its ideas and stories become `.scratch/<epic-id>-<epic-slug>/issues/NN-<slug>.md`, numbered from
+   `01`. A ticket whose epic is closed still goes in that epic's folder; one with no epic goes in
+   `.scratch/no-epic/`. Each keeps its title and body, with a `Forge: <id>` line. `Status:` is
+   `ready-for-agent` for an active or blocked story and `needs-triage` for an idea or a deferred
+   ticket. Run again, it writes only tickets that are not there yet.
+3. **Confirm the blockers with the owner.** Forge records only that a ticket is blocked, never on
+   what, so its `Blocked by:` asks "on what?". A ticket that looks blocked (by its status, its
+   body or a `Related in Forge:` line) is listed for the owner in one table, with the ticket it
+   seems to wait for and the line that says so. Only a blocker the owner confirms becomes a
+   `Blocked by: NN` line; an unconfirmed "on what?" becomes `None`, with the ticket's status set
+   to `needs-info`.
 4. **Commit the tickets** (`.scratch/` is committed, never git-ignored, so every worktree sees them)
    and stop adding the project's work to Forge, so there is one backlog.
 
@@ -128,27 +152,15 @@ second, the machine last.**
    and `~/.agents/`. The same list-then-confirm rule applies. `~/.forge/forge.db` stays (see above)
    when any project kept its tickets in it.
 
-### The prompt
+### The command
 
-Paste this into a session in the home repo, with `<path>` set to the project's repository:
+Start a session in the project's repository and run, once per project:
 
 ```text
-Move the project at <path> off Forge, following "Leaving Forge" in the Kit's
-docs/working-in-sessions.md. Work in that repository.
-
-1. If <path>/docs/agents/issue-tracker.md is missing, run setup-kit there first and choose
-   local markdown (.scratch/) as the tracker.
-2. Convert the open tickets as steps 1 to 4 of "Leaving Forge" say: one local-markdown ticket
-   per open ticket from `forge backlog`. List the blockers you think you see, each with the
-   ticket it seems to wait for, and wait for me to confirm them. Commit the tickets on their
-   own, and add no more of the project's work to Forge.
-3. Find what Forge left in the repository: backlog/, .forge/, Forge's lines in .gitignore, the
-   Forge orient and handoff skills or commands under .claude/ and .agents/, and every mention of
-   Forge in the pointers file (AGENTS.md or CLAUDE.md) and the docs. List all of it, with paths
-   and lines, and delete nothing until I confirm the list. Then remove what I confirmed, as its
-   own commit after the ticket commit.
-4. If the project kept its tickets in Forge's database, do not touch ~/.forge/forge.db.
-5. Tell me whether any other project on this machine still uses Forge. Only if I say this was
-   the last project, list the user-level forge-* skills and Forge's orient, handoff and status
-   commands under ~/.claude/ and ~/.agents/, and delete nothing until I confirm that list.
+/stevieb-kit:leave-forge
 ```
+
+It never touches anything outside the repository, `~/.forge/forge.db` included. After the last
+project has moved, do step 3 of "Removing what Forge left behind" by hand, in a session: list the
+user-level `forge-*` skills and Forge's orient, handoff and status commands under `~/.claude/` and
+`~/.agents/`, and delete nothing until the owner confirms that list.

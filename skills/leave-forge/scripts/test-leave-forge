@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# test-leave-forge: runs scripts/forge-to-scratch against a fake `forge` on PATH, in scratch
+# repositories in a temp directory, and checks the tickets it writes. Forge itself is never run.
+#
+# The fake answers `forge backlog list --status <s> --json` and `forge backlog show <id> --json`
+# from made-up tickets, in the shapes Forge prints (see SKILL.md). Its backlog:
+#
+#   E1  epic   active    Garden planner
+#   S1  story  active    Seed calendar     in E1
+#   S2  story  blocked   Frost alerts      in E1, related S1
+#   S3  story  active    Rain sensor       in E0, an epic that is done (so not listed)
+#   I1  idea   active    Compost tracker   no epic
+#   S4  story  deferred  Export to CSV     no epic
+#
+# FORGE_FAIL_ON=<id> makes the fake fail on `show <id>`, as a broken or half-installed Forge would.
+#
+# Prints one line per check; exits 1 if any fails.
+
+set -uo pipefail
+
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/forge-to-scratch"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+FAILED=0
+ok()   { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; [[ -f "$T/out" ]] && sed 's/^/        /' "$T/out"; FAILED=1; }
+# has <check> <file> <exact line>
+has() { if [[ -f "$2" ]] && grep -qxF -- "$3" "$2"; then ok "$1"; else fail "$1: no line '$3' in ${2#"$T"/}"; fi; }
+exists() { if [[ -e "$2" ]]; then ok "$1"; else fail "$1: ${2#"$T"/} missing"; fi; }
+absent() { if [[ ! -e "$2" ]]; then ok "$1"; else fail "$1: ${2#"$T"/} exists"; fi; }
+
+# --- The fake forge and its tickets.
+F="$T/fixtures"; mkdir -p "$T/bin" "$F"
+cat > "$T/bin/forge" <<'EOF'
+#!/usr/bin/env bash
+# A fake `forge backlog`, answering from $FORGE_FIXTURES.
+[[ "$1 $2" == "backlog list" && "$3" == --status && "$5" == --json ]] && { cat "$FORGE_FIXTURES/list-$4.json"; exit; }
+if [[ "$1 $2" == "backlog show" && "$4" == --json ]]; then
+  [[ "$3" == "${FORGE_FAIL_ON:-}" ]] && { echo "forge: database is locked" >&2; exit 1; }
+  [[ -f "$FORGE_FIXTURES/show-$3.json" ]] || { echo "forge: no ticket $3" >&2; exit 1; }
+  cat "$FORGE_FIXTURES/show-$3.json"; exit
+fi
+echo "fake forge: unexpected arguments: $*" >&2; exit 2
+EOF
+chmod +x "$T/bin/forge"
+export PATH="$T/bin:$PATH" FORGE_FIXTURES="$F"
+
+cat > "$F/list-active.json" <<'EOF'
+[{"id":"E1","type":"epic","status":"active","title":"Garden planner"},
+ {"id":"S1","type":"story","status":"active","title":"Seed calendar"},
+ {"id":"S3","type":"story","status":"active","title":"Rain sensor"},
+ {"id":"I1","type":"idea","status":"active","title":"Compost tracker"}]
+EOF
+echo '[{"id":"S2","type":"story","status":"blocked","title":"Frost alerts"}]' > "$F/list-blocked.json"
+echo '[{"id":"S4","type":"story","status":"deferred","title":"Export to CSV"}]' > "$F/list-deferred.json"
+echo '{"id":"E1","type":"epic","status":"active","title":"Garden planner","body":"Plan a garden by season.\n"}' > "$F/show-E1.json"
+echo '{"id":"E0","type":"epic","status":"done","title":"Watering","body":"Water on a schedule.","closed":"2026-01-02"}' > "$F/show-E0.json"
+echo '{"id":"S1","type":"story","status":"active","title":"Seed calendar","body":"Show when to sow each seed.","epic":"E1","created":"2026-02-01"}' > "$F/show-S1.json"
+echo '{"id":"S2","type":"story","status":"blocked","title":"Frost alerts","body":"Warn the night before a frost.","epic":"E1","related":["S1"]}' > "$F/show-S2.json"
+echo '{"id":"S3","type":"story","status":"active","title":"Rain sensor","body":"Skip watering after rain.","epic":"E0"}' > "$F/show-S3.json"
+echo '{"id":"I1","type":"idea","status":"active","title":"Compost tracker","body":"Maybe track the compost heap."}' > "$F/show-I1.json"
+echo '{"id":"S4","type":"story","status":"deferred","title":"Export to CSV","body":"Export the plan."}' > "$F/show-S4.json"
+
+run() { (cd "$T/$1" && "$SCRIPT") > "$T/out" 2>&1; }
+
+# --- 1. A first run writes one file per open ticket.
+mkdir "$T/app"
+if run app; then ok "first run exits 0"; else fail "first run exits 0"; fi
+S="$T/app/.scratch"
+has "an epic becomes spec.md" "$S/e1-garden-planner/spec.md" "# Garden planner"
+has "the spec carries its Forge id" "$S/e1-garden-planner/spec.md" "Forge: E1"
+has "the spec carries the epic's body" "$S/e1-garden-planner/spec.md" "Plan a garden by season."
+has "a story lands in its epic's folder, numbered 01" "$S/e1-garden-planner/issues/01-seed-calendar.md" "# 01: Seed calendar"
+has "the next story in that epic is numbered 02" "$S/e1-garden-planner/issues/02-frost-alerts.md" "# 02: Frost alerts"
+has "a story keeps its body" "$S/e1-garden-planner/issues/01-seed-calendar.md" "Show when to sow each seed."
+has "an active story is ready-for-agent" "$S/e1-garden-planner/issues/01-seed-calendar.md" "**Status:** ready-for-agent"
+has "an unblocked story can start" "$S/e1-garden-planner/issues/01-seed-calendar.md" "**Blocked by:** None (can start immediately)"
+has "a blocked ticket's Blocked by asks on what" "$S/e1-garden-planner/issues/02-frost-alerts.md" "**Blocked by:** ? (blocked in Forge; on what?)"
+has "related is carried" "$S/e1-garden-planner/issues/02-frost-alerts.md" "**Related in Forge:** S1"
+has "a ticket whose epic is closed gets that epic's folder" "$S/e0-watering/issues/01-rain-sensor.md" "Forge: S3"
+absent "a closed epic gets no spec" "$S/e0-watering/spec.md"
+has "a ticket with no epic goes to no-epic" "$S/no-epic/issues/01-compost-tracker.md" "Forge: I1"
+has "an idea is needs-triage" "$S/no-epic/issues/01-compost-tracker.md" "**Status:** needs-triage"
+has "a deferred ticket is needs-triage" "$S/no-epic/issues/02-export-to-csv.md" "**Status:** needs-triage"
+n=$(find "$S" -type f | wc -l)
+if [[ "$n" == 6 ]]; then ok "six files, nothing else"; else fail "six files, nothing else: found $n"; fi
+has "the summary counts them" "$T/out" "6 written, 0 already there. Next: confirm each 'Blocked by' with the owner, then git add .scratch and commit."
+
+# --- 2. A second run writes nothing, and a ticket added since gets the next number.
+find "$S" -type f -exec md5sum {} + | sort > "$T/before"
+if run app; then ok "second run exits 0"; else fail "second run exits 0"; fi
+find "$S" -type f -exec md5sum {} + | sort > "$T/after"
+if cmp -s "$T/before" "$T/after"; then ok "a second run changes no file"; else fail "a second run changes no file"; fi
+has "a second run writes nothing" "$T/out" "0 written, 6 already there. Next: confirm each 'Blocked by' with the owner, then git add .scratch and commit."
+
+cp "$F/list-active.json" "$T/list-active.orig"
+python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); a.append({"id":"S5","type":"story","status":"active","title":"Seed swap"}); json.dump(a,open(sys.argv[1],"w"))' "$F/list-active.json"
+echo '{"id":"S5","type":"story","status":"active","title":"Seed swap","body":"Swap seeds.","epic":"E1"}' > "$F/show-S5.json"
+run app
+has "a ticket added since gets the next number" "$S/e1-garden-planner/issues/03-seed-swap.md" "# 03: Seed swap"
+has "and only it is written" "$T/out" "1 written, 6 already there. Next: confirm each 'Blocked by' with the owner, then git add .scratch and commit."
+cp "$T/list-active.orig" "$F/list-active.json"; rm "$F/show-S5.json"
+
+# A folder that already has tickets with a gap in their numbers: a new ticket is numbered after
+# the highest, so it never reuses a number or replaces a ticket that is already there.
+mkdir -p "$T/gap/.scratch/no-epic/issues"
+G="$T/gap/.scratch/no-epic/issues"
+printf '# 01: Old\n' > "$G/01-old.md"
+printf '# 03: Compost tracker\n\nThe owner wrote this one.\n' > "$G/03-compost-tracker.md"
+if run gap; then ok "a folder with a gap: exits 0"; else fail "a folder with a gap: exits 0"; fi
+has "a folder with a gap: its existing ticket is kept" "$G/03-compost-tracker.md" "The owner wrote this one."
+has "a folder with a gap: the next ticket is numbered after the highest" "$G/04-compost-tracker.md" "Forge: I1"
+has "a folder with a gap: and the one after that" "$G/05-export-to-csv.md" "Forge: S4"
+
+# --- 3. A forge that fails makes the script fail, leaving no file behind.
+for id in S2 E0; do
+  mkdir "$T/fail-$id"
+  if FORGE_FAIL_ON=$id run "fail-$id"; then fail "forge failing on $id: script fails"; else ok "forge failing on $id: script fails"; fi
+  absent "forge failing on $id: no .scratch written" "$T/fail-$id/.scratch"
+  if grep -q "database is locked" "$T/out"; then ok "forge failing on $id: its error is shown"; else fail "forge failing on $id: its error is shown"; fi
+done
+mkdir "$T/badjson"
+cp "$F/show-S4.json" "$T/show-S4.ok"; echo '{"id":"S4",' > "$F/show-S4.json"
+if run badjson; then fail "forge printing broken JSON: script fails"; else ok "forge printing broken JSON: script fails"; fi
+absent "forge printing broken JSON: no .scratch written" "$T/badjson/.scratch"
+cp "$T/show-S4.ok" "$F/show-S4.json"
+
+exit "$FAILED"
