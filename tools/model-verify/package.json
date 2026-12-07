@@ -1,0 +1,22 @@
+{
+  "name": "model-verify",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify": "tsx cli.ts",
+    "sync": "tsx sync.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock": "3.1186.0",
+    "@aws-sdk/client-bedrock-runtime": "3.1186.0",
+    "@aws-sdk/client-sts": "3.1186.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "5.1.2"
+  }
+}
