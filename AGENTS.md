@@ -24,6 +24,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | [docs/adr/0001-github-action-as-agent-runner.md](docs/adr/0001-github-action-as-agent-runner.md) | ADR 0001: the Claude Code GitHub Action is the agent runner |
 | [docs/adr/0002-agent-runner-per-issue.md](docs/adr/0002-agent-runner-per-issue.md) | ADR 0002: an agent run gets macOS only for iOS work |
 | [docs/adr/0003-kit-installed-by-each-home.md](docs/adr/0003-kit-installed-by-each-home.md) | ADR 0003: the Kit is installed by each home, and work runs in sessions on markdown tickets |
+| [docs/adr/0004-merge-installs-staged-workflows.md](docs/adr/0004-merge-installs-staged-workflows.md) | ADR 0004: merging a pull request installs its staged workflows |
 
 ## Conventions
 
