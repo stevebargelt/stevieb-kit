@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# test-check-plugin-version: runs check-plugin-version against scratch plugin folders.
+# Prints one line per case; exits 1 if any fails. Nothing leaves this machine.
+
+set -uo pipefail
+
+CHECK="$(cd "$(dirname "$0")" && pwd)/check-plugin-version"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+FAILED=0
+# plugin <dir> <plugin.json version> [marketplace entry version]
+plugin() {
+  mkdir -p "$T/$1/.claude-plugin"
+  printf '{"name":"p","version":"%s"}\n' "$2" > "$T/$1/.claude-plugin/plugin.json"
+  if [[ -n "${3:-}" ]]; then
+    printf '{"name":"m","plugins":[{"name":"p","source":"./","version":"%s"}]}\n' "$3"
+  else
+    printf '{"name":"m","plugins":[{"name":"p","source":"./"}]}\n'
+  fi > "$T/$1/.claude-plugin/marketplace.json"
+}
+# expect <case> <pass|fail> <ref> <dir>
+expect() {
+  local code=0
+  "$CHECK" "$3" "$T/$4" > "$T/out" 2>&1 || code=$?
+  if { [[ $2 == pass ]] && (( code == 0 )); } || { [[ $2 == fail ]] && (( code == 1 )); }; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1 (exit $code)"; sed 's/^/        /' "$T/out"; FAILED=1
+  fi
+}
+
+plugin same 0.2.1
+plugin behind 0.1.0
+plugin market-same 0.2.1 0.2.1
+plugin market-behind 0.2.1 0.2.0
+
+expect "a tag matching plugin.json passes"              pass refs/tags/v0.2.1 same
+expect "a tag ahead of plugin.json fails"               fail refs/tags/v0.2.0 behind
+expect "a tag behind plugin.json fails"                 fail refs/tags/v0.2.0 same
+expect "a branch run passes whatever the version"       pass refs/heads/main behind
+expect "a pull request run passes"                      pass refs/pull/7/merge behind
+expect "a tag that is not v<x.y.z> passes"              pass refs/tags/nightly behind
+expect "a marketplace entry matching the tag passes"    pass refs/tags/v0.2.1 market-same
+expect "a marketplace entry behind the tag fails"       fail refs/tags/v0.2.1 market-behind
+expect "a missing plugin.json fails"                    fail refs/tags/v0.2.1 nowhere
+
+if grep -qF "plugin.json says 0.1.0" < <("$CHECK" refs/tags/v0.2.0 "$T/behind" 2>&1); then
+  echo "ok    a failure names the version plugin.json says"
+else
+  echo "FAIL  a failure names the version plugin.json says"; FAILED=1
+fi
+
+exit "$FAILED"
