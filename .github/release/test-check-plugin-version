@@ -50,4 +50,22 @@ else
   echo "FAIL  a failure names the version plugin.json says"; FAILED=1
 fi
 
+# CI passes only the ref, so the default plugin root must be this checkout.
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+real="$(jq -r .version "$REPO/.claude-plugin/plugin.json")"
+if "$CHECK" "refs/tags/v$real" > "$T/out" 2>&1; then
+  echo "ok    with no plugin root, the check reads this checkout's plugin.json"
+else
+  echo "FAIL  with no plugin root, the check reads this checkout's plugin.json"; sed 's/^/        /' "$T/out"; FAILED=1
+fi
+
+# CI is what runs the check: ci.yml (staged until installed) runs it on v* tags with the run's ref.
+wf="$REPO/.github/staged-workflows/ci.yml"
+[[ -f $wf ]] || wf="$REPO/.github/workflows/ci.yml"
+if grep -qF "tags: ['v*']" "$wf" && grep -qF '.github/release/check-plugin-version "$GITHUB_REF"' "$wf"; then
+  echo "ok    ci.yml runs the check on v* tags"
+else
+  echo "FAIL  ci.yml runs the check on v* tags ($wf)"; FAILED=1
+fi
+
 exit "$FAILED"
