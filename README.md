@@ -6,6 +6,8 @@ The Kit: what every home repo installs and none owns. Skills, agent runners, the
 |---|---|
 | `create-doc-map` | Write a repo's `docs/doc-map.md`: each doc that describes the running system, its source of truth, and how to check it |
 | `maintain-docs` | Walk the doc map, check every claim against its source, and fix proven drift in one PR |
+| `create-home` | Set up a home repo for a context on this machine: its pointers file, glossary, ADR folder, wiki, coding standards and tracker, the plugin set, the alias-only `pstack-models` rule, and whether the machine follows `main` or pins a tag. `skills/create-home/scripts/test-create-home` is its proof run |
+| `setup-kit` | Bring a repository onto the Kit, once: tracker, labels and domain docs (through `/setup-matt-pocock-skills`), runner, verification skill, doc map, and `CODING_STANDARDS.md` as the Kit's baseline plus the repository's own rules. Run it again after a Kit release to refresh the baseline |
 
 ## Install
 
@@ -22,6 +24,12 @@ In a `claude-code-action` workflow:
 plugin_marketplaces: https://github.com/stevebargelt/stevieb-kit.git
 plugins: stevieb-kit@stevieb-kit
 ```
+
+## Working in sessions
+
+Where no agent runner runs, each ticket is implemented in a session: its own branch, `/implement`,
+`/code-review`, a local merge, and a stop before committing a one-way door. How, and how a project
+leaves Forge: [docs/working-in-sessions.md](docs/working-in-sessions.md).
 
 ## Agent runner: GitHub Actions
 

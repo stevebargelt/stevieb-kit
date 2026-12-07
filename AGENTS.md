@@ -10,7 +10,19 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 |---|---|
 | `.claude-plugin/` | The plugin and its marketplace (`stevieb-kit@stevieb-kit`) |
 | `skills/<name>/SKILL.md` | The Kit's own skills. A skill another plugin ships (Matt Pocock's, pstack) is never copied here |
+| `skills/<name>/scripts/` | A skill's scripts and their tests (`test-<name>`), run by CI. Not a root `bin/`: a plugin's `bin/` ships as commands |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
+| `docs/adr/` | The Kit's decisions |
+
+## Docs
+
+| Doc | Read it to |
+|---|---|
+| [runners/github-actions/docs/agent-runner-setup.md](runners/github-actions/docs/agent-runner-setup.md) | Set an app up for the GitHub Actions runner from a clone of the Kit, and use it day to day |
+| [runners/github-actions/docs/agent-runners.md](runners/github-actions/docs/agent-runners.md) | See why the GitHub Action was chosen over the other runners |
+| [docs/adr/0001-github-action-as-agent-runner.md](docs/adr/0001-github-action-as-agent-runner.md) | ADR 0001: the Claude Code GitHub Action is the agent runner |
+| [docs/adr/0002-agent-runner-per-issue.md](docs/adr/0002-agent-runner-per-issue.md) | ADR 0002: an agent run gets macOS only for iOS work |
+| [docs/adr/0003-kit-installed-by-each-home.md](docs/adr/0003-kit-installed-by-each-home.md) | ADR 0003: the Kit is installed by each home, and work runs in sessions on markdown tickets |
 
 ## Conventions
 

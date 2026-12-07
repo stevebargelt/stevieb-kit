@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install-agent-action — set an app up for the agent runner (docs/adr/0001).
+# install-agent-action — set an app up for the agent runner (the Kit's docs/adr/0001).
 #
 #   install-agent-action <app>             e.g. install-agent-action pixtron
 #   install-agent-action <app> --dry-run   print the workflows it would write; change nothing
@@ -411,7 +411,7 @@ else
   if [[ -n "$existing" ]]; then
     echo "workflows: updated $existing"
   else
-    body="Sets this repository up for the agent runner (the Kit's \`runners/github-actions/docs/adr/0001-github-action-as-agent-runner.md\`), written by its \`bin/install-agent-action\`.
+    body="Sets this repository up for the agent runner (the Kit's \`docs/adr/0001-github-action-as-agent-runner.md\`), written by its \`runners/github-actions/bin/install-agent-action\`.
 
 - \`agent.yml\`: adding \`ready-for-agent\` to an issue starts Claude Code on it. The run ends in a pull request, or in a comment and \`ready-for-human\`.
 - \`agent-mention.yml\`: an \`@claude\` comment on an issue or pull request, or in a review, starts a run that pushes to that branch.
@@ -459,10 +459,10 @@ if gh secret list --repo "$REPO" --json name -q '.[].name' | grep -qx WORKFLOW_I
 elif [[ -n "${WORKFLOW_INSTALL_TOKEN:-}" ]]; then
   gh secret set WORKFLOW_INSTALL_TOKEN --repo "$REPO" --body "$WORKFLOW_INSTALL_TOKEN" && echo "secret WORKFLOW_INSTALL_TOKEN: set from the environment"
 elif [[ -t 0 ]]; then
-  echo "secret WORKFLOW_INSTALL_TOKEN: missing. Paste the fine-grained token (wiki/agent-runner-setup.md, 'The install-workflows token'):"
+  echo "secret WORKFLOW_INSTALL_TOKEN: missing. Paste the fine-grained token (the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The install-workflows token'):"
   gh secret set WORKFLOW_INSTALL_TOKEN --repo "$REPO"
 else
-  echo "secret WORKFLOW_INSTALL_TOKEN: missing, so the install-workflows label fails. See wiki/agent-runner-setup.md, 'The install-workflows token', then: gh secret set WORKFLOW_INSTALL_TOKEN --repo $REPO"
+  echo "secret WORKFLOW_INSTALL_TOKEN: missing, so the install-workflows label fails. See the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The install-workflows token', then: gh secret set WORKFLOW_INSTALL_TOKEN --repo $REPO"
 fi
 
 # --- 4b. transcript key ---------------------------------------------------------------
@@ -493,7 +493,7 @@ if [[ "$VISIBILITY" == PUBLIC ]]; then
     if policy_api -X POST "repos/$REPO/actions/policies" --input - >/dev/null 2>&1 <<<"$policy_json"; then
       echo "policy pull_request_target: now allowed for agent-install-workflows.yml"
     else
-      echo "policy pull_request_target: could not be created, so the install-workflows label fails at startup. See wiki/agent-runner-setup.md, 'The pull_request_target policy'."
+      echo "policy pull_request_target: could not be created, so the install-workflows label fails at startup. See the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The pull_request_target policy'."
     fi
   elif policy_api "repos/$REPO/actions/policies/$policy_id" --jq '.rules[].parameters.allowed_events[]?' 2>/dev/null | grep -qx pull_request_review; then
     echo "policy pull_request_target: allowed for agent-install-workflows.yml"

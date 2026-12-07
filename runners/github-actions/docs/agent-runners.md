@@ -1,6 +1,6 @@
 # Choosing an agent runner
 
-Which **agent runner** (see `GLOSSARY.md`) takes the apps' `ready-for-agent` issues and turns them into pull requests. Paper comparison, to decide whether a side-by-side test on Pocket is needed. The choice itself goes in an ADR.
+Which **agent runner** (see [GLOSSARY.md](../../../GLOSSARY.md)) takes the apps' `ready-for-agent` issues and turns them into pull requests. Paper comparison, to decide whether a side-by-side test on Pocket is needed. The choice itself goes in an ADR.
 
 Verified: 2026-11-26, including the smoke test below. Sources: Sandcastle repository and docs, `anthropics/claude-code-action` docs, the Forge checkout, the Paperclip archive in `archive/`. Items marked _unconfirmed_ were not found in the docs.
 
@@ -61,7 +61,7 @@ No. Both run the same agent and prompt underneath, so their code should come out
 
 ## Result
 
-The Action was chosen; see `docs/adr/0001-github-action-as-agent-runner.md`. To install and run it: [agent-runner-setup.md](agent-runner-setup.md). The workflows come from `templates/agent-runner/`.
+The Action was chosen; see [ADR 0001](../../../docs/adr/0001-github-action-as-agent-runner.md). To install and run it from a clone of the Kit: [agent-runner-setup.md](agent-runner-setup.md). The workflows come from `runners/github-actions/templates/agent-runner/`.
 
 Smoke test, 2026-11-26, Pocket #21 → PR #24:
 

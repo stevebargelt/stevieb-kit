@@ -18,7 +18,7 @@ name: Agent
 #   still open and ready-for-agent, and at most 3 partial pull requests have merged for it.
 #   Before this, the rest of a partly done issue waited for someone to notice (meatgeekv2 #599, #297).
 # - Setting the repository variable AGENT_PAUSED to true stops all of it.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   issues:
     types: [labeled, closed]
@@ -118,7 +118,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.inputs.issue || github.event.issue.number }}
-      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (home repo docs/adr/0002).
+      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: ''
       MACOS_PATHS: ''
       # Swift work by name. Not a bare "ios": infra and CI issues name ios.yml or iOS alerts
@@ -213,7 +213,11 @@ jobs:
 
             1. Read the issue with `gh issue view ${{ needs.gate.outputs.issue }} --comments`.
             2. Implement what it asks ("What done looks like", when it has one), test-first where it has
-               behaviour to test. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
+               behaviour to test. Give every behaviour the issue adds or fixes that a User or the owner would
+               notice a named proof: a test, a step in the repository's live or end-to-end proof, or a "Checks
+               after merge" item when only the deployed system can show it. Wiring a unit test cannot see (a
+               route, binding, registration or setting) gets a test that reads the registration. The issue's
+               Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
                names, when it names one, and review your own diff against docs/agents/coding-standards.md and,
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
                or `supabase`, and never deploy: a step that needs the owner's account or device is left undone
@@ -242,7 +246,7 @@ jobs:
                These three sections follow the `pr` skill (load it): the summary is the smallest picture that makes
                the change clear (a call tree, a diff sketch, a file tree, a Mermaid diagram) beside a line or two of
                why; the evidence is before and after (the test that failed and now passes, the command and its
-               output); Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
+               output), plus one line per behaviour the owner would notice, naming its proof; Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
                rewritten data, a destructive infrastructure change, anything a revert does not undo) and
                **Blast Radius:** what could break and for whom. A one-way door holds the merge for the owner.
 
@@ -346,7 +350,7 @@ name: Agent review
 # issue (agent-checks.yml), where an agent proves the [dev] ones.
 #
 # Adding the agent-review label to any pull request runs it again.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 # pull_request, not pull_request_target: the action swaps the run's OIDC token for the
 # Claude GitHub App's token, and that swap rejects pull_request_target ("Invalid OIDC
 # token"). The App token is what lets this run's pushes and its auto-merge start CI and
@@ -380,7 +384,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
-      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (home repo docs/adr/0002).
+      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: ''
       MACOS_PATHS: ''
     steps:
@@ -503,6 +507,11 @@ jobs:
                with the issue as the spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and every rule in
                docs/agents/coding-standards.md and CODING_STANDARDS.md (when the repository has one) applied to
                the diff. Check claims in the pull request body against the code, not just the code against the issue.
+               Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
+               would notice, including the issue's Verification section when it has one, and find each one's proof
+               (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
+               behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
+               registration or setting) with no test that reads the registration.
             2. Post the findings as one review with inline comments: write the review as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
@@ -633,7 +642,7 @@ name: Agent update branch
 # A pull request that had already passed review goes back through it: the agent turns
 # auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
 # before anything merges. "Run workflow" with a pull request number does one by hand.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   push:
     branches: [main]
@@ -663,7 +672,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ONE: ${{ github.event.inputs.pr }}
-      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (home repo docs/adr/0002).
+      # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: ''
       MACOS_PATHS: ''
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -812,7 +821,7 @@ name: Agent mention
 # A comment containing @claude on an issue or pull request, or in a pull request
 # review, starts Claude Code on it. On a pull request it pushes to that branch.
 # Only users with write access can start it.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   issue_comment:
     types: [created]
@@ -1057,15 +1066,15 @@ jobs:
 name: Agent checks
 
 # The repository's one "Owner checks" issue (label owner-checks): every check after a merge
-# in one place, grouped by sitting, the most held-up first (the home repo's
-# docs/adr/0003-owner-checks-issue.md). .github/agent-runner/owner-checks.py keeps it.
+# in one place, grouped by sitting, the most held-up first (why one issue: the personal
+# home's own ADR on owner checks, not in the Kit). .github/agent-runner/owner-checks.py keeps it.
 # - list: a merged pull request's "## Checks after merge" items join the issue; the owner's
 #   ticks and "wait <id>: ..." / "ready <id>" comments are applied and the order rebuilt.
 # - prove: after each deploy to dev, and daily, an agent proves the [dev] items on dev, ticks
 #   what passes with its evidence, files a ready-for-agent bug for what fails, and closes
 #   older checks a newer one covers.
 # - fail: the owner's "fail <id>: <what they saw>" comment becomes a ready-for-agent bug.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   pull_request:
     types: [closed]
@@ -1369,7 +1378,7 @@ name: Agent architecture review
 # It publishes only Strong or Worth-exploring proposals, and skips while 10 of its proposals
 # are open. Runs only where the repository variable AGENT_ARCHITECTURE_REVIEW is true.
 # Adapted from mattpocock/course-video-manager's architecture-review.yml.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   schedule:
     - cron: '0 9 * * 1-5'
@@ -1496,7 +1505,7 @@ name: Agent docs pass
 # agent-review like any other, with the same holds. No drift: no pull request, only a run
 # summary. Runs only where the repository variable AGENT_DOCS is true and the map exists.
 # "Run workflow" runs it by hand.
-# Installed by the home repo's bin/install-agent-action; change the template there.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   schedule:
     - cron: '17 10 * * 1'
