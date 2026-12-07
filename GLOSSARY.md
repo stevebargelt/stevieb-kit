@@ -12,6 +12,10 @@ _Avoid_: system, framework, toolkit, harness
 The repository where sessions that span an owner's apps start, one per context (personal, work). It points at each app and holds no app code.
 _Avoid_: monorepo, workspace, instance
 
+**Reference repo**:
+A repository the owner reads to understand (its code, architecture and recent changes) and never contributes to. Unlike an app, it is never changed: no commit, branch or pull request, and none of the Kit's files are added to it (`setup-kit` is not run on one). A home lists its reference repos, keeps their read-only clones in one folder, and records what it learns from each on a page of its own.
+_Avoid_: upstream, dependency, mirror
+
 **Session**:
 The owner working with a coding agent, watching: grilling, specs, tickets, and implementing a ticket with the owner reading the review and merging. Work done in a session is never an agent runner's, even when the same skills run.
 _Avoid_: run, job

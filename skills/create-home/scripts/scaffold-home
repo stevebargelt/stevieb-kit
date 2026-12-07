@@ -4,12 +4,19 @@
 #   scaffold-home <home-dir> --context <name> --kit <main|vX.Y.Z> --kit-clone <path>
 #                 --pstack-marketplace <source> --pstack-plugin <plugin@marketplace>
 #                 [--app <name>=<where>]... [--models-file <path>]
+#                 [--ref <name>=<remote>=<what it is>]... [--ref-dir <~/path or /path>]
 #                 [--write [--accept <file>]...]
 #
 # Without --write it writes nothing: it prints each file as a diff against what is there now
 # ("== new", "== change", or "== same" when nothing would change), then the plugin commands.
 # With --write it writes every new file, and changes an existing file only when --accept names
 # it (its path as the plan prints it). It never runs the plugin commands.
+#
+# Each --ref names a reference repo: one the owner reads and never changes. The pointers file gets
+# a Reference repos section listing them (replaced on a re-run that names them, kept on one that
+# names none), each gets a findings page at wiki/ref/<name>.md, and the home's .claude/settings.json
+# gets one deny rule for edits under --ref-dir (default ~/code/ref), where the clones live. A home
+# with no reference repo gets no section and no rule.
 #
 # Existing files are merged, never replaced: the pointers file gets its Kit section, and its app
 # list when --app names the apps (but none when it has an Apps heading of its own, which a
@@ -33,8 +40,9 @@ FULL_ID='claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude'
 die() { echo "scaffold-home: $*" >&2; exit 2; }
 
 HOME_DIR="" CONTEXT="" KIT_REF="" KIT_CLONE="" PSTACK_MARKETPLACE="" PSTACK_PLUGIN=""
-MODELS_FILE="$HOME/.claude/pstack-models.md" WRITE=0
-APPS=() ACCEPT=()
+# REF_DIR keeps its ~ unexpanded: it is written as is into the pointers file and the permission rule.
+MODELS_FILE="$HOME/.claude/pstack-models.md" WRITE=0 REF_DIR=\~/code/ref
+APPS=() REFS=() ACCEPT=()
 while (( $# )); do
   [[ "$1" != --* || "$1" == --write || $# -ge 2 ]] || die "$1 needs a value"
   case "$1" in
@@ -45,6 +53,8 @@ while (( $# )); do
     --pstack-plugin) PSTACK_PLUGIN="${2:-}"; shift 2 ;;
     --app) APPS+=("${2:-}"); shift 2 ;;
     --models-file) MODELS_FILE="${2:-}"; shift 2 ;;
+    --ref) REFS+=("${2:-}"); shift 2 ;;
+    --ref-dir) REF_DIR="${2:-}"; shift 2 ;;
     --write) WRITE=1; shift ;;
     --accept) ACCEPT+=("${2:-}"); shift 2 ;;
     -*) die "unknown option $1" ;;
@@ -58,13 +68,29 @@ done
 [[ -n "$PSTACK_PLUGIN" ]] || die "--pstack-plugin is required: pstack's <plugin>@<marketplace>"
 [[ "$KIT_REF" == main || "$KIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--kit is main or a release tag such as v0.2.0, not '$KIT_REF'"
 [[ "$CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.-]*$ ]] || die "--context is letters, digits, spaces, '.', '_' or '-', not '$CONTEXT'"
-for value in "$HOME_DIR" "$KIT_CLONE" "$PSTACK_MARKETPLACE" "$PSTACK_PLUGIN" "$MODELS_FILE" "${APPS[@]+"${APPS[@]}"}"; do
+for value in "$HOME_DIR" "$KIT_CLONE" "$PSTACK_MARKETPLACE" "$PSTACK_PLUGIN" "$MODELS_FILE" "$REF_DIR" \
+             "${APPS[@]+"${APPS[@]}"}" "${REFS[@]+"${REFS[@]}"}"; do
   [[ "$value" != *[$'\n\r']* ]] || die "a value cannot hold a line break: '$value'"
 done
 for app in "${APPS[@]+"${APPS[@]}"}"; do
   [[ "$app" == ?*=?* ]] || die "--app is <name>=<where>, not '$app'"
   [[ "$app" != *[\|\`]* ]] || die "--app cannot hold '|' or a backtick (it is a markdown table row): '$app'"
 done
+# A reference repo is <name>=<remote>=<what it is>: the name runs to the first =, the remote to the
+# next, and what it is is the rest. The name is a folder and a file name, so it is a plain word.
+for ref in "${REFS[@]+"${REFS[@]}"}"; do
+  [[ "$ref" == ?*=?*=?* ]] || die "--ref is <name>=<remote>=<what it is>, not '$ref'"
+  [[ "${ref%%=*}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "a reference repo's name is letters, digits, '.', '_' or '-', not '${ref%%=*}'"
+  [[ "$ref" != *[\|\`]* ]] || die "--ref cannot hold '|' or a backtick (it is a markdown table row): '$ref'"
+done
+# The reference folder becomes a Claude Code permission rule, so it is anchored (~/ or /, never
+# relative to wherever a session starts) and holds no character a gitignore pattern or JSON reads.
+[[ "$REF_DIR" =~ ^(~/|/)[A-Za-z0-9._\ /-]+$ ]] || die "--ref-dir starts with ~/ or / and holds letters, digits, spaces, '.', '_', '-' or '/', not '$REF_DIR'"
+while [[ "$REF_DIR" == */ ]]; do REF_DIR="${REF_DIR%/}"; done
+# Claude Code's Edit rule (it covers Write and NotebookEdit too) for every file under the folder:
+# ~/path is from the home folder, //path from the filesystem root (a single leading / would be
+# relative to the settings file). https://code.claude.com/docs/en/permissions#how-path-patterns-match
+if [[ "$REF_DIR" == \~/* ]]; then REF_RULE="Edit($REF_DIR/**)"; else REF_RULE="Edit(/$REF_DIR/**)"; fi
 # awk reads a file argument shaped like name=value as an assignment, not a file: a relative home
 # such as `a=b` would lose its text. A path that starts with / or ./ is always a file.
 [[ "$HOME_DIR" == /* ]] || HOME_DIR="./$HOME_DIR"
@@ -100,6 +126,35 @@ apps_section() {
   if (( ${#APPS[@]} == 0 )); then echo "| (none yet) | |"; fi
   for app in "${APPS[@]+"${APPS[@]}"}"; do echo "| ${app%%=*} | \`${app#*=}\` |"; done
   echo "<!-- apps:end -->"
+}
+
+refs_section() {
+  local ref name rest
+  cat <<EOF
+<!-- refs:start -->
+## Reference repos
+
+Repositories the owner reads to understand and never changes: no commit, branch or pull request,
+and none of the Kit's files (\`setup-kit\` is never run on one). Their clones live in \`$REF_DIR\`,
+where this home's \`.claude/settings.json\` denies every edit and write (\`$REF_RULE\`), and each
+clone's push URL is disabled.
+
+- **Clone** one with \`$KIT_CLONE/skills/create-home/scripts/clone-ref $REF_DIR <name> <remote>\`.
+  Run on an existing clone (no \`<remote>\`), it only disables the push URL.
+- **Before reading**, fetch and fast-forward: \`git -C $REF_DIR/<name> pull --ff-only\`.
+- **Findings** go in the repo's page under \`wiki/ref/\`: what it is, its architecture, where things
+  live, and the commit it was last read at. What changed is
+  \`git -C $REF_DIR/<name> log --oneline <last read>..HEAD\`; after reading it, update the page
+  and its commit.
+
+| Reference repo | What it is | Remote | Findings |
+|---|---|---|---|
+EOF
+  for ref in "${REFS[@]}"; do
+    name="${ref%%=*}"; rest="${ref#*=}"
+    echo "| $name | ${rest#*=} | \`${rest%%=*}\` | [wiki/ref/$name.md](wiki/ref/$name.md) |"
+  done
+  echo "<!-- refs:end -->"
 }
 
 # The file $1 with the block from line $2 to line $3 (or the one line $2, when $3 is the same)
@@ -152,7 +207,9 @@ baseline_block() {
 
 want_pointers() {  # $1 existing file or empty
   kit_section > "$T/kit"; apps_section > "$T/apps"
+  if (( ${#REFS[@]} )); then refs_section > "$T/refs"; fi
   if [[ -z "$1" ]]; then
+    if (( ${#REFS[@]} )); then echo >> "$T/apps"; cat "$T/refs" >> "$T/apps"; fi
     sed -e "s|{{CONTEXT}}|$CONTEXT|g" "$TEMPLATES/AGENTS.md" > "$T/pointers"
     replace_block "$T/pointers" "{{APPS}}" "{{APPS}}" "$T/apps" > "$T/pointers2"
     replace_block "$T/pointers2" "{{KIT}}" "{{KIT}}" "$T/kit"
@@ -167,6 +224,11 @@ want_pointers() {  # $1 existing file or empty
     if (( ${#APPS[@]} )); then echo "note: add these apps to it by hand: ${APPS[*]}" >> "$NOTE"; fi
   elif (( ${#APPS[@]} )) || ! grep -qxF "<!-- apps:start -->" "$1"; then merge_block "$1" "<!-- apps:start -->" "<!-- apps:end -->" "$T/apps" > "$T/pointers"
   else cat "$1" > "$T/pointers"; fi
+  # A reference repo list is replaced only when the owner named them this time.
+  if (( ${#REFS[@]} )); then
+    merge_block "$T/pointers" "<!-- refs:start -->" "<!-- refs:end -->" "$T/refs" > "$T/pointers-refs"
+    mv "$T/pointers-refs" "$T/pointers"
+  fi
   merge_block "$T/pointers" "<!-- kit:start -->" "<!-- kit:end -->" "$T/kit"
 }
 
@@ -248,6 +310,42 @@ want_models() {
          -e 's#(^|[^[:alnum:]./:_-])claude-(opus|sonnet|haiku|fable)-[0-9][-a-z0-9.@:]*[a-z0-9]#\1\2#g' "$1"
 }
 
+# A reference repo's findings page ($1 is <name>=<remote>=<what it is>). An existing page is the
+# home's own: left as it is.
+want_ref_page() {  # ref existing-or-empty
+  if [[ -n "$2" ]]; then cat "$2"; return; fi
+  local name="${1%%=*}" rest="${1#*=}" page
+  page="$(cat "$TEMPLATES/ref-page.md")"
+  # Quoted replacements, so a value's & or \ stays as it is.
+  page="${page//'{{NAME}}'/"$name"}"; page="${page//'{{REMOTE}}'/"${rest%%=*}"}"
+  page="${page//'{{CLONE}}'/"$REF_DIR/$name"}"; page="${page//'{{WHAT}}'/"${rest#*=}"}"
+  printf '%s\n' "$page"
+}
+
+# The home's Claude Code project settings with the reference folder's deny rule. A file that already
+# has the rule is left exactly as it is; otherwise the rule joins its permissions.deny list.
+want_settings() {  # existing-or-empty
+  if [[ -z "$1" ]]; then
+    printf '{\n  "permissions": {\n    "deny": [\n      "%s"\n    ]\n  }\n}\n' "$REF_RULE"
+    return
+  fi
+  python3 -I -c '
+import json, sys
+path, rule = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    text = f.read()
+settings = json.loads(text)
+deny = settings.setdefault("permissions", {}).setdefault("deny", [])
+if not isinstance(deny, list):
+    sys.exit(1)
+if rule in deny:
+    sys.stdout.write(text)
+else:
+    deny.append(rule)
+    sys.stdout.write(json.dumps(settings, indent=2) + "\n")
+' "$1" "$REF_RULE" 2> /dev/null || die "$1 is not a JSON object whose permissions.deny is a list; fix it first"
+}
+
 want_static() {  # template existing-or-empty
   if [[ -n "$2" ]]; then cat "$2"; else cat "$TEMPLATES/$1"; fi
 }
@@ -261,7 +359,7 @@ plan() {  # label path producer [args]
   [[ -e "$path" ]] && have="$path"
   # A file it merges must have plain line ends: in a CRLF file no marker line matches, so a merge
   # would add a second block instead of replacing the first.
-  if [[ -n "$have" && "$1" != want_static ]] && grep -q $'\r' "$have"; then
+  if [[ -n "$have" && "$1" != want_static && "$1" != want_ref_page ]] && grep -q $'\r' "$have"; then
     die "$path has Windows line ends (CRLF); convert it to LF first (dos2unix $path)"
   fi
   NOTE="$want.note"  # what the producer has to tell the owner about this file, printed after its diff
@@ -280,6 +378,10 @@ plan docs/coding-standards.md "$HOME_DIR/docs/coding-standards.md" want_standard
 plan docs/agents/issue-tracker.md "$HOME_DIR/docs/agents/issue-tracker.md" want_static issue-tracker.md
 plan docs/agents/domain.md "$HOME_DIR/docs/agents/domain.md" want_static domain.md
 plan .scratch/README.md "$HOME_DIR/.scratch/README.md" want_static scratch-README.md
+if (( ${#REFS[@]} )); then
+  for ref in "${REFS[@]}"; do plan "wiki/ref/${ref%%=*}.md" "$HOME_DIR/wiki/ref/${ref%%=*}.md" want_ref_page "$ref"; done
+  plan .claude/settings.json "$HOME_DIR/.claude/settings.json" want_settings
+fi
 plan "$MODELS_FILE" "$MODELS_FILE" want_models
 MODELS_WANT="${PLANNED[${#PLANNED[@]}-1]##*$'\t'}"
 

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# clone-ref — put a reference repo in the home's reference folder, read-only.
+#
+#   clone-ref <ref-dir> <name> <remote>   clone <remote> into <ref-dir>/<name>
+#   clone-ref <ref-dir> <name>            an existing clone: only disable its push URL
+#
+# A reference repo is read, never changed. After either form, every remote of the clone has its
+# push URL set to a path that cannot exist, so a stray commit cannot leave the machine: `git push`
+# fails at once, without touching the network, while `git fetch` still reads the remote. On an
+# existing clone it changes nothing else (the <remote> given, if any, is not used).
+# A <ref-dir> starting with ~/ is read as the home folder, as in the home's pointers file.
+
+set -euo pipefail
+
+# Not a URL and no host: a path under /dev/null is never a repository, on Linux or macOS.
+NO_PUSH=/dev/null/reference-repo-read-only
+
+die() { echo "clone-ref: $*" >&2; exit 2; }
+
+(( $# == 2 || $# == 3 )) || die "usage: clone-ref <ref-dir> <name> [<remote>]"
+dir="$1" name="$2" remote="${3:-}"
+[[ "$dir" == \~/* ]] && dir="$HOME/${dir#\~/}"
+[[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "<name> is letters, digits, '.', '_' or '-', not '$name'"
+clone="$dir/$name"
+
+if [[ -e "$clone" ]]; then
+  # The clone's own top level, not a folder inside some other repository.
+  top="$(git -C "$clone" rev-parse --show-toplevel 2> /dev/null)" || die "$clone exists and is not a git clone"
+  [[ "$(cd "$clone" && pwd -P)" == "$(cd "$top" && pwd -P)" ]] || die "$clone is inside another repository, not a clone of its own"
+  echo "clone-ref: $clone exists; only disabling its push URL"
+else
+  [[ -n "$remote" ]] || die "there is no clone at $clone; name its <remote> to clone it"
+  mkdir -p "$dir"
+  git clone -- "$remote" "$clone"
+fi
+
+remotes="$(git -C "$clone" remote)"
+[[ -n "$remotes" ]] || echo "clone-ref: $clone has no remote, so there is nowhere to push"
+for r in $remotes; do
+  git -C "$clone" remote set-url --push "$r" "$NO_PUSH"
+  echo "clone-ref: $name's $r: push disabled, fetch reads $(git -C "$clone" remote get-url "$r")"
+done

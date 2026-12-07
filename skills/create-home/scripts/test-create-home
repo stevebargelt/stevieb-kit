@@ -14,6 +14,12 @@
 #   5. Every printed plugin command pastes into bash and into zsh -f with EXTENDED_GLOB as the
 #      words it means: a pinned URL's # and any other special character are single-quoted. The
 #      zsh half is skipped, with a notice, where zsh is not installed.
+#   6. Reference repos: a home with two gets the Reference repos section, a findings page each and
+#      one deny rule for the reference folder in .claude/settings.json; a re-run prints `== same`;
+#      a home with none gets no section and no rule.
+#   7. clone-ref, against a local fixture remote: after it runs, `git push` from the clone fails
+#      and leaves the remote as it was, while `git fetch` still works; run on an existing clone it
+#      only disables the push URL.
 #
 # Prints one line per check; exits 1 if any fails.
 
@@ -55,7 +61,7 @@ check "empty: the pointers file lists the second app" grep -q 'gauge.*~/code/gau
 check "empty: the pointers file says where the Kit clone lives" grep -q '/srv/code/stevieb-kit' "$H/AGENTS.md"
 check "empty: the pointers file records that this machine follows main" grep -q 'follows the Kit.s `main`' "$H/AGENTS.md"
 check "empty: the pointers file points at the home's tracker" grep -q 'docs/agents/issue-tracker.md' "$H/AGENTS.md"
-for term in Kit 'Home repo' Session 'Agent runner' 'Doc map'; do
+for term in Kit 'Home repo' 'Reference repo' Session 'Agent runner' 'Doc map'; do
   check "empty: the glossary has the Kit's term $term" grep -q "^\*\*$term\*\*:" "$H/GLOSSARY.md"
 done
 check "empty: the coding standards hold the Kit's baseline" \
@@ -333,5 +339,113 @@ fi
   --models-file "$T/unpinned.md" > "$T/plan-main.txt" 2>&1
 check "paste: a machine following main installs the Kit unquoted, as before" \
   grep -qx 'claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git' "$T/plan-main.txt"
+
+# --- 6. Reference repos -------------------------------------------------------------------------
+# The deny rules Claude Code's permissions read from the home's project settings (an empty list
+# when the file or the key is missing), one per line.
+deny_rules() {
+  python3 -I -c 'import json, sys
+try: s = json.load(open(sys.argv[1]))
+except FileNotFoundError: s = {}
+print("\n".join(s.get("permissions", {}).get("deny", [])))' "$1"
+}
+refs() { scaffold "$@" --ref 'atlas=https://example.invalid/atlas.git=The billing service the apps call' \
+  --ref 'loom=git@example.invalid:team/loom.git=Shared UI components, a=b in its docs'; }
+
+H="$T/refs"; M="$T/refs-models.md"; mkdir -p "$H"
+refs "$H" "$M" --write > "$T/write-refs.txt" 2>&1 || fail "refs: the write failed: $(cat "$T/write-refs.txt")"
+check "refs: the pointers file has the Reference repos section" grep -qx '## Reference repos' "$H/AGENTS.md"
+check "refs: the section lists the first repo, its remote and its page" \
+  grep -qF '| atlas | The billing service the apps call | `https://example.invalid/atlas.git` | [wiki/ref/atlas.md](wiki/ref/atlas.md) |' "$H/AGENTS.md"
+check "refs: the section lists the second repo, an = in what it is kept" \
+  grep -qF '| loom | Shared UI components, a=b in its docs | `git@example.invalid:team/loom.git` |' "$H/AGENTS.md"
+check "refs: the section says they are never changed" grep -q 'never changes' "$H/AGENTS.md"
+check "refs: the section says where the clones live" grep -qF 'clones live in `~/code/ref`' "$H/AGENTS.md"
+check "refs: the section says to fetch and fast-forward before reading" grep -qF 'git -C ~/code/ref/<name> pull --ff-only' "$H/AGENTS.md"
+check "refs: the section names the clone script from the Kit's clone" \
+  grep -qF '/srv/code/stevieb-kit/skills/create-home/scripts/clone-ref ~/code/ref <name> <remote>' "$H/AGENTS.md"
+check "refs: the section says where findings go" grep -qF 'wiki/ref/' "$H/AGENTS.md"
+check "refs: the section comes before the Kit section" \
+  test "$(grep -nx '## Reference repos' "$H/AGENTS.md" | cut -d: -f1)" -lt "$(grep -nx '## The Kit' "$H/AGENTS.md" | cut -d: -f1)"
+for r in atlas loom; do
+  check "refs: $r gets a findings page" grep -qx "# $r" "$H/wiki/ref/$r.md"
+  check "refs: $r's page records the commit it was last read at" grep -q '^\*\*Last read at:\*\*' "$H/wiki/ref/$r.md"
+  check "refs: $r's page has its architecture and where things live" \
+    test "$(grep -cx -e '## Architecture' -e '## Where things live' -e '## What changed' "$H/wiki/ref/$r.md")" = 3
+  check "refs: $r's page names its clone" grep -qF "git -C ~/code/ref/$r log" "$H/wiki/ref/$r.md"
+done
+check "refs: a page says what its repo is" grep -qx 'Shared UI components, a=b in its docs' "$H/wiki/ref/loom.md"
+check "refs: the deny rule covers the whole reference folder, once" test "$(deny_rules "$H/.claude/settings.json")" = 'Edit(~/code/ref/**)'
+cp -R "$H" "$T/refs-before"
+refs "$H" "$M" > "$T/plan-refs2.txt" 2>&1
+if grep -qE '^== (new|change) ' "$T/plan-refs2.txt"; then fail "refs: a re-run proposes a change"; else ok "refs: a re-run proposes no change"; fi
+for f in AGENTS.md wiki/ref/atlas.md wiki/ref/loom.md .claude/settings.json; do
+  check "refs: a re-run prints == same $f" grep -qx "== same $f" "$T/plan-refs2.txt"
+done
+scaffold "$H" "$M" > "$T/plan-refs3.txt" 2>&1
+check "refs: a re-run naming none keeps the section" grep -qx '== same AGENTS.md' "$T/plan-refs3.txt"
+echo '- my own finding' >> "$H/wiki/ref/atlas.md"
+refs "$H" "$M" --write > /dev/null 2>&1
+check "refs: a re-run leaves a page the home has written in" grep -qx -- '- my own finding' "$H/wiki/ref/atlas.md"
+
+# Existing settings of the home's own keep their rules and gain the one deny rule; a folder of its
+# own, outside the home folder, is anchored at the filesystem root.
+H="$T/refs-own"; M="$T/refs-own-models.md"; mkdir -p "$H/.claude"
+printf '{\n  "permissions": {\n    "deny": ["Read(./.env)"]\n  },\n  "model": "opus"\n}\n' > "$H/.claude/settings.json"
+printf '# Mine\n\n<!-- refs:start -->\nold list\n<!-- refs:end -->\n' > "$H/AGENTS.md"
+scaffold "$H" "$M" --ref 'atlas=https://example.invalid/atlas.git=Billing' --ref-dir /srv/ref/ \
+  --write --accept .claude/settings.json --accept AGENTS.md > "$T/write-refs-own.txt" 2>&1 \
+  || fail "refs: the write over existing settings failed: $(cat "$T/write-refs-own.txt")"
+check "refs: existing settings keep their own deny rule and gain the folder's" \
+  test "$(deny_rules "$H/.claude/settings.json")" = $'Read(./.env)\nEdit(//srv/ref/**)'
+check "refs: existing settings keep their other keys" grep -q '"model": "opus"' "$H/.claude/settings.json"
+check "refs: an existing list is replaced, not repeated" test "$(grep -c 'refs:start' "$H/AGENTS.md")" = 1
+check "refs: the old list is gone" test "$(grep -c '^old list$' "$H/AGENTS.md")" = 0
+if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --ref 'a=b=c' --ref-dir code/ref > "$T/plan-refs4.txt" 2>&1; then fail "refs: a relative --ref-dir is accepted"
+else check "refs: a relative --ref-dir is refused" grep -q 'starts with ~/ or /' "$T/plan-refs4.txt"; fi
+if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --ref '../x=b=c' > "$T/plan-refs5.txt" 2>&1; then fail "refs: a name that is a path is accepted"
+else check "refs: a name that is a path is refused" grep -q "reference repo's name" "$T/plan-refs5.txt"; fi
+
+# The empty home of section 1 named no reference repo.
+check "no refs: no Reference repos section" test "$(grep -c 'Reference repos' "$T/empty/AGENTS.md")" = 0
+check "no refs: no settings and so no deny rule" test ! -e "$T/empty/.claude/settings.json"
+check "no refs: no findings pages" test ! -e "$T/empty/wiki/ref"
+
+# --- 7. clone-ref -------------------------------------------------------------------------------
+CLONE_REF="$KIT/skills/create-home/scripts/clone-ref"
+G=(git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main -c protocol.file.allow=always)
+R="$T/ref-remote.git"; W="$T/ref-work"; D="$T/ref-clones"
+"${G[@]}" init -q --bare "$R"
+"${G[@]}" init -q "$W" && "${G[@]}" -C "$W" commit -q --allow-empty -m one && "${G[@]}" -C "$W" push -q "$R" HEAD:main
+"$CLONE_REF" "$D" atlas "$R" > "$T/clone-ref.txt" 2>&1 || fail "clone-ref: the clone failed: $(cat "$T/clone-ref.txt")"
+check "clone-ref: clones the remote into the reference folder" test -d "$D/atlas/.git"
+before="$(git --git-dir="$R" rev-parse main)"
+"${G[@]}" -C "$D/atlas" commit -q --allow-empty -m stray
+if "${G[@]}" -C "$D/atlas" push -q origin HEAD:main > /dev/null 2>&1; then fail "clone-ref: git push from the clone succeeded"
+else ok "clone-ref: git push from the clone fails"; fi
+if "${G[@]}" -C "$D/atlas" push -q > /dev/null 2>&1; then fail "clone-ref: a bare git push from the clone succeeded"
+else ok "clone-ref: a bare git push from the clone fails"; fi
+check "clone-ref: the remote is as it was" test "$(git --git-dir="$R" rev-parse main)" = "$before"
+"${G[@]}" -C "$W" commit -q --allow-empty -m two && "${G[@]}" -C "$W" push -q "$R" HEAD:main
+check "clone-ref: git fetch still works" "${G[@]}" -C "$D/atlas" fetch -q
+check "clone-ref: the fetch brought the remote's new commit" \
+  test "$(git -C "$D/atlas" rev-parse origin/main)" = "$(git --git-dir="$R" rev-parse main)"
+
+"${G[@]}" clone -q "$R" "$D/loom"
+head_before="$(git -C "$D/loom" rev-parse HEAD)"
+"$CLONE_REF" "$D" loom > "$T/clone-ref2.txt" 2>&1 || fail "clone-ref: an existing clone failed: $(cat "$T/clone-ref2.txt")"
+check "clone-ref: an existing clone is not cloned again" grep -q 'exists; only disabling its push URL' "$T/clone-ref2.txt"
+check "clone-ref: an existing clone keeps its commit" test "$(git -C "$D/loom" rev-parse HEAD)" = "$head_before"
+check "clone-ref: an existing clone keeps its fetch URL" test "$(git -C "$D/loom" remote get-url origin)" = "$R"
+if "${G[@]}" -C "$D/loom" push -q origin HEAD:refs/heads/stray > /dev/null 2>&1; then fail "clone-ref: push from an existing clone succeeded"
+else ok "clone-ref: git push from an existing clone fails"; fi
+check "clone-ref: no stray branch reached the remote" test -z "$(git --git-dir="$R" branch --list stray)"
+mkdir -p "$D/plain"
+if "$CLONE_REF" "$D" plain > "$T/clone-ref3.txt" 2>&1; then fail "clone-ref: a folder that is no clone is accepted"
+else check "clone-ref: a folder that is no clone is refused" grep -q 'is not a git clone' "$T/clone-ref3.txt"; fi
+if "$CLONE_REF" "$D" missing > "$T/clone-ref4.txt" 2>&1; then fail "clone-ref: no clone and no remote runs"
+else check "clone-ref: no clone and no remote says to name the remote" grep -q 'name its <remote>' "$T/clone-ref4.txt"; fi
 
 exit "$FAILED"

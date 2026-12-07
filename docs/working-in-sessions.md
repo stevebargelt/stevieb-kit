@@ -58,6 +58,29 @@ that carries the baseline gets it. `setup-kit` writes it into `CODING_STANDARDS.
 between `kit-baseline` markers, and the runner's installer, `install-agent-action`, also copies
 it to `docs/agents/coding-standards.md`.
 
+## Working with a reference repo
+
+A **reference repo** is one the owner reads to understand and never changes. Its work starts in
+the home, not in the reference repo: a session there reads the clone and writes only in the home.
+The home's pointers file lists them under Reference repos, with the folder their clones live in
+(`~/code/ref/` by default).
+
+1. **Clone it once**, read-only, with the command the pointers file prints:
+   `<Kit clone>/skills/create-home/scripts/clone-ref ~/code/ref <name> <remote>`. It disables the
+   clone's push URL, so a stray commit cannot leave the machine. Run on an existing clone (without
+   `<remote>`), it only disables the push URL.
+2. **Fetch and fast-forward before reading:** `git -C ~/code/ref/<name> pull --ff-only`.
+3. **Read, and record findings in the home**, on the repo's page `wiki/ref/<name>.md`: what it
+   is, its architecture, where things live, and the commit it was last read at.
+4. **Track changes from that commit:** `git -C ~/code/ref/<name> log --oneline <last read>..HEAD`
+   is what changed. Record what matters on the page, then set its **Last read at** to the new
+   commit (`git -C ~/code/ref/<name> rev-parse HEAD`) and commit the page.
+
+The home's `.claude/settings.json` denies every edit and write under the reference folder (one
+rule, such as `Edit(~/code/ref/**)`), so a session cannot change a clone through Claude Code's
+file tools. Never run `setup-kit` on a reference repo, and never open a ticket or pull request in
+it from the home.
+
 ## Leaving Forge
 
 There is no migration tool. A project moves off Forge the next time the owner works on it, in a
