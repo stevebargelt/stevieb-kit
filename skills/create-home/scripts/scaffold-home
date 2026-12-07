@@ -85,7 +85,8 @@ for ref in "${REFS[@]+"${REFS[@]}"}"; do
 done
 # The reference folder becomes a Claude Code permission rule, so it is anchored (~/ or /, never
 # relative to wherever a session starts) and holds no character a gitignore pattern or JSON reads.
-[[ "$REF_DIR" =~ ^(~/|/)[A-Za-z0-9._\ /-]+$ ]] || die "--ref-dir starts with ~/ or / and holds letters, digits, spaces, '.', '_', '-' or '/', not '$REF_DIR'"
+# No space either: the home's commands print it unquoted, and a quoted ~/ would lose its ~.
+[[ "$REF_DIR" =~ ^(~/|/)[A-Za-z0-9._/-]+$ ]] || die "--ref-dir starts with ~/ or / and holds letters, digits, '.', '_', '-' or '/', not '$REF_DIR'"
 while [[ "$REF_DIR" == */ ]]; do REF_DIR="${REF_DIR%/}"; done
 # Claude Code's Edit rule (it covers Write and NotebookEdit too) for every file under the folder:
 # ~/path is from the home folder, //path from the filesystem root (a single leading / would be

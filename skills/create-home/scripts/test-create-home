@@ -405,6 +405,9 @@ if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m 
   --models-file "$M" --ref 'a=b=c' --ref-dir code/ref > "$T/plan-refs4.txt" 2>&1; then fail "refs: a relative --ref-dir is accepted"
 else check "refs: a relative --ref-dir is refused" grep -q 'starts with ~/ or /' "$T/plan-refs4.txt"; fi
 if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+  --models-file "$M" --ref 'a=b=c' --ref-dir '/srv/My Refs' > "$T/plan-refs6.txt" 2>&1; then fail "refs: a --ref-dir with a space is accepted"
+else check "refs: a --ref-dir with a space is refused" grep -q 'starts with ~/ or /' "$T/plan-refs6.txt"; fi
+if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --ref '../x=b=c' > "$T/plan-refs5.txt" 2>&1; then fail "refs: a name that is a path is accepted"
 else check "refs: a name that is a path is refused" grep -q "reference repo's name" "$T/plan-refs5.txt"; fi
 
