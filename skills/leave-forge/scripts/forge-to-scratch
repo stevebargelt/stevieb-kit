@@ -3,7 +3,8 @@
 
 Run in the project's repository. Reads `forge backlog list --status <active|blocked|deferred> --json`
 and `forge backlog show <id> --json`; writes .scratch/<epic>/spec.md for each open epic and
-.scratch/<epic>/issues/NN-<slug>.md for each open idea or story. A ticket whose epic is closed goes
+.scratch/<epic>/issues/NN-<slug>.md for each open idea or story, numbered after the highest NN
+already in that folder. A ticket whose epic is closed goes
 in that epic's folder; one with no epic goes in .scratch/no-epic/. Writes nothing that already
 exists: a ticket is there when a file in its folder has its `Forge: <id>` line.
 
@@ -43,6 +44,11 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:50] or "untitled"
 
 
+def last_number(paths):
+    """The highest leading NN among a folder's tickets, so a new one never reuses a number."""
+    return max((int(m.group(1)) for p in paths if (m := re.match(r"(\d+)-", p.name))), default=0)
+
+
 def read_backlog():
     """Every open ticket, and every epic an open ticket is in, open or closed."""
     listed = [t for s in OPEN for t in forge("list", "--status", s)]
@@ -79,7 +85,7 @@ def plan(tickets, epics):
         if any(f"Forge: {t['id']}\n" in p.read_text() for p in there):
             skipped += 1
             continue
-        n = numbered[issues] = numbered.get(issues, len(there)) + 1
+        n = numbered[issues] = numbered.get(issues, last_number(there)) + 1
         status = "needs-triage" if t["type"] == "idea" else STATUS[t["status"]]
         blocked = "? (blocked in Forge; on what?)" if t["status"] == "blocked" else "None (can start immediately)"
         related = f"\n**Related in Forge:** {', '.join(t['related'])}\n" if t.get("related") else ""

@@ -64,8 +64,8 @@ The owner corrects the table in one pass. Then edit the tickets:
   ticket's `**Status:**` set to `needs-info`;
 - any other row the owner did not confirm leaves its ticket as the script wrote it.
 
-**Done when** no ticket under `.scratch/` still says `on what?`
-(`grep -rl 'on what?' .scratch` prints nothing).
+**Done when** no ticket under `.scratch/` still has the script's "on what?" line
+(`grep -rlF '**Blocked by:** ? (blocked in Forge; on what?)' .scratch` prints nothing).
 
 ## 4. Commit the tickets
 

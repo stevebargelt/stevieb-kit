@@ -100,6 +100,17 @@ has "a ticket added since gets the next number" "$S/e1-garden-planner/issues/03-
 has "and only it is written" "$T/out" "1 written, 6 already there. Next: confirm each 'Blocked by' with the owner, then git add .scratch and commit."
 cp "$T/list-active.orig" "$F/list-active.json"; rm "$F/show-S5.json"
 
+# A folder that already has tickets with a gap in their numbers: a new ticket is numbered after
+# the highest, so it never reuses a number or replaces a ticket that is already there.
+mkdir -p "$T/gap/.scratch/no-epic/issues"
+G="$T/gap/.scratch/no-epic/issues"
+printf '# 01: Old\n' > "$G/01-old.md"
+printf '# 03: Compost tracker\n\nThe owner wrote this one.\n' > "$G/03-compost-tracker.md"
+if run gap; then ok "a folder with a gap: exits 0"; else fail "a folder with a gap: exits 0"; fi
+has "a folder with a gap: its existing ticket is kept" "$G/03-compost-tracker.md" "The owner wrote this one."
+has "a folder with a gap: the next ticket is numbered after the highest" "$G/04-compost-tracker.md" "Forge: I1"
+has "a folder with a gap: and the one after that" "$G/05-export-to-csv.md" "Forge: S4"
+
 # --- 3. A forge that fails makes the script fail, leaving no file behind.
 for id in S2 E0; do
   mkdir "$T/fail-$id"
