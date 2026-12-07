@@ -1,6 +1,7 @@
 /**
- * model-verify's one entry point, and the only module that reads process.argv, process.env, the home
- * folder, the console and the clock. The pin-bedrock-models skill runs the bundled build of this file
+ * model-verify's one entry point. It reads process.argv, process.env, the home folder, the console and the
+ * clock and hands them to the commands (cli.ts, sync.ts) as an Io; the verify, discovery and store modules
+ * still stamp their own records with the real time. The pin-bedrock-models skill runs the bundled build of this file
  * (skills/pin-bedrock-models/scripts/model-verify.cjs, built by build-bundle) with plain `node`.
  *
  *   model-verify plan | run | show [--mask] ...    verify Bedrock routes (cli.ts)

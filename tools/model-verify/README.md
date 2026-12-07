@@ -48,7 +48,7 @@ tools/model-verify/build-bundle --check               # what CI runs: fails when
 
 | File | Role |
 |---|---|
-| `main.ts` | The one entry point; the only module that reads `process`, the console and the clock |
+| `main.ts` | The one entry point; reads argv, env, the home folder, the console and the clock and passes them to the commands |
 | `cli.ts` | `plan`, `run`, `show`, and `--mask` |
 | `sync.ts` | `check` and `sync`: the Bedrock guard, the alias write, the refusals cache |
 | `aliases.ts` | Picks each alias's route (newest usable of its family, else a stand-in) and merges it into settings `env` |

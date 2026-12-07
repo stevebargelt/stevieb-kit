@@ -114,9 +114,10 @@ if ! grep -E '"\$MV" (plan|run|show)' "$HERE/../SKILL.md" | grep -vq -- '--mask'
   ok "SKILL.md passes --mask on every plan, run and show"
 else fail "SKILL.md must pass --mask on every plan, run and show"; fi
 
-# --- Wording: the tool is a command-line tool; no source file or README mentions a dashboard or a server.
-if hits="$(grep -rniEw 'dashboard|server' "$KIT/tools/model-verify" --include='*.ts' --include='*.md' --exclude-dir=node_modules)"; then
-  echo "$hits" > "$T/out"; fail "tools/model-verify mentions a dashboard or a server"
-else ok "tools/model-verify mentions no dashboard or server"; fi
+# --- Wording: the tool is a command-line tool; no source file or README mentions a dashboard, a server or
+# Settings > Models.
+if hits="$(grep -rniE '\b(dashboard|server)\b|settings[^a-z]{1,5}models' "$KIT/tools/model-verify" --include='*.ts' --include='*.md' --exclude-dir=node_modules)"; then
+  echo "$hits" > "$T/out"; fail "tools/model-verify mentions a dashboard, a server or Settings > Models"
+else ok "tools/model-verify mentions no dashboard, server or Settings > Models"; fi
 
 exit "$FAILED"

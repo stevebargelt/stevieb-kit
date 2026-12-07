@@ -1,5 +1,5 @@
-// What a command needs from the process. main.ts is the one place that reads process.argv, process.env,
-// the home folder, the console and the clock; every command takes them from here, so tests pass their own.
+// What a command needs from the process. main.ts reads process.argv, process.env, the home folder, the
+// console and the clock and passes them to the commands (cli.ts, sync.ts) here, so tests pass their own.
 
 export interface Io {
   /** Arguments after the command name. */

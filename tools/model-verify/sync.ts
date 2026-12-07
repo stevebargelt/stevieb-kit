@@ -10,7 +10,7 @@
  *
  * The settings file is settings.json in $CLAUDE_CONFIG_DIR, else ~/.claude. Only ANTHROPIC_DEFAULT_*_MODEL*
  * keys in `env` are touched. Nothing is written unless Claude Code is on Bedrock (CLAUDE_CODE_USE_BEDROCK on,
- * in this shell or in the settings file's `env`): on the Anthropic API a Bedrock route id breaks every alias.
+ * in the settings file's `env`, which Claude Code applies over this shell's, else in this shell): on the Anthropic API a Bedrock route id breaks every alias.
  * After a write that changed something, Claude Code's remembered refusals (cache/model-access.json) are
  * deleted, so a new session does not stay on the old model.
  *
@@ -62,11 +62,13 @@ export function bedrockGuard(io: Pick<Io, 'env' | 'homeDir'>): GuardResult {
     return { ok: false, message: `${settingsPath} is not a JSON object; fix it first, nothing was written.` };
   }
   const env = (settings as { env?: unknown }).env;
-  const inSettings = !!env && typeof env === 'object' && isOn((env as Record<string, unknown>).CLAUDE_CODE_USE_BEDROCK);
-  if (!isOn(io.env.CLAUDE_CODE_USE_BEDROCK) && !inSettings) {
+  // Claude Code applies the settings file's `env` over the shell's, so when the file sets the key, it decides.
+  const settingsEnv = env && typeof env === 'object' ? (env as Record<string, unknown>) : {};
+  const useBedrock = 'CLAUDE_CODE_USE_BEDROCK' in settingsEnv ? settingsEnv.CLAUDE_CODE_USE_BEDROCK : io.env.CLAUDE_CODE_USE_BEDROCK;
+  if (!isOn(useBedrock)) {
     return {
       ok: false,
-      message: `Claude Code is not on Bedrock here (CLAUDE_CODE_USE_BEDROCK is not on in this shell or in ${settingsPath}), so Bedrock route ids would break its aliases; nothing was written.`,
+      message: `Claude Code is not on Bedrock here (CLAUDE_CODE_USE_BEDROCK is not on in ${settingsPath}'s env, or in this shell when that file does not set it), so Bedrock route ids would break its aliases; nothing was written.`,
     };
   }
   return { ok: true, settingsPath, settings: settings as Record<string, unknown> };

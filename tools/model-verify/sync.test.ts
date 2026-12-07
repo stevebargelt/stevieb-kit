@@ -88,6 +88,15 @@ describe('the Bedrock guard', () => {
     expect(runCheck(io([], { CLAUDE_CODE_USE_BEDROCK: 'true' }))).toBe(0);
     expect(runSync(io([], { CLAUDE_CODE_USE_BEDROCK: 'true' }))).toBe(0);
   });
+
+  it('refuses when the shell turns Bedrock on but the settings file turns it off, since the file wins', () => {
+    writeSettings({ env: { CLAUDE_CODE_USE_BEDROCK: '0' } });
+    const before = fs.readFileSync(settingsPath());
+    expect(runSync(io(['--write'], { CLAUDE_CODE_USE_BEDROCK: '1' }))).toBe(1);
+    expect(runCheck(io([], { CLAUDE_CODE_USE_BEDROCK: '1' }))).toBe(1);
+    expect(fs.readFileSync(settingsPath())).toEqual(before);
+    expect(backups()).toEqual([]);
+  });
 });
 
 describe('sync on Bedrock', () => {
