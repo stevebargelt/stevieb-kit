@@ -295,8 +295,25 @@ if "$SCAFFOLD" "$T/x" --context c --kit latest --kit-clone k --pstack-marketplac
   --models-file "$T/pinned.md" > "$T/plan7.txt" 2>&1
 check "args: a pinned machine installs the Kit at its tag, its URL single-quoted" grep -qx "claude plugin marketplace add 'https://github.com/stevebargelt/stevieb-kit.git#v0.2.0'" "$T/plan7.txt"
 check "args: a pinned machine records its tag" grep -q 'pins the Kit at `v0.2.0`' "$T/plan7.txt"
-if "$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-marketplace m > /dev/null 2>&1; then
-  fail "args: runs without pstack's plugin name"; else ok "args: pstack's plugin name is required"; fi
+# pstack's source has a default: marketplace cursor/plugins, plugin pstack@cursor-plugins. Either
+# flag overrides its half alone.
+pstack_cmds() { sed -n '/^== plugins/,$p' "$1" | grep '^claude ' | tail -n 2; }
+"$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --models-file "$T/y.md" > "$T/plan-pdefault.txt" 2>&1
+check "args: without the pstack flags, the plan installs pstack from cursor/plugins" \
+  test "$(pstack_cmds "$T/plan-pdefault.txt")" = $'claude plugin marketplace add cursor/plugins\nclaude plugin install pstack@cursor-plugins'
+"$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-marketplace m --models-file "$T/y.md" \
+  > "$T/plan-pmarket.txt" 2>&1
+check "args: --pstack-marketplace alone overrides only the marketplace" \
+  test "$(pstack_cmds "$T/plan-pmarket.txt")" = $'claude plugin marketplace add m\nclaude plugin install pstack@cursor-plugins'
+"$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-plugin p@p --models-file "$T/y.md" \
+  > "$T/plan-pplugin.txt" 2>&1
+check "args: --pstack-plugin alone overrides only the plugin" \
+  test "$(pstack_cmds "$T/plan-pplugin.txt")" = $'claude plugin marketplace add cursor/plugins\nclaude plugin install p@p'
+for flag in --pstack-marketplace --pstack-plugin; do
+  if "$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k "$flag" '' --models-file "$T/y.md" \
+    > "$T/plan-pempty.txt" 2>&1; then fail "args: an empty $flag runs"
+  else check "args: an empty $flag is refused" grep -q -- "$flag cannot be empty" "$T/plan-pempty.txt"; fi
+done
 if "$SCAFFOLD" "$T/w" --context c --kit main --kit-clone $'/a\n<!-- kit:end -->' --pstack-marketplace m \
   --pstack-plugin p > "$T/plan15.txt" 2>&1; then fail "args: a line break in a value runs"
 else check "args: a line break in a value is refused" grep -q 'line break' "$T/plan15.txt"; fi

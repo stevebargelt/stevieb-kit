@@ -39,8 +39,9 @@ Lead each with the recommended answer, so the owner can accept it in a word.
 - **Kit ref**: does this machine follow the Kit's `main` (recommended for a personal machine) or
   pin a release tag (recommended for a work machine)? A pin is a tag such as `v0.2.0`; list them
   with `git ls-remote --tags https://github.com/stevebargelt/stevieb-kit.git`.
-- **pstack**: the marketplace it installs from and its `<plugin>@<marketplace>` name. There is no
-  default; ask.
+- **pstack**: the marketplace it installs from and its `<plugin>@<marketplace>` name. The default
+  is marketplace `cursor/plugins`, plugin `pstack@cursor-plugins`; ask only whether the owner wants
+  another, and pass `--pstack-marketplace` or `--pstack-plugin` only for what differs.
 
 Never write an employer's name, a work repository or anything else from this home into the Kit.
 
@@ -50,7 +51,7 @@ Run `scaffold-home` without `--write`:
 
 ```sh
 <this skill's folder>/scripts/scaffold-home <home> --context <name> --kit <main|vX.Y.Z> \
-  --kit-clone <path> --pstack-marketplace <source> --pstack-plugin <plugin@marketplace> \
+  --kit-clone <path> [--pstack-marketplace <source>] [--pstack-plugin <plugin@marketplace>] \
   --app <name>=<where> ... [--models-file <path>] \
   [--ref <name>=<remote>=<what it is> ... --ref-dir <~/code/ref>]
 ```
