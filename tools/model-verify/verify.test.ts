@@ -47,6 +47,7 @@ function awsError(name: string, message: string, status?: number) {
 let dir: string;
 let store: ReturnType<typeof createFileStore>;
 const noSleep = async () => {};
+const fixedNow = () => Date.parse('2026-01-01T00:00:00Z');
 
 beforeEach(() => {
   __resetVerifyStateForTests();
@@ -65,7 +66,7 @@ beforeEach(() => {
         ] },
   );
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-verify-'));
-  store = createFileStore(path.join(dir, 'results.json'));
+  store = createFileStore(path.join(dir, 'results.json'), { now: () => new Date('2026-01-01T00:00:00Z') });
   store.setConfig({ regions: ['us-east-1'], providers: ['Anthropic'] });
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -83,7 +84,7 @@ const statusOf = (routeId: string) => {
 describe('runVerification', () => {
   it('sends one minimal Converse call per route with SDK retries off, and saves the facts to the file', async () => {
     runtimeSend.mockResolvedValue({});
-    const r = await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep });
+    const r = await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep, now: fixedNow });
     expect(r.outcome).toBe('completed');
     expect(r.callsMade).toBe(2);
     const inputs = runtimeSend.mock.calls.map((c) => c[0].input);
@@ -102,7 +103,7 @@ describe('runVerification', () => {
       if (cmd.input.modelId.includes('sonnet')) throw awsError('AccessDeniedException', 'with an explicit deny in a service control policy', 403);
       return {};
     });
-    await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep });
+    await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep, now: fixedNow });
     expect(statusOf('us.anthropic.claude-sonnet-5-5')).toBe('access denied');
     expect(statusOf('us.anthropic.claude-haiku-5-5')).toBe('verified usable');
   });
@@ -113,26 +114,26 @@ describe('runVerification', () => {
       if (cmd.input.modelId.includes('sonnet') && n++ < 2) throw awsError('ThrottlingException', 'slow', 429);
       return {};
     });
-    const r = await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep, random: () => 0.5 });
+    const r = await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep, now: fixedNow, random: () => 0.5 });
     expect(r.callsMade).toBe(4); // sonnet x3, haiku x1
     expect(statusOf('us.anthropic.claude-sonnet-5-5')).toBe('verified usable');
   });
 
   it('aborts on a credential error and leaves unprobed routes unchecked', async () => {
     runtimeSend.mockRejectedValue(awsError('ExpiredTokenException', 'The security token included in the request is expired'));
-    const r = await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep });
+    const r = await runVerification({ selection: {}, planHash: await planHash() }, { store, sleep: noSleep, now: fixedNow });
     expect(r.outcome).toBe('credentials-expired');
     expect(store.load().runState?.state).toBe('credentials-expired');
   });
 
   it('refuses a stale plan hash before any model call', async () => {
-    await expect(runVerification({ selection: {}, planHash: 'not-the-hash' }, { store, sleep: noSleep })).rejects.toBeInstanceOf(PlanDriftError);
+    await expect(runVerification({ selection: {}, planHash: 'not-the-hash' }, { store, sleep: noSleep, now: fixedNow })).rejects.toBeInstanceOf(PlanDriftError);
     expect(runtimeSend).not.toHaveBeenCalled();
   });
 
   it('makes no model call and stores no facts when credentials are already expired', async () => {
     stsSend.mockRejectedValue(awsError('ExpiredToken', 'The security token included in the request is expired'));
-    const r = await runVerification({ selection: {}, planHash: 'x' }, { store, sleep: noSleep });
+    const r = await runVerification({ selection: {}, planHash: 'x' }, { store, sleep: noSleep, now: fixedNow });
     expect(r.outcome).toBe('credentials-expired');
     expect(runtimeSend).not.toHaveBeenCalled();
     expect(store.load().facts).toEqual({});

@@ -67,7 +67,16 @@ export function defaultConfig(): BedrockModelsConfig {
 
 const EMPTY = (): ResultsFile => ({ version: 1, facts: {} });
 
-export function createFileStore(filePath: string = process.env.MODEL_VERIFY_FILE ?? DEFAULT_RESULTS_PATH): Store {
+export interface StoreOptions {
+  /** The clock that stamps `updatedAt` and `lastRunAt`. Tests pass a fixed one; the default is the real clock. */
+  now?: () => Date;
+}
+
+export function createFileStore(
+  filePath: string = process.env.MODEL_VERIFY_FILE ?? DEFAULT_RESULTS_PATH,
+  options: StoreOptions = {},
+): Store {
+  const now = options.now ?? (() => new Date());
   function read(): ResultsFile {
     let text: string;
     try {
@@ -149,7 +158,7 @@ export function createFileStore(filePath: string = process.env.MODEL_VERIFY_FILE
         delete route.lastVerifiedAt;
         Object.assign(route, merged);
       }
-      facts.updatedAt = new Date().toISOString();
+      facts.updatedAt = now().toISOString();
       data.facts[key] = facts;
       write(data);
       return facts;
@@ -157,10 +166,10 @@ export function createFileStore(filePath: string = process.env.MODEL_VERIFY_FILE
 
     recordRunOutcome(outcome) {
       const data = read();
-      const now = new Date().toISOString();
+      const at = now().toISOString();
       const prev = data.runState;
-      const next: RunState = { state: outcome.state, lastRunAt: now };
-      if (outcome.state === 'credentials-expired') next.credentialsExpiredAt = now;
+      const next: RunState = { state: outcome.state, lastRunAt: at };
+      if (outcome.state === 'credentials-expired') next.credentialsExpiredAt = at;
       else if (prev?.credentialsExpiredAt) next.credentialsExpiredAt = prev.credentialsExpiredAt;
       if (outcome.notChecked !== undefined) next.notChecked = outcome.notChecked;
       if (outcome.detail) next.detail = sanitiseMessage(outcome.detail, 200);

@@ -1,6 +1,6 @@
 // @vitest-environment node
 //
-// Discovery + consent-plan tests for server/bedrock-models-discovery.ts. All AWS clients are mocked;
+// Discovery + consent-plan tests for discovery.ts. All AWS clients are mocked;
 // no test reaches real AWS.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'fs';

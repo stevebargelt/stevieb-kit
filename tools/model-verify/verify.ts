@@ -1,8 +1,8 @@
-// The only spending code for the Settings "Models" verification.
+// The only spending code in model-verify.
 //
 // runVerification makes ONE real, minimal Bedrock Converse call per planned route (1 output token, one
 // trivial text block, nothing else) and folds the raw outcome into the store. Guard rails, all enforced here:
-//   - the caller must echo a server-issued plan hash; the plan is recomputed from fresh free discovery and a
+//   - the caller must echo the plan's hash; the plan is recomputed from fresh free discovery and a
 //     mismatch is a drift error (nothing is called);
 //   - one run in flight process-wide: an identical request coalesces onto it, a different one is "busy";
 //     a minimum interval separates COMPLETED runs;
@@ -53,7 +53,7 @@ export class InvalidVerifyRequestError extends Error {
   }
 }
 
-/** -> 409. The plan changed since the operator consented; `plan` is the fresh plan when one can be built. */
+/** The plan changed since the operator consented; `plan` is the fresh plan when one can be built. */
 export class PlanDriftError extends Error {
   constructor(
     message: string,
@@ -64,7 +64,7 @@ export class PlanDriftError extends Error {
   }
 }
 
-/** -> 409. A different verification is already running. */
+/** A different verification is already running. */
 export class VerifyBusyError extends Error {
   constructor() {
     super('A verification run is already in progress; wait for it to finish.');
@@ -72,7 +72,7 @@ export class VerifyBusyError extends Error {
   }
 }
 
-/** -> 429. */
+/** Runs too close together. */
 export class MinIntervalError extends Error {
   constructor(readonly retryAfterSeconds: number) {
     super(`A verification run finished recently; retry in ${retryAfterSeconds}s.`);
@@ -80,7 +80,7 @@ export class MinIntervalError extends Error {
   }
 }
 
-/** -> 400. Refused, never truncated. */
+/** Over the per-run cap. Refused, never truncated. */
 export class OverCapError extends Error {
   constructor(
     readonly requested: number,
@@ -124,7 +124,7 @@ interface InFlight {
 let inFlight: InFlight | null = null;
 let lastCompletedAt: number | null = null;
 
-/** Test hook: process-wide guard state is module-level by design (one run per server process). */
+/** Test hook: process-wide guard state is module-level by design (one run per process). */
 export function __resetVerifyStateForTests(): void {
   inFlight = null;
   lastCompletedAt = null;
