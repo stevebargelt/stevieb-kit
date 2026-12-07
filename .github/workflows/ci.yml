@@ -10,10 +10,12 @@ name: CI
 #     (runners/github-actions/bin/test-install-workflows);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
-#     was not accepted (skills/create-home/scripts/test-create-home).
+#     was not accepted (skills/create-home/scripts/test-create-home);
+#   - on a release tag v<x.y.z>, plugin.json says x.y.z (.github/release/check-plugin-version, and its test).
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -49,3 +51,7 @@ jobs:
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
         run: skills/create-home/scripts/test-create-home
+      - name: Plugin version check test
+        run: .github/release/test-check-plugin-version
+      - name: plugin.json says the release tag's version
+        run: .github/release/check-plugin-version "$GITHUB_REF"
