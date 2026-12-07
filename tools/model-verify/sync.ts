@@ -3,9 +3,9 @@
  * Sets Claude Code's model aliases (opus / fable / sonnet / haiku) in ~/.claude/settings.json `env`
  * from the Bedrock routes that the last Settings > Models verification proved usable.
  *
- *   npx tsx scripts/sync-model-aliases.ts            # show what would change (writes nothing)
- *   npx tsx scripts/sync-model-aliases.ts --write    # apply it (backs up settings.json first)
- *   npx tsx scripts/sync-model-aliases.ts --prefix global.   # use global. routes instead of us.
+ *   npx tsx tools/model-verify/sync.ts            # show what would change (writes nothing)
+ *   npx tsx tools/model-verify/sync.ts --write    # apply it (backs up settings.json first)
+ *   npx tsx tools/model-verify/sync.ts --prefix global.   # use global. routes instead of us.
  *
  * It only reads the results file written by tools/model-verify (no AWS calls). Run
  * `npx tsx tools/model-verify/cli.ts run` first. `--file <path>` overrides the results file.

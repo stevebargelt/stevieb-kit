@@ -3,6 +3,8 @@
 Standalone Bedrock model verification. It makes one real 1-token `Converse` call per candidate route as the
 current AWS identity and saves what worked to a JSON file. No server, no database.
 
+Install its dependencies once, from the repository root: `npm ci --prefix tools/model-verify`.
+
 ```bash
 npx tsx tools/model-verify/cli.ts plan   # list the routes it would call (no model calls)
 npx tsx tools/model-verify/cli.ts run    # verify every route, save, print the results
@@ -17,7 +19,7 @@ Credentials come from the AWS SDK default chain (`AWS_PROFILE`, env vars, SSO). 
 ## Pipeline
 
 1. `run` writes the results file.
-2. `npm run models` (`scripts/sync-model-aliases.ts`) reads it and sets the Claude Code aliases
+2. `npx tsx tools/model-verify/sync.ts` reads it and sets the Claude Code aliases
    (`ANTHROPIC_DEFAULT_{OPUS,FABLE,SONNET,HAIKU}_MODEL*`) in `~/.claude/settings.json`. Dry run by default; `--write` applies.
 
 ## Files
@@ -31,6 +33,8 @@ Credentials come from the AWS SDK default chain (`AWS_PROFILE`, env vars, SSO). 
 | `sanitise.ts` | Strips ARNs, emails, key ids and account ids from error text before saving |
 | `types.ts` | Shared types |
 | `cli.ts` | The commands above |
+| `aliases.ts` | Picks each alias's route (newest usable of its family, else a stand-in) and merges it into settings `env` |
+| `sync.ts` | The alias sync above: reads the results file, prints the changes, writes them with `--write` |
 
 A result that is not definitive (throttled, credentials expired, timeout) never overwrites an earlier
 definitive one: it is kept as `latestAttempt` only. See the comments in `classify.ts` (`mergeProbe`).

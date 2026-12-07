@@ -1,6 +1,6 @@
 // Picks the Claude Code model aliases (opus / fable / sonnet / haiku) from Bedrock routes that a
 // verification run proved usable, and merges them into settings.json `env` as ANTHROPIC_DEFAULT_*_MODEL.
-// Pure: no AWS, no database, no file access. The CLI (scripts/sync-model-aliases.ts) does the I/O.
+// Pure: no AWS, no database, no file access. The CLI (sync.ts) does the I/O.
 
 export const ALIASES = ['opus', 'fable', 'sonnet', 'haiku'] as const;
 export type Alias = (typeof ALIASES)[number];
