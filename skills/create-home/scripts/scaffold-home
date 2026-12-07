@@ -311,13 +311,20 @@ for entry in "${PLANNED[@]}"; do
   if [[ -s "$want.note" ]]; then cat "$want.note"; fi
 done
 
+# paste_safe <word>: the word as-is when neither bash nor zsh treats any of its characters specially,
+# otherwise single-quoted (a ' inside becomes '\''), so a printed command pastes into either shell.
+# A leading = is special too: zsh's EQUALS option reads =word as the path of the command word.
+paste_safe() {
+  if [[ "$1" =~ ^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$ ]]; then printf '%s' "$1"
+  else printf "'%s'" "${1//\'/\'\\\'\'}"; fi
+}
 if [[ "$KIT_REF" == main ]]; then kit_source="$KIT_URL"; else kit_source="$KIT_URL#$KIT_REF"; fi
 echo "== plugins (run after the owner confirms them; scaffold-home never runs them)"
 cat <<EOF
-claude plugin marketplace add $kit_source
+claude plugin marketplace add $(paste_safe "$kit_source")
 claude plugin install stevieb-kit@stevieb-kit
 claude plugin marketplace add https://github.com/anthropics/claude-plugins-official.git
 claude plugin install mattpocock-skills@claude-plugins-official
-claude plugin marketplace add $PSTACK_MARKETPLACE
-claude plugin install $PSTACK_PLUGIN
+claude plugin marketplace add $(paste_safe "$PSTACK_MARKETPLACE")
+claude plugin install $(paste_safe "$PSTACK_PLUGIN")
 EOF
