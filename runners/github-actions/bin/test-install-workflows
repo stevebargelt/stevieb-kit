@@ -18,8 +18,9 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
 ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
   File.write(ARGV[1], y["jobs"]["install"]["steps"].find { |s| s["id"] == "move" }["run"])
-  File.write(ARGV[2], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "check" }["run"])' \
-  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/move.sh" "$T/check.sh" || exit 1
+  File.write(ARGV[2], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "check" }["run"])
+  File.write(ARGV[3], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "ask" }["run"])' \
+  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/move.sh" "$T/check.sh" "$T/ask.sh" || exit 1
 # agent-review.yml's hold rules: the heredoc its "Write the hold rules" step writes. Read as text,
 # not YAML: the template's @@...@@ slots, which the installer fills, are not YAML.
 awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
@@ -96,13 +97,22 @@ run_step() { # <script> <ref>
   rm -rf "$W/run"; git clone -q "$ORIGIN" "$W/run" 2>/dev/null
   ( cd "$W/run" && git checkout -q --detach "$(tip "$2")" \
     && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" GITHUB_OUTPUT="$T/out" \
-       GITHUB_STEP_SUMMARY="$T/summary" GH_TOKEN=tok REPO=o/r PR=7 BRANCH=main BASE_REF=main \
+       GITHUB_STEP_SUMMARY="$T/summary" GH_TOKEN="${TOKEN-tok}" REPO=o/r PR=7 BRANCH=main BASE_REF=main \
        OWNER=owner PULLS="${PULLS-7}" OPEN_ISSUE="${OPEN_ISSUE:-}" OPEN_TITLE="${OPEN_TITLE:-}" \
-       API_FAILS="${API_FAILS:-}" bash "$1" ) > "$T/step.log" 2>&1
+       API_FAILS="${API_FAILS:-}" STALE="${STALE:-}" MARKER="${MARKER:-}" bash "$1" ) >> "$T/step.log" 2>&1
   RC=$?
 }
-install() { run_step "$T/move.sh" main; }
-check() { run_step "$T/check.sh" "${1:-feat}"; }
+install() { : > "$T/step.log"; run_step "$T/move.sh" main; }
+# The stale job: the check, with no token, then (as its `if:` says, when the check named stale
+# copies) the step that asks @claude, given the token and the check's outputs. RC is the check's.
+check() {
+  : > "$T/step.log"; : > "$T/out"; TOKEN="" run_step "$T/check.sh" "${1:-feat}"; local rc=$RC
+  if grep -q '^stale=.' "$T/out"; then
+    STALE=$(sed -n 's/^stale=//p' "$T/out") MARKER=$(sed -n 's/^marker=//p' "$T/out") run_step "$T/ask.sh" "${1:-feat}"
+    (( RC == 0 )) || { echo "the ask step exited $RC" >> "$T/step.log"; rc=2; }
+  fi
+  RC=$rc
+}
 
 FAILED=0
 ok() { echo "ok    $CASE"; }
@@ -121,6 +131,20 @@ refused() { # <tip main must still have>
   grep -q 'ci.yml` changed on `main`' "$T/gh.log" || { no "the issue does not name ci.yml"; return; }
   ok
 }
+
+# --- The owner's token: only the steps that use it get it ---
+
+CASE="WORKFLOW_INSTALL_TOKEN is in no job's env, only in the steps that push, file or comment"
+: > "$T/step.log"; : > "$T/gh.log"
+where=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
+  y["jobs"].each do |job, j|
+    puts "job #{job}" if (j["env"] || {}).to_s.include?("WORKFLOW_INSTALL_TOKEN")
+    (j["steps"] || []).each { |s| puts "step #{job}.#{s["id"] || s["uses"]}" if s.to_s.include?("WORKFLOW_INSTALL_TOKEN") }
+  end
+  ask = y["jobs"]["stale"]["steps"].find { |s| s["id"] == "ask" }
+  puts "ask runs #{ask && ask["if"].inspect}" unless ask && ask["if"].to_s.include?("steps.check.outputs.stale")' \
+  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
+[[ "$where" == $'step stale.ask\nstep install.move' ]] && ok || no "the token is in: $(echo "$where" | paste -sd, -)"
 
 # --- The install, on a push to main ---
 
