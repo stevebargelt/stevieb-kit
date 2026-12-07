@@ -2,7 +2,7 @@
 # scaffold-home — the files create-home writes into a home repo, and the plugin commands it runs.
 #
 #   scaffold-home <home-dir> --context <name> --kit <main|vX.Y.Z> --kit-clone <path>
-#                 --pstack-marketplace <source> --pstack-plugin <plugin@marketplace>
+#                 [--pstack-marketplace <source>] [--pstack-plugin <plugin@marketplace>]
 #                 [--app <name>=<where>]... [--models-file <path>]
 #                 [--ref <name>=<remote>=<what it is>]... [--ref-dir <~/path or /path>]
 #                 [--write [--accept <file>]...]
@@ -11,6 +11,9 @@
 # ("== new", "== change", or "== same" when nothing would change), then the plugin commands.
 # With --write it writes every new file, and changes an existing file only when --accept names
 # it (its path as the plan prints it). It never runs the plugin commands.
+#
+# pstack installs from marketplace cursor/plugins as pstack@cursor-plugins unless --pstack-marketplace
+# or --pstack-plugin names another; each overrides its half alone.
 #
 # Each --ref names a reference repo: one the owner reads and never changes. The pointers file gets
 # a Reference repos section listing them (replaced on a re-run that names them, kept on one that
@@ -39,7 +42,8 @@ FULL_ID='claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude'
 
 die() { echo "scaffold-home: $*" >&2; exit 2; }
 
-HOME_DIR="" CONTEXT="" KIT_REF="" KIT_CLONE="" PSTACK_MARKETPLACE="" PSTACK_PLUGIN=""
+HOME_DIR="" CONTEXT="" KIT_REF="" KIT_CLONE=""
+PSTACK_MARKETPLACE="cursor/plugins" PSTACK_PLUGIN="pstack@cursor-plugins"
 # REF_DIR keeps its ~ unexpanded: it is written as is into the pointers file and the permission rule.
 MODELS_FILE="$HOME/.claude/pstack-models.md" WRITE=0 REF_DIR=\~/code/ref
 APPS=() REFS=() ACCEPT=()
@@ -64,8 +68,8 @@ done
 [[ -n "$HOME_DIR" ]] || die "name the home directory"
 [[ -n "$CONTEXT" ]] || die "--context is required (personal, work, ...)"
 [[ -n "$KIT_CLONE" ]] || die "--kit-clone is required: where this machine's clone of the Kit lives"
-[[ -n "$PSTACK_MARKETPLACE" ]] || die "--pstack-marketplace is required: the source pstack is installed from"
-[[ -n "$PSTACK_PLUGIN" ]] || die "--pstack-plugin is required: pstack's <plugin>@<marketplace>"
+[[ -n "$PSTACK_MARKETPLACE" ]] || die "--pstack-marketplace cannot be empty: leave it out for cursor/plugins"
+[[ -n "$PSTACK_PLUGIN" ]] || die "--pstack-plugin cannot be empty: leave it out for pstack@cursor-plugins"
 [[ "$KIT_REF" == main || "$KIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--kit is main or a release tag such as v0.2.0, not '$KIT_REF'"
 [[ "$CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.-]*$ ]] || die "--context is letters, digits, spaces, '.', '_' or '-', not '$CONTEXT'"
 for value in "$HOME_DIR" "$KIT_CLONE" "$PSTACK_MARKETPLACE" "$PSTACK_PLUGIN" "$MODELS_FILE" "$REF_DIR" \
