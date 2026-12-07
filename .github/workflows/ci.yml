@@ -1,10 +1,16 @@
 name: CI
 
-# The Kit's one required check: the plugin validates, every shell script passes shellcheck
-# at severity warning, the GitHub Actions runner's installer renders its golden workflows,
-# its staged-workflow move passes its test, setup-kit's script passes its test, and
-# create-home's proof runs write every file it promises, alias-only, without touching what
-# was not accepted.
+# The Kit's one required check, `check`:
+#   - the plugin validates;
+#   - every shell script passes shellcheck at severity warning;
+#   - the GitHub Actions runner's installer dry runs match their golden files, and the templates,
+#     the baseline, the skills and the golden files name models by alias only, never by full model ID
+#     (runners/github-actions/bin/test-install-dry-run);
+#   - the runner's install-workflows move step passes its test
+#     (runners/github-actions/bin/test-install-workflows);
+#   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
+#   - create-home's proof runs write every file it promises, alias-only, without touching what
+#     was not accepted (skills/create-home/scripts/test-create-home).
 on:
   push:
     branches: [main]

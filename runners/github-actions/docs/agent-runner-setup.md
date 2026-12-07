@@ -85,8 +85,15 @@ The script does the steps marked (script). The owner does the others.
    - Turn the repo setting on: `gh api -X PATCH repos/stevebargelt/<app> -F allow_auto_merge=true`.
    - `main` needs a branch rule that requires the CI checks. Without one, "merge when green" merges straight away. Pocket requires `check`, and MeatGeek already required its checks.
    - Opt the app in: `gh variable set AGENT_AUTOMERGE --body true --repo stevebargelt/<app>`.
-8. Merge the PR once CI is green. GitHub runs issue-triggered workflows only from the default branch.
-9. Nothing starts on merge. Issues already labelled stay put until someone starts them: `gh workflow run agent.yml --repo stevebargelt/<app> -f issue=<n>`.
+8. **Let owner sessions queue work** (owner, once per machine that runs owner sessions). In `~/.claude/settings.json`, add these two entries to the `permissions.allow` array:
+   ```json
+   "Bash(gh issue edit *)",
+   "Bash(gh pr edit *)"
+   ```
+   When the file has no `permissions` key yet, add one at the top level instead: `"permissions": { "allow": ["Bash(gh issue edit *)", "Bash(gh pr edit *)"] }`. Check that the file is still valid JSON with `python3 -m json.tool ~/.claude/settings.json`: it prints the file back, with no error.
+   Then a Claude Code session can add `ready-for-agent` to an issue and `agent-review` to a PR. The owner adds them by hand: a session that tries to grant itself permissions is refused, and that refusal is correct.
+9. Merge the PR once CI is green. GitHub runs issue-triggered workflows only from the default branch.
+10. Nothing starts on merge. Issues already labelled stay put until someone starts them: `gh workflow run agent.yml --repo stevebargelt/<app> -f issue=<n>`.
 
 Changing the template later: edit `templates/agent-runner/`, then rerun the script for each app. On an app that is already up to date it changes nothing.
 
@@ -95,6 +102,7 @@ Changing the template later: edit `templates/agent-runner/`, then rerun the scri
 | To | Do |
 |---|---|
 | Queue work | `/to-tickets` (or `/triage`) labels the tickets `ready-for-agent`. Label a whole set at once; blocked ones wait |
+| Queue work from a Claude Code session | the session labels each issue with its own command, `gh issue edit <n> --add-label ready-for-agent`, one issue per command: a `for` loop does not match the allow rules. Needs `Bash(gh issue edit *)` and `Bash(gh pr edit *)` in `~/.claude/settings.json` (step 8 above) |
 | Start one by hand | `gh workflow run agent.yml --repo stevebargelt/<app> -f issue=<n>` |
 | See what's running | the `agent-working` label (on hover in a parent's sub-issue list); the "Agent started" comment links the run |
 | Ask for changes on a PR | comment `@claude <what to change>` |
@@ -121,4 +129,5 @@ Changing the template later: edit `templates/agent-runner/`, then rerun the scri
 - **The review uses `pull_request`, not `pull_request_target`.** The action gets its Claude App token by exchanging the run's OIDC token, and that exchange rejects `pull_request_target` ("Invalid OIDC token"). The built-in token is no substitute: its pushes and merges start no workflows.
 - **An agent run has about an hour of GitHub access.** The Claude App's token expires after 60 minutes, and then `gh` and `git push` fail with 401. The prompts say to push by minute 50, and a ticket that needs longer should be split (MeatGeek #247 became #271 and #272).
 - **Only an App token's merge starts the deploy.** Auto-merge is turned on by the review agent, which runs with the Claude App's token. A merge done with the built-in workflow token would not start `main`'s CI, the deploy, or the release job.
+- **The owner's Claude Code session hands all fixes and features to the runner.** A PR opened from the owner's session never reviews itself (the review starts by itself only on `claude[bot]` drafts), so all fix and feature work goes through `ready-for-agent`. The session's own work is only what the runner cannot do: edits under `.claude/` (runner agents cannot write there), live verification and owner checks, triage, diagnosis and specs. A PR from that work gets `agent-review` once it is green. When adding a label is refused, the session stops and asks the owner; it never builds the work locally instead. On MeatGeek (2026-12-05/06), Claude Code's auto mode started refusing the label commands, the session built six fixes itself and opened them as the owner, and ten green PRs sat waiting for the owner.
 - **Never find a PR with `gh pr list --search`** in these workflows. The search index lags a new PR, and that once parked an issue whose PR existed.
