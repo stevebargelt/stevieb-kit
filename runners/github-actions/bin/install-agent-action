@@ -9,8 +9,9 @@
 #      a draft PR), agent-review.yml (a fresh agent reviews that draft, marks it ready and,
 #      when allowed, turns on auto-merge), agent-update-branch.yml (after a merge to main, an
 #      agent resolves conflicts in the agent's open PRs), agent-mention.yml (an @claude comment starts a
-#      run) and agent-install-workflows.yml (the owner's install-workflows label moves the workflows an
-#      agent staged under .github/staged-workflows/ into place and turns on auto-merge) from
+#      run) and agent-install-workflows.yml (merging a pull request moves the workflows an agent
+#      staged under .github/staged-workflows/ into place on main; a stale staged copy fails the
+#      pull request's check) from
 #      templates/agent-runner/,
 #      with toolchain setup steps for what it finds on the app's main: Node (package.json;
 #      version from .nvmrc, .node-version or CI's NODE_VERSION) and Go (go.mod). An app with
@@ -24,17 +25,18 @@
 #      docs/agents/coding-standards.md, which the agent and the reviewer read.
 #   2. commits them in a worktree under <clone root>/worktrees/<app>/ci-agent-runner and opens a
 #      pull request. The owner merges it; GitHub runs issue workflows only from main.
-#   3. creates the ready-for-agent, ready-for-human, agent-working, agent-review, needs-owner,
-#      checks-by-hand and install-workflows labels if missing.
+#   3. creates the ready-for-agent, ready-for-human, agent-working, agent-review, needs-owner
+#      and checks-by-hand labels if missing.
 #   4. sets the AGENT_LOG_KEY variable to the public half of ~/.config/home/agent-logs.key
 #      (age): every run's transcript is encrypted to it and saved as an artifact, which
 #      bin/agent-logs reads. Then it checks the CLAUDE_CODE_OAUTH_TOKEN secret. When it is missing and this is a
 #      terminal, it runs `gh secret set` so the owner can paste the token from
 #      `claude setup-token`; otherwise it prints that command. The same for the
-#      WORKFLOW_INSTALL_TOKEN secret (the install-workflows label's token): it takes the token
+#      WORKFLOW_INSTALL_TOKEN secret (the token that installs staged workflows): it takes the token
 #      from that environment variable when set, so one token can go to every app.
-#   4c. on a public repository, creates the Actions policy that lets agent-install-workflows.yml
-#      run on pull_request_target, which GitHub otherwise blocks there.
+#   4c. on a public repository, deletes the Actions policy an older version created for
+#      agent-install-workflows.yml: it allows that workflow only its old triggers, so it would
+#      block the install on push.
 #   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
 #      what lets the agent's pull requests start CI. The script cannot check it.
 #
@@ -82,7 +84,7 @@ MACOS_PATHS=""
 # Standing rules for every agent run, @claude runs included (they have no prompt of
 # their own): no one is watching, the session ends when the agent stops, and the
 # App token lasts an hour. Toolchain notes are added below.
-RULES="No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after \${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+RULES="No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after \${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
 EXTRA=""
 
 # --- toolchain setup steps and the Bash tools the agent may use -----------------
@@ -418,7 +420,7 @@ else
 - \`agent-checks.yml\`: keeps the one \`Owner checks\` issue: a merged pull request's checks after merge join it, an agent proves the dev checks after each deploy to dev, and a \`fail <id>: ...\` comment becomes a bug.
 - \`agent-architecture.yml\`: where the variable \`AGENT_ARCHITECTURE_REVIEW\` is \`true\`, each weekday an agent proposes one deepening opportunity as a \`grill-ready\` spec, up to 10 open.
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
-- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Adding the \`install-workflows\` label to its pull request moves it into place and turns on auto-merge. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
+- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
     for n in "${NOTES[@]+"${NOTES[@]}"}"; do body+=$'\n\n'"Note: $n"; done
@@ -436,8 +438,7 @@ for spec in "ready-for-agent|0e8a16|Fully specified, ready for an AFK agent" \
             "needs-owner|b60205|Reviewed by the agent, but merging needs the owner" \
             "owner-checks|c5def5|The one issue that lists every check after a merge" \
             "grill-ready|bfd4f2|Discovery written down: grill it with /grill-with-docs before anyone builds it" \
-            "source:architecture-review|5319e7|Proposed by the weekday architecture review (agent-architecture.yml)" \
-            "install-workflows|1d76db|Owner: move the staged workflows into .github/workflows/ and auto-merge"; do
+            "source:architecture-review|5319e7|Proposed by the weekday architecture review (agent-architecture.yml)"; do
   IFS='|' read -r name color desc <<<"$spec"
   if grep -qx "$name" <<<"$labels"; then echo "label $name: exists"
   else gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" >/dev/null && echo "label $name: created"; fi
@@ -452,17 +453,17 @@ elif [[ -t 0 ]]; then
 else
   echo "secret CLAUDE_CODE_OAUTH_TOKEN: missing. Run: gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo $REPO"
 fi
-# The install-workflows label's token (agent-install-workflows.yml): one fine-grained token of the
+# The token that installs staged workflows (agent-install-workflows.yml): one fine-grained token of the
 # owner's can serve every app, so it comes from WORKFLOW_INSTALL_TOKEN in the environment when set.
 if gh secret list --repo "$REPO" --json name -q '.[].name' | grep -qx WORKFLOW_INSTALL_TOKEN; then
   echo "secret WORKFLOW_INSTALL_TOKEN: set"
 elif [[ -n "${WORKFLOW_INSTALL_TOKEN:-}" ]]; then
   gh secret set WORKFLOW_INSTALL_TOKEN --repo "$REPO" --body "$WORKFLOW_INSTALL_TOKEN" && echo "secret WORKFLOW_INSTALL_TOKEN: set from the environment"
 elif [[ -t 0 ]]; then
-  echo "secret WORKFLOW_INSTALL_TOKEN: missing. Paste the fine-grained token (the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The install-workflows token'):"
+  echo "secret WORKFLOW_INSTALL_TOKEN: missing. Paste the fine-grained token (the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The workflow install token'):"
   gh secret set WORKFLOW_INSTALL_TOKEN --repo "$REPO"
 else
-  echo "secret WORKFLOW_INSTALL_TOKEN: missing, so the install-workflows label fails. See the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The install-workflows token', then: gh secret set WORKFLOW_INSTALL_TOKEN --repo $REPO"
+  echo "secret WORKFLOW_INSTALL_TOKEN: missing, so merging a staged workflow installs nothing. See the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The workflow install token', then: gh secret set WORKFLOW_INSTALL_TOKEN --repo $REPO"
 fi
 
 # --- 4b. transcript key ---------------------------------------------------------------
@@ -477,31 +478,20 @@ else
 fi
 
 # --- 4c. Actions policy -----------------------------------------------------------
-# Since 2026-12-02 GitHub blocks pull_request_target on a public repository unless an Actions
-# policy allows it: the run fails at startup. agent-install-workflows.yml is the one workflow
-# that uses it, so the policy allows the event for that workflow alone. A policy with no
-# workflow_path would limit every workflow to pull_request_target.
+# An older agent-install-workflows.yml ran on the owner's label (pull_request_target), which
+# GitHub blocks on a public repository unless an Actions policy allows it, so this script made
+# one. That policy is an allow-list for the workflow: it would block today's triggers (push and
+# pull_request), so it goes.
 if [[ "$VISIBILITY" == PUBLIC ]]; then
   POLICY="Allow pull_request_target for agent-install-workflows"
   policy_api() { gh api -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2026-03-10" "$@"; }
-  # Both of its triggers: the label (pull_request_target) and the owner's approval
-  # (pull_request_review). A policy listing only the first fails every approval run at
-  # startup (home #28: 74 of 74 in meatgeekv2), so an older policy is updated in place.
-  policy_json="{\"name\":\"$POLICY\",\"enforcement\":\"active\",\"conditions\":{\"workflow_path\":{\"include\":[\".github/workflows/agent-install-workflows.yml\"],\"exclude\":[]}},\"rules\":[{\"type\":\"restrict_action_events\",\"parameters\":{\"allowed_events\":[\"pull_request_target\",\"pull_request_review\"]}}]}"
   policy_id="$(policy_api "repos/$REPO/actions/policies" --jq ".policies[] | select(.name == \"$POLICY\") | .id" 2>/dev/null | head -1 || true)"
   if [[ -z "$policy_id" ]]; then
-    if policy_api -X POST "repos/$REPO/actions/policies" --input - >/dev/null 2>&1 <<<"$policy_json"; then
-      echo "policy pull_request_target: now allowed for agent-install-workflows.yml"
-    else
-      echo "policy pull_request_target: could not be created, so the install-workflows label fails at startup. See the Kit's runners/github-actions/docs/agent-runner-setup.md, 'The pull_request_target policy'."
-    fi
-  elif policy_api "repos/$REPO/actions/policies/$policy_id" --jq '.rules[].parameters.allowed_events[]?' 2>/dev/null | grep -qx pull_request_review; then
-    echo "policy pull_request_target: allowed for agent-install-workflows.yml"
-  elif policy_api -X PUT "repos/$REPO/actions/policies/$policy_id" --input - >/dev/null 2>&1 <<<"$policy_json" \
-    || policy_api -X PATCH "repos/$REPO/actions/policies/$policy_id" --input - >/dev/null 2>&1 <<<"$policy_json"; then
-    echo "policy pull_request_target: updated to allow the approval trigger (pull_request_review) too"
+    echo "policy pull_request_target: none, as wanted"
+  elif policy_api -X DELETE "repos/$REPO/actions/policies/$policy_id" >/dev/null 2>&1; then
+    echo "policy pull_request_target: deleted, so agent-install-workflows.yml runs on push and pull_request"
   else
-    echo "policy pull_request_target: it still allows only the label, so an approval fails at startup. Add pull_request_review to its allowed events: https://github.com/$REPO/settings/actions/rules/$policy_id"
+    echo "policy pull_request_target: could not be deleted, so it blocks agent-install-workflows.yml. Delete \"$POLICY\": https://github.com/$REPO/settings/actions/rules/$policy_id"
   fi
 fi
 

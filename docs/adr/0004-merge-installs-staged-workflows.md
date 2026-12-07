@@ -1,0 +1,24 @@
+# Merging a pull request installs its staged workflows
+
+The Claude App may not push under `.github/workflows/`, so an agent stages a workflow change as the whole file under `.github/staged-workflows/` ([ADR 0001](0001-github-action-as-agent-runner.md)). Until now the owner installed it by approving the pull request or adding the `install-workflows` label, and only then merged. Merging is the owner's habit, so three pull requests merged with their staged workflow never installed (Kit #16 and #32, meatgeekv2 #752), each needing a hand-made follow-up (Kit #37, 2026-12-07).
+
+Now the merge installs it. `agent-install-workflows.yml` runs on every push to `main`: when `main` holds staged files, it moves each into `.github/workflows/` and pushes that commit to `main` with the owner's `WORKFLOW_INSTALL_TOKEN`. With nothing staged it does nothing, so its own push ends the loop. The label, the approval trigger and the `pull_request_target` Actions policy they needed are gone.
+
+The owner's merge is the approval. A pull request that stages a workflow is always held from auto-merge (`.github/staged-workflows/` is a held path in `agent-review.yml`), so no agent merges one; the held pull request's owner step is "Read the staged workflow in the diff, then merge."
+
+A staged copy is a whole file, so a copy written before `main` changed that workflow would undo the change. The refusal stays, earlier and later:
+
+- On the pull request, the `stale` job fails while a staged copy is stale, and comments once (as the owner, so it starts a run) asking `@claude` to write the copy again from `main`'s file.
+- After a merge, a stale copy is never installed: the install fails, installs nothing, and files one `ready-for-agent` issue to write it again. Which commit wrote the copy comes from the merged pull request's head, since a squash merge leaves only its own commit on `main`.
+
+## Considered Options
+
+- **Keep the label, remind the owner** (a check that fails while a staged file is uninstalled): meatgeekv2 did this with its own `staged-workflows` job. It stops the merge but still needs the second click, and the owner's habit is one click.
+- **Install on the pull request's branch when it is marked ready**: the workflow would run on the pull request with the repository's secrets before the owner read it, which ADR 0001 rejected.
+
+## Consequences
+
+- An installed workflow first runs on `main`, not on the pull request, so a broken one shows as a red `main`. The pull request's own workflow linters still read the staged file.
+- The install pushes straight to `main`. `main`'s branch rules must let the owner's token push (an admin with branch protection that does not include administrators, or a ruleset bypass for the owner).
+- A stale copy merged anyway sits on `main`, failing the install on every push, until the agent's fix merges. The issue it files is the one place that says so.
+- An app whose own CI failed a pull request for holding a staged file (meatgeekv2's `staged-workflows` job) replaces that gate with the `stale` check when it takes this version.

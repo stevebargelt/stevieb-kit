@@ -211,7 +211,7 @@ jobs:
             --model opus
             --permission-mode acceptEdits
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,WebSearch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
           prompt: |
             You are working on issue #${{ needs.gate.outputs.issue }} in ${{ github.repository }}, with no one watching.
             Nothing blocks it: every issue it was blocked by is closed as completed.
@@ -243,7 +243,7 @@ jobs:
                that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. Never an owner step: waiting for checks, starting CI, re-running a job, merging, or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
+               blank lines inside it. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
                ## Evidence
@@ -506,7 +506,7 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
 
           prompt: |
             You are reviewing pull request #${{ github.event.pull_request.number }} in ${{ github.repository }},
@@ -540,11 +540,11 @@ jobs:
                - "## 🙋 Owner: do this before merging", right after the Closes line at the top: only what merging
                  needs first, such as a missing step, a secret, or a fix that needs the owner's account. A workflow
                  change is staged as the whole file under `.github/staged-workflows/`, never as a file the owner
-                 copies, and its step is exactly "Read the staged workflow in the diff, then add the
-                 install-workflows label." If the author asked the owner to move or paste a workflow by hand,
+                 copies, and its step is exactly "Read the staged workflow in the diff, then merge."
+                 The merge installs it on main. If the author asked the owner to move or paste a workflow by hand,
                  stage it that way instead. Docs describe the workflow as it will be once installed; the "Checks
-                 after merge" say the change first runs once it is installed, never on the merge itself. Numbered steps, each saying exactly what to edit
-                 or run and how to tell it worked; rewrite any step that is vague. Never an owner step: waiting for checks, starting CI, re-running a job, merging, or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only the author could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it now, or say in Evidence why it could not be done. Delete such steps. Keep the steps one list with
+                 after merge" say the change first runs on main once the merge installs it, never on the pull request. Numbered steps, each saying exactly what to edit
+                 or run and how to tell it worked; rewrite any step that is vague. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only the author could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it now, or say in Evidence why it could not be done. Delete such steps. Keep the steps one list with
                  no blank lines inside it, and a `##` heading after the section. If there are none, the section
                  is the single line "Nothing, merges itself when green." (An older body's "Left undone" section
                  becomes this one.)
@@ -777,7 +777,7 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
 
           prompt: |
             Pull request #${{ matrix.pr }} in ${{ github.repository }} no longer merges cleanly with
@@ -895,7 +895,7 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
 
 
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
@@ -921,132 +921,175 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 ===== .github/workflows/agent-install-workflows.yml
-# The owner's one click for a workflow change an agent cannot push. GitHub refuses the Claude App
-# anything under .github/workflows/, so an agent stages the whole file at
-# .github/staged-workflows/<name>.yml instead. The owner reads it in the pull request's diff and
-# approves the pull request (or adds the install-workflows label). This workflow then:
-#   1. moves every staged file into .github/workflows/, replacing any file of the same name;
-#   2. pushes the move to the pull request's branch with the owner's WORKFLOW_INSTALL_TOKEN;
-#   3. removes needs-owner and the label, and turns on auto-merge, so the pull request merges
-#      itself once the required checks pass. A draft is left for the owner to merge.
+# Installs the workflow changes an agent cannot push. GitHub refuses the Claude App anything under
+# .github/workflows/, so an agent stages the whole file at .github/staged-workflows/<name>.yml
+# instead. The owner reads it in the pull request's diff and merges: the merge is the approval.
+# A pull request that stages a workflow is always held from auto-merge (agent-review.yml's held
+# paths), so no agent merges one.
 #
-# It installs nothing, says why in a comment and takes the label off again when:
-#   - a staged file's workflow changed on the base branch after the staged copy was written.
-#     The copy is the whole file, so moving it in would undo that change (home #24). The comment
-#     asks @claude to write the copy again from the base branch's workflow;
-#   - the staged files changed after the approval (or label): the owner has not read them.
-# An approval of a pull request with nothing staged does nothing.
-# The branch itself may move while this runs (a merge of main): it works from the branch's
-# newest commit and makes the move again when its push is refused, three times at most.
+#   stale (pull_request): fails while a staged copy is stale, that is, while its workflow changed
+#     on the base branch after the copy was written. The copy is the whole file, so installing
+#     it would undo that change (home #24). It comments once per stale copy, as the owner, asking
+#     @claude to write the copy again from the base branch's workflow.
+#   install (push to main): when main holds files under .github/staged-workflows/, moves each into
+#     .github/workflows/, replacing any file of the same name, and pushes that commit to main with
+#     the owner's WORKFLOW_INSTALL_TOKEN. With nothing staged it does nothing, so its own push ends
+#     there. A stale copy merged anyway is never installed: the job fails, installs nothing, and
+#     files one ready-for-agent issue to write it again. main moving between its fetch and its push
+#     makes it start again from main's newest commit, three times at most.
 #
-# On the label it runs main's copy of this file (pull_request_target). On an approval it runs the
-# pull request's copy (pull_request_review), which is main's unless the owner installed a change to
-# it: no agent can push under .github/workflows/. It runs none of the pull request's code: it checks the branch out, moves files
-# with git and pushes. It refuses a fork, and anyone but the repository's owner.
+# An installed workflow first runs on main, not on the pull request: a broken one shows as a red
+# main. The pull request's own linters still read the staged file.
+# Both jobs run none of the pull request's code: they read files with git, move them and push.
 #
 # WORKFLOW_INSTALL_TOKEN: a fine-grained personal access token of the owner's with read and write
-# access to Contents, Workflows, Pull requests and Issues on this repository. A push or merge
-# made with it starts CI, which one made with the built-in token would not.
+# access to Contents, Workflows, Pull requests and Issues on this repository. A push made with it
+# starts CI, which one made with the built-in token would not, and a comment made with it starts
+# the @claude run. main's branch rules must let the owner push to it.
 name: Agent install workflows
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] runs main's copy, never the PR's code; owner only
-    types: [labeled]
-  pull_request_review:
-    types: [submitted]
+  push:
+    branches: [main]
+  pull_request:
 
 permissions: {}
 
-concurrency:
-  group: agent-install-workflows-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
-  install:
-    if: >-
-      (github.event_name == 'pull_request_target' && github.event.label.name == 'install-workflows') ||
-      (github.event_name == 'pull_request_review' && github.event.review.state == 'approved')
+  stale:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     env:
       GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
-      HEAD_REF: ${{ github.event.pull_request.head.ref }}
       BASE_REF: ${{ github.event.pull_request.base.ref }}
-      # The commit the owner approved or labelled: what they read.
-      LABELLED: ${{ github.event.review.commit_id || github.event.pull_request.head.sha }}
-      APPROVAL: ${{ github.event_name == 'pull_request_review' }}
-      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-      SENDER: ${{ github.event.sender.login }}
-      OWNER: ${{ github.repository_owner }}
-      DRAFT: ${{ github.event.pull_request.draft }}
     steps:
-      - name: Check who asked, and where
-        id: who
-        run: |
-          set -euo pipefail
-          if [[ "$SENDER" != "$OWNER" ]]; then
-            [[ "$APPROVAL" == true ]] && { echo "an approval by $SENDER, not $OWNER: nothing to do"; exit 0; }
-            echo "::error::only $OWNER can install workflows; $SENDER added the label"; exit 1
-          fi
-          [[ "$HEAD_REPO" == "$REPO" ]] || { echo "::error::the pull request comes from a fork ($HEAD_REPO)"; exit 1; }
-          [[ -n "$GH_TOKEN" ]] || { echo "::error::the WORKFLOW_INSTALL_TOKEN secret is not set"; exit 1; }
-          echo "owner=true" >> "$GITHUB_OUTPUT"
-
-      - if: steps.who.outputs.owner == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          # Whole history: the check for a stale staged file needs merge bases with the base branch.
+          # Whole history and every branch: the check needs merge bases with the base branch.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the staged workflows are not stale
+        id: check
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          staged=(.github/staged-workflows/*.yml .github/staged-workflows/*.yaml)
+          [[ ${#staged[@]} -gt 0 ]] || { echo "nothing staged"; exit 0; }
+          # Stale: the workflow changed on the base branch after the commit that last wrote its
+          # staged copy could see it. That commit, not the branch's newest: a later merge of
+          # main brings the change into the branch without anyone writing the copy again.
+          stale=(); marks=""
+          for f in "${staged[@]}"; do
+            name=$(basename "$f")
+            written=$(git log -1 --format=%H HEAD -- "$f")
+            seen=$(git merge-base "$written" "origin/${BASE_REF}")
+            if ! git diff --quiet "$seen" "origin/${BASE_REF}" -- ".github/workflows/$name"; then
+              stale+=("$name"); marks+="$name@$written "
+            fi
+          done
+          if [[ ${#stale[@]} -eq 0 ]]; then
+            echo "staged and current: ${staged[*]}"; exit 0
+          fi
+          was=$(printf '`%s`, ' "${stale[@]}"); was=${was%, }
+          echo "::error::${was} changed on ${BASE_REF} after the staged copy was written; merging would install a copy that undoes that change"
+          # One request per stale copy: a push that leaves it stale does not ask again.
+          marker="<!-- stale-staged: ${marks% } -->"
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::warning::the WORKFLOW_INSTALL_TOKEN secret is not set, so @claude is not asked"
+          elif ! gh pr view "$PR" --repo "$REPO" --json comments --jq '.comments[].body' | grep -qF -- "$marker"; then
+            gh pr comment "$PR" --repo "$REPO" --body "${marker}
+          Stale: ${was} changed on \`${BASE_REF}\` after the staged copy was written. The staged copy is the whole file, so installing it would undo that change, and the merge would refuse to install it.
+
+          @claude Merge \`${BASE_REF}\` into this branch. Then write each staged copy named above again: start from the file of the same name in \`.github/workflows/\` on \`${BASE_REF}\` and make this pull request's change to it. Say in your reply what you carried over.
+
+          Owner: when that is pushed, read the staged workflow in the diff again, then merge."
+          fi
+          exit 1
+
+  install:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    concurrency:
+      group: agent-install-workflows
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.ref_name }}
+      OWNER: ${{ github.repository_owner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Whole history: the check for a stale staged file needs merge bases.
           fetch-depth: 0
           persist-credentials: false
 
       - name: Move the staged workflows into place
-        if: steps.who.outputs.owner == 'true'
         id: move
         run: |
           set -euo pipefail
           shopt -s nullglob
+          staged=(.github/staged-workflows/*.yml .github/staged-workflows/*.yaml)
+          # The install's own push lands here, with nothing staged.
+          [[ ${#staged[@]} -gt 0 ]] || { echo "nothing staged on ${BRANCH}: nothing to install"; exit 0; }
+          [[ -n "${GH_TOKEN:-}" ]] || { echo "::error::the WORKFLOW_INSTALL_TOKEN secret is not set"; exit 1; }
           url="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
-          # Say why nothing was installed, take the label off so it can be added again, and fail.
-          refuse() {
-            gh pr comment "$PR" --repo "$REPO" --body "$1"
-            gh pr edit "$PR" --repo "$REPO" --remove-label install-workflows >/dev/null || true
-            exit 1
-          }
           for attempt in 1 2 3; do
-            git fetch -q "$url" "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" \
-              "+refs/heads/${HEAD_REF}:refs/remotes/origin/${HEAD_REF}"
-            head=$(git rev-parse "origin/${HEAD_REF}")
-            # The owner read the staged files as they were when they approved or labelled.
-            git diff --quiet "$LABELLED" "$head" -- .github/staged-workflows \
-              || refuse "Not installed: the staged workflows changed after you approved (or added the \`install-workflows\` label). Read them in the diff again, then approve again."
+            git fetch -q "$url" "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+            head=$(git rev-parse "origin/${BRANCH}")
             git checkout -q --detach "$head"
             staged=(.github/staged-workflows/*.yml .github/staged-workflows/*.yaml)
-            if [[ ${#staged[@]} -eq 0 && "${APPROVAL:-false}" == true ]]; then
-              echo "approved with nothing staged: nothing to install"; exit 0
-            fi
-            [[ ${#staged[@]} -gt 0 ]] \
-              || refuse "Nothing to install: this pull request has no files under \`.github/staged-workflows/\`."
+            [[ ${#staged[@]} -gt 0 ]] || { echo "nothing staged on ${BRANCH}: nothing to install"; exit 0; }
 
-            # Stale: the workflow changed on the base branch after the commit that last wrote its
-            # staged copy could see it. That commit, not the branch's newest: a later merge of
-            # main brings the change into the branch without anyone writing the copy again.
-            stale=()
+            # Stale: the workflow changed after the commit that last wrote its staged copy could
+            # see it. That commit is on the pull request that brought the copy in (a squash merge
+            # leaves only its own commit on main); with no pull request, the commit on main.
+            stale=(); from=()
             for f in "${staged[@]}"; do
               name=$(basename "$f")
-              written=$(git log -1 --format=%H "$head" -- "$f")
-              seen=$(git merge-base "$written" "origin/${BASE_REF}")
-              git diff --quiet "$seen" "origin/${BASE_REF}" -- ".github/workflows/$name" || stale+=("$name")
+              landed=$(git log -1 --format=%H "$head" -- "$f")
+              written=$landed
+              pr=$(gh api "repos/${REPO}/commits/${landed}/pulls" --jq '.[0].number // empty' 2>/dev/null || true)
+              if [[ -n "$pr" ]] && git fetch -q "$url" "+refs/pull/${pr}/head:refs/staged-from/${pr}"; then
+                written=$(git log -1 --format=%H "refs/staged-from/${pr}" -- "$f")
+                written=${written:-$landed}
+                from+=("#$pr")
+              fi
+              parent=$(git rev-parse -q --verify "${landed}^1" || echo "$landed")
+              seen=$(git merge-base "$written" "$parent")
+              git diff --quiet "$seen" "$head" -- ".github/workflows/$name" || stale+=("$name")
             done
             if [[ ${#stale[@]} -gt 0 ]]; then
               was=$(printf '`%s`, ' "${stale[@]}"); was=${was%, }
-              refuse "Not installed: ${was} changed on \`${BASE_REF}\` after the staged copy was written. The staged copy is the whole file, so installing it would undo that change.
+              prs=$(printf '%s\n' "${from[@]}" | sort -u | paste -sd, - | sed 's/,/, /g')
+              echo "::error::Not installed: ${was} changed on ${BRANCH} after the staged copy was written. Installing it would undo that change."
+              title="Write the stale staged workflows again: ${was}"
+              open=$(gh issue list --repo "$REPO" --state open --search "\"Write the stale staged workflows again\" in:title" --json number --jq '.[0].number // empty' || true)
+              if [[ -n "$open" ]]; then
+                echo "already filed: #$open"
+              else
+                gh issue create --repo "$REPO" --label ready-for-agent --title "$title" --body "## What to build
 
-          @claude Merge \`${BASE_REF}\` into this branch. Then write each staged copy named above again: start from the file of the same name in \`.github/workflows/\` on \`${BASE_REF}\` and make this pull request's change to it. Say in your reply what you carried over.
+          ${was} changed on \`${BRANCH}\` after its staged copy under \`.github/staged-workflows/\` was written${prs:+ (in ${prs})}. The staged copy is the whole file, so installing it would undo that change: agent-install-workflows.yml installed nothing, and fails on every push to \`${BRANCH}\` until this is done.
 
-          Owner: when that is pushed, read the staged workflow in the diff again, then approve again."
+          Write each staged copy named above again, in a new pull request: start from the file of the same name in \`.github/workflows/\` on \`${BRANCH}\` and make the staged copy's change to it. Say in the pull request what you carried over. Its merge installs it.
+
+          ## Acceptance criteria
+
+          - [ ] Each named staged copy is \`${BRANCH}\`'s workflow with the staged change made to it
+          - [ ] The pull request's \`stale\` check passes"
+              fi
+              exit 1
             fi
 
             mkdir -p .github/workflows
@@ -1059,29 +1102,15 @@ jobs:
             list=$(printf '%s, ' "${names[@]}"); list=${list%, }
             git -c user.name="$OWNER" -c user.email="$OWNER@users.noreply.github.com" \
               commit -q -m "ci: install the staged workflows ($list)"
-            if git push -q "$url" "HEAD:refs/heads/${HEAD_REF}"; then
+            if git push -q "$url" "HEAD:refs/heads/${BRANCH}"; then
               echo "list=$list" >> "$GITHUB_OUTPUT"
+              echo "Installed into \`.github/workflows/\`: $list" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
               exit 0
             fi
-            echo "The push was refused (attempt $attempt): the branch moved. Starting again from its newest commit."
+            echo "The push was refused (attempt $attempt): ${BRANCH} moved. Starting again from its newest commit."
           done
-          refuse "Not installed: the push to this branch was refused three times (the run's log says why). Approve again."
-
-      - name: Release the hold
-        if: steps.move.outputs.list != ''
-        env:
-          LIST: ${{ steps.move.outputs.list }}
-        run: |
-          set -euo pipefail
-          gh pr edit "$PR" --repo "$REPO" --remove-label install-workflows --remove-label needs-owner >/dev/null || true
-          if [[ "$DRAFT" == true ]]; then
-            note="It is still a draft, so it waits for you to mark it ready and merge it."
-          elif gh pr merge "$PR" --repo "$REPO" --auto --squash; then
-            note="Auto-merge is on: it merges itself once the required checks pass."
-          else
-            note="Auto-merge could not be turned on, so it waits for you to merge it."
-          fi
-          gh pr comment "$PR" --repo "$REPO" --body "Installed into \`.github/workflows/\`: $LIST. $note"
+          echo "::error::Not installed: the push to ${BRANCH} was refused three times (this log says why)."
+          exit 1
 ===== .github/workflows/agent-checks.yml
 name: Agent checks
 
@@ -1248,7 +1277,7 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
           prompt: |
             You keep issue #${{ steps.todo.outputs.issue }} in ${{ github.repository }}, its "Owner checks": every check
             after a merge. Its tool is `python3 .github/agent-runner/owner-checks.py` (read its --help first). Never edit
@@ -1361,7 +1390,7 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
           prompt: |
             The owner reports a failed check on issue #${{ github.event.issue.number }} ("Owner checks") in
             ${{ github.repository }}. Their comment (${{ github.event.comment.html_url }}):
@@ -1475,7 +1504,7 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Read,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
           prompt: |
             You are the weekday architecture review of ${{ github.repository }}. Find one fresh **deepening
             opportunity** and publish it as a spec. No one is here to answer questions: make the call. You change
@@ -1600,7 +1629,7 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then add the install-workflows label. The label moves it into .github/workflows/ and turns on auto-merge; until then the staged file has not run, so the pull request's Checks after merge say the change first runs once it is installed. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: the label refuses a staged file written before main's change, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
           prompt: |
             You are the weekly docs pass of ${{ github.repository }}. No one is here to answer questions: make
             the call. Load the stevieb-kit:maintain-docs skill and follow it on docs/doc-map.md, walking every

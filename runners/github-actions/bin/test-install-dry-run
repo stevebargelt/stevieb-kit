@@ -104,4 +104,22 @@ if (( ! UPDATE )); then
   (( rc == 1 )) && echo "ok    model IDs: aliases only"
 fi
 
+# A merge installs staged workflows (agent-install-workflows.yml runs on push to main and checks
+# pull requests): no golden file has the old install-workflows label or its approval trigger.
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    wf="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-install-workflows.yml")} on' "$g")"
+    if grep -qE '(^|[^-])install-workflows' "$g"; then
+      echo "FAIL  $app: still names the install-workflows label"; FAILED=1
+    elif ! grep -qx '  push:' <<<"$wf" || ! grep -qx '  pull_request:' <<<"$wf"; then
+      echo "FAIL  $app: agent-install-workflows.yml does not run on push and pull_request"; FAILED=1
+    elif grep -qE '^  pull_request_(target|review):' <<<"$wf"; then
+      echo "FAIL  $app: agent-install-workflows.yml keeps the label or approval trigger"; FAILED=1
+    else
+      echo "ok    $app: staged workflows install on merge"
+    fi
+  done
+fi
+
 exit $FAILED

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# test-install-workflows — runs the "Move the staged workflows into place" step of
-# templates/agent-runner/agent-install-workflows.yml against scratch repositories.
+# test-install-workflows — runs the steps of templates/agent-runner/agent-install-workflows.yml
+# against scratch repositories: the install on a push to main ("move") and the pull request's
+# stale check ("check"). Then it shows agent-review.yml's hold rules hold a pull request that
+# stages a workflow from auto-merge.
 #
 #   test-install-workflows        prints one line per case; exits 1 if any case fails
 #
-# Nothing leaves this machine: the step's GitHub URL is pointed at a bare repository in a temp
+# Nothing leaves this machine: the steps' GitHub URL is pointed at a bare repository in a temp
 # directory, and `gh` is a stand-in that writes its arguments to a log. Run it after changing
-# that step, before bin/install-agent-action. Needs ruby (to read the step out of the YAML).
+# those steps, before bin/install-agent-action. Needs ruby (to read the steps out of the YAML).
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -15,11 +17,36 @@ HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
 ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
-  File.write(ARGV[1], y["jobs"]["install"]["steps"].find { |s| s["id"] == "move" }["run"])' \
-  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/move.sh" || exit 1
+  File.write(ARGV[1], y["jobs"]["install"]["steps"].find { |s| s["id"] == "move" }["run"])
+  File.write(ARGV[2], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "check" }["run"])' \
+  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/move.sh" "$T/check.sh" || exit 1
+# agent-review.yml's hold rules: the heredoc its "Write the hold rules" step writes. Read as text,
+# not YAML: the template's @@...@@ slots, which the installer fills, are not YAML.
+awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
+  "$HOME_REPO/templates/agent-runner/agent-review.yml" > "$T/hold.sh"
+[[ -s "$T/hold.sh" ]] || { echo "FAIL  could not find the hold rules in agent-review.yml"; exit 1; }
 
+# The gh stand-in: logs every call. `pr comment` also keeps the comment, which `pr view` prints;
+# `api` (a commit's pull requests) prints $PULLS; `issue list` prints $OPEN_ISSUE;
+# `pr view --json files` prints $FILES.
 mkdir -p "$T/bin"
-printf '#!/bin/sh\nprintf "%%s\\n" "gh $*" >> "$GH_LOG"\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "gh $*" >> "$GH_LOG"
+case "$1 $2" in
+  "pr comment") printf '%s\n' "$*" >> "$GH_COMMENTS" ;;
+  "pr view")
+    case "$*" in
+      *comments*) cat "$GH_COMMENTS" ;;
+      *files*) printf '%s\n' "${FILES:-}" ;;
+      *) printf '%s\n' "${BODY:-}" ;;
+    esac ;;
+  "api "*) [[ -n "${PULLS:-}" ]] && echo "$PULLS" ;;
+  "issue list") [[ -n "${OPEN_ISSUE:-}" ]] && echo "$OPEN_ISSUE" ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin/gh"
 
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name test
@@ -31,9 +58,9 @@ git config --global "url.$T/w/origin.git.insteadOf" "https://x-access-token:tok@
 W="$T/w"; DEV="$W/dev"; ORIGIN="$W/origin.git"
 WF=.github/workflows; ST=.github/staged-workflows
 
-# A base branch holding ci.yml, and a branch `feat` that stages a changed copy of it.
+# A main holding ci.yml, and a branch `feat` (pull request 7) that stages a changed copy of it.
 world() {
-  rm -rf "$W"; mkdir -p "$W"; : > "$T/gh.log"; : > "$T/out"
+  rm -rf "$W"; mkdir -p "$W"; : > "$T/gh.log"; : > "$T/out"; : > "$T/comments"
   git init -q --bare "$ORIGIN"
   git clone -q "$ORIGIN" "$DEV" 2>/dev/null
   ( cd "$DEV" && mkdir -p $WF && printf 'v1\n' > $WF/ci.yml && printf 'a\n' > other.txt \
@@ -44,102 +71,175 @@ world() {
 dev() { ( cd "$DEV" && "$@" ) >/dev/null 2>&1; }
 # Commit a file's new content on a branch and push it.
 change() { # <branch> <path> <content> <message>
-  dev git checkout -q "$1"; mkdir -p "$DEV/$(dirname "$2")"; printf '%b' "$3" > "$DEV/$2"
+  dev git checkout -q "$1"; dev git pull -q origin "$1"; mkdir -p "$DEV/$(dirname "$2")"; printf '%b' "$3" > "$DEV/$2"
   dev git add -A; dev git commit -q -m "$4"; dev git push -q origin "$1"
 }
 merge_main() { dev git checkout -q feat; dev git merge -q --no-edit main; dev git push -q origin feat; }
+# The owner merges pull request 7: squash (GitHub's default here) or a merge commit.
+merge_pr() { # [squash|merge]
+  git -C "$ORIGIN" update-ref refs/pull/7/head "$(tip feat)"
+  dev git checkout -q main; dev git pull -q origin main
+  if [[ "${1:-squash}" == squash ]]; then dev git merge -q --squash feat; dev git commit -q -m "feat (#7)"
+  else dev git merge -q --no-ff --no-edit feat; fi
+  dev git push -q origin main
+}
 tip() { git -C "$ORIGIN" rev-parse "refs/heads/$1"; }
-at() { git -C "$ORIGIN" show "feat:$1" 2>/dev/null; }
+on() { git -C "$ORIGIN" show "$1:$2" 2>/dev/null; } # <branch> <path>
 
-# Run the step the way the workflow does: checked out at the commit the label went on.
-step() { # [labelled sha, default feat's tip]
-  local labelled="${1:-$(tip feat)}"
+# Run a step the way its workflow does: the install checked out at main's tip; the check at
+# feat's tip with every branch fetched. PULLS (the merged pull request's number) defaults to 7.
+run_step() { # <script> <ref>
   rm -rf "$W/run"; git clone -q "$ORIGIN" "$W/run" 2>/dev/null
-  ( cd "$W/run" && git checkout -q --detach "$labelled" \
-    && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/out" GH_TOKEN=tok REPO=o/r PR=7 \
-       HEAD_REF=feat BASE_REF=main LABELLED="$labelled" OWNER=owner APPROVAL="${APPROVAL:-false}" bash "$T/move.sh" ) > "$T/step.log" 2>&1
+  ( cd "$W/run" && git checkout -q --detach "$(tip "$2")" \
+    && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" GITHUB_OUTPUT="$T/out" \
+       GITHUB_STEP_SUMMARY="$T/summary" GH_TOKEN=tok REPO=o/r PR=7 BRANCH=main BASE_REF=main \
+       OWNER=owner PULLS="${PULLS-7}" OPEN_ISSUE="${OPEN_ISSUE:-}" bash "$1" ) > "$T/step.log" 2>&1
   RC=$?
 }
+install() { run_step "$T/move.sh" main; }
+check() { run_step "$T/check.sh" feat; }
 
 FAILED=0
 ok() { echo "ok    $CASE"; }
 no() { echo "FAIL  $CASE: $1"; sed 's/^/        /' "$T/step.log" "$T/gh.log"; FAILED=1; }
 installed() { # <expected ci.yml content>
   [[ $RC -eq 0 ]] || { no "exit $RC, wanted 0"; return; }
-  [[ "$(at $WF/ci.yml)" == "$(printf '%b' "$1")" ]] || { no "ci.yml on feat is: $(at $WF/ci.yml | tr '\n' '|')"; return; }
-  [[ -z "$(git -C "$ORIGIN" ls-tree -r --name-only feat -- $ST)" ]] || { no "staged files left on feat"; return; }
+  [[ "$(on main $WF/ci.yml)" == "$(printf '%b' "$1")" ]] || { no "ci.yml on main is: $(on main $WF/ci.yml | tr '\n' '|')"; return; }
+  [[ -z "$(git -C "$ORIGIN" ls-tree -r --name-only main -- $ST)" ]] || { no "staged files left on main"; return; }
   grep -q '^list=ci.yml' "$T/out" || { no "no list output: $(cat "$T/out")"; return; }
   ok
 }
-refused() { # <tip feat must still have> <text the comment must hold>
+refused() { # <tip main must still have>
   [[ $RC -eq 1 ]] || { no "exit $RC, wanted 1"; return; }
-  [[ "$(tip feat)" == "$1" ]] || { no "feat moved"; return; }
-  grep -q -- "$2" "$T/gh.log" || { no "comment lacks: $2"; return; }
-  grep -q -- '--remove-label install-workflows' "$T/gh.log" || { no "label not removed"; return; }
+  [[ "$(tip main)" == "$1" ]] || { no "main moved: something was installed"; return; }
+  grep -q 'gh issue create.*--label ready-for-agent' "$T/gh.log" || { no "no ready-for-agent issue filed"; return; }
+  grep -q 'ci.yml` changed on `main`' "$T/gh.log" || { no "the issue does not name ci.yml"; return; }
   ok
 }
 
-CASE="installs a staged copy when the base branch has not moved"
-world; step; installed 'v1\nfeature\n'
+# --- The install, on a push to main ---
 
-CASE="installs when the base branch changed some other file"
-world; change main other.txt 'b\n' "other"; step; installed 'v1\nfeature\n'
+CASE="a squash merge installs the staged copy"
+world; merge_pr squash; install; installed 'v1\nfeature\n'
 
-CASE="installs a workflow the base branch does not have"
-world; change feat $ST/new.yml 'new\n' "stage new.yml"; step
-[[ $RC -eq 0 && "$(at $WF/new.yml)" == new ]] && grep -q '^list=ci.yml, new.yml' "$T/out" && ok || no "new.yml not installed"
+CASE="a merge commit installs the staged copy"
+world; merge_pr merge; install; installed 'v1\nfeature\n'
 
-CASE="refuses when the workflow changed on the base branch after the copy was written"
-world; change main $WF/ci.yml 'v2\n' "ci v2"; before=$(tip feat); step
-refused "$before" 'ci.yml` changed on `main`'
-grep -q '@claude Merge `main`' "$T/gh.log" || { CASE="$CASE (asks @claude)"; no "no @claude request"; }
+CASE="installs when main changed some other file"
+world; change main other.txt 'b\n' "other"; merge_pr; install; installed 'v1\nfeature\n'
 
-CASE="refuses when a merge of main brought the change in but nobody wrote the copy again"
-world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_main; before=$(tip feat); step
-refused "$before" 'ci.yml` changed on `main`'
+CASE="installs a workflow main does not have"
+world; change feat $ST/new.yml 'new\n' "stage new.yml"; merge_pr; install
+[[ $RC -eq 0 && "$(on main $WF/new.yml)" == new ]] && grep -q '^list=ci.yml, new.yml' "$T/out" && ok || no "new.yml not installed"
 
-CASE="installs once the copy is written again after that merge"
-change feat $ST/ci.yml 'v2\nfeature\n' "restage ci.yml"; : > "$T/gh.log"; step; installed 'v2\nfeature\n'
+CASE="installs a copy pushed straight to main, with no pull request"
+world; change main $ST/ci.yml 'v1\nowner\n' "stage on main"; PULLS="" install; installed 'v1\nowner\n'
 
-CASE="refuses when only one of two staged workflows is stale, and names only that one"
-world; change main $WF/b.yml 'b1\n' "b"; merge_main; change feat $ST/b.yml 'b1\nfeature\n' "stage b.yml"
-change main $WF/b.yml 'b2\n' "b v2"; before=$(tip feat); step
-refused "$before" 'Not installed: `b.yml` changed'
-
-CASE="an approval with nothing staged does nothing, quietly"
-world; dev git checkout -q feat; dev git rm -q -r $ST; dev git commit -q -m "unstage"; dev git push -q origin feat
-before=$(tip feat); : > "$T/gh.log"; APPROVAL=true step
-if (( RC != 0 )); then no "exit $RC: $(tail -1 "$T/step.log")"
+CASE="nothing staged is a no-op: no push, no gh"
+world; change main other.txt 'b\n' "other"; before=$(tip main); : > "$T/gh.log"; install
+if (( RC != 0 )); then no "exit $RC"
 elif [[ -s "$T/gh.log" ]]; then no "it called gh: $(head -1 "$T/gh.log")"
-elif [[ "$(tip feat)" != "$before" ]]; then no "it pushed"
+elif [[ "$(tip main)" != "$before" ]]; then no "it pushed"
 else ok; fi
 
-CASE="refuses when the staged files changed after the label went on"
-world; labelled=$(tip feat); change feat $ST/ci.yml 'v1\nsomething else\n' "restage"; before=$(tip feat); step "$labelled"
-refused "$before" 'changed after you approved'
+CASE="the install's own push does not start a second install"
+world; merge_pr; install; installed=$(tip main); : > "$T/gh.log"; : > "$T/out"; install
+if (( RC != 0 )); then no "exit $RC"
+elif [[ "$(tip main)" != "$installed" ]]; then no "the second run pushed"
+elif [[ -s "$T/gh.log" || -s "$T/out" ]]; then no "the second run did something"
+elif ! grep -q 'nothing to install' "$T/step.log"; then no "it did not say nothing to install"
+else ok; fi
 
-CASE="installs on the branch's newest commit when main was merged in after the label"
-world; labelled=$(tip feat); change main other.txt 'b\n' "other"; merge_main; step "$labelled"; installed 'v1\nfeature\n'
-[[ "$(at other.txt)" == b ]] || { CASE="$CASE (keeps the merge)"; no "the merge of main was lost"; }
+CASE="refuses, and files an issue, when ci.yml changed on main after the copy was written"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_pr; before=$(tip main); install; refused "$before"
 
-CASE="makes the move again when the branch moves between its fetch and its push"
-world
-dev git checkout -q -b race feat; printf 'raced\n' > "$DEV/other.txt"; dev git commit -q -am "raced"; dev git push -q origin race
+CASE="refuses a copy a merge of main brought the change into but nobody wrote again"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_main; merge_pr; before=$(tip main); install; refused "$before"
+
+CASE="refuses that copy after a merge commit too"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_main; merge_pr merge; before=$(tip main); install; refused "$before"
+
+CASE="installs once the copy is written again after that merge"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_main; change feat $ST/ci.yml 'v2\nfeature\n' "restage ci.yml"
+merge_pr; install; installed 'v2\nfeature\n'
+
+CASE="a stale copy left on main still refuses on the next push, and files no second issue"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_pr; install
+change main other.txt 'b\n' "other"; before=$(tip main); : > "$T/gh.log"; OPEN_ISSUE=12 install
+if (( RC != 1 )); then no "exit $RC, wanted 1"
+elif [[ "$(tip main)" != "$before" ]]; then no "it installed"
+elif grep -q 'issue create' "$T/gh.log"; then no "filed a second issue"
+else ok; fi
+
+CASE="refuses both when only one of two staged copies is stale, and names only that one"
+world; change main $WF/b.yml 'b1\n' "b"; merge_main; change feat $ST/b.yml 'b1\nfeature\n' "stage b.yml"
+change main $WF/b.yml 'b2\n' "b v2"; merge_pr; before=$(tip main); install
+if (( RC != 1 )); then no "exit $RC, wanted 1"
+elif [[ "$(tip main)" != "$before" ]]; then no "it installed"
+elif ! grep -q 'issue create.*--title Write the stale staged workflows again: `b.yml` --body' "$T/gh.log"; then no "the issue does not name b.yml alone"
+else ok; fi
+
+CASE="makes the move again when main moves between its fetch and its push"
+world; merge_pr
+dev git checkout -q -b race main; dev git pull -q origin main; printf 'raced\n' > "$DEV/other.txt"; dev git commit -q -am "raced"; dev git push -q origin race
 cat > "$ORIGIN/hooks/update" <<'HOOK'
 #!/bin/sh
-# The first push to feat loses: another push lands first.
-[ "$1" = refs/heads/feat ] || exit 0
+# The first push to main loses: another push lands first.
+[ "$1" = refs/heads/main ] || exit 0
 [ -f raced ] && exit 0
 touch raced
 unset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-git update-ref refs/heads/feat refs/heads/race
+git update-ref refs/heads/main refs/heads/race
 exit 1
 HOOK
-chmod +x "$ORIGIN/hooks/update"; step; installed 'v1\nfeature\n'
-[[ "$(at other.txt)" == raced ]] || { CASE="$CASE (keeps the other push)"; no "the other push was lost"; }
+chmod +x "$ORIGIN/hooks/update"; install; installed 'v1\nfeature\n'
+[[ "$(on main other.txt)" == raced ]] || { CASE="$CASE (keeps the other push)"; no "the other push was lost"; }
 
-CASE="gives up, with a comment, when the push is refused every time"
-world; printf '#!/bin/sh\n[ "$1" = refs/heads/feat ] && exit 1\nexit 0\n' > "$ORIGIN/hooks/update"; chmod +x "$ORIGIN/hooks/update"
-before=$(tip feat); step; refused "$before" 'refused three times'
+CASE="gives up when the push is refused every time"
+world; merge_pr; printf '#!/bin/sh\n[ "$1" = refs/heads/main ] && exit 1\nexit 0\n' > "$ORIGIN/hooks/update"; chmod +x "$ORIGIN/hooks/update"
+before=$(tip main); install
+[[ $RC -eq 1 && "$(tip main)" == "$before" ]] && grep -q 'refused three times' "$T/step.log" && ok || no "exit $RC"
+
+# --- The stale check, on the pull request ---
+
+CASE="the check passes a current staged copy"
+world; check; [[ $RC -eq 0 && ! -s "$T/comments" ]] && ok || no "exit $RC"
+
+CASE="the check passes a pull request with nothing staged"
+world; dev git checkout -q feat; dev git rm -q -r $ST; dev git commit -q -m "unstage"; dev git push -q origin feat
+check; [[ $RC -eq 0 && ! -s "$T/gh.log" ]] && ok || no "exit $RC"
+
+CASE="the check fails a stale copy and asks @claude to write it again"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; check
+if (( RC != 1 )); then no "exit $RC, wanted 1"
+elif ! grep -q '@claude Merge `main`' "$T/comments"; then no "no @claude request"
+elif ! grep -q 'ci.yml` changed on `main`' "$T/comments"; then no "the request does not name ci.yml"
+else ok; fi
+
+CASE="the check asks once: a push that leaves the copy stale fails without asking again"
+change feat other.txt 'c\n' "unrelated"; check
+[[ $RC -eq 1 && $(grep -c '@claude Merge' "$T/comments") -eq 1 ]] && ok || no "exit $RC, $(grep -c '@claude Merge' "$T/comments") requests"
+
+CASE="the check fails a copy a merge of main brought the change into"
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_main; check
+[[ $RC -eq 1 ]] && ok || no "exit $RC, wanted 1"
+
+CASE="the check passes once the copy is written again"
+change feat $ST/ci.yml 'v2\nfeature\n' "restage ci.yml"; check
+[[ $RC -eq 0 ]] && ok || no "exit $RC, wanted 0"
+
+# --- The hold: an agent's pull request that stages a workflow never auto-merges ---
+
+HOLD_PATHS=$(ruby -e 'puts File.read(ARGV[0])[/^HOLD=\x27([^\x27]*)\x27/, 1]' "$HOME_REPO/bin/install-agent-action")
+CASE="agent-review holds a pull request that stages a workflow from auto-merge"
+: > "$T/step.log"
+reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
+  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+[[ "$reason" == "it changes $ST/ci.yml" ]] && ok || no "reason: '$reason'"
+
+CASE="agent-review lets the same pull request without a staged file auto-merge"
+reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
+  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 exit $FAILED
