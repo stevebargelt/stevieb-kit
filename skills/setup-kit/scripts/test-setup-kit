@@ -3,7 +3,7 @@
 # and writes. Prints one line per case; exits 1 if any fails.
 #
 # Each case builds its repositories in a temp directory; nothing leaves this machine. The Kit is
-# copied into the temp directory too, so a case can change the baseline the way a Kit release
+# copied into the temp directory too, so a case can change the baseline the way a Kit change
 # would, without touching this checkout.
 
 set -uo pipefail
@@ -89,7 +89,7 @@ git -C "$T/gh-app" add -A && git -C "$T/gh-app" commit -q -m setup
 if [[ -z "$(git -C "$T/gh-app" status --porcelain)" ]]; then ok "re-run, up to date: changes nothing"
 else git -C "$T/gh-app" status --porcelain > "$T/out"; fail "re-run, up to date: changed files"; fi
 
-# A Kit release changes the baseline: a re-run changes those lines and nothing else.
+# A Kit change rewrites the baseline: a re-run changes those lines and nothing else.
 sed -i.bak 's/^- Read the repository.s README.*/- Read the README first (changed baseline)./' "$BASELINE" && rm -f "$BASELINE.bak"
 grep -q 'changed baseline' "$BASELINE" || { echo "FAIL  the test could not change the baseline"; exit 1; }
 "$SK" explore "$T/gh-app" > "$T/out" 2>&1; expect "baseline changed: stale" "standards: stale"

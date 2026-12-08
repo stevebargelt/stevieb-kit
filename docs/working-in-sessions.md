@@ -81,6 +81,56 @@ rule, such as `Edit(~/code/ref/**)`), so a session cannot change a clone through
 file tools. Never run `setup-kit` on a reference repo, and never open a ticket or pull request in
 it from the home.
 
+## Keeping the Kit up to date
+
+Every machine follows the Kit's `main`, and every merge to `main` is an update ([ADR
+0005](adr/0005-every-machine-follows-main.md)). The plugin's manifest carries no `version`, so
+Claude Code takes the plugin's version from the commit it was installed at: "To let users track
+commits instead, leave `version` out of both the manifest and the entry"
+(<https://code.claude.com/docs/en/plugins/loading.md#how-claude-code-computes-the-version>).
+`claude plugin list` shows that version on each plugin's `Version` line
+(<https://code.claude.com/docs/en/plugins/install.md#install-a-plugin>).
+
+**Turn on auto-update, once per machine.** It is off by default for every marketplace that is not
+Anthropic's (<https://code.claude.com/docs/en/plugins/install.md#keep-plugins-updated>). In a
+Claude Code session, run `/plugin`, go to the **Marketplaces** tab, select `stevieb-kit` to open its
+menu, and turn auto-update on
+(<https://code.claude.com/docs/en/plugins/install.md#turn-auto-update-on-or-off-for-a-marketplace>).
+From then on, after a session's first message, Claude Code waits a random delay of up to ten
+minutes, refreshes the marketplace and updates the plugins installed from it; run
+`/reload-plugins`, or start a new session, to load them. `DISABLE_UPDATES=1`,
+`DISABLE_AUTOUPDATER=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns the whole pass off and
+hides the toggle, unless `FORCE_AUTOUPDATE_PLUGINS=1` is set too
+(<https://code.claude.com/docs/en/plugins/loading.md#when-auto-update-runs>).
+
+**Update by hand**, the marketplace's listing first, then the plugin
+(<https://code.claude.com/docs/en/plugins/install.md#manage-marketplaces>,
+<https://code.claude.com/docs/en/plugins/install.md#update-plugins-now>):
+
+```sh
+claude plugin marketplace update stevieb-kit
+claude plugin update stevieb-kit@stevieb-kit
+```
+
+**Move a machine from a tag to `main`.** A machine whose Kit marketplace was added with a `#v0.x.y`
+ref stays on that tag: Claude Code's marketplace commands list, update and remove a marketplace,
+and none of them changes its source's ref
+(<https://code.claude.com/docs/en/plugins/install.md#manage-marketplaces>). Remove the
+marketplace (which also uninstalls the plugins installed from it,
+<https://code.claude.com/docs/en/plugins/install.md#manage-marketplaces>), add it again with no ref,
+install, then turn on auto-update as above:
+
+```sh
+claude plugin uninstall stevieb-kit@stevieb-kit
+claude plugin marketplace remove stevieb-kit
+claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git
+claude plugin install stevieb-kit@stevieb-kit
+```
+
+`claude plugin marketplace list` then shows the source with no `#`, and `claude plugin list` shows
+a commit as the Kit's version. Re-run `create-home` in the machine's home afterwards: it rewrites
+the pointers file's line naming the tag to say the machine follows `main`.
+
 ## Leaving Forge
 
 Run `/stevieb-kit:leave-forge` in the project's repository, in a session, once per project. It
