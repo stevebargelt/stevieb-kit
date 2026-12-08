@@ -139,6 +139,11 @@ describe('stuck', () => {
     expect(building(under)).toBeNull();
     expect(building(over)).toEqual({ sev: 'high', why: 'Labelled agent-working for 1h 31m, but no agent run is working on it', fix: 'gh issue view 39 --repo owner/acorn --web' });
     expect(building(over, [{ workflow: 'Agent', title: 'Retry webhook on 502', prs: [], state: 'working', start: ago(over) }])).toBeNull();
+    // A dispatched run is titled with the workflow's name: its issue is unknown, so it is not a stuck build.
+    expect(building(over, [{ workflow: 'Agent', title: 'Agent', prs: [], state: 'working', start: ago(over) }])).toBeNull();
+    // Another issue's run, or one still waiting for a runner, does not count.
+    expect(building(over, [{ workflow: 'Agent', title: 'Another issue', prs: [], state: 'working', start: ago(over) }])).not.toBeNull();
+    expect(building(over, [{ workflow: 'Agent', title: 'Retry webhook on 502', prs: [], state: 'waiting', start: ago(over) }])).not.toBeNull();
   });
 
   it('owner, with the reason agent-review.yml wrote, else a plain hold', () => {

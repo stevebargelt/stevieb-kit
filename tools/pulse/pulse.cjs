@@ -38,6 +38,7 @@ var STUCK_AFTER_MS = {
   ready: 15 * MIN,
   building: 90 * MIN
 };
+var MERGED_WITHIN_MS = 24 * 60 * MIN;
 var BAD = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled"]);
 function rollup(runs, isAgent) {
   const counted = runs.filter((r) => !isAgent(r));
@@ -96,7 +97,7 @@ var TRAIL = {
 function toItem(input, now2) {
   const { repo, issue, pr, rollup: roll } = input;
   const nowMs = now2.getTime();
-  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= 24 * 60 * MIN ? pr : null;
+  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= MERGED_WITHIN_MS ? pr : null;
   const open = pr && pr.state === "open" ? pr : null;
   const reviewRun = open ? input.runs.find((r) => r.workflow === "Agent review" && (r.prs.includes(open.number) || r.title === open.title)) : void 0;
   const issueSince = (label) => labelSince(input.issueEvents, label) ?? issue.created_at;
@@ -156,7 +157,8 @@ function stuckOf(item, ctx, now2) {
   if (item.stage === "ready" && age > STUCK_AFTER_MS.ready) {
     return { sev: "high", why: `Ready for ${dur(age)}; not reviewed and not merging`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };
   }
-  if (item.stage === "building" && age > STUCK_AFTER_MS.building && !ctx.runs.some((r) => r.workflow === "Agent" && r.state === "working" && r.title === item.title)) {
+  const building = (r) => r.workflow === "Agent" && r.state === "working" && (r.title === item.title || r.title === r.workflow);
+  if (item.stage === "building" && age > STUCK_AFTER_MS.building && !ctx.runs.some(building)) {
     return { sev: "high", why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
   if (item.stage === "owner") {
@@ -366,7 +368,7 @@ var GitHubSource = class {
     }
     const open = (await this.gh.get(`/repos/${repo}/pulls?state=open&per_page=100`)).body ?? [];
     const closed = (await this.gh.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`)).body ?? [];
-    const merged = closed.filter((p) => p.merged_at && now2.getTime() - Date.parse(p.merged_at) <= DAY);
+    const merged = closed.filter((p) => p.merged_at && now2.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
     const prOf = /* @__PURE__ */ new Map();
     const byNumber = (a, b) => a.number - b.number;
     for (const p of [...merged.sort(byNumber), ...[...open].sort(byNumber)]) for (const n of linkedIssues(p.body)) prOf.set(n, p);

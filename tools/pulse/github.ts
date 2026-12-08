@@ -4,6 +4,7 @@
 import {
   blockedByLines,
   linkedIssues,
+  MERGED_WITHIN_MS,
   rollup,
   toItem,
   type GhCheckRun,
@@ -186,7 +187,7 @@ export class GitHubSource {
     const open: number[] = [];
     for (const b of named) {
       const it = b.state ? b : await this.issue(repo, b.number);
-      if (it && !(it.state === 'closed' && (it as { state_reason?: string | null }).state_reason === 'completed')) open.push(b.number);
+      if (it && !(it.state === 'closed' && it.state_reason === 'completed')) open.push(b.number);
     }
     return open.sort((a, b) => a - b);
   }
@@ -199,7 +200,7 @@ export class GitHubSource {
     }
     const open = (await this.gh.get<GhPull[]>(`/repos/${repo}/pulls?state=open&per_page=100`)).body ?? [];
     const closed = (await this.gh.get<GhPull[]>(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`)).body ?? [];
-    const merged = closed.filter((p) => p.merged_at && now.getTime() - Date.parse(p.merged_at) <= DAY);
+    const merged = closed.filter((p) => p.merged_at && now.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
     // An issue's pull request: its open one (the newest), else its newest merged in the last 24 hours.
     const prOf = new Map<number, GhPull>();
     const byNumber = (a: GhPull, b: GhPull) => a.number - b.number;

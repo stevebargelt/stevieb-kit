@@ -12,8 +12,8 @@ export const STUCK_AFTER_MS = {
   building: 90 * MIN,
 } as const;
 
-/** The labels whose `labeled` events time a stage. */
-export const STAGE_LABELS = ['ready-for-agent', 'agent-working', 'ready-for-human', 'agent-review', 'needs-owner'];
+/** How long a merged pull request stays in the pipeline (`merged`). */
+export const MERGED_WITHIN_MS = 24 * 60 * MIN;
 
 export type Stage = 'queued' | 'building' | 'checks' | 'ready' | 'review' | 'merging' | 'owner' | 'parked' | 'merged';
 export type Checks = 'none' | 'pending' | 'green' | 'red';
@@ -27,6 +27,7 @@ export interface GhIssue {
   title: string;
   body: string | null;
   state: string;
+  state_reason?: string | null;
   labels: GhLabel[];
   created_at: string;
   pull_request?: unknown;
@@ -190,7 +191,7 @@ export interface ItemInput {
 export function toItem(input: ItemInput, now: Date): PipelineItem | null {
   const { repo, issue, pr, rollup: roll } = input;
   const nowMs = now.getTime();
-  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= 24 * 60 * MIN ? pr : null;
+  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= MERGED_WITHIN_MS ? pr : null;
   const open = pr && pr.state === 'open' ? pr : null;
   const reviewRun = open
     ? input.runs.find((r) => r.workflow === 'Agent review' && (r.prs.includes(open.number) || r.title === open.title))
@@ -257,7 +258,10 @@ export function stuckOf(item: PipelineItem, ctx: { rollupAt: string | null; prBo
   if (item.stage === 'ready' && age > STUCK_AFTER_MS.ready) {
     return { sev: 'high', why: `Ready for ${dur(age)}; not reviewed and not merging`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };
   }
-  if (item.stage === 'building' && age > STUCK_AFTER_MS.building && !ctx.runs.some((r) => r.workflow === 'Agent' && r.state === 'working' && r.title === item.title)) {
+  // A run is on this item when its title is the issue's. A dispatched run (`gh workflow run agent.yml -f issue=N`)
+  // is titled with the workflow's name, so its issue is unknown: it counts, rather than flag a working build.
+  const building = (r: LiveAgentRun) => r.workflow === 'Agent' && r.state === 'working' && (r.title === item.title || r.title === r.workflow);
+  if (item.stage === 'building' && age > STUCK_AFTER_MS.building && !ctx.runs.some(building)) {
     return { sev: 'high', why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
   if (item.stage === 'owner') {
