@@ -31,6 +31,20 @@ describe('GitHubClient', () => {
     expect(gh.rateRemaining).toBe(4999);
   });
 
+  it('forgets, at a sweep, the answers not asked for since the last sweep', async () => {
+    const reply = (): Reply => ({ status: 200, body: {}, etag: '"e"' });
+    const { fetchFn, calls } = fakeGitHub({ '/a': reply, '/b': reply });
+    const gh = new GitHubClient(fetchFn, 't');
+    await gh.get('/a');
+    await gh.get('/b');
+    gh.sweep();
+    await gh.get('/a');
+    gh.sweep();
+    await gh.get('/a');
+    await gh.get('/b');
+    expect(calls.slice(-2).map((c) => c.headers['If-None-Match'])).toEqual(['"e"', undefined]);
+  });
+
   it('reports a 404 as a status, and other errors without the token or the query', async () => {
     const { fetchFn } = fakeGitHub({ '/boom': { status: 502 } });
     const gh = new GitHubClient(fetchFn, 'secret-token');

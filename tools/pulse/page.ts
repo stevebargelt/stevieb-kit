@@ -68,10 +68,14 @@ export function renderBody(state: PulseState, nowMs: number): string {
   const x = (t: number) => LABEL + ((Math.max(t, from) - from) / (nowMs - from)) * (W - LABEL);
   let y = 22;
   let svg = '';
-  for (let h = 0; h <= 24; h += 3) {
-    const t = from + h * 3600_000;
+  // Gridlines on the clock's 3-hour marks (00:00, 03:00, …, local time), so their labels stay put between refreshes.
+  const grid = new Date(from);
+  grid.setMinutes(0, 0, 0);
+  while (grid.getTime() < from || grid.getHours() % 3) grid.setHours(grid.getHours() + 1);
+  for (; grid.getTime() < nowMs; grid.setHours(grid.getHours() + 3)) {
+    const t = grid.getTime();
     svg += `<line x1="${x(t)}" x2="${x(t)}" y1="14" y2="100%" stroke="#2a2a2a"/>`;
-    if (h < 24) svg += `<text x="${x(t) + 2}" y="10" fill="${C.ink2}" font-size="10">${esc(hhmm(t))}</text>`;
+    if (nowMs - t > 1800_000) svg += `<text x="${x(t) + 2}" y="10" fill="${C.ink2}" font-size="10">${esc(hhmm(t))}</text>`;
   }
   for (const lane of state.lanes) {
     const height = Math.max(1, lane.rows) * ROW;

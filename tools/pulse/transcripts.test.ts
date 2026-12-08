@@ -49,7 +49,26 @@ describe('TranscriptTail', () => {
   });
 
   it('starts at most 16 MB from the end by default', () => {
-    expect(FIRST_READ_MAX).toBe(16 * 1024 * 1024);
+    const f = path.join(dir, 's.jsonl');
+    const early = line({ timestamp: '2026-01-01T08:00:00Z', cwd: '/early' });
+    const pad = line({ pad: 'x'.repeat(FIRST_READ_MAX) });
+    const late = line({ timestamp: '2026-01-01T10:00:00Z', cwd: '/late' });
+    fs.writeFileSync(f, early + pad + late);
+    const t = new TranscriptTail(f);
+    expect(t.read()).toEqual([late.trim()]);
+    expect(t.facts.cwd).toBe('/late');
+  });
+
+  it('decodes a character split across two reads whole', () => {
+    const f = path.join(dir, 's.jsonl');
+    const bytes = Buffer.from(line({ aiTitle: 'Café ☕' }));
+    const split = bytes.indexOf(Buffer.from('☕')) + 1;
+    fs.writeFileSync(f, bytes.subarray(0, split));
+    const t = new TranscriptTail(f);
+    expect(t.read()).toEqual([]);
+    fs.appendFileSync(f, bytes.subarray(split));
+    t.read();
+    expect(t.facts.aiTitle).toBe('Café ☕');
   });
 });
 

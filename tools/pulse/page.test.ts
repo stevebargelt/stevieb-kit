@@ -41,6 +41,12 @@ describe('the page with pulse --sample', () => {
     expect(html).toMatch(/<rect class="bar run"[^>]*opacity="0.35"/);
     expect(html).toContain('stroke-dasharray="4 3"');
   });
+
+  it('labels the gridlines on the clock’s 3-hour marks', () => {
+    const labels = [...html.matchAll(/<text x="[\d.]+" y="10" fill="#9c9c9c" font-size="10">(\d\d):(\d\d)<\/text>/g)];
+    expect(labels.length).toBeGreaterThanOrEqual(7);
+    for (const [, h, m] of labels) expect([Number(h) % 3, m]).toEqual([0, '00']);
+  });
 });
 
 describe('renderBody', () => {

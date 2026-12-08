@@ -23,12 +23,14 @@ export class Pulse {
   private githubRead = false;
   private sessionsRead = false;
   private lastGithub = -Infinity;
+  private githubBusy = false;
 
   constructor(private readonly sources: Sources) {
     if (sources.githubError) this.errors.set('github', sources.githubError);
   }
 
-  /** Reads what is due at `now`. */
+  /** Reads what is due at `now`. The sessions are read on every tick, even while a slow GitHub read is still
+   * going: that read is not started again until it finishes. */
   async tick(now: Date): Promise<void> {
     try {
       this.sessions = this.sources.sessions.read(now);
@@ -42,13 +44,16 @@ export class Pulse {
       this.githubRead = true;
       return;
     }
-    if (now.getTime() - this.lastGithub < GITHUB_EVERY_MS) return;
+    if (this.githubBusy || now.getTime() - this.lastGithub < GITHUB_EVERY_MS) return;
     this.lastGithub = now.getTime();
+    this.githubBusy = true;
     try {
       this.runs = await gh.source.read(now);
       this.errors.delete('github');
     } catch (e) {
       this.errors.set('github', e instanceof Error ? e.message : String(e));
+    } finally {
+      this.githubBusy = false;
     }
     this.githubRead = true;
   }

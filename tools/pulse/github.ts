@@ -19,6 +19,8 @@ export interface GhResponse<T> {
 /** A GET client that remembers each URL's ETag and body. The token never leaves the Authorization header. */
 export class GitHubClient {
   private cache = new Map<string, { etag: string; body: unknown }>();
+  /** URLs asked for since the last sweep. */
+  private used = new Set<string>();
   /** `x-ratelimit-remaining` from the latest response, or null before the first. */
   rateRemaining: number | null = null;
 
@@ -35,6 +37,7 @@ export class GitHubClient {
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'pulse',
     };
+    this.used.add(url);
     const hit = this.cache.get(url);
     if (hit) headers['If-None-Match'] = hit.etag;
     const res = await this.fetchFn(url, { headers });
@@ -47,6 +50,13 @@ export class GitHubClient {
     const etag = res.headers.get('etag');
     if (etag) this.cache.set(url, { etag, body });
     return { status: res.status, body };
+  }
+
+  /** Forgets every URL not asked for since the last sweep (yesterday's run lists, runs that left the window),
+   * so a pulse that runs for weeks does not keep every answer it ever had. */
+  sweep(): void {
+    for (const url of this.cache.keys()) if (!this.used.has(url)) this.cache.delete(url);
+    this.used.clear();
   }
 }
 
@@ -117,12 +127,15 @@ export class GitHubSource {
   }
 
   async read(now: Date): Promise<AgentRun[]> {
+    const rechecked = now.getTime() - this.reposCheckedAt >= REPO_RECHECK_MS;
     const repos = await this.listRepos(now);
     const all: AgentRun[] = [];
     const seen = new Set<number>();
     for (const repo of repos) all.push(...(await this.readRepo(repo, now, seen)));
     // A run that left the 24-hour window is never asked for again: forget its jobs.
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);
+    // Sweep with the repository recheck, so every URL a 15-minute cycle asks for keeps its ETag.
+    if (rechecked) this.gh.sweep();
     return all;
   }
 }

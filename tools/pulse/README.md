@@ -2,7 +2,8 @@
 
 A local dashboard that answers **"is agent work moving?"** for one home. It shows every agent run (this
 Kit's GitHub Actions runner) across the owner's repositories and every Claude Code or Codex session on this
-machine, now and over the last 24 hours. Served on `http://127.0.0.1:4313` (bound to 127.0.0.1 only).
+machine, now and over the last 24 hours. Served on `http://127.0.0.1:4313` (bound to 127.0.0.1 only, and answering only requests addressed to
+`127.0.0.1` or `localhost`, so another web page cannot read it by DNS rebinding).
 Read-only: it never writes to GitHub or to a transcript.
 
 It runs from the committed bundle `tools/pulse/pulse.cjs` with plain `node` (Node 20 or newer; no install):
@@ -34,7 +35,8 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
 - An **agent run** is a job, not skipped, with a step whose name contains `claude-code-action`, or a queued
-  job with no steps yet named like a Claude job in `runners/github-actions/templates/agent-runner/`.
+  job with no steps yet named like a Claude job in `runners/github-actions/templates/agent-runner/` (a
+  matrix job's values after the name, as in `resolve (123)`, are ignored).
   In progress is **working**, completed is **done**, queued is **waiting**. A run that is not completed and
   has no job started is one **waiting** item, timed from when the run was created.
 
@@ -108,8 +110,9 @@ that these keys are exactly the ones a reading has.
 
 Header (repos, last update, GitHub API calls left, any source error), hero numbers (agents working now,
 agent runs waiting, sessions idle, agent runs finished in 24 h), **Now** (a card per working or waiting
-agent run and per working or idle session), and **Last 24 hours, by project** (an SVG lane per project;
-failed runs are outlined red and say "✕ failed" in the tooltip). `renderBody` in `page.ts` renders it on
+agent run and per working or idle session), and **Last 24 hours, by project** (an SVG lane per project,
+busiest first by time worked, not time waiting; gridlines on the clock's 3-hour marks; failed or timed-out
+runs are outlined red and say "✕ failed" in the tooltip). `renderBody` in `page.ts` renders it on
 the server and, from its own source shipped in the page, in the browser.
 
 ## Developing

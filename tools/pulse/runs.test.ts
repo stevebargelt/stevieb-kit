@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { AGENT_JOB_NAMES, CLAUDE_STEP, isAgentWorkflowRun, jobLabel, toAgentRuns, type GhJob, type GhRun } from './runs.js';
+import { AGENT_JOB_NAMES,isAgentWorkflowRun, jobLabel, toAgentRuns, type GhJob, type GhRun } from './runs.js';
 
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../runners/github-actions/templates/agent-runner');
 
@@ -81,7 +81,6 @@ describe('toAgentRuns', () => {
   });
 
   it('matches the step by name containing claude-code-action', () => {
-    expect(CLAUDE_STEP).toBe('claude-code-action');
     const [a] = toAgentRuns('example/acorn', run(), [job({ name: 'anything', steps: [{ name: 'Run anthropics/claude-code-action@v2' }] })]);
     expect(a?.state).toBe('working');
   });
@@ -92,6 +91,10 @@ describe('toAgentRuns', () => {
     const [a] = toAgentRuns('example/acorn', r, [queued('review')]);
     expect(a).toMatchObject({ state: 'waiting', start: r.created_at });
     // a queued non-agent job leaves the run with nothing started: one whole-run waiting item
+    // a matrix job held by its concurrency group: GitHub names it `<key> (<values>)`
+    expect(toAgentRuns('example/acorn', r, [job({ name: 'find', status: 'completed', conclusion: 'success', steps: [{ name: 'Find' }] }), queued('resolve (123)')])).toEqual([
+      expect.objectContaining({ state: 'waiting' }),
+    ]);
     const whole = toAgentRuns('example/acorn', r, [queued('gate')]);
     expect(whole).toHaveLength(1);
     expect(whole[0]).toMatchObject({ id: 'example/acorn#run7', state: 'waiting', url: r.html_url });

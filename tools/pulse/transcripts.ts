@@ -48,7 +48,9 @@ export function scanLines(lines: string[], facts: TranscriptFacts): void {
 /** One transcript file, read from where the last read stopped. A file that shrank is read again from the start. */
 export class TranscriptTail {
   private offset = -1;
-  private rest = '';
+  /** The bytes after the last newline: a line still being written. Kept as bytes, so a character split
+   * across two reads is decoded whole. */
+  private rest: Buffer = Buffer.alloc(0);
   readonly facts: TranscriptFacts = { timestamps: [], cwd: null, customTitle: null, aiTitle: null };
 
   /** @param firstReadMax how far from the end a first read starts; FIRST_READ_MAX unless a test needs less. */
@@ -75,8 +77,10 @@ export class TranscriptTail {
       fs.closeSync(fd);
     }
     this.offset = size;
-    const parts = (this.rest + buf.toString('utf8')).split('\n');
-    this.rest = parts.pop() ?? '';
+    const all = Buffer.concat([this.rest, buf]);
+    const cut = all.lastIndexOf(0x0a) + 1;
+    this.rest = all.subarray(cut);
+    const parts = all.subarray(0, cut).toString('utf8').split('\n');
     if (dropFirst) parts.shift();
     const lines = parts.filter((l) => l.length > 0);
     scanLines(lines, this.facts);
@@ -84,7 +88,7 @@ export class TranscriptTail {
   }
 
   private reset(): void {
-    this.rest = '';
+    this.rest = Buffer.alloc(0);
     this.facts.timestamps = [];
     this.facts.cwd = null;
     this.facts.customTitle = null;

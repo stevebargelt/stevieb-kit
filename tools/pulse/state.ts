@@ -63,7 +63,7 @@ export function buildLanes(runs: AgentRun[], sessions: Session[], now: Date): La
   const byProject = new Map<string, Unpacked[]>();
   const add = (p: string, b: Unpacked) => byProject.set(p, [...(byProject.get(p) ?? []), b]);
   for (const r of runs) {
-    add(r.project, { kind: 'run', label: r.job, title: r.title, state: r.state, failed: r.conclusion === 'failure', start: r.start, end: r.end });
+    add(r.project, { kind: 'run', label: r.job, title: r.title, state: r.state, failed: r.conclusion === 'failure' || r.conclusion === 'timed_out', start: r.start, end: r.end });
   }
   for (const s of sessions) {
     for (const [i, seg] of s.segments.entries()) {
@@ -80,7 +80,8 @@ export function buildLanes(runs: AgentRun[], sessions: Session[], now: Date): La
     }
   }
   const lanes = [...byProject.entries()].map(([project, bars]) => {
-    const total = bars.reduce((n, b) => n + ((b.end ? Date.parse(b.end) : nowMs) - Date.parse(b.start)), 0);
+    // Activity is time worked: a run held in a queue for hours does not make its lane the busiest.
+    const total = bars.filter((b) => b.state !== 'waiting').reduce((n, b) => n + ((b.end ? Date.parse(b.end) : nowMs) - Date.parse(b.start)), 0);
     return { project, total, ...packRows(bars, nowMs) };
   });
   lanes.sort((a, b) => b.total - a.total || a.project.localeCompare(b.project));

@@ -1,7 +1,8 @@
 // GitHub Actions runs and jobs → agent runs. Pure: the poller (github.ts) fetches, this decides.
 
 /** The jobs in runners/github-actions/templates/agent-runner/ that hold the Claude step (runs.test.ts derives
- * this list from the templates, so it cannot drift). A queued job lists no steps yet; its name is all there is. */
+ * this list from the templates, so it cannot drift). A queued job lists no steps yet; its name is all there is. A matrix job's
+ * name carries its values after the key (`resolve (123)`). */
 export const AGENT_JOB_NAMES = ['docs', 'fail', 'implement', 'prove', 'resolve', 'respond', 'review'];
 
 /** The step that marks a job as an agent run: `Run anthropics/claude-code-action@v1`. */
@@ -69,7 +70,7 @@ function isAgentJob(job: GhJob): boolean {
   if (job.conclusion === 'skipped') return false;
   const steps = job.steps ?? [];
   if (steps.some((s) => s.name.includes(CLAUDE_STEP))) return true;
-  return job.status !== 'in_progress' && job.status !== 'completed' && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name);
+  return job.status !== 'in_progress' && job.status !== 'completed' && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name.replace(/ \(.*\)$/, ''));
 }
 
 /** One run and its jobs → its agent runs. A run that is not completed and has no job started or completed

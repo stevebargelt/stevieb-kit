@@ -37,6 +37,15 @@ describe('buildLanes', () => {
     expect(lanes[0].bars.map((b) => [b.state, b.end])).toEqual([['ended', t(3)], ['working', null]]);
     expect(lanes[1].bars[0]).toMatchObject({ failed: true, kind: 'run' });
   });
+
+  it('marks a timed-out run failed, and does not count waiting time as activity', () => {
+    const now = new Date(t(10));
+    const run = (project: string, state: 'done' | 'waiting', start: number, end: number | null, conclusion: string | null) =>
+      ({ kind: 'run' as const, id: project, project, repo: `o/${project}`, job: 'build', title: 'x', state, conclusion, start: t(start), end: end === null ? null : t(end), url: '' });
+    const lanes = buildLanes([run('queued', 'waiting', 0, null, null), run('worked', 'done', 8, 9, 'timed_out')], [], now);
+    expect(lanes.map((l) => l.project)).toEqual(['worked', 'queued']);
+    expect(lanes[0].bars[0]).toMatchObject({ failed: true });
+  });
 });
 
 describe('the documented --json shape', () => {

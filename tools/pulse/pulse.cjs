@@ -51,7 +51,7 @@ function isAgentJob(job) {
   if (job.conclusion === "skipped") return false;
   const steps = job.steps ?? [];
   if (steps.some((s) => s.name.includes(CLAUDE_STEP))) return true;
-  return job.status !== "in_progress" && job.status !== "completed" && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name);
+  return job.status !== "in_progress" && job.status !== "completed" && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name.replace(/ \(.*\)$/, ""));
 }
 function toAgentRuns(repo, run, jobs) {
   const project = repo.split("/").pop() ?? repo;
@@ -92,6 +92,8 @@ var GitHubClient = class {
   fetchFn;
   token;
   cache = /* @__PURE__ */ new Map();
+  /** URLs asked for since the last sweep. */
+  used = /* @__PURE__ */ new Set();
   /** `x-ratelimit-remaining` from the latest response, or null before the first. */
   rateRemaining = null;
   async get(path3) {
@@ -102,6 +104,7 @@ var GitHubClient = class {
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "pulse"
     };
+    this.used.add(url);
     const hit = this.cache.get(url);
     if (hit) headers["If-None-Match"] = hit.etag;
     const res = await this.fetchFn(url, { headers });
@@ -114,6 +117,12 @@ var GitHubClient = class {
     const etag = res.headers.get("etag");
     if (etag) this.cache.set(url, { etag, body });
     return { status: res.status, body };
+  }
+  /** Forgets every URL not asked for since the last sweep (yesterday's run lists, runs that left the window),
+   * so a pulse that runs for weeks does not keep every answer it ever had. */
+  sweep() {
+    for (const url of this.cache.keys()) if (!this.used.has(url)) this.cache.delete(url);
+    this.used.clear();
   }
 };
 function createdFloor(now2) {
@@ -172,11 +181,13 @@ var GitHubSource = class {
     return out;
   }
   async read(now2) {
+    const rechecked = now2.getTime() - this.reposCheckedAt >= REPO_RECHECK_MS;
     const repos = await this.listRepos(now2);
     const all = [];
     const seen = /* @__PURE__ */ new Set();
     for (const repo of repos) all.push(...await this.readRepo(repo, now2, seen));
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);
+    if (rechecked) this.gh.sweep();
     return all;
   }
 };
@@ -200,7 +211,7 @@ function buildLanes(runs, sessions, now2) {
   const byProject = /* @__PURE__ */ new Map();
   const add = (p, b) => byProject.set(p, [...byProject.get(p) ?? [], b]);
   for (const r of runs) {
-    add(r.project, { kind: "run", label: r.job, title: r.title, state: r.state, failed: r.conclusion === "failure", start: r.start, end: r.end });
+    add(r.project, { kind: "run", label: r.job, title: r.title, state: r.state, failed: r.conclusion === "failure" || r.conclusion === "timed_out", start: r.start, end: r.end });
   }
   for (const s of sessions) {
     for (const [i, seg] of s.segments.entries()) {
@@ -217,7 +228,7 @@ function buildLanes(runs, sessions, now2) {
     }
   }
   const lanes = [...byProject.entries()].map(([project, bars]) => {
-    const total = bars.reduce((n, b) => n + ((b.end ? Date.parse(b.end) : nowMs) - Date.parse(b.start)), 0);
+    const total = bars.filter((b) => b.state !== "waiting").reduce((n, b) => n + ((b.end ? Date.parse(b.end) : nowMs) - Date.parse(b.start)), 0);
     return { project, total, ...packRows(bars, nowMs) };
   });
   lanes.sort((a, b) => b.total - a.total || a.project.localeCompare(b.project));
@@ -242,7 +253,9 @@ var Pulse = class {
   githubRead = false;
   sessionsRead = false;
   lastGithub = -Infinity;
-  /** Reads what is due at `now`. */
+  githubBusy = false;
+  /** Reads what is due at `now`. The sessions are read on every tick, even while a slow GitHub read is still
+   * going: that read is not started again until it finishes. */
   async tick(now2) {
     try {
       this.sessions = this.sources.sessions.read(now2);
@@ -256,13 +269,16 @@ var Pulse = class {
       this.githubRead = true;
       return;
     }
-    if (now2.getTime() - this.lastGithub < GITHUB_EVERY_MS) return;
+    if (this.githubBusy || now2.getTime() - this.lastGithub < GITHUB_EVERY_MS) return;
     this.lastGithub = now2.getTime();
+    this.githubBusy = true;
     try {
       this.runs = await gh.source.read(now2);
       this.errors.delete("github");
     } catch (e) {
       this.errors.set("github", e instanceof Error ? e.message : String(e));
+    } finally {
+      this.githubBusy = false;
     }
     this.githubRead = true;
   }
@@ -327,7 +343,9 @@ var TranscriptTail = class {
   path;
   firstReadMax;
   offset = -1;
-  rest = "";
+  /** The bytes after the last newline: a line still being written. Kept as bytes, so a character split
+   * across two reads is decoded whole. */
+  rest = Buffer.alloc(0);
   facts = { timestamps: [], cwd: null, customTitle: null, aiTitle: null };
   /** Reads what was appended and returns the complete lines it held. */
   read() {
@@ -347,15 +365,17 @@ var TranscriptTail = class {
       import_node_fs.default.closeSync(fd);
     }
     this.offset = size;
-    const parts = (this.rest + buf.toString("utf8")).split("\n");
-    this.rest = parts.pop() ?? "";
+    const all = Buffer.concat([this.rest, buf]);
+    const cut = all.lastIndexOf(10) + 1;
+    this.rest = all.subarray(cut);
+    const parts = all.subarray(0, cut).toString("utf8").split("\n");
     if (dropFirst) parts.shift();
     const lines = parts.filter((l) => l.length > 0);
     scanLines(lines, this.facts);
     return lines;
   }
   reset() {
-    this.rest = "";
+    this.rest = Buffer.alloc(0);
     this.facts.timestamps = [];
     this.facts.cwd = null;
     this.facts.customTitle = null;
@@ -578,10 +598,13 @@ function renderBody(state, nowMs) {
   const x = (t) => LABEL + (Math.max(t, from) - from) / (nowMs - from) * (W - LABEL);
   let y = 22;
   let svg = "";
-  for (let h = 0; h <= 24; h += 3) {
-    const t = from + h * 36e5;
+  const grid = new Date(from);
+  grid.setMinutes(0, 0, 0);
+  while (grid.getTime() < from || grid.getHours() % 3) grid.setHours(grid.getHours() + 1);
+  for (; grid.getTime() < nowMs; grid.setHours(grid.getHours() + 3)) {
+    const t = grid.getTime();
     svg += `<line x1="${x(t)}" x2="${x(t)}" y1="14" y2="100%" stroke="#2a2a2a"/>`;
-    if (h < 24) svg += `<text x="${x(t) + 2}" y="10" fill="${C.ink2}" font-size="10">${esc(hhmm(t))}</text>`;
+    if (nowMs - t > 18e5) svg += `<text x="${x(t) + 2}" y="10" fill="${C.ink2}" font-size="10">${esc(hhmm(t))}</text>`;
   }
   for (const lane of state.lanes) {
     const height = Math.max(1, lane.rows) * ROW;
@@ -633,10 +656,14 @@ setInterval(async () => { try { state = await (await fetch('/api/state')).json()
 
 // server.ts
 var HOST = "127.0.0.1";
+var LOCAL_NAMES = /* @__PURE__ */ new Set(["127.0.0.1", "localhost"]);
 function createServer(getState, nowMs) {
   return import_node_http.default.createServer((req, res) => {
     const url = (req.url ?? "/").split("?")[0];
-    if (req.method !== "GET" && req.method !== "HEAD") {
+    const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+    if (!LOCAL_NAMES.has(host)) {
+      res.writeHead(403, { "Content-Type": "text/plain" }).end("pulse answers only http://127.0.0.1 or http://localhost");
+    } else if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, { Allow: "GET" }).end();
     } else if (url === "/api/state") {
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(getState()));
@@ -692,12 +719,7 @@ async function main() {
     await listen(() => sampleState(now()), () => Date.now(), port);
   } else {
     const pulse = new Pulse(sources());
-    let busy = false;
-    const tick = async () => {
-      if (busy) return;
-      busy = true;
-      await pulse.tick(now()).finally(() => busy = false);
-    };
+    const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);
     await listen(() => pulse.state(now()), () => Date.now(), port);

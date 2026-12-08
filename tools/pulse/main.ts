@@ -55,12 +55,7 @@ async function main(): Promise<void> {
     await listen(() => sampleState(now()), () => Date.now(), port);
   } else {
     const pulse = new Pulse(sources());
-    let busy = false;
-    const tick = async () => {
-      if (busy) return;
-      busy = true;
-      await pulse.tick(now()).finally(() => (busy = false));
-    };
+    const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);
     await listen(() => pulse.state(now()), () => Date.now(), port);
