@@ -1,0 +1,4 @@
+[
+  { "type": "result", "total_cost_usd": 0.0347, "duration_ms": 18750, "result": "Done.",
+    "usage": { "input_tokens": 180, "output_tokens": 60 } }
+]

@@ -297,7 +297,22 @@ APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 # agent-transcript-<issue or PR number>-<workflow>-<run>-<attempt>. A public repository's
 # artifacts are public, so the transcript never leaves the runner unencrypted. bin/agent-logs
 # fetches and decrypts them. "@@TRANSCRIPT <label>@@" in a template becomes these steps.
-TRANSCRIPT='      # The transcript, encrypted to the owner'"'"'s age key; bin/agent-logs in the home repo reads it.
+# First, the run's usage: templates/agent-runner/agent-usage.py, inlined, prints one
+# `::notice title=agent-usage::{"turns":…,"costUsd":…,"input":…,"output":…,"durationMs":…}`
+# annotation from the execution file's result message, which the Kit's pulse reads. It never
+# fails the job and names no model.
+usage_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-usage.py")"
+TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
+      - name: Report the usage
+        if: always() && steps.claude.outputs.execution_file != '"''"'
+        continue-on-error: true
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          python3 - "$EXECUTION_FILE" <<'"'"'PY'"'"' || true
+'"$usage_body"'
+          PY
+      # The transcript, encrypted to the owner'"'"'s age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != '"''"'
         env:
