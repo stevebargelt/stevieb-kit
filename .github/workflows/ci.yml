@@ -8,6 +8,9 @@ name: CI
 #     (runners/github-actions/bin/test-install-dry-run);
 #   - the runner's install-workflows move step passes its test
 #     (runners/github-actions/bin/test-install-workflows);
+#   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
+#     protection can't be read, still uses the required checks it can read, and its installed
+#     copy matches the template (runners/github-actions/bin/test-wait-checks);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);
@@ -54,6 +57,8 @@ jobs:
         run: runners/github-actions/bin/test-install-dry-run
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
+      - name: wait-checks test
+        run: runners/github-actions/bin/test-wait-checks
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
