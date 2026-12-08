@@ -41,7 +41,8 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   (tokens in count input plus cache reads and writes). The first such annotation is the run's `usage`; a job
   without one (a run from before the runner reported usage) has `usage: null`. The answer is kept as long as
   the history store keeps the run, and stored with it, so neither the next read nor a restart asks again; a
-  read that fails is tried again at the next read.
+  read that fails is tried again at the next read, and the run is stored without `usage` meanwhile, so a restart
+  reads it again too.
 - Once per start, a **backfill**: the completed workflow runs created since the UTC date of 7 days ago (up to
   20 pages of 100 per repository) and the jobs of each completed `Agent…` run. What it finds, and every
   agent run that completes while pulse runs, goes into the [history store](#the-history-store). It starts

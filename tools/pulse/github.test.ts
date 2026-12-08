@@ -140,14 +140,28 @@ describe('GitHubSource', () => {
     expect(calls.filter((c) => c.url.includes('/annotations')).map((c) => new URL(c.url).pathname)).toEqual(['/repos/owner/acorn/check-runs/10/annotations']);
   });
 
+  it('does not read the annotations of a done run that ended before the 24-hour window', async () => {
+    const r = routes() as Record<string, unknown>;
+    annotations(r, 10, [{ title: 'agent-usage', message: JSON.stringify(usage) }]);
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    expect(await src.read(new Date(now.getTime() + 25 * 3600_000))).toEqual([]);
+    expect(calls.filter((c) => c.url.includes('/annotations'))).toHaveLength(0);
+  });
+
   it('tries a failed annotations read again at the next read, keeping the run meanwhile', async () => {
     const r = routes() as Record<string, unknown>;
     let fail = true;
     r['/repos/owner/acorn/check-runs/10/annotations'] = () => (fail ? { status: 502 } : { status: 200, body: [{ title: 'agent-usage', message: JSON.stringify(usage) }] });
     const { fetchFn } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
-    expect((await src.read(now)).map((a) => a.usage)).toEqual([null]);
+    // Not known yet, so not null: the history store saves it with no `usage` key, and a restart reads it again.
+    const first = await src.read(now);
+    expect(first.map((a) => a.usage)).toEqual([undefined]);
+    const restarted = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    restarted.knowUsage(JSON.parse(JSON.stringify(first)));
     fail = false;
+    expect((await restarted.read(now)).map((a) => a.usage)).toEqual([usage]);
     expect((await src.read(new Date(now.getTime() + 30_000))).map((a) => a.usage)).toEqual([usage]);
   });
 

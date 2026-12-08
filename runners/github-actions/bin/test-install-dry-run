@@ -161,6 +161,7 @@ if (( ! UPDATE )); then
     usage_case "a truncated file gives nothing" "$USAGE/truncated.json" ""
     usage_case "no result message gives nothing" "$USAGE/no-result.json" ""
     usage_case "a result without num_turns gives nothing" "$USAGE/no-turns.json" ""
+    usage_case "a cost that is not a finite number gives nothing" "$USAGE/nan.json" ""
   fi
 fi
 

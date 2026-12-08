@@ -102,8 +102,9 @@ export interface AgentRun {
   /** The name of the step in progress while working, else null. */
   step: string | null;
   /** What a done run reported in its `agent-usage` annotation; null while it is not done, or when it reported
-   * nothing (a run from before the runner reported usage, or one whose execution file had no result). */
-  usage: Usage | null;
+   * nothing (a run from before the runner reported usage, or one whose execution file had no result). Missing
+   * while it is not known yet: its annotations read failed, or it was stored before pulse read usage. */
+  usage?: Usage | null;
 }
 
 /** An agent run's usage, as the runner's "Report the usage" step writes it: turns, cost in US dollars, tokens

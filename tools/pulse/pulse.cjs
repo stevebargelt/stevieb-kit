@@ -417,7 +417,8 @@ var GitHubSource = class {
     }
   }
   /** A done agent run's usage: its job's first `agent-usage` annotation, read once and kept, or null when it has
-   * none. A failed read is not kept, so the next read tries again; meanwhile the run shows null. */
+   * none. A failed read gives undefined and is not kept, so the next read tries again, and the history store saves
+   * the run without a `usage` key, so a restart reads it again too; meanwhile the run shows as not reported. */
   async usage(repo, run, jobId) {
     const hit = this.usageOf.get(run.id);
     if (hit) return hit.usage;
@@ -427,7 +428,7 @@ var GitHubSource = class {
       this.usageOf.set(run.id, { usage, endMs: Date.parse(run.end ?? run.start) });
       return usage;
     } catch {
-      return null;
+      return void 0;
     }
   }
   async listRepos(now2) {
@@ -471,8 +472,9 @@ var GitHubSource = class {
       for (const a of toAgentRuns(repo, run, jobs)) {
         const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
         if (job) jobOf.set(a.id, job);
+        if (a.end !== null && Date.parse(a.end) < since) continue;
         if (job && a.state === "done") a.usage = await this.usage(repo, a, job.id);
-        if (a.end === null || Date.parse(a.end) >= since) out.push(a);
+        out.push(a);
         if (a.state !== "done") {
           agent.live.push({ workflow: run.name ?? "", title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
         }
@@ -1440,7 +1442,7 @@ function renderBody(state, nowMs, view) {
     const h = Math.max(1, Math.round(v / top * 22));
     return `<rect x="${i * 17}" y="${22 - h}" width="12" height="${h}" rx="1" fill="${i === days.length - 1 ? C.ink : "#444"}"/>`;
   }).join("") + `</svg>`;
-  const hero = `<section id="hero">` + (stuck.length ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge \xB7 ${stuck.length - high} need your decision</span></div>` : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) + `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div class="stat"><b>${inFlight.length}</b><span>issues in flight</span><small>${items.filter((i) => i.stage === "queued").length} queued \xB7 ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div><div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div><div class="stat"><b>${(runnerMs / 36e5).toFixed(1)}h</b><span>runner time in 24 h</span><small>${finished} agent runs finished \xB7 ${runsWaiting.length} waiting</small><small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} runs not reported)` : ""}</small></div></section>`;
+  const hero = `<section id="hero">` + (stuck.length ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge \xB7 ${stuck.length - high} need your decision</span></div>` : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) + `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div class="stat"><b>${inFlight.length}</b><span>issues in flight</span><small>${items.filter((i) => i.stage === "queued").length} queued \xB7 ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div><div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div><div class="stat"><b>${(runnerMs / 36e5).toFixed(1)}h</b><span>runner time in 24 h</span><small>${finished} agent runs finished \xB7 ${runsWaiting.length} waiting</small><small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} ${unreported === 1 ? "run" : "runs"} not reported)` : ""}</small></div></section>`;
   const needs = `<section id="needs"><h2>Needs you <span class="count">${stuck.length}</span></h2>` + (stuck.length ? stuck.map(
     (i) => `<div class="row" data-open="${esc(i.id)}"><i class="sev ${esc(i.stuck.sev)}"></i><div><div class="proj">${esc(i.project)}</div><div class="what">#${esc(i.issue)}${i.pr === null ? "" : ` \xB7 PR #${esc(i.pr)}`}</div></div><div><div class="why">${esc(i.stuck.why)}</div><div class="what">${esc(i.title)}</div></div><div class="cmd"><code>${esc(i.stuck.fix)}</code><button type="button" data-copy="${esc(i.stuck.fix)}">Copy</button></div></div>`
   ).join("") : '<p class="allclear">Nothing is stuck.</p>') + `</section>`;

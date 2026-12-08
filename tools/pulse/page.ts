@@ -80,7 +80,7 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
     `<div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div>` +
     `<div class="stat"><b>${(runnerMs / 3600_000).toFixed(1)}h</b><span>runner time in 24 h</span>` +
     `<small>${finished} agent runs finished · ${runsWaiting.length} waiting</small>` +
-    `<small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} runs not reported)` : ''}</small></div></section>`;
+    `<small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} ${unreported === 1 ? 'run' : 'runs'} not reported)` : ''}</small></div></section>`;
 
   // Needs you: every stuck item, high first, then the longest stuck.
   const needs =

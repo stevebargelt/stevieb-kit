@@ -136,8 +136,9 @@ export class GitHubSource {
   }
 
   /** A done agent run's usage: its job's first `agent-usage` annotation, read once and kept, or null when it has
-   * none. A failed read is not kept, so the next read tries again; meanwhile the run shows null. */
-  private async usage(repo: string, run: AgentRun, jobId: number): Promise<Usage | null> {
+   * none. A failed read gives undefined and is not kept, so the next read tries again, and the history store saves
+   * the run without a `usage` key, so a restart reads it again too; meanwhile the run shows as not reported. */
+  private async usage(repo: string, run: AgentRun, jobId: number): Promise<Usage | null | undefined> {
     const hit = this.usageOf.get(run.id);
     if (hit) return hit.usage;
     try {
@@ -146,7 +147,7 @@ export class GitHubSource {
       this.usageOf.set(run.id, { usage, endMs: Date.parse(run.end ?? run.start) });
       return usage;
     } catch {
-      return null;
+      return undefined;
     }
   }
 
@@ -193,8 +194,9 @@ export class GitHubSource {
       for (const a of toAgentRuns(repo, run, jobs)) {
         const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
         if (job) jobOf.set(a.id, job);
+        if (a.end !== null && Date.parse(a.end) < since) continue;
         if (job && a.state === 'done') a.usage = await this.usage(repo, a, job.id);
-        if (a.end === null || Date.parse(a.end) >= since) out.push(a);
+        out.push(a);
         if (a.state !== 'done') {
           agent.live.push({ workflow: run.name ?? '', title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
         }

@@ -191,7 +191,10 @@ describe('renderBody', () => {
       done('d', 25 * 60, usage(100)), // ended before the window
       { ...base, id: 'e', state: 'working', conclusion: null, start: t(5), end: null, usage: null }, // not ended: neither spend nor unreported
     ];
-    expect(renderBody(s, now.getTime())).toContain('<small>3 agent runs finished · 0 waiting</small><small class="spend">$5.73 agent spend (1 runs not reported)</small>');
+    expect(renderBody(s, now.getTime())).toContain('<small>3 agent runs finished · 0 waiting</small><small class="spend">$5.73 agent spend (1 run not reported)</small>');
+    s.runs = [...s.runs, done('c2', 130, null)];
+    expect(renderBody(s, now.getTime())).toContain('$5.73 agent spend (2 runs not reported)</small>');
+    s.runs = s.runs.filter((r) => r.id !== 'c2');
     s.runs = s.runs.filter((r) => r.id !== 'c');
     expect(renderBody(s, now.getTime())).toContain('<small class="spend">$5.73 agent spend</small>');
   });
