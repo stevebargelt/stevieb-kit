@@ -2,7 +2,7 @@
 
 import { itemDetail, type ItemDetail } from './detail.js';
 import { stuckOf, type Checks, type PipelineItem, type Stage } from './pipeline.js';
-import type { AgentRun, Step } from './runs.js';
+import type { AgentRun, Step, Usage } from './runs.js';
 import { splitSegments, type Session } from './sessions.js';
 import type { Entry } from './transcripts.js';
 import { makeState, type PulseState } from './state.js';
@@ -23,6 +23,15 @@ function rng(seed: number): () => number {
   };
 }
 
+/** A sample done run's usage, from its index and length alone (no draw from the random streams, so the runs
+ * stay as they were): every 7th reports nothing, as a run from before the runner reported usage would. */
+function sampleUsage(i: number, start: number, end: number): Usage | null {
+  if (i % 7 === 3) return null;
+  const durationMs = end - start;
+  const turns = 12 + ((i * 17) % 48);
+  return { turns, costUsd: Math.round(turns * (2.1 + (i % 5) * 0.6)) / 100, input: turns * (14_000 + (i % 3) * 5_000), output: turns * (420 + (i % 4) * 90), durationMs };
+}
+
 export function sampleState(now: Date, seed = 4313): PulseState {
   const r = rng(seed);
   const pick = <T>(xs: T[]) => xs[Math.floor(r() * xs.length)];
@@ -37,13 +46,13 @@ export function sampleState(now: Date, seed = 4313): PulseState {
     runs.push({
       kind: 'run', id: `sample#${i}`, project, repo: `example/${project}`, job: pick(JOBS), title: pick(TITLES),
       state: 'done', conclusion: r() < 0.15 ? 'failure' : 'success', start: iso(start), end: iso(end),
-      url: `https://github.com/example/${project}/actions`, pr: null, step: null,
+      url: `https://github.com/example/${project}/actions`, pr: null, step: null, usage: sampleUsage(i, start, end),
     });
   }
   runs.push(
-    { kind: 'run', id: 'sample#w1', project: 'acorn', repo: 'example/acorn', job: 'build', title: 'Add CSV export to reports', state: 'working', conclusion: null, start: iso(nowMs - 11 * min), end: null, url: 'https://github.com/example/acorn/actions', pr: null, step: 'Run anthropics/claude-code-action@v1' },
-    { kind: 'run', id: 'sample#w2', project: 'cedar-api', job: 'review', repo: 'example/cedar-api', title: 'Paginate the audit log', state: 'working', conclusion: null, start: iso(nowMs - 3 * min), end: null, url: 'https://github.com/example/cedar-api/actions', pr: 61, step: 'Gate: pull request ready for review' },
-    { kind: 'run', id: 'sample#q1', project: 'birch-app', repo: 'example/birch-app', job: 'build', title: 'Dark mode for settings', state: 'waiting', conclusion: null, start: iso(nowMs - 292 * min), end: null, url: 'https://github.com/example/birch-app/actions', pr: null, step: null },
+    { kind: 'run', id: 'sample#w1', project: 'acorn', repo: 'example/acorn', job: 'build', title: 'Add CSV export to reports', state: 'working', conclusion: null, start: iso(nowMs - 11 * min), end: null, url: 'https://github.com/example/acorn/actions', pr: null, step: 'Run anthropics/claude-code-action@v1', usage: null },
+    { kind: 'run', id: 'sample#w2', project: 'cedar-api', job: 'review', repo: 'example/cedar-api', title: 'Paginate the audit log', state: 'working', conclusion: null, start: iso(nowMs - 3 * min), end: null, url: 'https://github.com/example/cedar-api/actions', pr: 61, step: 'Gate: pull request ready for review', usage: null },
+    { kind: 'run', id: 'sample#q1', project: 'birch-app', repo: 'example/birch-app', job: 'build', title: 'Dark mode for settings', state: 'waiting', conclusion: null, start: iso(nowMs - 292 * min), end: null, url: 'https://github.com/example/birch-app/actions', pr: null, step: null, usage: null },
   );
   // The 6 days before: finished agent runs only, from a stream of their own so the last 24 hours stay as they were.
   const rh = rng(seed + 1);
@@ -55,7 +64,7 @@ export function sampleState(now: Date, seed = 4313): PulseState {
     older.push({
       kind: 'run', id: `sample#h${i}`, project, repo: `example/${project}`, job: JOBS[Math.floor(rh() * JOBS.length)], title: TITLES[Math.floor(rh() * TITLES.length)],
       state: 'done', conclusion: rh() < 0.12 ? 'failure' : 'success', start: iso(start), end: iso(end),
-      url: `https://github.com/example/${project}/actions`, pr: null, step: null,
+      url: `https://github.com/example/${project}/actions`, pr: null, step: null, usage: sampleUsage(i, start, end),
     });
   }
   const session = (kind: 'claude' | 'codex', id: string, project: string, title: string, lastAgo: number, subagents: number, spans: [number, number][], tx: Entry[]): Session => {

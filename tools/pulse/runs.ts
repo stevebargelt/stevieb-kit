@@ -101,6 +101,49 @@ export interface AgentRun {
   pr: number | null;
   /** The name of the step in progress while working, else null. */
   step: string | null;
+  /** What a done run reported in its `agent-usage` annotation; null while it is not done, or when it reported
+   * nothing (a run from before the runner reported usage, or one whose execution file had no result). Missing
+   * while it is not known yet: its annotations read failed, or it was stored before pulse read usage. */
+  usage?: Usage | null;
+}
+
+/** An agent run's usage, as the runner's "Report the usage" step writes it: turns, cost in US dollars, tokens
+ * in (input plus cache reads and writes), tokens out and the run's duration. */
+export interface Usage {
+  turns: number;
+  costUsd: number;
+  input: number;
+  output: number;
+  durationMs: number;
+}
+
+/** The title of the annotation the runner's "Report the usage" step writes. */
+export const USAGE_TITLE = 'agent-usage';
+
+/** A check run annotation, as `GET /repos/{repo}/check-runs/{id}/annotations` lists it. */
+export interface GhAnnotation {
+  title?: string | null;
+  message?: string | null;
+}
+
+/** A job's annotations → its usage: the first annotation titled `agent-usage` whose message is a usage, else null. */
+export function parseUsage(annotations: GhAnnotation[]): Usage | null {
+  const note = annotations.find((a) => a.title === USAGE_TITLE);
+  if (!note?.message) return null;
+  try {
+    return toUsage(JSON.parse(note.message));
+  } catch {
+    return null;
+  }
+}
+
+/** A value → a usage, when it has every field as a finite number, else null. */
+export function toUsage(v: unknown): Usage | null {
+  if (!v || typeof v !== 'object') return null;
+  const u = v as Record<string, unknown>;
+  const keys = ['turns', 'costUsd', 'input', 'output', 'durationMs'] as const;
+  if (!keys.every((k) => typeof u[k] === 'number' && Number.isFinite(u[k]))) return null;
+  return { turns: u.turns as number, costUsd: u.costUsd as number, input: u.input as number, output: u.output as number, durationMs: u.durationMs as number };
 }
 
 /** Runs worth fetching jobs for: an Agent workflow that was not skipped. Most runs are skipped by design. */
@@ -138,11 +181,12 @@ export function toAgentRuns(repo: string, run: GhRun, jobs: GhJob[]): AgentRun[]
       end: state === 'done' ? (j.completed_at ?? j.started_at ?? run.created_at) : null,
       url: j.html_url ?? run.html_url,
       step: state === 'working' ? ((j.steps ?? []).find((st) => st.status === 'in_progress')?.name ?? null) : null,
+      usage: null,
     });
   }
   const anyStarted = jobs.some((j) => j.status === 'in_progress' || j.status === 'completed');
   if (out.length === 0 && run.status !== 'completed' && !anyStarted) {
-    out.push({ ...base, id: `${repo}#run${run.id}`, state: 'waiting', conclusion: null, start: run.created_at, end: null, url: run.html_url, step: null });
+    out.push({ ...base, id: `${repo}#run${run.id}`, state: 'waiting', conclusion: null, start: run.created_at, end: null, url: run.html_url, step: null, usage: null });
   }
   return out;
 }

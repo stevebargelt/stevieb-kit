@@ -1,0 +1,4 @@
+[
+  { "type": "result", "num_turns": 3, "total_cost_usd": NaN, "duration_ms": 18750,
+    "usage": { "input_tokens": 180, "output_tokens": 60 } }
+]

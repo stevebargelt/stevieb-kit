@@ -105,6 +105,78 @@ describe('GitHubSource', () => {
     expect(calls.filter((c) => c.url.includes('/user/repos'))).toHaveLength(2);
   });
 
+  const usage = { turns: 41, costUsd: 1.23, input: 812_345, output: 20_311, durationMs: 604_000 };
+  const annotations = (r: Record<string, unknown>, id: number, body: unknown) => {
+    r[`/repos/owner/acorn/check-runs/${id}/annotations`] = { status: 200, body };
+  };
+
+  it('reads a done agent run’s usage from its job’s agent-usage annotation once, and keeps it', async () => {
+    const r = routes() as Record<string, unknown>;
+    annotations(r, 10, [{ title: 'agent-usage', message: JSON.stringify(usage) }]);
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    expect((await src.read(now))[0].usage).toEqual(usage);
+    // Fifteen minutes on, the client has swept its answers; the usage is still not read again.
+    for (const m of [30_000, 15 * 60_000, 31 * 60_000]) expect((await src.read(new Date(now.getTime() + m)))[0].usage).toEqual(usage);
+    expect(calls.filter((c) => c.url.includes('/annotations'))).toHaveLength(1);
+    expect(calls.find((c) => c.url.includes('/annotations'))!.url).toBe('https://api.github.com/repos/owner/acorn/check-runs/10/annotations?per_page=100');
+  });
+
+  it('gives a job without an agent-usage annotation usage null, read once, and a working job no read at all', async () => {
+    const r = routes() as Record<string, unknown>;
+    annotations(r, 10, [{ title: 'Deprecation', message: 'Node 20 is deprecated' }]);
+    r['/repos/owner/acorn/actions/runs'] = { status: 200, body: { workflow_runs: [
+      { id: 1, name: 'Agent', display_title: 'Done one', status: 'completed', conclusion: 'success', created_at: '2026-03-05T09:00:00Z', html_url: 'u1' },
+      { id: 5, name: 'Agent', display_title: 'Going', status: 'in_progress', conclusion: null, created_at: '2026-03-05T11:00:00Z', html_url: 'u5' },
+    ] } };
+    r['/repos/owner/acorn/actions/runs/5/jobs'] = { status: 200, body: { jobs: [
+      { id: 50, name: 'implement', status: 'in_progress', conclusion: null, started_at: '2026-03-05T11:01:00Z', completed_at: null, html_url: 'j50', steps: [{ name: 'Run anthropics/claude-code-action@v1', status: 'in_progress' }] },
+    ] } };
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    const runs = await src.read(new Date(now.getTime() + 30_000));
+    expect(runs.map((a) => [a.title, a.usage])).toEqual([['Done one', null], ['Going', null]]);
+    expect(calls.filter((c) => c.url.includes('/annotations')).map((c) => new URL(c.url).pathname)).toEqual(['/repos/owner/acorn/check-runs/10/annotations']);
+  });
+
+  it('does not read the annotations of a done run that ended before the 24-hour window', async () => {
+    const r = routes() as Record<string, unknown>;
+    annotations(r, 10, [{ title: 'agent-usage', message: JSON.stringify(usage) }]);
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    expect(await src.read(new Date(now.getTime() + 25 * 3600_000))).toEqual([]);
+    expect(calls.filter((c) => c.url.includes('/annotations'))).toHaveLength(0);
+  });
+
+  it('tries a failed annotations read again at the next read, keeping the run meanwhile', async () => {
+    const r = routes() as Record<string, unknown>;
+    let fail = true;
+    r['/repos/owner/acorn/check-runs/10/annotations'] = () => (fail ? { status: 502 } : { status: 200, body: [{ title: 'agent-usage', message: JSON.stringify(usage) }] });
+    const { fetchFn } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    // Not known yet, so not null: the history store saves it with no `usage` key, and a restart reads it again.
+    const first = await src.read(now);
+    expect(first.map((a) => a.usage)).toEqual([undefined]);
+    const restarted = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    restarted.knowUsage(JSON.parse(JSON.stringify(first)));
+    fail = false;
+    expect((await restarted.read(now)).map((a) => a.usage)).toEqual([usage]);
+    expect((await src.read(new Date(now.getTime() + 30_000))).map((a) => a.usage)).toEqual([usage]);
+  });
+
+  it('does not read the annotations of a run whose usage it was handed (the history store’s), even when that is null', async () => {
+    const r = routes() as Record<string, unknown>;
+    annotations(r, 10, [{ title: 'agent-usage', message: JSON.stringify(usage) }]);
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    const stored = { kind: 'run' as const, id: 'owner/acorn#job10', project: 'acorn', repo: 'owner/acorn', job: 'build', title: 'Done one', state: 'done' as const, conclusion: 'success', start: '2026-03-05T09:01:00Z', end: '2026-03-05T09:30:00Z', url: 'j10', pr: null, step: null, usage: null };
+    src.knowUsage([stored]);
+    expect((await src.read(now))[0].usage).toBeNull();
+    await src.backfill(now);
+    expect(calls.filter((c) => c.url.includes('/annotations'))).toHaveLength(0);
+  });
+
   it('backfills the completed agent runs of the last 7 days, with their jobs', async () => {
     const r = routes() as Record<string, unknown>;
     r['/repos/owner/acorn/actions/runs'] = { status: 200, body: { workflow_runs: [
@@ -118,10 +190,11 @@ describe('GitHubSource', () => {
     r['/repos/owner/acorn/actions/runs/4/jobs'] = { status: 200, body: { jobs: [
       { id: 40, name: 'implement', status: 'completed', conclusion: 'success', started_at: '2026-02-26T09:01:00Z', completed_at: '2026-02-26T09:30:00Z', html_url: 'j40', steps: [{ name: 'Run anthropics/claude-code-action@v1' }] },
     ] } };
+    annotations(r, 10, [{ title: 'agent-usage', message: JSON.stringify(usage) }]);
     const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
     const got = await src.backfill(now);
-    expect(got.runs.map((a) => [a.id, a.title, a.conclusion])).toEqual([['owner/acorn#job10', 'Three days ago', 'failure']]);
+    expect(got.runs.map((a) => [a.id, a.title, a.conclusion, a.usage])).toEqual([['owner/acorn#job10', 'Three days ago', 'failure', usage]]);
     expect(got.jobs['owner/acorn#job10'].id).toBe(10);
     const list = calls.find((c) => c.url.includes('/actions/runs?'))!.url;
     expect(list).toContain('status=completed&created=%3E%3D2026-02-26&per_page=100&page=1');

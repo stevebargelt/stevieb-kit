@@ -168,7 +168,7 @@ describe('renderBody', () => {
   it('sums agent-run time inside the 24-hour window, leaving out waiting runs', () => {
     const s = sampleState(now);
     const t = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
-    const base = { kind: 'run' as const, project: 'acorn', repo: 'example/acorn', job: 'build', title: 'x', url: '', pr: null, step: null };
+    const base = { kind: 'run' as const, project: 'acorn', repo: 'example/acorn', job: 'build', title: 'x', url: '', pr: null, step: null, usage: null };
     s.runs = [
       { ...base, id: 'a', state: 'done', conclusion: 'success', start: t(26 * 60), end: t(23 * 60) }, // 1 h inside
       { ...base, id: 'b', state: 'working', conclusion: null, start: t(30), end: null }, // 0.5 h
@@ -176,6 +176,27 @@ describe('renderBody', () => {
       { ...base, id: 'd', state: 'done', conclusion: 'success', start: t(3 * 24 * 60), end: t(3 * 24 * 60 - 30) }, // 3 days ago: the timeline's, not the hero's
     ];
     expect(renderBody(s, now.getTime())).toContain('<b>1.5h</b><span>runner time in 24 h</span><small>1 agent runs finished · 1 waiting</small>');
+  });
+
+  it('sums agent spend over the runs that ended in the last 24 hours, and counts those that reported nothing', () => {
+    const s = sampleState(now);
+    const t = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+    const base = { kind: 'run' as const, project: 'acorn', repo: 'example/acorn', job: 'build', title: 'x', url: '', pr: null, step: null };
+    const usage = (costUsd: number) => ({ turns: 10, costUsd, input: 1000, output: 100, durationMs: 60_000 });
+    const done = (id: string, endAgo: number, u: ReturnType<typeof usage> | null) => ({ ...base, id, state: 'done' as const, conclusion: 'success', start: t(endAgo + 30), end: t(endAgo), usage: u });
+    s.runs = [
+      done('a', 60, usage(1.23)),
+      done('b', 23 * 60, usage(4.5)),
+      done('c', 120, null),
+      done('d', 25 * 60, usage(100)), // ended before the window
+      { ...base, id: 'e', state: 'working', conclusion: null, start: t(5), end: null, usage: null }, // not ended: neither spend nor unreported
+    ];
+    expect(renderBody(s, now.getTime())).toContain('<small>3 agent runs finished · 0 waiting</small><small class="spend">$5.73 agent spend (1 run not reported)</small>');
+    s.runs = [...s.runs, done('c2', 130, null)];
+    expect(renderBody(s, now.getTime())).toContain('$5.73 agent spend (2 runs not reported)</small>');
+    s.runs = s.runs.filter((r) => r.id !== 'c2');
+    s.runs = s.runs.filter((r) => r.id !== 'c');
+    expect(renderBody(s, now.getTime())).toContain('<small class="spend">$5.73 agent spend</small>');
   });
 
   it('keeps a stuck chip’s red edge when an agent run is also on it', () => {
@@ -337,11 +358,19 @@ describe('renderDrawer with pulse --sample', () => {
     expect(html).toContain('<li class="working"><span class="icon" data-tip="working">●</span><span class="name">Run anthropics/claude-code-action@v1</span>');
     expect(html).toContain('<h4>Issue #44: path to merge</h4><ol class="trail">');
     expect(html).not.toMatch(/turns|cost/);
+    expect(html).toContain('<h4>Usage</h4><p class="dim">not reported until the run ends</p><h4>Steps</h4>');
     const done = sampleState(now).runs.find((r) => r.state === 'done' && r.conclusion === 'failure')!;
     const failed = draw(done.id);
     expect(failed).toContain(`<div class="dim">✕ failed · ${new Date(done.start).toTimeString().slice(0, 5)}–${new Date(done.end!).toTimeString().slice(0, 5)}`);
     expect(failed).not.toContain('Right now');
     expect(draw('sample#w2')).toContain('href="https://github.com/example/cedar-api/pull/61">PR #61 ↗</a>');
+    // A done run's usage, from its agent-usage annotation (sample#0: 12 turns, 168,000 in, 5,040 out, $0.25),
+    // and "not reported" for one that reported nothing (sample#3).
+    expect(draw('sample#0')).toContain(
+      '<h4>Usage</h4><div class="meter"><div><b>12</b><span>turns</span></div><div><b>168k</b><span>tokens in</span></div>' +
+        '<div><b>5k</b><span>tokens out</span></div><div><b>$0.25</b><span>cost</span></div></div><h4>Steps</h4>',
+    );
+    expect(draw('sample#3')).toContain('<h4>Usage</h4><p class="dim">not reported</p>');
   });
 
   it('shows a session: header, state, folder, subagents, transcript, usage with context now, and the latest activity', () => {

@@ -122,4 +122,47 @@ if (( ! UPDATE )); then
   done
 fi
 
+# Every job that runs Claude reports its usage: in each golden file, each claude-code-action step
+# is followed, before the next job, by a "Report the usage" step. That step's run block, as
+# rendered, is then run against the execution files under test/usage/: a result message gives
+# the one agent-usage line pulse reads, and a missing, truncated or incomplete file gives no
+# line and exit 0.
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    bad="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {if (open) print wf; open = 0}
+                /uses: anthropics\/claude-code-action/ {if (open) print wf; open = 1}
+                /- name: Report the usage$/ {open = 0}
+                END {if (open) print wf}' "$g" | sort -u)"
+    if [[ -n "$bad" ]]; then
+      echo "FAIL  $app: a job runs Claude without reporting its usage in: $bad"; FAILED=1
+    else
+      echo "ok    $app: every job that runs Claude reports its usage ($(grep -c 'uses: anthropics/claude-code-action' "$g") jobs)"
+    fi
+  done
+  awk '/- name: Report the usage$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/node.txt" > "$T/usage.sh"
+  USAGE="$RUNNER_DIR/test/usage"
+  usage_case() { # name, execution file, expected output
+    local out rc
+    out="$(EXECUTION_FILE="$2" bash -e "$T/usage.sh" 2>&1)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == "$3" ]]; then
+      echo "ok    usage: $1"
+    else
+      echo "FAIL  usage: $1: exit $rc, printed: ${out:-(nothing)}, wanted: ${3:-(nothing)}"; FAILED=1
+    fi
+  }
+  if ! grep -q 'agent-usage' "$T/usage.sh"; then
+    echo "FAIL  usage: could not find the Report the usage step in test/golden/node.txt"; FAILED=1
+  else
+    usage_case "a result message gives the annotation" "$USAGE/result.json" \
+      '::notice title=agent-usage::{"turns":41,"costUsd":1.23,"input":812345,"output":20311,"durationMs":604000}'
+    usage_case "a missing file gives nothing" "$T/no-such-file.json" ""
+    usage_case "a truncated file gives nothing" "$USAGE/truncated.json" ""
+    usage_case "no result message gives nothing" "$USAGE/no-result.json" ""
+    usage_case "a result without num_turns gives nothing" "$USAGE/no-turns.json" ""
+    usage_case "a cost that is not a finite number gives nothing" "$USAGE/nan.json" ""
+  fi
+fi
+
 exit $FAILED

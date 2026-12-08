@@ -35,6 +35,14 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 - Every 30 s per repository: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
+- Each completed agent run's **usage**, once: its job's annotations
+  (`/repos/{repo}/check-runs/{job id}/annotations`), where the runner's "Report the usage" step leaves one
+  titled `agent-usage` whose message is `{"turns":41,"costUsd":1.23,"input":812345,"output":20311,"durationMs":604000}`
+  (tokens in count input plus cache reads and writes). The first such annotation is the run's `usage`; a job
+  without one (a run from before the runner reported usage) has `usage: null`. The answer is kept as long as
+  the history store keeps the run, and stored with it, so neither the next read nor a restart asks again; a
+  read that fails is tried again at the next read, and the run is stored without `usage` meanwhile, so a restart
+  reads it again too.
 - Once per start, a **backfill**: the completed workflow runs created since the UTC date of 7 days ago (up to
   20 pages of 100 per repository) and the jobs of each completed `Agent…` run. What it finds, and every
   agent run that completes while pulse runs, goes into the [history store](#the-history-store). It starts
@@ -90,9 +98,10 @@ A source that fails shows one line in the header; the other still shows.
 
 ## The history store
 
-Completed agent runs and their jobs (the drawer's steps), so the timeline shows 7 days at once after a restart.
-`pulse` (the dashboard) reads it before it fetches anything, merges the backfill and each 30 s read into it,
-and writes it whenever it gains or drops a run. `--json` and `--sample` neither read nor write it.
+Completed agent runs (with their usage) and their jobs (the drawer's steps), so the timeline shows 7 days at
+once after a restart. `pulse` (the dashboard) reads it before it fetches anything, merges the backfill and each
+30 s read into it, and writes it whenever it gains or drops a run or a run's usage changes. A run stored before
+pulse read usage has no `usage` key: it shows as not reported until the backfill reads its annotations once. `--json` and `--sample` neither read nor write it.
 
 - Where: `~/Library/Caches/pulse/history.json` on macOS; elsewhere `$XDG_CACHE_HOME/pulse/history.json`,
   else `~/.cache/pulse/history.json`.
@@ -108,7 +117,7 @@ and writes it whenever it gains or drops a run. `--json` and `--sample` neither 
 
 `/api/state` serves the same reading, and the page re-renders from it every 10 s. `runs`, `sessions`
 and `lanes` reach back 7 days: with `--sample` (7 days of seeded history, 119 agent runs and 6 sessions)
-`/api/state` is about 72 KB. The drawer's detail is
+`/api/state` is about 81 KB. The drawer's detail is
 not in it: see [The drawer](#the-drawer). `state.test.ts` checks
 that these keys are exactly the ones a reading has.
 
@@ -134,7 +143,8 @@ that these keys are exactly the ones a reading has.
     "end": null,                            // null until done
     "url": "https://github.com/owner/acorn/actions/runs/7/job/70",
     "pr": 52,                               // the pull request the run is on, else null
-    "step": "Run anthropics/claude-code-action@v1" // the step in progress while working, else null
+    "step": "Run anthropics/claude-code-action@v1", // the step in progress while working, else null
+    "usage": { "turns": 41, "costUsd": 1.23, "input": 812345, "output": 20311, "durationMs": 604000 } // its agent-usage annotation once done, else null
   }],
   "sessions": [{
     "kind": "claude",                       // claude | codex
@@ -192,7 +202,9 @@ Top to bottom:
   decision", the `high` and `med` counts) or **All moving** in green; then **working now** (agent runs and
   sessions, with subagents), **issues in flight** (items not merged: queued, in PR), **merged in 24 h**
   with a sparkline of `merged7d` (today the bright bar), and **runner time in 24 h** (hours agent runs
-  worked inside the window; agent runs finished and waiting under it).
+  worked inside the window; agent runs finished and waiting under it, then **$N agent spend**: the sum of
+  `usage.costUsd` over the agent runs that ended in the last 24 h, with "(N runs not reported)" for those
+  whose `usage` is null).
 - **Needs you**: a row per stuck item, `high` first, then the longest stuck: a red or amber severity bar,
   the project with `#issue · PR #n`, why with the title, and the `gh` command that unsticks it with a
   **Copy** button. "Nothing is stuck." when there is none.
@@ -236,7 +248,8 @@ no longer in the reading shows "Not in the current reading"; when pulse does not
   `high`, amber `med`, green when merged); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
   with its duration, a failing one in red); **Agent runs for #n**, the last 5, each opening its own drawer.
 - **Agent run**: its job, state, `HH:MM–HH:MM` and duration; links to the job log, the issue's drawer
-  (only when the run is on a pipeline item: a run carries no issue number of its own) and the PR; **Right now**, the step in progress; **Steps**, the job's steps;
+  (only when the run is on a pipeline item: a run carries no issue number of its own) and the PR; **Right now**, the step in progress; **Usage**, its turns, tokens in, tokens out and
+  cost (from `usage`; "not reported" when it is null); **Steps**, the job's steps;
   and its issue's path to merge.
 - **Session**: its state, start and "running 25m" or "last write 7m ago"; the folder, the subagents
   working now and the transcript's file name; **Usage**, summed over what pulse has read of the transcript (at most its last 16 MB at the start, then

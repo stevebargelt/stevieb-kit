@@ -11,7 +11,7 @@ const H = 3600_000;
 const run = (id: string, endAgo: number | null, extra: Partial<AgentRun> = {}): AgentRun => ({
   kind: 'run', id, project: 'acorn', repo: 'o/acorn', job: 'build', title: `t ${id}`,
   state: endAgo === null ? 'working' : 'done', conclusion: endAgo === null ? null : 'success',
-  start: ago((endAgo ?? 0) + H), end: endAgo === null ? null : ago(endAgo), url: 'u', pr: null, step: null, ...extra,
+  start: ago((endAgo ?? 0) + H), end: endAgo === null ? null : ago(endAgo), url: 'u', pr: null, step: null, usage: null, ...extra,
 });
 const job = (id: number): GhJob => ({ id, name: 'implement', status: 'completed', conclusion: 'success', started_at: null, completed_at: null, html_url: null, steps: [{ name: 'Run anthropics/claude-code-action@v1' }] });
 
@@ -41,6 +41,14 @@ describe('parseHistory', () => {
   it('reads a store it wrote', () => {
     const h: History = { runs: [run('a', H)], jobs: { a: job(1) } };
     expect(parseHistory(JSON.stringify(h))).toEqual(h);
+  });
+
+  it('keeps a stored run’s usage, and null (reported nothing); a run stored before usage, or with a usage that is not one, has no usage key, so it is read again', () => {
+    const usage = { turns: 41, costUsd: 1.23, input: 812_345, output: 20_311, durationMs: 604_000 };
+    const { usage: _none, ...before } = run('before', H);
+    const runs = [run('a', H, { usage }), run('b', H), before, { ...run('bad', H), usage: { turns: 'many' } }];
+    const got = parseHistory(JSON.stringify({ runs, jobs: {} })).runs;
+    expect(got.map((r) => [r.id, 'usage' in r ? r.usage : 'absent'])).toEqual([['a', usage], ['b', null], ['before', 'absent'], ['bad', 'absent']]);
   });
 
   it('ignores a corrupt or foreign file as an empty history', () => {

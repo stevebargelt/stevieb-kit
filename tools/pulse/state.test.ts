@@ -26,7 +26,7 @@ describe('buildLanes', () => {
     const now = new Date(t(10));
     const lanes = buildLanes(
       [
-        { kind: 'run', id: '1', project: 'quiet', repo: 'o/quiet', job: 'build', title: 'x', state: 'done', conclusion: 'failure', start: t(1), end: t(1.5), url: '', pr: null, step: null },
+        { kind: 'run', id: '1', project: 'quiet', repo: 'o/quiet', job: 'build', title: 'x', state: 'done', conclusion: 'failure', start: t(1), end: t(1.5), url: '', pr: null, step: null, usage: null },
       ],
       [
         { kind: 'claude', id: 's', project: 'busy', cwd: null, title: 'y', state: 'working', lastWrite: t(10), subagents: 0, segments: [{ start: t(2), end: t(3) }, { start: t(8), end: t(9.9) }], lastTool: null, lastText: null },
@@ -41,7 +41,7 @@ describe('buildLanes', () => {
   it('marks a timed-out run failed, and does not count waiting time as activity', () => {
     const now = new Date(t(10));
     const run = (project: string, state: 'done' | 'waiting', start: number, end: number | null, conclusion: string | null) =>
-      ({ kind: 'run' as const, id: project, project, repo: `o/${project}`, job: 'build', title: 'x', state, conclusion, start: t(start), end: end === null ? null : t(end), url: '', pr: null, step: null });
+      ({ kind: 'run' as const, id: project, project, repo: `o/${project}`, job: 'build', title: 'x', state, conclusion, start: t(start), end: end === null ? null : t(end), url: '', pr: null, step: null, usage: null });
     const lanes = buildLanes([run('queued', 'waiting', 0, null, null), run('worked', 'done', 8, 9, 'timed_out')], [], now);
     expect(lanes.map((l) => l.project)).toEqual(['worked', 'queued']);
     expect(lanes[0].bars[0]).toMatchObject({ failed: true });
@@ -57,6 +57,7 @@ describe('the documented --json shape', () => {
     const keys = (o: object) => Object.keys(o).sort();
     expect(keys(shape)).toEqual(keys(s));
     expect(keys(shape.runs[0])).toEqual(keys(s.runs[0]));
+    expect(keys(shape.runs[0].usage)).toEqual(keys(s.runs.find((r) => r.usage)!.usage!));
     expect(keys(shape.sessions[0])).toEqual(keys(s.sessions[0]));
     expect(keys(shape.sessions[0].segments[0])).toEqual(keys(s.sessions[0].segments[0]));
     expect(keys(shape.lanes[0])).toEqual(keys(s.lanes[0]));
@@ -75,5 +76,16 @@ describe('the sample pipeline', () => {
     for (const rule of [/^Queued /, /^Green for /, /^Checks red for /, /^Ready for /, /^Labelled agent-working for /, /^Held for the owner/, /^Agent parked it/]) {
       expect(why.some((w) => rule.test(w)), String(rule)).toBe(true);
     }
+  });
+});
+
+describe('the sample usage', () => {
+  it('gives most done runs a usage and leaves a few null, and no run still going has one', () => {
+    const runs = sampleState(new Date(t(10))).runs;
+    const done = runs.filter((r) => r.state === 'done');
+    const reported = done.filter((r) => r.usage !== null).length;
+    expect(reported).toBeGreaterThan(done.length * 0.8);
+    expect(reported).toBeLessThan(done.length);
+    expect(runs.filter((r) => r.state !== 'done').every((r) => r.usage === null)).toBe(true);
   });
 });
