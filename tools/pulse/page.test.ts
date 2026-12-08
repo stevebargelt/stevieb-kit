@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderBody, renderDrawer, renderPage, wire, wireDrawer } from './page.js';
+import { nextView, renderBody, renderDrawer, renderPage, wire, wireDrawer, wireTimeline, type TimelineView } from './page.js';
 import { sampleDetail, sampleState } from './sample.js';
 import { makeState } from './state.js';
 
@@ -20,7 +20,8 @@ describe('the page with pulse --sample', () => {
     const at = ['<header>', '<section id="hero">', '<section id="needs">', '<section id="pipeline">', '<section id="now">', '<section id="day">'].map((s) => html.indexOf(s));
     expect(at.every((n) => n >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
-    expect(html).toContain('<section id="day"><h2>Last 24 hours, by project</h2><svg');
+    expect(html).toContain('<section id="day"><h2>Timeline</h2><div class="controls">');
+    expect(html).toContain('<svg viewBox="0 0 1402 ');
   });
 
   it('opens the hero with the verdict, then working now, issues in flight, merged in 24 h and runner time', () => {
@@ -87,15 +88,19 @@ describe('the page with pulse --sample', () => {
 
   it('draws a lane per project and marks failed runs in words, not only colour', () => {
     expect([...html.matchAll(/class="lane-label"[^>]*>([^<]+)</g)].map((m) => m[1]).sort()).toEqual(['acorn', 'birch-app', 'cedar-api', 'driftwood']);
-    const failed = [...html.matchAll(/<rect class="bar run failed"[^>]*stroke="#dc3c3d"[^>]*><title>([^<]*)<\/title>/g)];
+    const failed = [...html.matchAll(/<rect class="bar run failed" data-open="[^"]+" data-tip="([^"]*)"[^>]*width="([\d.]+)"[^>]*stroke="#dc3c3d"[^>]*\/>(<text class="x")?/g)];
     expect(failed.length).toBeGreaterThan(0);
-    for (const f of failed) expect(f[1]).toContain('✕ failed');
-    expect(html).toMatch(/<rect class="bar run"[^>]*opacity="0.35"/);
+    for (const f of failed) {
+      expect(f[1]).toContain('✕ failed');
+      // The ✕ inside the bar when it is at least 10 units wide.
+      expect(Boolean(f[3])).toBe(Number(f[2]) >= 10);
+    }
+    expect(html).toMatch(/<rect class="bar run" [^>]*fill-opacity="0.3" stroke="#338ced" stroke-dasharray="3 2"/);
     expect(html).toContain('stroke-dasharray="4 3"');
   });
 
   it('labels the gridlines on the clock’s 3-hour marks', () => {
-    const labels = [...html.matchAll(/<text x="[\d.]+" y="10" fill="#9c9c9c" font-size="10">(\d\d):(\d\d)<\/text>/g)];
+    const labels = [...html.matchAll(/<text class="tick" x="[\d.]+" y="10" fill="#9c9c9c" font-size="10">(\d\d):(\d\d)<\/text>/g)];
     expect(labels.length).toBeGreaterThanOrEqual(7);
     for (const [, h, m] of labels) expect([Number(h) % 3, m]).toEqual([0, '00']);
   });
@@ -168,6 +173,7 @@ describe('renderBody', () => {
       { ...base, id: 'a', state: 'done', conclusion: 'success', start: t(26 * 60), end: t(23 * 60) }, // 1 h inside
       { ...base, id: 'b', state: 'working', conclusion: null, start: t(30), end: null }, // 0.5 h
       { ...base, id: 'c', state: 'waiting', conclusion: null, start: t(120), end: null }, // not counted
+      { ...base, id: 'd', state: 'done', conclusion: 'success', start: t(3 * 24 * 60), end: t(3 * 24 * 60 - 30) }, // 3 days ago: the timeline's, not the hero's
     ];
     expect(renderBody(s, now.getTime())).toContain('<b>1.5h</b><span>runner time in 24 h</span><small>1 agent runs finished · 1 waiting</small>');
   });
@@ -502,5 +508,203 @@ describe('wireDrawer', () => {
     f.doc.click({ target: { closest: (sel: string) => (sel === '[data-copy]' ? {} : sel === '[data-open]' ? { dataset: { open: 'x' } } : null) } });
     f.doc.click({ target: { closest: (sel: string) => (sel === 'a[href]' ? {} : sel === '[data-open]' ? { dataset: { open: 'x' } } : null) } });
     expect(f.hash()).toBe('');
+  });
+});
+
+describe('the timeline', () => {
+  const W = 1400;
+  const state = sampleState(now);
+  const labels = (html: string) => [...html.matchAll(/<text class="tick" x="([\d.]+)"[^>]*>([^<]+)<\/text>/g)].map((m) => ({ x: Number(m[1]) - 2, label: m[2] }));
+  const at = (h: number, m = 0) => new Date(2026, 0, 2, h, m).getTime();
+  const lane = (project: string, bars: { id: string; kind?: 'run' | 'claude' | 'codex'; start: number; end: number | null; state?: string; failed?: boolean }[]) => ({
+    project,
+    rows: bars.length,
+    bars: bars.map((b, row) => ({ id: b.id, kind: b.kind ?? 'run', label: 'build', title: `t ${b.id}`, state: b.state ?? 'done', failed: b.failed ?? false, start: new Date(b.start).toISOString(), end: b.end === null ? null : new Date(b.end).toISOString(), row })),
+  });
+  const view = (v: Partial<TimelineView>): TimelineView => ({ zoom: '24h', kindsOff: [], projectsOff: [], ...v });
+
+  it('ticks every 10 minutes at 1h, hourly at 6h, on 3-hour marks at 24h, and at midnights labelled like "Mon 8" at 7d', () => {
+    const nowMs = at(12, 5);
+    const one = labels(renderBody(state, nowMs, view({ zoom: '1h' }))).map((l) => l.label);
+    expect(one).toEqual(['11:10', '11:20', '11:30', '11:40', '11:50', '12:00']);
+    const six = labels(renderBody(state, nowMs, view({ zoom: '6h' }))).map((l) => l.label);
+    expect(six).toEqual(['07:00', '08:00', '09:00', '10:00', '11:00']);
+    const day = labels(renderBody(state, nowMs, view({ zoom: '24h' }))).map((l) => l.label);
+    expect(day).toEqual(['15:00', '18:00', '21:00', '00:00', '03:00', '06:00', '09:00']);
+    const week = labels(renderBody(state, nowMs, view({ zoom: '7d' }))).map((l) => l.label);
+    expect(week).toEqual(['Sat 27', 'Sun 28', 'Mon 29', 'Tue 30', 'Wed 31', 'Thu 1', 'Fri 2']);
+  });
+
+  it('right-aligns "now" at the now line and drops a tick label within 46 units of it, keeping its gridline', () => {
+    const html = renderBody(state, at(6, 20), view({ zoom: '24h' }));
+    expect(html).toContain(`<text class="now" x="${W}" y="10" text-anchor="end"`);
+    expect(labels(html).map((l) => l.label)).not.toContain('06:00');
+    const six = W - (20 / 1440) * (W - 170);
+    expect(html).toContain(`<line x1="${six.toFixed(1)}" x2="${six.toFixed(1)}"`);
+    expect(labels(renderBody(state, at(7, 0), view({ zoom: '24h' }))).map((l) => l.label)).toContain('06:00');
+  });
+
+  it('draws no tick labels that overlap each other or "now" at any zoom with pulse --sample', () => {
+    for (const zoom of ['1h', '6h', '24h', '7d'] as const) {
+      for (const nowMs of [now.getTime(), at(6, 20), at(0, 2), at(23, 59)]) {
+        const xs = labels(renderBody(sampleState(new Date(nowMs)), nowMs, view({ zoom }))).map((l) => l.x);
+        expect(xs.length, zoom).toBeGreaterThan(3);
+        for (const [i, x1] of xs.entries()) if (i) expect(x1 - xs[i - 1], zoom).toBeGreaterThanOrEqual(46);
+        expect(W - xs[xs.length - 1], zoom).toBeGreaterThanOrEqual(46);
+      }
+    }
+  });
+
+  it('packs rows within the visible window, and leaves out bars and lanes outside it', () => {
+    const nowMs = at(12);
+    const s = {
+      ...state,
+      lanes: [
+        lane('acorn', [
+          { id: 'old', start: at(9), end: at(10, 30) },
+          { id: 'a', start: at(10), end: at(11, 30) },
+          { id: 'b', start: at(11, 40), end: at(11, 50) },
+          { id: 'c', start: at(10, 30), end: at(11, 45) },
+        ]),
+        lane('birch', [{ id: 'gone', start: at(2), end: at(3) }]),
+      ],
+    };
+    const html = renderBody(s, nowMs, view({ zoom: '1h' }));
+    const ys = Object.fromEntries([...html.matchAll(/data-open="(\w+)"[^>]* y="(\d+)"/g)].map((m) => [m[1], Number(m[2])]));
+    expect(Object.keys(ys).sort()).toEqual(['a', 'b', 'c']);
+    expect(ys.b).toBe(ys.a);
+    expect(ys.c).toBe(ys.a + 18);
+    expect(html).not.toContain('data-solo="birch"');
+    // Clamped to the window: a starts at the left edge.
+    expect(html).toMatch(/data-open="a"[^>]* x="170.0"/);
+  });
+
+  it('orders lanes by time worked in the window, banding every other one, and counts runs and sessions there', () => {
+    const nowMs = at(12);
+    const s = {
+      ...state,
+      lanes: [
+        lane('busy-yesterday', [{ id: 'y', start: at(0), end: at(10) }, { id: 'y2', start: at(11, 50), end: at(11, 55) }]),
+        lane('busy-now', [
+          { id: 'n1', start: at(11), end: at(12) },
+          { id: 's1', kind: 'claude', start: at(11, 10), end: at(11, 20) },
+          { id: 's1', kind: 'claude', start: at(11, 40), end: null, state: 'working' },
+          { id: 'q', start: at(9), end: null, state: 'waiting' },
+        ]),
+      ],
+    };
+    const html = renderBody(s, nowMs, view({ zoom: '1h' }));
+    expect([...html.matchAll(/data-solo="([^"]+)"/g)].map((m) => m[1])).toEqual(['busy-now', 'busy-yesterday']);
+    expect(html).toContain('>2 runs · 1 sessions</text>');
+    expect(html).toContain('>1 runs · 0 sessions</text>');
+    expect(html.match(/<rect class="band"/g)).toHaveLength(1);
+  });
+
+  it('shows the tooltip with project, job, title, times (dated at 7d), duration, state and "click for details", and opens the drawer', () => {
+    const s = { ...state, lanes: [lane('acorn', [{ id: 'x/acorn#job1', start: at(10), end: at(11, 30), failed: true }])] };
+    const day = renderBody(s, at(12), view({ zoom: '24h' }));
+    expect(day).toContain('data-open="x/acorn#job1" data-tip="acorn · build\nt x/acorn#job1\n10:00–11:30\n1h 30m\ndone\n✕ failed\nclick for details"');
+    const week = renderBody(s, at(12), view({ zoom: '7d' }));
+    expect(week).toContain('\nFri 2 10:00–Fri 2 11:30\n');
+  });
+
+  it('draws the controls: zoom, kind chips with their swatch, project chips and the legend, marking what is on', () => {
+    const html = renderBody(state, now.getTime(), view({ zoom: '6h', kindsOff: ['codex'], projectsOff: ['acorn'] }));
+    expect(html).toContain('<button type="button" class="btn on" data-zoom="6h">6h</button>');
+    expect(html).toContain('<button type="button" class="btn" data-zoom="24h">24h</button>');
+    expect(html).toContain('<button type="button" class="btn fchip on" data-kind="run"><i style="background:#338ced"></i>Agent runs</button>');
+    expect(html).toContain('<button type="button" class="btn fchip" data-kind="codex"><i style="background:#00a888"></i>Codex</button>');
+    expect(html).toContain('<button type="button" class="btn fchip" data-proj="acorn">acorn</button>');
+    expect(html).toContain('<button type="button" class="btn fchip on" data-proj="cedar-api">cedar-api</button>');
+    expect(html).toContain('<li><i class="sw working"></i>working</li><li><i class="sw waiting"></i>waiting</li><li><i class="sw failed"></i>failed</li>');
+    expect(html).not.toContain('class="bar codex"');
+    expect(html).not.toContain('data-solo="acorn"');
+    expect(html).toContain('aria-label="Activity by project over the last 6 hours"');
+  });
+
+  it('defaults to 24h with everything on, and ignores a view that would hide every kind or project', () => {
+    const plain = renderBody(state, now.getTime());
+    expect(renderBody(state, now.getTime(), view({ zoom: 'bogus' as TimelineView['zoom'], kindsOff: ['run', 'claude', 'codex'], projectsOff: ['acorn', 'birch-app', 'cedar-api', 'driftwood'] }))).toBe(plain);
+  });
+});
+
+describe('nextView', () => {
+  const projects = ['acorn', 'birch'];
+  it('sets the zoom, ignoring one it does not know', () => {
+    expect(nextView(null, { zoom: '7d' }, projects)).toEqual({ zoom: '7d', kindsOff: [], projectsOff: [] });
+    expect(nextView({ zoom: '1h', kindsOff: [], projectsOff: [] }, { zoom: '2y' }, projects).zoom).toBe('1h');
+  });
+
+  it('toggles a kind, but the last one on cannot be turned off', () => {
+    let v = nextView(null, { kind: 'run' }, projects);
+    expect(v.kindsOff).toEqual(['run']);
+    v = nextView(v, { kind: 'claude' }, projects);
+    expect(nextView(v, { kind: 'codex' }, projects).kindsOff).toEqual(['run', 'claude']);
+    expect(nextView(v, { kind: 'run' }, projects).kindsOff).toEqual(['claude']);
+  });
+
+  it('toggles a project, but the last one on cannot be turned off', () => {
+    const v = nextView(null, { proj: 'acorn' }, projects);
+    expect(v.projectsOff).toEqual(['acorn']);
+    expect(nextView(v, { proj: 'birch' }, projects).projectsOff).toEqual(['acorn']);
+    expect(nextView(v, { proj: 'acorn' }, projects).projectsOff).toEqual([]);
+  });
+
+  it('shows a project alone from its lane label, and all again on a second click', () => {
+    const alone = nextView(null, { solo: 'birch' }, [...projects, 'cedar']);
+    expect(alone.projectsOff).toEqual(['acorn', 'cedar']);
+    expect(nextView(alone, { solo: 'birch' }, [...projects, 'cedar']).projectsOff).toEqual([]);
+    expect(nextView(alone, { solo: 'acorn' }, [...projects, 'cedar']).projectsOff).toEqual(['birch', 'cedar']);
+  });
+
+  it('is self-contained, so the source the page ships to the browser works the same', () => {
+    const shipped = new Function(`return (${nextView.toString()})`)() as typeof nextView;
+    expect(shipped(null, { solo: 'acorn' }, projects)).toEqual(nextView(null, { solo: 'acorn' }, projects));
+  });
+});
+
+describe('wireTimeline', () => {
+  const fake = (stored: string | null) => {
+    let onClick: (e: unknown) => void = () => {};
+    const store = new Map<string, string>(stored === null ? [] : [['pulse.timeline', stored]]);
+    let painted = 0;
+    const win = {
+      document: { addEventListener: (k: string, f: (e: unknown) => void) => k === 'click' && (onClick = f) },
+      localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) },
+    };
+    const read = wireTimeline(win as unknown as Window, nextView, () => ['acorn', 'birch'], () => void painted++);
+    const click = (dataset: Record<string, string>) => {
+      const el = { dataset };
+      onClick({ target: { closest: (sel: string) => (Object.keys(dataset).some((k) => sel.includes(`data-${k}`)) ? el : null) } });
+    };
+    return { read, click, store, painted: () => painted };
+  };
+
+  it('keeps a click on a control in localStorage and repaints, so it survives the refresh and a reload', () => {
+    const f = fake(null);
+    expect(f.read()).toBeNull();
+    f.click({ zoom: '7d' });
+    f.click({ solo: 'birch' });
+    expect(JSON.parse(f.store.get('pulse.timeline')!)).toEqual({ zoom: '7d', kindsOff: [], projectsOff: ['acorn'] });
+    expect(f.read()).toEqual({ zoom: '7d', kindsOff: [], projectsOff: ['acorn'] });
+    expect(f.painted()).toBe(2);
+  });
+
+  it('ignores other clicks, and reads a corrupt stored view as none', () => {
+    const f = fake('{not json');
+    expect(f.read()).toBeNull();
+    f.click({ open: 'x' });
+    expect(f.painted()).toBe(0);
+    // JSON of another shape is none too: renderBody would otherwise call a list method on it and paint nothing.
+    for (const text of ['"7d"', '[1]', '{"zoom":"7d","kindsOff":"run","projectsOff":[]}', '{"zoom":"7d","kindsOff":[],"projectsOff":[5]}']) {
+      expect(fake(text).read()).toBeNull();
+    }
+    expect(fake('{"zoom":"7d","kindsOff":["codex"],"projectsOff":[]}').read()).toEqual({ zoom: '7d', kindsOff: ['codex'], projectsOff: [] });
+  });
+
+  it('ships with the page, which paints with the stored view', () => {
+    const page = renderPage(sampleState(now), now.getTime());
+    expect(page).toContain(`const view = (${wireTimeline.toString()})(window, ${nextView.toString()}, () => [...new Set(state.lanes.map((l) => l.project))], paint);`);
+    expect(page).toContain("renderBody(state, Date.now(), view())");
   });
 });

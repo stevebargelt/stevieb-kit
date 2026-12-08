@@ -24,11 +24,13 @@ export interface PulseState {
   /** Issues closed by a merged pull request, per 24 hours over the last 7 days, oldest first: the last is
    * the 24 h up to now. */
   merged7d: number[];
-  /** The lanes for the last-24-hours chart, one per project, sorted by total activity. */
+  /** The lanes for the timeline's 7 days, one per project, sorted by total activity. */
   lanes: Lane[];
 }
 
 export interface Bar {
+  /** The agent run's or session's id: a click opens its drawer. */
+  id: string;
   kind: 'run' | 'claude' | 'codex';
   label: string;
   title: string;
@@ -69,12 +71,13 @@ export function buildLanes(runs: AgentRun[], sessions: Session[], now: Date): La
   const byProject = new Map<string, Unpacked[]>();
   const add = (p: string, b: Unpacked) => byProject.set(p, [...(byProject.get(p) ?? []), b]);
   for (const r of runs) {
-    add(r.project, { kind: 'run', label: r.job, title: r.title, state: r.state, failed: r.conclusion === 'failure' || r.conclusion === 'timed_out', start: r.start, end: r.end });
+    add(r.project, { id: r.id, kind: 'run', label: r.job, title: r.title, state: r.state, failed: r.conclusion === 'failure' || r.conclusion === 'timed_out', start: r.start, end: r.end });
   }
   for (const s of sessions) {
     for (const [i, seg] of s.segments.entries()) {
       const last = i === s.segments.length - 1;
       add(s.project, {
+        id: s.id,
         kind: s.kind,
         label: s.kind === 'codex' ? 'Codex session' : 'Claude session',
         title: s.title,

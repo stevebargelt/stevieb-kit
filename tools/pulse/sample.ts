@@ -45,6 +45,19 @@ export function sampleState(now: Date, seed = 4313): PulseState {
     { kind: 'run', id: 'sample#w2', project: 'cedar-api', job: 'review', repo: 'example/cedar-api', title: 'Paginate the audit log', state: 'working', conclusion: null, start: iso(nowMs - 3 * min), end: null, url: 'https://github.com/example/cedar-api/actions', pr: 61, step: 'Gate: pull request ready for review' },
     { kind: 'run', id: 'sample#q1', project: 'birch-app', repo: 'example/birch-app', job: 'build', title: 'Dark mode for settings', state: 'waiting', conclusion: null, start: iso(nowMs - 292 * min), end: null, url: 'https://github.com/example/birch-app/actions', pr: null, step: null },
   );
+  // The 6 days before: finished agent runs only, from a stream of their own so the last 24 hours stay as they were.
+  const rh = rng(seed + 1);
+  const older: AgentRun[] = [];
+  for (let i = 0; i < 90; i++) {
+    const project = PROJECTS[Math.floor(rh() * PROJECTS.length)];
+    const start = nowMs - Math.floor(24 * 60 + 60 + rh() * 6 * 24 * 60) * min;
+    const end = start + Math.floor(4 + rh() * 40) * min;
+    older.push({
+      kind: 'run', id: `sample#h${i}`, project, repo: `example/${project}`, job: JOBS[Math.floor(rh() * JOBS.length)], title: TITLES[Math.floor(rh() * TITLES.length)],
+      state: 'done', conclusion: rh() < 0.12 ? 'failure' : 'success', start: iso(start), end: iso(end),
+      url: `https://github.com/example/${project}/actions`, pr: null, step: null,
+    });
+  }
   const session = (kind: 'claude' | 'codex', id: string, project: string, title: string, lastAgo: number, subagents: number, spans: [number, number][], tx: Entry[]): Session => {
     const ts: number[] = [];
     for (const [a, b] of spans) for (let t = a; t >= b; t -= 2) ts.push(nowMs - t * min);
@@ -58,10 +71,12 @@ export function sampleState(now: Date, seed = 4313): PulseState {
     session('claude', 's2', 'driftwood', 'Grill the sync design', 7, 0, [[180, 120], [40, 7]], TX.s2),
     session('codex', 's3', 'cedar-api', 'Codex session', 0, 0, [[25, 0]], TX.s3),
     session('claude', 's4', 'birch-app', 'Triage the backlog', 400, 0, [[700, 400]], TX.s4),
+    session('claude', 's5', 'driftwood', 'Refactor the sync queue', 3 * 1440, 0, [[4 * 1440 + 200, 4 * 1440], [3 * 1440 + 90, 3 * 1440]], []),
+    session('codex', 's6', 'acorn', 'Codex session', 5 * 1440, 0, [[5 * 1440 + 120, 5 * 1440]], []),
   ];
   const items = sampleItems(now, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === 'merged').length];
-  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items, merged7d }, now);
+  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now);
 }
 
 const say = (who: Entry['who'], text: string): Entry => ({ who, text });

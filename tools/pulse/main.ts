@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { GitHubClient, GitHubSource } from './github.js';
+import { HistoryFile, historyPath } from './history.js';
 import { Pulse, SESSIONS_EVERY_MS, type Sources } from './pulse.js';
 import { sampleDetail, sampleState } from './sample.js';
 import { listen } from './server.js';
@@ -21,7 +22,9 @@ const env = process.env;
 const home = os.homedir();
 const now = () => new Date();
 
-function sources(): Sources {
+/** The history store (README: "The history store"), kept by the dashboard only: `--json` has the agent runs of the last 24 hours only
+ * (and the sessions of the last 7 days, read from the transcripts). */
+function sources(withHistory = false): Sources {
   const sessions = new SessionSource({
     claudeDir: env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'),
     codexDir: path.join(home, '.codex'),
@@ -33,9 +36,10 @@ function sources(): Sources {
   } catch {
     // reported below, without the token or gh's output
   }
-  if (!token) return { github: null, githubError: 'no GitHub token: run `gh auth login`', sessions };
+  const history = withHistory ? new HistoryFile(historyPath(process.platform, home, env)) : null;
+  if (!token) return { github: null, githubError: 'no GitHub token: run `gh auth login`', sessions, history };
   const client = new GitHubClient((url, init) => fetch(url, init), token);
-  return { github: { client, source: new GitHubSource(client) }, githubError: null, sessions };
+  return { github: { client, source: new GitHubSource(client) }, githubError: null, sessions, history };
 }
 
 async function main(): Promise<void> {
@@ -54,7 +58,7 @@ async function main(): Promise<void> {
   if (sample) {
     await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
-    const pulse = new Pulse(sources());
+    const pulse = new Pulse(sources(true));
     const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);
