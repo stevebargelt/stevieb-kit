@@ -318,7 +318,8 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
     const word = st === 'done' ? '✓ done' : st === 'failed' ? '✕ failed' : st;
     const end = r.end ? Date.parse(r.end) : nowMs;
     const pr = r.pr ?? d.item?.pr ?? null;
-    const issue = d.item ? `<a class="btn" data-open="${esc(d.item.id)}">Issue #${esc(d.item.issue)}</a>` : '';
+    // A plain hash link: the browser sets location.hash, which opens the issue's drawer, and the keyboard reaches it.
+    const issue = d.item ? `<a class="btn" href="#${esc(encodeURIComponent(d.item.id))}">Issue #${esc(d.item.issue)}</a>` : '';
     return (
       head(`Agent run · ${r.job} · ${r.project}`, C.run, r.title) +
       `<div class="dim">${esc(word)} · ${esc(hhmm(r.start))}–${r.end ? esc(hhmm(r.end)) : 'now'} (${esc(dur(end - Date.parse(r.start)))})</div>` +
@@ -380,8 +381,12 @@ export function wireDrawer(win: Window, render: typeof renderDrawer, nowMs: () =
       const res = await win.fetch(`/api/item/${encodeURIComponent(id)}`);
       detail = res.ok ? await res.json() : null;
     } catch {
-      // pulse is not answering: keep what the drawer shows on a refresh
-      if (keepScroll) return;
+      // pulse is not answering: keep what the drawer shows on a refresh, and say so on an open
+      if (keepScroll || mine !== seq) return;
+      dr.innerHTML = `<button type="button" class="btn close" data-close>Esc ✕</button><h3>pulse is not answering</h3><p class="dim">Is it still running? The drawer opens again on the next refresh.</p>`;
+      dr.classList.add('open');
+      scrim.classList.add('open');
+      return;
     }
     if (mine !== seq) return;
     const top = dr.scrollTop;
@@ -391,7 +396,8 @@ export function wireDrawer(win: Window, render: typeof renderDrawer, nowMs: () =
     dr.scrollTop = keepScroll ? top : 0;
   };
   const close = () => {
-    win.history.pushState('', '', win.location.pathname + win.location.search);
+    // Replace, not push: Back after a close must not reopen the drawer it closed.
+    win.history.replaceState(null, '', win.location.pathname + win.location.search);
     void show(false);
   };
   doc.addEventListener('click', (e) => {

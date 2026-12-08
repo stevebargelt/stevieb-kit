@@ -187,19 +187,21 @@ Top to bottom:
 
 Clicking a Needs-you row, a chip or a Now card opens a **drawer** on the right (`min(560px, 100vw)` wide,
 over a dimmed page) with its detail. It is routed by `location.hash = <id>`, so a reload or a shared link
-reopens it; Back, Esc, the close button or a click on the dim background closes it. Each 10 s refresh
-fetches it again and keeps its scroll. An id no longer in the reading shows "Not in the current reading".
+reopens it; Back, Esc, the close button or a click on the dim background closes it (a close replaces the
+history entry, so Back does not reopen it). Each 10 s refresh fetches it again and keeps its scroll. An id
+no longer in the reading shows "Not in the current reading"; when pulse does not answer, the drawer says so.
 
 - **Issue** (a pipeline item): links to the issue and its PR; when stuck, a red (`high`) or amber (`med`)
   alert with why and the `fix` command with Copy; **Path to merge**, a stepper from `ready-for-agent` to
   Merged (done steps green with their time from `events`, the current one "for 2h 10m", red when stuck
   `high`, amber `med`, green when merged); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
   with its duration, a failing one in red); **Agent runs for #n**, the last 5, each opening its own drawer.
-- **Agent run**: its job, state, `HH:MM–HH:MM` and duration; links to the job log, the issue (its drawer
-  when it is a pipeline item) and the PR; **Right now**, the step in progress; **Steps**, the job's steps;
+- **Agent run**: its job, state, `HH:MM–HH:MM` and duration; links to the job log, the issue's drawer
+  (only when the run is on a pipeline item: a run carries no issue number of its own) and the PR; **Right now**, the step in progress; **Steps**, the job's steps;
   and its issue's path to merge.
 - **Session**: its state, start and "running 25m" or "last write 7m ago"; the folder, the subagents
-  working now and the transcript's file name; **Usage**, summed while the transcript is read (Claude:
+  working now and the transcript's file name; **Usage**, summed over what pulse has read of the transcript (at most its last 16 MB at the start, then
+  each append) (Claude:
   assistant messages as turns, tokens in = input + cache read + cache creation, tokens out, and **context
   now**, the latest message's tokens in; Codex: the same from its `token_count` events, left out without
   them; the latest model as written); **Latest activity**, the last 12 user and assistant texts and tool

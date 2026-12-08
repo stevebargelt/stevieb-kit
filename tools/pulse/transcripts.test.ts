@@ -126,6 +126,10 @@ describe('usage', () => {
     scanLines([JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi' }] } })], none);
     expect(none.usage).toBeNull();
     expect(none.lastText).toBe('Hi');
+    // Codex writes a turn_context (naming the model) every turn: on its own it is no usage.
+    const modelOnly = emptyFacts();
+    scanLines([JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5-codex' } })], modelOnly);
+    expect(modelOnly.usage).toBeNull();
     const f = emptyFacts();
     const tc = (input: number, output: number, last: number) =>
       JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, output_tokens: output }, last_token_usage: { input_tokens: last } } } });
@@ -172,5 +176,12 @@ describe('latestActivity', () => {
     const cut = latestActivity(f, body.length - 5, 100);
     expect(cut[0]).toEqual({ who: 'assistant', text: 'step 0' });
     expect(cut).toHaveLength(20);
+    // A read that starts exactly on a line keeps that line whole.
+    const first = line({ type: 'user', message: { content: 'first, cut by the read' } });
+    const onLine = latestActivity(f, Buffer.byteLength(body) - Buffer.byteLength(first), 100);
+    expect(onLine[0]).toEqual({ who: 'assistant', text: 'step 0' });
+    expect(onLine).toHaveLength(20);
+    const keepsFirst = latestActivity(f, Buffer.byteLength(body), 100);
+    expect(keepsFirst[0]).toEqual({ who: 'user', text: 'first, cut by the read' });
   });
 });

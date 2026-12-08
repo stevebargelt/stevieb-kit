@@ -27,8 +27,10 @@ export interface TranscriptFacts {
   usage: Usage | null;
   /** The latest tool call, formatted as `formatTool` does. */
   lastTool: string | null;
-  /** The latest assistant text, whole. */
+  /** The latest assistant text, first `TEXT_MAX` chars. */
   lastText: string | null;
+  /** The latest model named, kept apart from `usage`: a Codex `turn_context` names one before any `token_count`. */
+  model: string | null;
   /** The Claude message last counted: one message is written as several lines, each with the same id and usage. */
   counted: { id: string; tokensIn: number; tokensOut: number } | null;
 }
@@ -116,10 +118,17 @@ function scanUsage(line: string, facts: TranscriptFacts): void {
   if (!/"type":"(?:assistant|response_item|event_msg|turn_context)"/.test(line)) return;
   const o = parse(line);
   if (!o) return;
-  const usage = () => (facts.usage ??= { turns: 0, tokensIn: 0, tokensOut: 0, context: 0, model: null });
+  const usage = () => (facts.usage ??= { turns: 0, tokensIn: 0, tokensOut: 0, context: 0, model: facts.model });
+  const model = (name: string) => {
+    facts.model = name;
+    if (facts.usage) facts.usage.model = name;
+  };
   if (o.type === 'assistant' && o.message) {
     const m = o.message;
-    if (typeof m.model === 'string' && !m.model.startsWith('<')) usage().model = m.model;
+    if (typeof m.model === 'string' && !m.model.startsWith('<')) {
+      usage();
+      model(m.model);
+    }
     if (m.usage) {
       const u = usage();
       const tin = num(m.usage.input_tokens) + num(m.usage.cache_read_input_tokens) + num(m.usage.cache_creation_input_tokens);
@@ -146,7 +155,8 @@ function scanUsage(line: string, facts: TranscriptFacts): void {
     u.tokensOut = num(total.output_tokens);
     u.context = num(last.input_tokens);
   } else if (o.type === 'turn_context' && typeof o.payload?.model === 'string') {
-    usage().model = o.payload.model;
+    // Not usage on its own: a Codex transcript without `token_count` events leaves the drawer's Usage out.
+    model(o.payload.model);
   }
   for (const e of entriesOf(line)) {
     if (e.who === 'tool') facts.lastTool = e.text;
@@ -158,7 +168,8 @@ function scanUsage(line: string, facts: TranscriptFacts): void {
  * the start of the read is dropped. Read on demand, for the drawer. */
 export function latestActivity(file: string, maxBytes = ACTIVITY_BYTES, count = ACTIVITY_ENTRIES): Entry[] {
   const size = fs.statSync(file).size;
-  const from = Math.max(0, size - maxBytes);
+  // One byte more than maxBytes: when the cut lands on a line start, the dropped first "line" is only its newline.
+  const from = Math.max(0, size - maxBytes - 1);
   const buf = Buffer.alloc(size - from);
   const fd = fs.openSync(file, 'r');
   try {
@@ -172,7 +183,7 @@ export function latestActivity(file: string, maxBytes = ACTIVITY_BYTES, count = 
 }
 
 export function emptyFacts(): TranscriptFacts {
-  return { timestamps: [], cwd: null, customTitle: null, aiTitle: null, usage: null, lastTool: null, lastText: null, counted: null };
+  return { timestamps: [], cwd: null, customTitle: null, aiTitle: null, usage: null, lastTool: null, lastText: null, model: null, counted: null };
 }
 
 const TS = /"timestamp":"([^"]+)"/;

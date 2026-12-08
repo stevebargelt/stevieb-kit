@@ -100,6 +100,10 @@ var TRAIL = {
   unlabeled: (e) => `unlabelled ${e.label?.name}`,
   ready_for_review: () => "ready for review",
   convert_to_draft: () => "converted to draft",
+  // `gh pr merge --auto --squash` writes auto_squash_enabled; the drawer's Auto-merge step takes its time from it.
+  auto_merge_enabled: () => "auto-merge enabled",
+  auto_squash_enabled: () => "auto-merge enabled",
+  auto_rebase_enabled: () => "auto-merge enabled",
   merged: () => "merged",
   closed: () => "closed",
   reopened: () => "reopened"
@@ -687,10 +691,17 @@ function scanUsage(line, facts) {
   if (!/"type":"(?:assistant|response_item|event_msg|turn_context)"/.test(line)) return;
   const o = parse(line);
   if (!o) return;
-  const usage = () => facts.usage ??= { turns: 0, tokensIn: 0, tokensOut: 0, context: 0, model: null };
+  const usage = () => facts.usage ??= { turns: 0, tokensIn: 0, tokensOut: 0, context: 0, model: facts.model };
+  const model = (name) => {
+    facts.model = name;
+    if (facts.usage) facts.usage.model = name;
+  };
   if (o.type === "assistant" && o.message) {
     const m = o.message;
-    if (typeof m.model === "string" && !m.model.startsWith("<")) usage().model = m.model;
+    if (typeof m.model === "string" && !m.model.startsWith("<")) {
+      usage();
+      model(m.model);
+    }
     if (m.usage) {
       const u = usage();
       const tin = num(m.usage.input_tokens) + num(m.usage.cache_read_input_tokens) + num(m.usage.cache_creation_input_tokens);
@@ -717,7 +728,7 @@ function scanUsage(line, facts) {
     u.tokensOut = num(total.output_tokens);
     u.context = num(last.input_tokens);
   } else if (o.type === "turn_context" && typeof o.payload?.model === "string") {
-    usage().model = o.payload.model;
+    model(o.payload.model);
   }
   for (const e of entriesOf(line)) {
     if (e.who === "tool") facts.lastTool = e.text;
@@ -726,7 +737,7 @@ function scanUsage(line, facts) {
 }
 function latestActivity(file, maxBytes = ACTIVITY_BYTES, count = ACTIVITY_ENTRIES) {
   const size = import_node_fs.default.statSync(file).size;
-  const from = Math.max(0, size - maxBytes);
+  const from = Math.max(0, size - maxBytes - 1);
   const buf = Buffer.alloc(size - from);
   const fd = import_node_fs.default.openSync(file, "r");
   try {
@@ -739,7 +750,7 @@ function latestActivity(file, maxBytes = ACTIVITY_BYTES, count = ACTIVITY_ENTRIE
   return lines.flatMap(entriesOf).slice(-count);
 }
 function emptyFacts() {
-  return { timestamps: [], cwd: null, customTitle: null, aiTitle: null, usage: null, lastTool: null, lastText: null, counted: null };
+  return { timestamps: [], cwd: null, customTitle: null, aiTitle: null, usage: null, lastTool: null, lastText: null, model: null, counted: null };
 }
 var TS = /"timestamp":"([^"]+)"/;
 var CWD = /"cwd":"((?:[^"\\]|\\.)*)"/;
@@ -1347,7 +1358,7 @@ function renderDrawer(id, d, nowMs) {
     const word = st === "done" ? "\u2713 done" : st === "failed" ? "\u2715 failed" : st;
     const end = r.end ? Date.parse(r.end) : nowMs;
     const pr = r.pr ?? d.item?.pr ?? null;
-    const issue = d.item ? `<a class="btn" data-open="${esc(d.item.id)}">Issue #${esc(d.item.issue)}</a>` : "";
+    const issue = d.item ? `<a class="btn" href="#${esc(encodeURIComponent(d.item.id))}">Issue #${esc(d.item.issue)}</a>` : "";
     return head(`Agent run \xB7 ${r.job} \xB7 ${r.project}`, C.run, r.title) + `<div class="dim">${esc(word)} \xB7 ${esc(hhmm(r.start))}\u2013${r.end ? esc(hhmm(r.end)) : "now"} (${esc(dur2(end - Date.parse(r.start)))})</div><div class="links">${ext(r.url, "Job log")}${issue}${pr === null ? "" : ext(gh(r.repo, `pull/${pr}`), `PR #${pr}`)}</div>` + (r.state === "working" && r.step ? `<h4>Right now</h4><div class="act">${esc(r.step)}</div>` : "") + `<h4>Steps</h4>${d.steps.length ? steps(d.steps) : '<p class="dim">No steps yet.</p>'}` + (d.item ? `<h4>Issue #${esc(d.item.issue)}: path to merge</h4>${trail(d.item)}` : "");
   }
   const s = d.session;
@@ -1384,7 +1395,11 @@ function wireDrawer(win, render, nowMs) {
       const res = await win.fetch(`/api/item/${encodeURIComponent(id)}`);
       detail = res.ok ? await res.json() : null;
     } catch {
-      if (keepScroll) return;
+      if (keepScroll || mine !== seq) return;
+      dr.innerHTML = `<button type="button" class="btn close" data-close>Esc \u2715</button><h3>pulse is not answering</h3><p class="dim">Is it still running? The drawer opens again on the next refresh.</p>`;
+      dr.classList.add("open");
+      scrim.classList.add("open");
+      return;
     }
     if (mine !== seq) return;
     const top = dr.scrollTop;
@@ -1394,7 +1409,7 @@ function wireDrawer(win, render, nowMs) {
     dr.scrollTop = keepScroll ? top : 0;
   };
   const close = () => {
-    win.history.pushState("", "", win.location.pathname + win.location.search);
+    win.history.replaceState(null, "", win.location.pathname + win.location.search);
     void show(false);
   };
   doc.addEventListener("click", (e) => {

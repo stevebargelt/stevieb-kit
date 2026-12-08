@@ -326,7 +326,7 @@ describe('renderDrawer with pulse --sample', () => {
     const t = (m: number) => new Date(now.getTime() - m * 60_000).toTimeString().slice(0, 5);
     expect(html).toContain('<div class="kind"><i style="background:#338ced"></i>Agent run · build · acorn</div><h3>Add CSV export to reports</h3>');
     expect(html).toContain(`<div class="dim">working · ${t(11)}–now (11m)</div>`);
-    expect(html).toContain('href="https://github.com/example/acorn/actions">Job log ↗</a><a class="btn" data-open="example/acorn#44">Issue #44</a>');
+    expect(html).toContain('href="https://github.com/example/acorn/actions">Job log ↗</a><a class="btn" href="#example%2Facorn%2344">Issue #44</a>');
     expect(html).toContain('<h4>Right now</h4><div class="act">Run anthropics/claude-code-action@v1</div>');
     expect(html).toContain('<li class="working"><span class="icon" data-tip="working">●</span><span class="name">Run anthropics/claude-code-action@v1</span>');
     expect(html).toContain('<h4>Issue #44: path to merge</h4><ol class="trail">');
@@ -386,14 +386,17 @@ describe('wireDrawer', () => {
       get hash() {
         return hash;
       },
+      // The browser's normalisation: WHATWG URL, which leaves a `#` inside the fragment as it is.
       set hash(v: string) {
-        hash = v ? `#${encodeURIComponent(v).replace(/%2F/g, '/')}` : '';
+        const u = new URL('http://127.0.0.1/');
+        u.hash = v;
+        hash = u.hash;
         win.hashchange?.({});
       },
     };
     const w = {
       location,
-      history: { pushState: (_s: unknown, _t: string, url: string) => (hash = url.includes('#') ? url.slice(url.indexOf('#')) : '') },
+      history: { replaceState: (_s: unknown, _t: string, url: string) => (hash = url.includes('#') ? url.slice(url.indexOf('#')) : '') },
       addEventListener: (k: string, f: (e: unknown) => void) => (win[k] = f),
       fetch: async (url: string) => {
         fetched.push(url);
@@ -418,7 +421,7 @@ describe('wireDrawer', () => {
     expect(f.drawer.classes.has('open')).toBe(false);
     f.click({ open: 'example/acorn#39' });
     await f.settle();
-    expect(f.hash()).toBe('#example/acorn%2339');
+    expect(f.hash()).toBe('#example/acorn#39');
     expect(f.fetched).toEqual(['/api/item/example%2Facorn%2339']);
     expect(f.drawer.classes.has('open')).toBe(true);
     expect(f.scrim.classes.has('open')).toBe(true);
@@ -473,6 +476,24 @@ describe('wireDrawer', () => {
     await f.settle();
     expect(f.drawer.classes.has('open')).toBe(true);
     expect(f.drawer.innerHTML).toContain('Not in the current reading');
+  });
+
+  it('says pulse is not answering when the open fails on the network, and keeps the drawer when a refresh does', async () => {
+    let down = true;
+    const f = fake('#s1', (id) => {
+      if (down) throw new TypeError('fetch failed');
+      return sampleDetail(now, id);
+    });
+    await f.settle();
+    expect(f.drawer.classes.has('open')).toBe(true);
+    expect(f.drawer.innerHTML).toContain('pulse is not answering');
+    expect(f.drawer.innerHTML).not.toContain('Not in the current reading');
+    down = false;
+    await f.refresh();
+    expect(f.drawer.innerHTML).toContain('<h3>Plan the reports export</h3>');
+    down = true;
+    await f.refresh();
+    expect(f.drawer.innerHTML).toContain('<h3>Plan the reports export</h3>');
   });
 
   it('leaves a Copy button and a link to their own work, inside a data-open row', async () => {
