@@ -24,6 +24,10 @@ _Avoid_: run, job
 A tool that takes a unit of work that is ready for an agent and drives a coding agent, with no one watching, until the work is a pull request.
 _Avoid_: orchestrator, agent company, harness
 
+**Agent run**:
+One time an agent runner drives a coding agent, on one issue or one pull request, for one job (build, review, a reply to `@claude`, a docs pass), from start to finish. On the GitHub Actions runner, one job that runs the Claude step.
+_Avoid_: session, workflow run
+
 **Doc map**:
 The maintained list of a repository's docs that describe the running system, each paired with the source it must agree with and how to check it.
 _Avoid_: doc index, doc registry

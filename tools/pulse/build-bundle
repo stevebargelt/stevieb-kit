@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# build-bundle: builds pulse (main.ts and everything it imports) into one file that runs with plain `node`,
+# no install: tools/pulse/pulse.cjs. The bundler is esbuild at the exact version pinned in package.json;
+# run `npm ci` here first.
+#
+#   tools/pulse/build-bundle            rebuild the committed bundle
+#   tools/pulse/build-bundle --check    fail when the committed bundle differs from a fresh build
+#
+# The bundle's first line refuses a Node older than MIN_NODE (global fetch and the APIs pulse uses) in one sentence.
+
+set -euo pipefail
+
+MIN_NODE=20
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KIT="$(cd "$HERE/../.." && pwd)"
+OUT="$HERE/pulse.cjs"
+ESBUILD="$HERE/node_modules/.bin/esbuild"
+[[ -x "$ESBUILD" ]] || { echo "build-bundle: no esbuild in $HERE/node_modules; run: npm ci --prefix tools/pulse" >&2; exit 2; }
+
+GUARD="if (+process.versions.node.split('.')[0] < $MIN_NODE) { console.error('pulse needs Node $MIN_NODE or newer; this is Node ' + process.versions.node + '.'); process.exit(1); }"
+
+build() { # build <outfile>
+  (cd "$HERE" && "$ESBUILD" main.ts --bundle --platform=node --format=cjs --target="node$MIN_NODE" \
+    --legal-comments=none --log-level=warning \
+    --banner:js="// Built by tools/pulse/build-bundle from tools/pulse/. Do not edit; rebuild.
+\"use strict\";$GUARD" --outfile="$1")
+}
+
+if [[ "${1:-}" == --check ]]; then
+  T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+  build "$T/pulse.cjs"
+  if cmp -s "$T/pulse.cjs" "$OUT"; then
+    echo "ok    the committed bundle matches a fresh build"
+  else
+    echo "FAIL  ${OUT#"$KIT"/} is stale or missing: run tools/pulse/build-bundle and commit it"
+    exit 1
+  fi
+else
+  build "$OUT"
+  echo "built ${OUT#"$KIT"/} ($(wc -c < "$OUT") bytes)"
+fi

@@ -1,0 +1,129 @@
+# pulse
+
+A local dashboard that answers **"is agent work moving?"** for one home. It shows every agent run (this
+Kit's GitHub Actions runner) across the owner's repositories and every Claude Code or Codex session on this
+machine, now and over the last 24 hours. Served on `http://127.0.0.1:4313` (bound to 127.0.0.1 only).
+Read-only: it never writes to GitHub or to a transcript.
+
+It runs from the committed bundle `tools/pulse/pulse.cjs` with plain `node` (Node 20 or newer; no install):
+
+```bash
+tools/pulse/pulse                    # serve on http://127.0.0.1:4313 ($PULSE_PORT overrides)
+tools/pulse/pulse --json             # one reading on stdout, then exit (for sessions and skills)
+tools/pulse/pulse --sample           # a made-up busy day, marked SAMPLE DATA: reads no credentials or files
+tools/pulse/pulse --sample --json    # the same day as JSON
+```
+
+Started at login on macOS by a launchd agent that keeps it running and logs to
+`~/Library/Logs/pulse/pulse.log`. It records the `node` and `PATH` of the shell you install it from, so run
+it again after changing either:
+
+```bash
+tools/pulse/install-login-agent            # install and start
+tools/pulse/install-login-agent --print    # show the plist, install nothing
+tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
+```
+
+## What it reads
+
+**GitHub**, as the account `gh` is signed in as (token from `gh auth token`; never logged or served):
+
+- Repositories: your own (`/user/repos?affiliation=owner`), not archived, pushed in the last 60 days, with
+  `.github/workflows/agent.yml`. Rechecked every 15 minutes.
+- Every 30 s per repository: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
+  keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
+  good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
+- An **agent run** is a job, not skipped, with a step whose name contains `claude-code-action`, or a queued
+  job with no steps yet named like a Claude job in `runners/github-actions/templates/agent-runner/`.
+  In progress is **working**, completed is **done**, queued is **waiting**. A run that is not completed and
+  has no job started is one **waiting** item, timed from when the run was created.
+
+**This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
+
+- Claude Code: `$CLAUDE_CONFIG_DIR/projects/*/*.jsonl`, else `~/.claude/projects/*/*.jsonl`. Codex:
+  `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl` for today and the two days before. Files changed in the last 24 h.
+- **working**: written in the last 90 s; **idle** (waiting on you): in the last 30 minutes; else ended.
+  Claude subagents working now: `<session>/subagents/*.jsonl` written in the last 90 s.
+- Project from the session's `cwd`: `<code root>/worktrees/<app>/…` or `<code root>/<app>/…` gives `<app>`,
+  else the folder name. The code root is `~/code`; `PULSE_CODE_ROOT` overrides.
+
+A source that fails shows one line in the header; the other still shows.
+
+## `pulse --json`
+
+`/api/state` serves the same reading, and the page re-renders from it every 10 s. `state.test.ts` checks
+that these keys are exactly the ones a reading has.
+
+<!-- json-shape -->
+```jsonc
+{
+  "updatedAt": "2026-01-02T12:00:00.000Z", // when this reading was made
+  "sample": false,                          // true for --sample
+  "ready": true,                            // false until the first reading is in
+  "repoCount": 3,                           // repositories with the agent runner
+  "rateRemaining": 4987,                    // GitHub's x-ratelimit-remaining, or null
+  "errors": ["github: GitHub 502 for /user/repos"], // one line per failing source
+  "runs": [{
+    "kind": "run",
+    "id": "owner/acorn#job70",
+    "project": "acorn",
+    "repo": "owner/acorn",
+    "job": "build",                         // build, review, @claude reply, dev checks, docs pass, architecture, branch update
+    "title": "Add CSV export",              // the run's display title
+    "state": "working",                     // working | waiting | done
+    "conclusion": null,                     // the job's conclusion when done (success, failure, cancelled...)
+    "start": "2026-01-02T11:49:00Z",
+    "end": null,                            // null until done
+    "url": "https://github.com/owner/acorn/actions/runs/7/job/70"
+  }],
+  "sessions": [{
+    "kind": "claude",                       // claude | codex
+    "id": "0b5c…",                          // the transcript's file name
+    "project": "acorn",
+    "cwd": "/Users/owner/code/acorn",
+    "title": "Plan the reports export",     // customTitle, else aiTitle; "Codex session" for Codex
+    "state": "idle",                        // working | idle | ended
+    "lastWrite": "2026-01-02T11:53:00.000Z",
+    "subagents": 0,                         // Claude subagents working now
+    "segments": [{ "start": "2026-01-02T11:20:00.000Z", "end": "2026-01-02T11:53:00.000Z" }]
+  }],
+  "lanes": [{                               // the 24-hour chart: one lane per project, busiest first
+    "project": "acorn",
+    "rows": 2,
+    "bars": [{
+      "kind": "run",                        // run | claude | codex
+      "label": "build",
+      "title": "Add CSV export",
+      "state": "working",
+      "failed": false,
+      "start": "2026-01-02T11:49:00Z",
+      "end": null,                          // null while it is still going
+      "row": 0                              // bars that overlap in time get different rows
+    }]
+  }]
+}
+```
+
+## The page
+
+Header (repos, last update, GitHub API calls left, any source error), hero numbers (agents working now,
+agent runs waiting, sessions idle, agent runs finished in 24 h), **Now** (a card per working or waiting
+agent run and per working or idle session), and **Last 24 hours, by project** (an SVG lane per project;
+failed runs are outlined red and say "✕ failed" in the tooltip). `renderBody` in `page.ts` renders it on
+the server and, from its own source shipped in the page, in the browser.
+
+## Developing
+
+From the repository root:
+
+```bash
+npm ci --prefix tools/pulse
+npm test --prefix tools/pulse                 # vitest
+npm run typecheck --prefix tools/pulse        # tsc
+tools/pulse/build-bundle                      # rebuild pulse.cjs after any change; commit it
+tools/pulse/build-bundle --check              # CI: the committed bundle matches a fresh build
+tools/pulse/test-login-agent                  # CI: the launchd plist install-login-agent writes
+```
+
+`main.ts` is the one module that reads the environment, `gh`, `fetch` and the clock; the rest is handed
+what it needs.

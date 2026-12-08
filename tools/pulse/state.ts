@@ -1,0 +1,92 @@
+// The one reading pulse serves at /api/state and prints for `pulse --json`. Its shape is documented in README.md.
+
+import type { AgentRun } from './runs.js';
+import type { Session } from './sessions.js';
+
+export interface PulseState {
+  /** ISO time of this reading. */
+  updatedAt: string;
+  /** True for `pulse --sample`: made-up data. */
+  sample: boolean;
+  /** False until the first reading is in. */
+  ready: boolean;
+  /** Repositories with the agent runner that were read. */
+  repoCount: number;
+  /** GitHub's `x-ratelimit-remaining`, or null when unknown. */
+  rateRemaining: number | null;
+  /** One line per failing source, e.g. "github: GitHub 502 for /user/repos". The rest still shows. */
+  errors: string[];
+  runs: AgentRun[];
+  sessions: Session[];
+  /** The lanes for the last-24-hours chart, one per project, sorted by total activity. */
+  lanes: Lane[];
+}
+
+export interface Bar {
+  kind: 'run' | 'claude' | 'codex';
+  label: string;
+  title: string;
+  state: string;
+  failed: boolean;
+  start: string;
+  /** Null while it is still going (the chart draws it to now). */
+  end: string | null;
+  row: number;
+}
+
+export interface Lane {
+  project: string;
+  rows: number;
+  bars: Bar[];
+}
+
+type Unpacked = Omit<Bar, 'row'>;
+
+/** Packs bars into rows so bars that overlap in time never share a row: each goes in the first row free at its start. */
+export function packRows<T extends { start: string; end: string | null }>(bars: T[], nowMs: number): { bars: (T & { row: number })[]; rows: number } {
+  const sorted = [...bars].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  const rowEnds: number[] = [];
+  const out = sorted.map((b) => {
+    const s = Date.parse(b.start);
+    const e = b.end ? Date.parse(b.end) : nowMs;
+    let row = rowEnds.findIndex((end) => end <= s);
+    if (row < 0) row = rowEnds.push(e) - 1;
+    else rowEnds[row] = e;
+    return { ...b, row };
+  });
+  return { bars: out, rows: rowEnds.length };
+}
+
+/** Lanes from runs and sessions: one per project, the busiest first. */
+export function buildLanes(runs: AgentRun[], sessions: Session[], now: Date): Lane[] {
+  const nowMs = now.getTime();
+  const byProject = new Map<string, Unpacked[]>();
+  const add = (p: string, b: Unpacked) => byProject.set(p, [...(byProject.get(p) ?? []), b]);
+  for (const r of runs) {
+    add(r.project, { kind: 'run', label: r.job, title: r.title, state: r.state, failed: r.conclusion === 'failure', start: r.start, end: r.end });
+  }
+  for (const s of sessions) {
+    for (const [i, seg] of s.segments.entries()) {
+      const last = i === s.segments.length - 1;
+      add(s.project, {
+        kind: s.kind,
+        label: s.kind === 'codex' ? 'Codex session' : 'Claude session',
+        title: s.title,
+        state: last ? s.state : 'ended',
+        failed: false,
+        start: seg.start,
+        end: last && s.state === 'working' ? null : seg.end,
+      });
+    }
+  }
+  const lanes = [...byProject.entries()].map(([project, bars]) => {
+    const total = bars.reduce((n, b) => n + ((b.end ? Date.parse(b.end) : nowMs) - Date.parse(b.start)), 0);
+    return { project, total, ...packRows(bars, nowMs) };
+  });
+  lanes.sort((a, b) => b.total - a.total || a.project.localeCompare(b.project));
+  return lanes.map(({ project, rows, bars }) => ({ project, rows, bars }));
+}
+
+export function makeState(parts: Omit<PulseState, 'lanes' | 'updatedAt'>, now: Date): PulseState {
+  return { updatedAt: now.toISOString(), ...parts, lanes: buildLanes(parts.runs, parts.sessions, now) };
+}
