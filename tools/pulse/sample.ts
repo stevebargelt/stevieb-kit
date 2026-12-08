@@ -162,8 +162,9 @@ export function sampleDetail(now: Date, id: string, seed = 4313): ItemDetail | n
   });
 }
 
-/** The prototype's pipeline (#61), plus a `ready` item and a `building` item no run is working on: every stage
- * and every stuck rule. */
+/** The prototype's pipeline (#61), plus a `ready` item, a `building` item no run is working on, a partial PR in
+ * review after an earlier one merged, an issue back in the queue after a partial PR, and a queued issue with no
+ * run (#18's run is waiting, so #18 is not stuck): every stage and every stuck rule. */
 function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
   const nowMs = now.getTime();
   const min = 60_000;
@@ -174,18 +175,28 @@ function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
     queued: 'labelled ready-for-agent', building: 'labelled agent-working', checks: 'opened pull request', ready: 'ready for review',
     review: 'labelled agent-review', merging: 'auto-merge enabled', owner: 'labelled needs-owner', parked: 'labelled ready-for-human', merged: 'merged',
   };
-  const I = (project: string, issue: number, title: string, stage: Stage, ago: number, o: { pr?: number; checks?: Checks; failing?: string[]; blockedBy?: number[]; held?: string } = {}): PipelineItem => {
+  const I = (project: string, issue: number, title: string, stage: Stage, ago: number, o: { pr?: number; partOf?: number[]; checks?: Checks; failing?: string[]; blockedBy?: number[]; held?: string } = {}): PipelineItem => {
     const repo = `example/${project}`;
     const since = iso(nowMs - ago);
-    const checks = o.pr && stage !== 'merged' ? (o.checks ?? 'pending') : null;
-    const events = [{ at: iso(nowMs - ago - 40 * min), what: 'labelled ready-for-agent' }];
+    // `partOf`: the issue's partial pull requests that merged, before `pr` (open) or with the issue back in the queue.
+    const partOf = o.partOf ?? [];
+    const pr = o.pr ?? partOf[partOf.length - 1] ?? null;
+    const open = o.pr !== undefined && stage !== 'merged';
+    const checks = open ? (o.checks ?? 'pending') : null;
+    const events = [{ at: iso(nowMs - ago - 40 * min - partOf.length * 2 * hr), what: 'labelled ready-for-agent' }];
+    partOf.forEach((n, i) => {
+      const at = nowMs - ago - (partOf.length - i) * 2 * hr;
+      events.push({ at: iso(at), what: `opened pull request #${n}` }, { at: iso(at + hr), what: `#${n}: merged` });
+    });
+    if (partOf.length && stage === 'queued') events.push({ at: since, what: 'unlabelled agent-working' });
     if (stage !== 'queued') events.push({ at: since, what: ENTERED[stage] });
     const item: PipelineItem = {
-      id: `${repo}#${issue}`, project, repo, issue, title, pr: o.pr ?? null, stage, since, blockedBy: o.blockedBy ?? [],
+      id: `${repo}#${issue}`, project, repo, issue, title, pr, prs: [...partOf, ...(o.pr === undefined ? [] : [o.pr])], stage, since, blockedBy: o.blockedBy ?? [],
       checks, failing: o.failing ?? [], events, stuck: null,
     };
     const prBody = o.held ? `Held for the owner: ${o.held}. Read it, then merge it yourself.` : null;
-    item.stuck = stuckOf(item, { rollupAt: checks === 'red' || checks === 'green' ? since : null, prBody, runs: live }, now);
+    const back = stage === 'queued' && partOf.length ? 'partial' : null;
+    item.stuck = stuckOf(item, { rollupAt: checks === 'red' || checks === 'green' ? since : null, prBody, runs: live, back }, now);
     return item;
   };
   return [
@@ -193,6 +204,8 @@ function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
     I('acorn', 42, 'Speed up the search index', 'building', 2 * hr),
     I('acorn', 39, 'Retry webhook on 502', 'checks', 2 * hr + 10 * min, { pr: 52, checks: 'green' }),
     I('acorn', 37, 'Paginate the reports list', 'review', 9 * min, { pr: 50, checks: 'green' }),
+    I('acorn', 33, 'Bulk invite users', 'review', 25 * min, { pr: 46, partOf: [43], checks: 'green' }),
+    I('acorn', 31, 'Audit trail for exports', 'queued', 55 * min, { partOf: [45] }),
     I('acorn', 36, 'Fix timezone in charts', 'merged', 3 * hr, { pr: 49 }),
     I('acorn', 35, 'Cache the dashboard query', 'merged', 9 * hr, { pr: 47 }),
     I('birch-app', 18, 'Dark mode for settings', 'queued', 4 * hr + 52 * min),
@@ -205,6 +218,7 @@ function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
     I('cedar-api', 22, 'Drop the legacy v1 routes', 'merged', hr, { pr: 55 }),
     I('cedar-api', 21, 'Fix CORS on preview deploys', 'merged', 6 * hr, { pr: 54 }),
     I('driftwood', 11, 'Fix flaky sync test', 'ready', 40 * min, { pr: 14, checks: 'green' }),
+    I('driftwood', 12, 'Export notes as Markdown', 'queued', 50 * min),
     I('driftwood', 9, 'Sync conflict resolution', 'parked', 40 * min),
     I('driftwood', 8, 'Import from CSV', 'merged', 20 * hr, { pr: 12 }),
   ];

@@ -285,6 +285,22 @@ describe('GitHubSource pipeline', () => {
     expect(items[1].events.map((e) => e.what)).toEqual(['opened pull request #52', 'labelled agent-working']);
   });
 
+  it('links a Part of #n PR to its issue, beside the issue’s merged partial PRs, and does not count a partial merge as an issue closed', async () => {
+    const r = routes() as Record<string, any>;
+    r['/repos/owner/acorn/issues?state=open&labels=ready-for-agent&per_page=100'].body.push(issue(42, ['ready-for-agent']));
+    r['/repos/owner/acorn/pulls?state=open&per_page=100'].body.push(pull(54, 'Second half.\n\nPart of #42', { draft: false }));
+    r['/repos/owner/acorn/pulls?state=closed&sort=updated&direction=desc&per_page=50'].body.unshift(pull(51, 'part of #42', { state: 'closed', merged_at: at(180) }));
+    for (const n of [42, 54]) r[`/repos/owner/acorn/issues/${n}/events`] = { status: 200, body: [] };
+    r['/repos/owner/acorn/commits/sha54/check-runs'] = { status: 200, body: { check_runs: [] } };
+    const { fetchFn } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    const items = await src.readPipeline(now);
+    expect(items.find((i) => i.issue === 42)).toMatchObject({ stage: 'ready', pr: 54, prs: [51, 54] });
+    expect(items.find((i) => i.issue === 39)).toMatchObject({ pr: 52, prs: [52] });
+    expect(src.mergedAt).toHaveLength(2);
+  });
+
   it('keeps the PR’s own check runs (not the agent’s) for the issue’s drawer, and the agent run’s steps for its own', async () => {
     const r = routes() as Record<string, any>;
     r['/repos/owner/acorn/commits/sha52/check-runs'].body.check_runs[0].started_at = at(25);

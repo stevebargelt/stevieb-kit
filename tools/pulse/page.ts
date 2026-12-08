@@ -44,8 +44,8 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   // Agent spend: what the agent runs that ended in the last 24 hours reported; a run that reported nothing is counted apart.
   const spend = ended.reduce((n, r) => n + (r.usage ? r.usage.costUsd : 0), 0);
   const unreported = ended.filter((r) => !r.usage).length;
-  // The item an agent run is on: the pull request it runs on, else (a run on no PR) the issue whose title it carries.
-  const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
+  // The item an agent run is on: one of the pull requests it runs on, else (a run on no PR) the issue whose title it carries.
+  const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.prs.includes(r.pr) : i.title === r.title));
 
   // Hero: the verdict, then four numbers.
   const stuck = items

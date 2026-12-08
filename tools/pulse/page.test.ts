@@ -31,7 +31,7 @@ describe('the page with pulse --sample', () => {
     expect(hero).toContain(`<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge · ${stuck.length - high} need your decision</span></div>`);
     expect(hero).toMatch(/<b>4<\/b><span>working now<\/span><small>2 agent runs · 2 sessions \(\+2 subagents\)<\/small>/);
     const inFlight = state.items.filter((i) => i.stage !== 'merged');
-    expect(hero).toContain(`<b>${inFlight.length}</b><span>issues in flight</span><small>2 queued · ${inFlight.filter((i) => i.pr !== null).length} in PR</small>`);
+    expect(hero).toContain(`<b>${inFlight.length}</b><span>issues in flight</span><small>4 queued · ${inFlight.filter((i) => i.pr !== null).length} in PR</small>`);
     expect(hero).toContain(`<b>6</b><span>merged in 24 h</span><svg class="spark"`);
     expect([...hero.matchAll(/<rect [^>]*fill="([^"]+)"/g)].map((m) => m[1])).toEqual([...Array(6).fill('#444'), '#efefef']);
     expect(hero).toMatch(/<b>\d+\.\dh<\/b><span>runner time in 24 h<\/span><small>26 agent runs finished · 1 waiting<\/small>/);
@@ -60,7 +60,7 @@ describe('the page with pulse --sample', () => {
     const pipe = html.slice(html.indexOf('<section id="pipeline">'), html.indexOf('<section id="now">'));
     expect(pipe).toContain('<h2>Pipeline <small>ready-for-agent → run → draft PR → agent-review → merge</small></h2>');
     const heads = [...pipe.matchAll(/<div class="colh( you)?"><span>([^<]+)<\/span><b>(\d+)<\/b>/g)].map((m) => `${m[2]}${m[1] ? '!' : ''} ${m[3]}`);
-    expect(heads).toEqual(['Queued 2', 'Building 2', 'PR checks 2', 'Review 3', 'Needs you! 2', 'Merging 1', 'Merged 24h 6']);
+    expect(heads).toEqual(['Queued 4', 'Building 2', 'PR checks 2', 'Review 4', 'Needs you! 2', 'Merging 1', 'Merged 24h 6']);
     expect([...pipe.matchAll(/<div class="rowh">([^<]+)</g)].map((m) => m[1])).toEqual(['acorn', 'birch-app', 'cedar-api', 'driftwood']);
     const chips = new Map([...pipe.matchAll(/<span class="chip([^"]*)" data-open="([^"]+)" data-tip="([^"]*)"><b>#(\d+)<\/b><span>([^<]+)<\/span>/g)].map((m) => [m[2], { cls: m[1].trim(), tip: m[3], age: m[5] }]));
     expect(chips.size).toBe(state.items.length);
