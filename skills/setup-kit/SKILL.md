@@ -1,6 +1,6 @@
 ---
 name: setup-kit
-description: Bring a repository onto the Kit, once per repository: its issue tracker, labels and domain docs (through /setup-matt-pocock-skills), its agent runner, verification skill and doc map, and its CODING_STANDARDS.md as the Kit's baseline plus the repository's own rules. Use on a new or existing repository, or again after a Kit release to refresh the baseline.
+description: Bring a repository onto the Kit, once per repository: its issue tracker, labels and domain docs (through /setup-matt-pocock-skills), its agent runner, verification skill and doc map, and its CODING_STANDARDS.md as the Kit's baseline plus the repository's own rules. Use on a new or existing repository, or again after the Kit's baseline changes to refresh it.
 disable-model-invocation: true
 ---
 
@@ -79,7 +79,7 @@ the begin marker (a title, a badge) is kept as well.
 
 With the GitHub Actions runner installed, the repository also has the installer's own copy of
 the baseline, `docs/agents/coding-standards.md`, which the runner reads alongside this file.
-`"$SK" standards` does not refresh that copy: after a Kit release, tell the user to re-run the
+`"$SK" standards` does not refresh that copy: after the Kit's baseline changes, tell the user to re-run the
 installer too.
 
 - `missing`: show the user the baseline's headings and the empty repository section, then run

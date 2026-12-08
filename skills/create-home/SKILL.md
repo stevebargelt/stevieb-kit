@@ -1,6 +1,6 @@
 ---
 name: create-home
-description: Set up a home repo for a context (personal, work) on this machine, once per context. Scaffolds its pointers file, app list and reference repos (read, never changed), glossary with the Kit's terms, ADR folder, wiki readme, coding standards extending the Kit's baseline and local-markdown tracker; installs the Kit, Matt Pocock's skills and pstack; writes the alias-only pstack-models rule; and records whether this machine follows the Kit's main or pins a tag. Re-run it to refresh the baseline or move the pin.
+description: Set up a home repo for a context (personal, work) on this machine, once per context. Scaffolds its pointers file, app list and reference repos (read, never changed), glossary with the Kit's terms, ADR folder, wiki readme, coding standards extending the Kit's baseline and local-markdown tracker; installs the Kit, Matt Pocock's skills and pstack; writes the alias-only pstack-models rule; and records that this machine follows the Kit's main, with the owner's step that turns on its auto-update. Re-run it to refresh the baseline.
 disable-model-invocation: true
 ---
 
@@ -36,9 +36,6 @@ Lead each with the recommended answer, so the owner can accept it in a word.
 - **Reference repos**: repositories the owner reads to understand and never changes, each with
   its name, what it is and its remote. Zero is fine. Never run `setup-kit` on one. Ask, too, where
   their clones live: one folder, `~/code/ref` unless the owner names another (a `~/` or `/` path).
-- **Kit ref**: does this machine follow the Kit's `main` (recommended for a personal machine) or
-  pin a release tag (recommended for a work machine)? A pin is a tag such as `v0.2.0`; list them
-  with `git ls-remote --tags https://github.com/stevebargelt/stevieb-kit.git`.
 - **pstack**: the marketplace it installs from and its `<plugin>@<marketplace>` name. The default
   is marketplace `cursor/plugins`, plugin `pstack@cursor-plugins`; ask only whether the owner wants
   another, and pass `--pstack-marketplace` or `--pstack-plugin` only for what differs.
@@ -50,14 +47,14 @@ Never write an employer's name, a work repository or anything else from this hom
 Run `scaffold-home` without `--write`:
 
 ```sh
-<this skill's folder>/scripts/scaffold-home <home> --context <name> --kit <main|vX.Y.Z> \
+<this skill's folder>/scripts/scaffold-home <home> --context <name> \
   --kit-clone <path> [--pstack-marketplace <source>] [--pstack-plugin <plugin@marketplace>] \
   --app <name>=<where> ... [--models-file <path>] \
   [--ref <name>=<remote>=<what it is> ... --ref-dir <~/code/ref>]
 ```
 
 It prints each file as a diff: `== new`, `== change` (an existing file, merged) or `== same`,
-then the plugin commands. A `note:` line under a file's diff tells the owner something the diff
+then the plugin commands, then the owner's auto-update step. A `note:` line under a file's diff tells the owner something the diff
 cannot show, such as an Apps section of the home's own that gets no second app list: read it out
 with that file. A standards file with no baseline markers keeps as its own rules only what an
 older copy of the baseline does not hold. Walk the owner through the plan one section at a time:
@@ -71,11 +68,21 @@ Run the same command with `--write`, plus `--accept <file>` for each change the 
 (the file as the plan printed it). New files are written; existing files change only when
 accepted. If the home folder is not a git repository, ask before `git init`.
 
-Then run the plugin commands it printed, once the owner confirms them, exactly as printed.
-`claude plugin marketplace add 'https://github.com/stevebargelt/stevieb-kit.git#<tag>'` pins the
-Kit; without `#<tag>` it follows `main`. Keep the quotes: zsh reads an unquoted `#` as a glob and
-refuses the command with `no matches found`. If pstack's own setup imports the pstack-models rule
-into `~/.claude/CLAUDE.md`, make sure that import is there.
+Then run the plugin commands it printed, once the owner confirms them, exactly as printed: a work
+machine and a personal machine install the Kit the same way, following its `main` ([ADR
+0005](../../docs/adr/0005-every-machine-follows-main.md)). Keep any quotes: zsh reads an unquoted
+`#` as a glob and refuses the command with `no matches found`. If pstack's own setup imports the
+pstack-models rule into `~/.claude/CLAUDE.md`, make sure that import is there.
+
+Then walk the owner through the plan's last section, the auto-update step: in a Claude Code
+session, `/plugin`, the **Marketplaces** tab, select `stevieb-kit`, turn auto-update on. It is the
+owner's to do: the Kit never edits a user's settings. Auto-update is off by default for a
+marketplace that is not Anthropic's, and `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES` or
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` turn it off unless `FORCE_AUTOUPDATE_PLUGINS=1` is set
+too (<https://code.claude.com/docs/en/plugins/install.md#keep-plugins-updated>,
+<https://code.claude.com/docs/en/plugins/loading.md#when-auto-update-runs>). A machine whose Kit
+marketplace was added with a `#<tag>` moves to `main` with the commands in
+[docs/working-in-sessions.md](../../docs/working-in-sessions.md#keeping-the-kit-up-to-date).
 
 ## 5. Prove it
 

@@ -12,14 +12,18 @@
 #   4. Re-runs and existing homes: an app list is replaced, not repeated, and one the home wrote
 #      itself gets no second; an older copy of the baseline is not kept again as the home's rules.
 #   5. Every printed plugin command pastes into bash and into zsh -f with EXTENDED_GLOB as the
-#      words it means: a pinned URL's # and any other special character are single-quoted. The
-#      zsh half is skipped, with a notice, where zsh is not installed.
+#      words it means: a # and any other special character are single-quoted. The zsh half is
+#      skipped, with a notice, where zsh is not installed.
 #   6. Reference repos: a home with two gets the Reference repos section, a findings page each and
 #      one deny rule for the reference folder in .claude/settings.json; a re-run prints `== same`;
 #      a home with none gets no section and no rule.
 #   7. clone-ref, against a local fixture remote: after it runs, `git push` from the clone fails
 #      and leaves the remote as it was, while `git fetch` still works; run on an existing clone it
 #      only disables the push URL.
+#   8. Every machine follows main: a work home and a personal home add the Kit's marketplace with
+#      the same command and no ref, `--kit` is refused, and each plan ends with the owner's step
+#      that turns on the marketplace's auto-update. A home that states a pinned tag is rewritten,
+#      on a re-run, to follow main, with every other line unchanged.
 #
 # Prints one line per check; exits 1 if any fails.
 
@@ -37,7 +41,7 @@ check() { local name="$1"; shift; if "$@" > /dev/null 2>&1; then ok "$name"; els
 FULL_ID='claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude'
 
 scaffold() {
-  "$SCAFFOLD" "$1" --context personal --kit main --kit-clone /srv/code/stevieb-kit \
+  "$SCAFFOLD" "$1" --context personal --kit-clone /srv/code/stevieb-kit \
     --pstack-marketplace 'https://example.invalid/pstack.git' --pstack-plugin 'pstack@pstack' \
     --app 'pocket=github.com/example/pocket' --app 'gauge=~/code/gauge' \
     --models-file "$2" "${@:3}"
@@ -163,7 +167,7 @@ check "rerun: a new app is shown as a change to the pointers file" grep -qx '== 
 scaffold "$H" "$M" --app 'ledger=~/code/ledger' --write --accept AGENTS.md > /dev/null 2>&1
 check "rerun: an accepted new app reaches the pointers file" grep -q 'ledger.*~/code/ledger' "$H/AGENTS.md"
 check "rerun: the app list is replaced, not repeated" test "$(grep -c '^## Apps$' "$H/AGENTS.md")" = 1
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone /srv/code/stevieb-kit --pstack-marketplace m \
+"$SCAFFOLD" "$H" --context personal --kit-clone /srv/code/stevieb-kit --pstack-marketplace m \
   --pstack-plugin p@p --models-file "$M" > "$T/plan10.txt" 2>&1
 check "rerun: naming no app keeps the app list" grep -qx '== same AGENTS.md' "$T/plan10.txt"
 if scaffold "$H" "$M" --write --accept AGENT.md > "$T/plan11.txt" 2>&1; then fail "rerun: an --accept naming no file was ignored"
@@ -186,7 +190,7 @@ else check "markers: an end marker above the start marker is refused" grep -q 'f
 H="$T/bare"; M="$T/bare-models.md"; mkdir -p "$H"
 printf '# Bare\n' > "$H/AGENTS.md"
 printf '# Glossary\n\n**Kit:** mine.\n**Home repo** : mine too.' > "$H/GLOSSARY.md"
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept AGENTS.md --accept GLOSSARY.md > /dev/null 2>&1
 check "existing pointers: one with no app list gains one with no --app" grep -qx '## Apps' "$H/AGENTS.md"
 check "glossary: a term bolded another way is not repeated" test "$(grep -ci '^\*\*kit' "$H/GLOSSARY.md")" = 1
@@ -204,7 +208,7 @@ BASELINE="$KIT/runners/github-actions/coding-standards.md"
   awk '/^## /{skip = ($0 == "## Docs")} !skip' "$BASELINE" | grep -vxF -- "$(grep -m1 '^- ' "$BASELINE")"
   printf '\n## Shell\n\n- Our own rule: every script starts with set -euo pipefail.\n'
 } > "$H/docs/coding-standards.md"
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept docs/coding-standards.md > "$T/plan18.txt" 2>&1 || fail "old copy: the write failed: $(cat "$T/plan18.txt")"
 S="$H/docs/coding-standards.md"
 check "old copy: the baseline appears once" test "$(grep -c '^## Tests$' "$S")" = 1
@@ -218,14 +222,14 @@ check "old copy: the old copy's comment is not kept" test "$(grep -c 'Copied fro
 # An old copy with nothing of its own left gets the template's own-rules section.
 { echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"
   echo; cat "$BASELINE"; } > "$S"
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
 check "old copy: with nothing of its own, it gets the template's own-rules section" \
   test "$(sed -n '/kit-baseline:end/,$p' "$S" | tail -n +3)" = "$(cat "$KIT/skills/create-home/templates/coding-standards-home.md")"
 
 # A baseline section the home changed (not only lacking lines the baseline has) is its own: kept.
 sed '/^Commits and pull requests may carry/s/$/ Ours: always./' "$BASELINE" > "$S"
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
 check "old copy: a baseline section the home changed is kept as its own" \
   grep -q 'Ours: always.' "$S"
@@ -235,7 +239,7 @@ check "old copy: an unchanged baseline section is not kept twice" test "$(grep -
 # the copy's title or the comment saying to change it in the Kit.
 { echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"
   echo; sed '/^Where a repository.s own docs are stricter/s/$/ Ours: the README wins./' "$BASELINE"; } > "$S"
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
 check "old copy: an edited preamble is kept as its own" grep -q 'Ours: the README wins.' "$S"
 check "old copy: an edited preamble brings no second title" test "$(grep -c '^# Coding standards$' "$S")" = 1
@@ -243,14 +247,14 @@ check "old copy: an edited preamble drops the copy's comment" test "$(grep -c 'C
 
 # A comment the home wrote above the baseline's preamble is its own: kept.
 { echo "<!-- Ours: reviewed every quarter. -->"; echo; cat "$BASELINE"; } > "$S"
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept docs/coding-standards.md > /dev/null 2>&1
 check "old copy: a comment of the home's own is kept" grep -qx '<!-- Ours: reviewed every quarter. -->' "$S"
 
 # A pointers file with its own Apps section, written by hand without create-home's markers.
 H="$T/ownapps"; M="$T/ownapps-models.md"; mkdir -p "$H"
 printf '# Mine\n\n## Apps\n\n- pocket: github.com/example/pocket\n' > "$H/AGENTS.md"
-"$SCAFFOLD" "$H" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept AGENTS.md > "$T/plan19.txt" 2>&1 || fail "own apps: the write failed: $(cat "$T/plan19.txt")"
 check "own apps: no second Apps heading" test "$(grep -c '^## Apps$' "$H/AGENTS.md")" = 1
 check "own apps: its own list stays" grep -qx -- '- pocket: github.com/example/pocket' "$H/AGENTS.md"
@@ -267,7 +271,7 @@ if scaffold "$H" "$M" > "$T/plan14.txt" 2>&1; then fail "crlf: a CRLF pointers f
 else check "crlf: a CRLF pointers file is refused" grep -q 'CRLF' "$T/plan14.txt"; fi
 
 H="$T/escapes"; mkdir -p "$H"
-"$SCAFFOLD" "$H" --context work --kit main --kit-clone 'C:\new\tools' --pstack-marketplace m --pstack-plugin p@p \
+"$SCAFFOLD" "$H" --context work --kit-clone 'C:\new\tools' --pstack-marketplace m --pstack-plugin p@p \
   --app 'a=b\tc' --models-file "$T/escapes.md" --write > /dev/null 2>&1
 check "escapes: a backslash in the Kit clone path is kept" grep -qF 'C:\new\tools' "$H/AGENTS.md"
 check "escapes: a backslash in an app's place is kept" grep -qF 'b\tc' "$H/AGENTS.md"
@@ -279,42 +283,115 @@ else check "markers: a marker with a trailing space is refused" grep -q 'alone o
 
 # awk would read a relative path shaped like name=value as an assignment and drop the file's text.
 mkdir -p "$T/rel/a=b"; printf '# Mine\n\n**Kit**:\nmy own.\n' > "$T/rel/a=b/GLOSSARY.md"
-(cd "$T/rel" && "$SCAFFOLD" 'a=b' --context personal --kit main --kit-clone k --pstack-marketplace m \
+(cd "$T/rel" && "$SCAFFOLD" 'a=b' --context personal --kit-clone k --pstack-marketplace m \
   --pstack-plugin p@p --models-file "$T/rel-models.md" --write --accept GLOSSARY.md > /dev/null 2>&1)
 check "paths: a home named a=b keeps its glossary text" grep -q 'my own.' "$T/rel/a=b/GLOSSARY.md"
 check "paths: a home named a=b gets no second Kit term" test "$(grep -c '^\*\*Kit\*\*:' "$T/rel/a=b/GLOSSARY.md")" = 1
 
 # --- Arguments ----------------------------------------------------------------------------------
-if "$SCAFFOLD" "$T/z" --context 'R&D' --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p > /dev/null 2>&1; then
+if "$SCAFFOLD" "$T/z" --context 'R&D' --kit-clone k --pstack-marketplace m --pstack-plugin p > /dev/null 2>&1; then
   fail "args: a context sed would mangle is accepted"; else ok "args: a context sed would mangle is refused"; fi
-if "$SCAFFOLD" "$T/z" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin > "$T/plan12.txt" 2>&1; then
+if "$SCAFFOLD" "$T/z" --context c --kit-clone k --pstack-marketplace m --pstack-plugin > "$T/plan12.txt" 2>&1; then
   fail "args: a flag with no value runs"; else check "args: a flag with no value says so" grep -q 'needs a value' "$T/plan12.txt"; fi
-if "$SCAFFOLD" "$T/x" --context c --kit latest --kit-clone k --pstack-marketplace m --pstack-plugin p > /dev/null 2>&1; then
-  fail "args: --kit accepts something that is neither main nor a tag"; else ok "args: --kit is main or a tag"; fi
-"$SCAFFOLD" "$T/pinned" --context work --kit v0.2.0 --kit-clone k --pstack-marketplace m --pstack-plugin p \
-  --models-file "$T/pinned.md" > "$T/plan7.txt" 2>&1
-check "args: a pinned machine installs the Kit at its tag, its URL single-quoted" grep -qx "claude plugin marketplace add 'https://github.com/stevebargelt/stevieb-kit.git#v0.2.0'" "$T/plan7.txt"
-check "args: a pinned machine records its tag" grep -q 'pins the Kit at `v0.2.0`' "$T/plan7.txt"
+for kit in v0.2.0 main; do
+  if "$SCAFFOLD" "$T/x" --context c --kit "$kit" --kit-clone k --pstack-marketplace m --pstack-plugin p > "$T/plan7.txt" 2>&1; then
+    fail "args: --kit $kit runs, though every machine follows main"
+  else check "args: --kit $kit is refused, saying every machine follows main" grep -q 'every machine follows the Kit.s main' "$T/plan7.txt"; fi
+done
+"$SCAFFOLD" "$T/x" --context c --kit-clone k --pstack-marketplace m --pstack-plugin p --kit > "$T/plan7.txt" 2>&1
+check "args: a bare --kit is refused for the same reason" grep -q 'every machine follows the Kit.s main' "$T/plan7.txt"
+
+# --- Every machine follows main, and the plan says how to turn on auto-update --------------------
+# A work home and a personal home install the Kit the same way: its marketplace with no ref (no #).
+for ctx in work personal; do
+  "$SCAFFOLD" "$T/follows-$ctx" --context "$ctx" --kit-clone k --pstack-marketplace m --pstack-plugin p \
+    --models-file "$T/follows-$ctx.md" > "$T/plan-$ctx.txt" 2>&1
+  sed -n '/^== plugins/,$p' "$T/plan-$ctx.txt" | grep '^claude plugin marketplace add .*stevieb-kit' > "$T/kit-$ctx.txt"
+  check "follows main: a $ctx home adds the Kit's marketplace with no ref" \
+    test "$(cat "$T/kit-$ctx.txt")" = 'claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git'
+  check "follows main: a $ctx home's plan ends with the owner's auto-update step" \
+    grep -qx '== owner step, after the plugins install: turn on auto-update for the stevieb-kit marketplace' "$T/plan-$ctx.txt"
+  check "follows main: a $ctx home's auto-update step gives the clicks" \
+    grep -qx '  2. Select stevieb-kit to open its menu, then turn auto-update on.' "$T/plan-$ctx.txt"
+  check "follows main: a $ctx home's auto-update step names what turns updates off" \
+    grep -q 'DISABLE_AUTOUPDATER=1, DISABLE_UPDATES=1 or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1' "$T/plan-$ctx.txt"
+  check "follows main: a $ctx home's auto-update step names what keeps them on" \
+    grep -q 'unless FORCE_AUTOUPDATE_PLUGINS=1 is set too' "$T/plan-$ctx.txt"
+  check "follows main: a $ctx home records that it follows main" grep -q 'follows the Kit.s `main`' "$T/plan-$ctx.txt"
+done
+check "follows main: a work home and a personal home add the Kit's marketplace the same way" \
+  diff "$T/kit-work.txt" "$T/kit-personal.txt"
+# The marketplace with no ref follows every merge only while the plugin carries no version: Claude
+# Code reads a manifest or marketplace-entry version first, and holds every machine on it.
+check "follows main: the Kit's plugin manifest and marketplace entry carry no version" \
+  python3 -I -c 'import json, sys
+p = json.load(open(sys.argv[1])); m = json.load(open(sys.argv[2]))
+sys.exit(1 if "version" in p or any("version" in e for e in m["plugins"]) else 0)' \
+  "$KIT/.claude-plugin/plugin.json" "$KIT/.claude-plugin/marketplace.json"
+
+# A home created when the Kit could be pinned to a tag: its pointers file holds the Kit section
+# that version wrote. A re-run rewrites the pin statement to follow main, and changes nothing else.
+H="$T/was-pinned"; mkdir -p "$H"
+cat > "$H/AGENTS.md" <<'EOF'
+# work home
+
+Notes of the home's own, above the Kit section.
+
+<!-- kit:start -->
+## The Kit
+
+This machine pins the Kit at `v0.2.0`: nothing changes here until the owner moves the pin. The Kit's clone on this machine: `k`.
+Coding standards: [docs/coding-standards.md](docs/coding-standards.md), the Kit's baseline plus this
+home's own rules. Re-run the Kit's `create-home` skill to refresh the baseline or move the pin.
+<!-- kit:end -->
+
+<!-- apps:start -->
+## Apps
+
+| App | Where |
+|---|---|
+| (none yet) | |
+<!-- apps:end -->
+
+More of the home's own notes.
+EOF
+cp "$H/AGENTS.md" "$T/was-pinned-before.md"
+"$SCAFFOLD" "$H" --context work --kit-clone k --pstack-marketplace m --pstack-plugin p \
+  --models-file "$T/was-pinned.md" --write --accept AGENTS.md > "$T/plan-was-pinned.txt" 2>&1 \
+  || fail "was pinned: the re-run failed: $(cat "$T/plan-was-pinned.txt")"
+check "was pinned: the re-run rewrites the pin statement to follow main" \
+  grep -qxF 'This machine follows the Kit'"'"'s `main`: every merge is an update, which arrives by itself once the `stevieb-kit` marketplace'"'"'s auto-update is on. The Kit'"'"'s clone on this machine: `k`.' "$H/AGENTS.md"
+check "was pinned: no line mentions a pin any more" test -z "$(grep -i 'pin' "$H/AGENTS.md" || true)"
+# Every line but the two that named the pin is unchanged, in the same place.
+diff "$T/was-pinned-before.md" "$H/AGENTS.md" | grep '^[<>]' > "$T/was-pinned.diff" || true
+printf '%s\n' \
+  '< This machine pins the Kit at `v0.2.0`: nothing changes here until the owner moves the pin. The Kit'"'"'s clone on this machine: `k`.' \
+  '> This machine follows the Kit'"'"'s `main`: every merge is an update, which arrives by itself once the `stevieb-kit` marketplace'"'"'s auto-update is on. The Kit'"'"'s clone on this machine: `k`.' \
+  '< home'"'"'s own rules. Re-run the Kit'"'"'s `create-home` skill to refresh the baseline or move the pin.' \
+  '> home'"'"'s own rules. Re-run the Kit'"'"'s `create-home` skill to refresh the baseline.' > "$T/was-pinned.want"
+check "was pinned: only the two lines that named the pin change" diff "$T/was-pinned.want" "$T/was-pinned.diff"
+check "was pinned: every other line is unchanged" \
+  test "$(diff "$T/was-pinned-before.md" "$H/AGENTS.md" | grep -c '^[0-9]')" = 2
 # pstack's source has a default: marketplace cursor/plugins, plugin pstack@cursor-plugins. Either
 # flag overrides its half alone.
 pstack_cmds() { sed -n '/^== plugins/,$p' "$1" | grep '^claude ' | tail -n 2; }
-"$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --models-file "$T/y.md" > "$T/plan-pdefault.txt" 2>&1
+"$SCAFFOLD" "$T/y" --context c --kit-clone k --models-file "$T/y.md" > "$T/plan-pdefault.txt" 2>&1
 check "args: without the pstack flags, the plan installs pstack from cursor/plugins" \
   test "$(pstack_cmds "$T/plan-pdefault.txt")" = $'claude plugin marketplace add cursor/plugins\nclaude plugin install pstack@cursor-plugins'
-"$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-marketplace m --models-file "$T/y.md" \
+"$SCAFFOLD" "$T/y" --context c --kit-clone k --pstack-marketplace m --models-file "$T/y.md" \
   > "$T/plan-pmarket.txt" 2>&1
 check "args: --pstack-marketplace alone overrides only the marketplace" \
   test "$(pstack_cmds "$T/plan-pmarket.txt")" = $'claude plugin marketplace add m\nclaude plugin install pstack@cursor-plugins'
-"$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k --pstack-plugin p@p --models-file "$T/y.md" \
+"$SCAFFOLD" "$T/y" --context c --kit-clone k --pstack-plugin p@p --models-file "$T/y.md" \
   > "$T/plan-pplugin.txt" 2>&1
 check "args: --pstack-plugin alone overrides only the plugin" \
   test "$(pstack_cmds "$T/plan-pplugin.txt")" = $'claude plugin marketplace add cursor/plugins\nclaude plugin install p@p'
 for flag in --pstack-marketplace --pstack-plugin; do
-  if "$SCAFFOLD" "$T/y" --context c --kit main --kit-clone k "$flag" '' --models-file "$T/y.md" \
+  if "$SCAFFOLD" "$T/y" --context c --kit-clone k "$flag" '' --models-file "$T/y.md" \
     > "$T/plan-pempty.txt" 2>&1; then fail "args: an empty $flag runs"
   else check "args: an empty $flag is refused" grep -q -- "$flag cannot be empty" "$T/plan-pempty.txt"; fi
 done
-if "$SCAFFOLD" "$T/w" --context c --kit main --kit-clone $'/a\n<!-- kit:end -->' --pstack-marketplace m \
+if "$SCAFFOLD" "$T/w" --context c --kit-clone $'/a\n<!-- kit:end -->' --pstack-marketplace m \
   --pstack-plugin p > "$T/plan15.txt" 2>&1; then fail "args: a line break in a value runs"
 else check "args: a line break in a value is refused" grep -q 'line break' "$T/plan15.txt"; fi
 
@@ -322,12 +399,12 @@ else check "args: a line break in a value is refused" grep -q 'line break' "$T/p
 #    EXTENDED_GLOB (where # ? * and brackets are glob characters, and a leading = is a command
 #    lookup), each parses to the words meant.
 PSTACK_ODD="/srv/it's my plugins/pstack[1]?*#x"
-"$SCAFFOLD" "$T/paste" --context work --kit v0.2.1 --kit-clone k --pstack-marketplace "$PSTACK_ODD" \
+"$SCAFFOLD" "$T/paste" --context work --kit-clone k --pstack-marketplace "$PSTACK_ODD" \
   --pstack-plugin '=p@p' --models-file "$T/paste.md" > "$T/plan-paste.txt" 2>&1
 sed -n '/^== plugins/,$p' "$T/plan-paste.txt" | grep '^claude ' > "$T/cmds-paste.txt"
 check "paste: the plan prints six plugin commands" test "$(wc -l < "$T/cmds-paste.txt")" -eq 6
 {
-  printf '<%s>\n' claude plugin marketplace add 'https://github.com/stevebargelt/stevieb-kit.git#v0.2.1'
+  printf '<%s>\n' claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git
   printf '<%s>\n' claude plugin install stevieb-kit@stevieb-kit
   printf '<%s>\n' claude plugin marketplace add https://github.com/anthropics/claude-plugins-official.git
   printf '<%s>\n' claude plugin install mattpocock-skills@claude-plugins-official
@@ -352,10 +429,6 @@ if command -v zsh > /dev/null 2>&1; then
 else
   echo "skip  paste: zsh is not installed, so the zsh half is not run"
 fi
-"$SCAFFOLD" "$T/unpinned" --context personal --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p \
-  --models-file "$T/unpinned.md" > "$T/plan-main.txt" 2>&1
-check "paste: a machine following main installs the Kit unquoted, as before" \
-  grep -qx 'claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git' "$T/plan-main.txt"
 
 # --- 6. Reference repos -------------------------------------------------------------------------
 # The deny rules Claude Code's permissions read from the home's project settings (an empty list
@@ -418,13 +491,13 @@ check "refs: existing settings keep their own deny rule and gain the folder's" \
 check "refs: existing settings keep their other keys" grep -q '"model": "opus"' "$H/.claude/settings.json"
 check "refs: an existing list is replaced, not repeated" test "$(grep -c 'refs:start' "$H/AGENTS.md")" = 1
 check "refs: the old list is gone" test "$(grep -c '^old list$' "$H/AGENTS.md")" = 0
-if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+if "$SCAFFOLD" "$H" --context c --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --ref 'a=b=c' --ref-dir code/ref > "$T/plan-refs4.txt" 2>&1; then fail "refs: a relative --ref-dir is accepted"
 else check "refs: a relative --ref-dir is refused" grep -q 'starts with ~/ or /' "$T/plan-refs4.txt"; fi
-if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+if "$SCAFFOLD" "$H" --context c --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --ref 'a=b=c' --ref-dir '/srv/My Refs' > "$T/plan-refs6.txt" 2>&1; then fail "refs: a --ref-dir with a space is accepted"
 else check "refs: a --ref-dir with a space is refused" grep -q 'starts with ~/ or /' "$T/plan-refs6.txt"; fi
-if "$SCAFFOLD" "$H" --context c --kit main --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
+if "$SCAFFOLD" "$H" --context c --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --ref '../x=b=c' > "$T/plan-refs5.txt" 2>&1; then fail "refs: a name that is a path is accepted"
 else check "refs: a name that is a path is refused" grep -q "reference repo's name" "$T/plan-refs5.txt"; fi
 
