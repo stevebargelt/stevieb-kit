@@ -46,13 +46,13 @@ jq_env() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1
 # --- Not on Bedrock: the write is refused, the file is byte-for-byte unchanged, no backup.
 home off '{"model":"opus","env":{"AWS_PROFILE":"work"}}'
 cp "$H/.claude/settings.json" "$T/off-before"
-if ! mvc sync --write && cmp -s "$H/.claude/settings.json" "$T/off-before" && [[ "$(backups "$H/.claude")" == 0 ]] \
-   && grep -q '^Claude Code is not on Bedrock here' "$T/out" && [[ "$(wc -l < "$T/out")" == 1 ]]; then
+if ! mvc sync --write && cmp -s "$H/.claude/settings.json" "$T/off-before" && [[ "$(backups "$H/.claude")" -eq 0 ]] \
+   && grep -q '^Claude Code is not on Bedrock here' "$T/out" && [[ "$(wc -l < "$T/out")" -eq 1 ]]; then
   ok "not on Bedrock: sync --write exits non-zero in one sentence, settings unchanged, no backup"
 else fail "not on Bedrock: sync --write must refuse and change nothing"; fi
 if ! mvc sync && ! mvc check; then ok "not on Bedrock: the dry run and check refuse too"; else fail "not on Bedrock: the dry run and check must refuse"; fi
 rm -rf "$H/.claude"
-if ! EXTRA=CLAUDE_CODE_USE_BEDROCK=1 mvc sync --write && grep -q '^No Claude Code settings file at ' "$T/out" && [[ "$(wc -l < "$T/out")" == 1 ]]; then
+if ! EXTRA=CLAUDE_CODE_USE_BEDROCK=1 mvc sync --write && grep -q '^No Claude Code settings file at ' "$T/out" && [[ "$(wc -l < "$T/out")" -eq 1 ]]; then
   ok "no settings file: one plain sentence, no stack trace"
 else fail "no settings file: must refuse in one plain sentence"; fi
 
@@ -62,10 +62,10 @@ S="$H/.claude/settings.json"
 mkdir -p "$H/.claude/cache"; echo '{}' > "$H/.claude/cache/model-access.json"
 cp "$S" "$T/on-before"
 if mvc check; then ok "on Bedrock: check passes"; else fail "on Bedrock: check must pass"; fi
-if mvc sync && cmp -s "$S" "$T/on-before" && [[ "$(backups "$H/.claude")" == 0 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
+if mvc sync && cmp -s "$S" "$T/on-before" && [[ "$(backups "$H/.claude")" -eq 0 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
   ok "dry run: settings, backups and the cache unchanged"
 else fail "dry run must change nothing"; fi
-if mvc sync --write && [[ "$(backups "$H/.claude")" == 1 ]] \
+if mvc sync --write && [[ "$(backups "$H/.claude")" -eq 1 ]] \
    && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_OPUS_MODEL)" == "$SONNET" ]] && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_FABLE_MODEL)" == "$SONNET" ]] \
    && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_SONNET_MODEL)" == "$SONNET" ]] && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_HAIKU_MODEL)" == "$HAIKU" ]] \
    && [[ "$(jq_env "$S" AWS_PROFILE)" == work ]] && [[ "$(jq_env "$S" CLAUDE_CODE_USE_BEDROCK)" == 1 ]]; then
@@ -78,7 +78,7 @@ if [[ ! -e "$H/.claude/cache/model-access.json" ]] && grep -q "^Deleted $H/.clau
   ok "write that changed something: cache/model-access.json deleted, and said so"
 else fail "write that changed something must delete cache/model-access.json"; fi
 cp "$S" "$T/on-written"; echo '{}' > "$H/.claude/cache/model-access.json"
-if mvc sync --write && cmp -s "$S" "$T/on-written" && [[ "$(backups "$H/.claude")" == 1 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
+if mvc sync --write && cmp -s "$S" "$T/on-written" && [[ "$(backups "$H/.claude")" -eq 1 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
   ok "second write: nothing changes, no new backup, the cache stays"
 else fail "second write must change nothing"; fi
 
@@ -88,8 +88,8 @@ cp "$H/.claude/settings.json" "$T/cfg-home-before"
 mkdir -p "$T/cfgdir/cache"; echo '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}' > "$T/cfgdir/settings.json"; echo '{}' > "$T/cfgdir/cache/model-access.json"
 mkdir -p "$H/.claude/cache"; echo '{}' > "$H/.claude/cache/model-access.json"
 if EXTRA="CLAUDE_CONFIG_DIR=$T/cfgdir" mvc sync --write && [[ "$(jq_env "$T/cfgdir/settings.json" ANTHROPIC_DEFAULT_HAIKU_MODEL)" == "$HAIKU" ]] \
-   && [[ "$(backups "$T/cfgdir")" == 1 ]] && [[ ! -e "$T/cfgdir/cache/model-access.json" ]] \
-   && cmp -s "$H/.claude/settings.json" "$T/cfg-home-before" && [[ "$(backups "$H/.claude")" == 0 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
+   && [[ "$(backups "$T/cfgdir")" -eq 1 ]] && [[ ! -e "$T/cfgdir/cache/model-access.json" ]] \
+   && cmp -s "$H/.claude/settings.json" "$T/cfg-home-before" && [[ "$(backups "$H/.claude")" -eq 0 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
   ok "CLAUDE_CONFIG_DIR: settings and cache there, ~/.claude untouched"
 else fail "CLAUDE_CONFIG_DIR must be used instead of ~/.claude"; fi
 
