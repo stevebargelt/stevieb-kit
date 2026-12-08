@@ -15,6 +15,9 @@ name: CI
 #     and nothing when `forge` fails (skills/leave-forge/scripts/test-leave-forge);
 #   - tools/model-verify's tests and type-check pass, and the committed bundle the pin-bedrock-models
 #     skill runs matches a fresh build of it (tools/model-verify/build-bundle --check);
+#   - tools/pulse's tests and type-check pass, its committed bundle matches a fresh build
+#     (tools/pulse/build-bundle --check), and its launchd plist is what install-login-agent promises
+#     (tools/pulse/test-login-agent);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
 on:
@@ -66,3 +69,11 @@ jobs:
           npm test
           npm run typecheck
           ./build-bundle --check
+      - name: pulse tests, type-check, bundle is current and login agent plist
+        working-directory: tools/pulse
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run typecheck
+          ./build-bundle --check
+          ./test-login-agent
