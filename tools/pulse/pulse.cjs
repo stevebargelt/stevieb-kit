@@ -29,6 +29,146 @@ var import_node_child_process = require("node:child_process");
 var import_node_os = __toESM(require("node:os"), 1);
 var import_node_path2 = __toESM(require("node:path"), 1);
 
+// pipeline.ts
+var MIN = 6e4;
+var STUCK_AFTER_MS = {
+  queued: 30 * MIN,
+  checksGreen: 15 * MIN,
+  checksRed: 30 * MIN,
+  ready: 15 * MIN,
+  building: 90 * MIN
+};
+var BAD = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled"]);
+function rollup(runs, isAgent) {
+  const counted = runs.filter((r) => !isAgent(r));
+  if (counted.length === 0) return { checks: "none", failing: [], at: null };
+  const failing = counted.filter((r) => r.conclusion !== null && BAD.has(r.conclusion)).map((r) => r.name);
+  const pending = counted.some((r) => r.status !== "completed");
+  const at = counted.reduce((a, r) => r.completed_at && (!a || r.completed_at > a) ? r.completed_at : a, null);
+  if (failing.length) return { checks: "red", failing, at };
+  if (pending) return { checks: "pending", failing: [], at: null };
+  return { checks: "green", failing: [], at };
+}
+function linkedIssues(body) {
+  const out = [];
+  for (const m of (body ?? "").matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi)) {
+    const n = Number(m[1]);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+function blockedByLines(body) {
+  const out = [];
+  for (const line of (body ?? "").split("\n")) {
+    const m = /^\W*blocked by\W*:(.*)$/i.exec(line);
+    if (!m) continue;
+    for (const n of m[1].matchAll(/#(\d+)/g)) if (!out.includes(Number(n[1]))) out.push(Number(n[1]));
+  }
+  return out;
+}
+function labelSince(events, label) {
+  let at = null;
+  for (const e of events) if (e.event === "labeled" && e.label?.name === label && (!at || e.created_at > at)) at = e.created_at;
+  return at;
+}
+function lastEvent(events, name) {
+  let at = null;
+  for (const e of events) if (e.event === name && (!at || e.created_at > at)) at = e.created_at;
+  return at;
+}
+function dur(ms) {
+  const x = Math.max(0, Math.round(ms / MIN));
+  if (x < 60) return `${x}m`;
+  if (x < 1440) return x % 60 ? `${Math.floor(x / 60)}h ${x % 60}m` : `${x / 60}h`;
+  const h = Math.floor(x % 1440 / 60);
+  return h ? `${Math.floor(x / 1440)}d ${h}h` : `${x / 1440}d`;
+}
+var has = (labels, name) => labels.some((l) => l.name === name);
+var TRAIL = {
+  labeled: (e) => `labelled ${e.label?.name}`,
+  unlabeled: (e) => `unlabelled ${e.label?.name}`,
+  ready_for_review: () => "ready for review",
+  convert_to_draft: () => "converted to draft",
+  merged: () => "merged",
+  closed: () => "closed",
+  reopened: () => "reopened"
+};
+function toItem(input, now2) {
+  const { repo, issue, pr, rollup: roll } = input;
+  const nowMs = now2.getTime();
+  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= 24 * 60 * MIN ? pr : null;
+  const open = pr && pr.state === "open" ? pr : null;
+  const reviewRun = open ? input.runs.find((r) => r.workflow === "Agent review" && (r.prs.includes(open.number) || r.title === open.title)) : void 0;
+  const issueSince = (label) => labelSince(input.issueEvents, label) ?? issue.created_at;
+  const prSince = (label) => labelSince(input.prEvents, label) ?? open.created_at;
+  let stage;
+  let since;
+  if (merged) [stage, since] = ["merged", merged.merged_at];
+  else if (open && has(open.labels, "needs-owner")) [stage, since] = ["owner", prSince("needs-owner")];
+  else if (has(issue.labels, "ready-for-human")) [stage, since] = ["parked", issueSince("ready-for-human")];
+  else if (open && open.auto_merge) [stage, since] = ["merging", open.updated_at];
+  else if (open && has(open.labels, "agent-review")) [stage, since] = ["review", prSince("agent-review")];
+  else if (open && reviewRun) [stage, since] = ["review", reviewRun.start];
+  else if (open && !open.draft) [stage, since] = ["ready", lastEvent(input.prEvents, "ready_for_review") ?? open.created_at];
+  else if (open) [stage, since] = ["checks", roll && (roll.checks === "green" || roll.checks === "red") && roll.at ? roll.at : open.created_at];
+  else if (has(issue.labels, "agent-working")) [stage, since] = ["building", issueSince("agent-working")];
+  else if (has(issue.labels, "ready-for-agent")) [stage, since] = ["queued", issueSince("ready-for-agent")];
+  else return null;
+  const thePr = open ?? merged;
+  const checks = open ? roll?.checks ?? "none" : null;
+  const failing = open && roll ? roll.failing : [];
+  const events = [
+    ...input.issueEvents.filter((e) => TRAIL[e.event]).map((e) => ({ at: e.created_at, what: TRAIL[e.event](e) })),
+    ...thePr ? [{ at: thePr.created_at, what: `opened pull request #${thePr.number}` }] : [],
+    ...input.prEvents.filter((e) => TRAIL[e.event] && e.event !== "closed").map((e) => ({ at: e.created_at, what: `#${thePr?.number}: ${TRAIL[e.event](e)}` }))
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  const item = {
+    id: `${repo}#${issue.number}`,
+    project: repo.split("/").pop() ?? repo,
+    repo,
+    issue: issue.number,
+    title: issue.title,
+    pr: thePr?.number ?? null,
+    stage,
+    since,
+    blockedBy: input.blockedBy,
+    checks,
+    failing,
+    events,
+    stuck: null
+  };
+  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs }, now2);
+  return item;
+}
+function stuckOf(item, ctx, now2) {
+  const nowMs = now2.getTime();
+  const age = nowMs - Date.parse(item.since);
+  const { repo, pr, issue } = item;
+  if (item.stage === "queued" && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued) {
+    return { sev: "high", why: `Queued ${dur(age)}; no runner has picked it up`, fix: `gh run list --repo ${repo} --workflow agent.yml --status queued` };
+  }
+  if (item.stage === "checks" && item.checks === "green" && age > STUCK_AFTER_MS.checksGreen) {
+    return { sev: "high", why: `Green for ${dur(age)}; waiting on nothing but the agent-review label`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };
+  }
+  if (item.checks === "red" && ctx.rollupAt && nowMs - Date.parse(ctx.rollupAt) > STUCK_AFTER_MS.checksRed) {
+    return { sev: "high", why: `Checks red for ${dur(nowMs - Date.parse(ctx.rollupAt))}: ${item.failing.join(", ")}`, fix: `gh pr checks ${pr} --repo ${repo}` };
+  }
+  if (item.stage === "ready" && age > STUCK_AFTER_MS.ready) {
+    return { sev: "high", why: `Ready for ${dur(age)}; not reviewed and not merging`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };
+  }
+  if (item.stage === "building" && age > STUCK_AFTER_MS.building && !ctx.runs.some((r) => r.workflow === "Agent" && r.state === "working" && r.title === item.title)) {
+    return { sev: "high", why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
+  }
+  if (item.stage === "owner") {
+    const held = /Held for the owner: (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? "");
+    return { sev: "med", why: held ? `Held for the owner: ${held[1]}` : "Held for the owner", fix: `gh pr view ${pr} --repo ${repo} --web` };
+  }
+  if (item.stage === "parked") {
+    return { sev: "med", why: "Agent parked it: ready-for-human", fix: `gh issue view ${issue} --repo ${repo} --web` };
+  }
+  return null;
+}
+
 // runs.ts
 var AGENT_JOB_NAMES = ["docs", "fail", "implement", "prove", "resolve", "respond", "review"];
 var CLAUDE_STEP = "claude-code-action";
@@ -79,6 +219,7 @@ function toAgentRuns(repo, run, jobs) {
 }
 
 // github.ts
+var PIPELINE_LABELS = ["ready-for-agent", "agent-working", "ready-for-human"];
 var API = "https://api.github.com";
 var DAY = 24 * 36e5;
 var REPO_RECHECK_MS = 15 * 6e4;
@@ -136,6 +277,7 @@ var GitHubSource = class {
   repos = [];
   reposCheckedAt = -Infinity;
   doneJobs = /* @__PURE__ */ new Map();
+  agentChecks = /* @__PURE__ */ new Map();
   get repoCount() {
     return this.repos.length;
   }
@@ -166,6 +308,8 @@ var GitHubSource = class {
     }
     const since = now2.getTime() - DAY;
     const out = [];
+    const agent = { suites: /* @__PURE__ */ new Set(), jobs: /* @__PURE__ */ new Set(), live: [] };
+    for (const run of runs) if ((run.name ?? "").startsWith("Agent") && run.check_suite_id) agent.suites.add(run.check_suite_id);
     for (const run of runs.filter(isAgentWorkflowRun)) {
       seen.add(run.id);
       let jobs = this.doneJobs.get(run.id);
@@ -174,9 +318,78 @@ var GitHubSource = class {
         jobs = res.body?.jobs ?? [];
         if (run.status === "completed") this.doneJobs.set(run.id, jobs);
       }
+      for (const j of jobs) agent.jobs.add(j.id);
       for (const a of toAgentRuns(repo, run, jobs)) {
         if (a.end === null || Date.parse(a.end) >= since) out.push(a);
+        if (a.state !== "done") {
+          agent.live.push({ workflow: run.name ?? "", title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
+        }
       }
+    }
+    this.agentChecks.set(repo, agent);
+    return out;
+  }
+  /** The pipeline of every repository read: call after `read(now)`, which finds the repositories and the
+   * agent runs that the pipeline leaves out of a pull request's checks. */
+  async readPipeline(now2) {
+    const out = [];
+    for (const repo of this.repos) out.push(...await this.readRepoPipeline(repo, now2));
+    return out;
+  }
+  async issue(repo, n) {
+    const res = await this.gh.get(`/repos/${repo}/issues/${n}`);
+    return res.body;
+  }
+  /** Open blockers: GitHub's blocked-by links and `Blocked by: #n` lines, kept unless closed as completed
+   * (the runner's gate in agent.yml uses the same two rules). */
+  async blockers(repo, issue) {
+    const named = [];
+    if ((issue.issue_dependencies_summary?.blocked_by ?? 0) > 0) {
+      const res = await this.gh.get(
+        `/repos/${repo}/issues/${issue.number}/dependencies/blocked_by?per_page=100`
+      );
+      named.push(...res.body ?? []);
+    }
+    for (const n of blockedByLines(issue.body)) if (n !== issue.number && !named.some((b) => b.number === n)) named.push({ number: n });
+    const open = [];
+    for (const b of named) {
+      const it = b.state ? b : await this.issue(repo, b.number);
+      if (it && !(it.state === "closed" && it.state_reason === "completed")) open.push(b.number);
+    }
+    return open.sort((a, b) => a - b);
+  }
+  async readRepoPipeline(repo, now2) {
+    const issues = /* @__PURE__ */ new Map();
+    for (const label of PIPELINE_LABELS) {
+      const res = await this.gh.get(`/repos/${repo}/issues?state=open&labels=${label}&per_page=100`);
+      for (const i of res.body ?? []) if (!i.pull_request) issues.set(i.number, i);
+    }
+    const open = (await this.gh.get(`/repos/${repo}/pulls?state=open&per_page=100`)).body ?? [];
+    const closed = (await this.gh.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`)).body ?? [];
+    const merged = closed.filter((p) => p.merged_at && now2.getTime() - Date.parse(p.merged_at) <= DAY);
+    const prOf = /* @__PURE__ */ new Map();
+    const byNumber = (a, b) => a.number - b.number;
+    for (const p of [...merged.sort(byNumber), ...[...open].sort(byNumber)]) for (const n of linkedIssues(p.body)) prOf.set(n, p);
+    for (const n of prOf.keys()) {
+      if (issues.has(n)) continue;
+      const i = await this.issue(repo, n);
+      if (i && !i.pull_request) issues.set(n, i);
+    }
+    const agent = this.agentChecks.get(repo) ?? { suites: /* @__PURE__ */ new Set(), jobs: /* @__PURE__ */ new Set(), live: [] };
+    const isAgent = (r) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
+    const out = [];
+    for (const issue of [...issues.values()].sort((a, b) => a.number - b.number)) {
+      const pr = prOf.get(issue.number) ?? null;
+      const issueEvents = (await this.gh.get(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)).body ?? [];
+      const prEvents = pr ? (await this.gh.get(`/repos/${repo}/issues/${pr.number}/events?per_page=100`)).body ?? [] : [];
+      let roll = null;
+      if (pr && pr.state === "open") {
+        const res = await this.gh.get(`/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`);
+        roll = rollup(res.body?.check_runs ?? [], isAgent);
+      }
+      const blockedBy = await this.blockers(repo, issue);
+      const item = toItem({ repo, issue, issueEvents, pr, prEvents, rollup: roll, blockedBy, runs: agent.live }, now2);
+      if (item) out.push(item);
     }
     return out;
   }
@@ -241,6 +454,7 @@ function makeState(parts, now2) {
 // pulse.ts
 var GITHUB_EVERY_MS = 3e4;
 var SESSIONS_EVERY_MS = 1e4;
+var PIPELINE_EVERY_MS = 6e4;
 var Pulse = class {
   constructor(sources2) {
     this.sources = sources2;
@@ -249,6 +463,8 @@ var Pulse = class {
   sources;
   runs = [];
   sessions = [];
+  items = [];
+  lastPipeline = -Infinity;
   errors = /* @__PURE__ */ new Map();
   githubRead = false;
   sessionsRead = false;
@@ -275,6 +491,15 @@ var Pulse = class {
     try {
       this.runs = await gh.source.read(now2);
       this.errors.delete("github");
+      if (now2.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
+        this.lastPipeline = now2.getTime();
+        try {
+          this.items = await gh.source.readPipeline(now2);
+          this.errors.delete("pipeline");
+        } catch (e) {
+          this.errors.set("pipeline", e instanceof Error ? e.message : String(e));
+        }
+      }
     } catch (e) {
       this.errors.set("github", e instanceof Error ? e.message : String(e));
     } finally {
@@ -292,7 +517,8 @@ var Pulse = class {
         rateRemaining: gh?.client.rateRemaining ?? null,
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
         runs: this.runs,
-        sessions: this.sessions
+        sessions: this.sessions,
+        items: this.items
       },
       now2
     );
@@ -545,7 +771,70 @@ function sampleState(now2, seed = 4313) {
     session("codex", "s3", "cedar-api", "Codex session", 0, 0, [[25, 0]]),
     session("claude", "s4", "birch-app", "Triage the backlog", 400, 0, [[700, 400]])
   ];
-  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions }, now2);
+  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items: sampleItems(now2, runs) }, now2);
+}
+function sampleItems(now2, runs) {
+  const nowMs = now2.getTime();
+  const min = 6e4;
+  const hr = 60 * min;
+  const iso = (ms) => new Date(ms).toISOString();
+  const live = runs.filter((r) => r.state !== "done").map((r) => ({ workflow: r.job === "build" ? "Agent" : "Agent review", title: r.title, prs: [], state: r.state, start: r.start }));
+  const ENTERED = {
+    queued: "labelled ready-for-agent",
+    building: "labelled agent-working",
+    checks: "opened pull request",
+    ready: "ready for review",
+    review: "labelled agent-review",
+    merging: "auto-merge enabled",
+    owner: "labelled needs-owner",
+    parked: "labelled ready-for-human",
+    merged: "merged"
+  };
+  const I = (project, issue, title, stage, ago, o = {}) => {
+    const repo = `example/${project}`;
+    const since = iso(nowMs - ago);
+    const checks = o.pr && stage !== "merged" ? o.checks ?? "pending" : null;
+    const events = [{ at: iso(nowMs - ago - 40 * min), what: "labelled ready-for-agent" }];
+    if (stage !== "queued") events.push({ at: since, what: ENTERED[stage] });
+    const item = {
+      id: `${repo}#${issue}`,
+      project,
+      repo,
+      issue,
+      title,
+      pr: o.pr ?? null,
+      stage,
+      since,
+      blockedBy: o.blockedBy ?? [],
+      checks,
+      failing: o.failing ?? [],
+      events,
+      stuck: null
+    };
+    const prBody = o.held ? `Held for the owner: ${o.held}. Read it, then merge it yourself.` : null;
+    item.stuck = stuckOf(item, { rollupAt: checks === "red" || checks === "green" ? since : null, prBody, runs: live }, now2);
+    return item;
+  };
+  return [
+    I("acorn", 44, "Add CSV export to reports", "building", 11 * min),
+    I("acorn", 42, "Speed up the search index", "building", 2 * hr),
+    I("acorn", 39, "Retry webhook on 502", "checks", 2 * hr + 10 * min, { pr: 52, checks: "green" }),
+    I("acorn", 37, "Paginate the reports list", "review", 9 * min, { pr: 50, checks: "green" }),
+    I("acorn", 36, "Fix timezone in charts", "merged", 3 * hr, { pr: 49 }),
+    I("acorn", 35, "Cache the dashboard query", "merged", 9 * hr, { pr: 47 }),
+    I("birch-app", 18, "Dark mode for settings", "queued", 4 * hr + 52 * min),
+    I("birch-app", 21, "Offline cache for feed", "queued", 6 * min, { blockedBy: [18] }),
+    I("birch-app", 15, "Upgrade Expo SDK", "owner", hr + 35 * min, { pr: 30, checks: "green", held: "changes .github/workflows/ci.yml and eas.json" }),
+    I("birch-app", 14, "Haptics on pull-to-refresh", "merged", 14 * hr, { pr: 28 }),
+    I("cedar-api", 27, "Paginate the audit log", "review", 3 * min, { pr: 61, checks: "green" }),
+    I("cedar-api", 25, "Rate-limit the export endpoint", "checks", hr + 20 * min, { pr: 58, checks: "red", failing: ["test (node 20)"] }),
+    I("cedar-api", 24, "Structured logs for jobs", "merging", 5 * min, { pr: 57, checks: "pending" }),
+    I("cedar-api", 22, "Drop the legacy v1 routes", "merged", hr, { pr: 55 }),
+    I("cedar-api", 21, "Fix CORS on preview deploys", "merged", 6 * hr, { pr: 54 }),
+    I("driftwood", 11, "Fix flaky sync test", "ready", 40 * min, { pr: 14, checks: "green" }),
+    I("driftwood", 9, "Sync conflict resolution", "parked", 40 * min),
+    I("driftwood", 8, "Import from CSV", "merged", 20 * hr, { pr: 12 })
+  ];
 }
 
 // server.ts
@@ -555,7 +844,7 @@ var import_node_http = __toESM(require("node:http"), 1);
 function renderBody(state, nowMs) {
   const C = { run: "#338ced", claude: "#e76624", codex: "#00a888", critical: "#dc3c3d", ink: "#efefef", ink2: "#9c9c9c", surface: "#191919" };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  const dur = (ms) => {
+  const dur2 = (ms) => {
     const m = Math.max(0, Math.round(ms / 6e4));
     return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
   };
@@ -585,7 +874,7 @@ function renderBody(state, nowMs) {
     }))
   ].sort((a, b) => order[a.state] - order[b.state] || Date.parse(a.start) - Date.parse(b.start));
   const card = (c) => {
-    const inner = `<span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span><span class="state">${esc(c.state)} ${esc(dur(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>`;
+    const inner = `<span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span><span class="state">${esc(c.state)} ${esc(dur2(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>`;
     const attrs = `class="card ${esc(c.state)}" style="border-left-color:${C[c.kind]}"`;
     return c.url ? `<a ${attrs} href="${esc(c.url)}">${inner}</a>` : `<div ${attrs}>${inner}</div>`;
   };
@@ -616,7 +905,7 @@ function renderBody(state, nowMs) {
       const w = Math.max(2, x(e) - x1);
       const tip = `${lane.project} \xB7 ${b.label}
 ${b.title}
-${hhmm(s)}\u2013${b.end ? hhmm(e) : "now"} (${dur(e - s)})
+${hhmm(s)}\u2013${b.end ? hhmm(e) : "now"} (${dur2(e - s)})
 ${b.state}` + (b.failed ? "\n\u2715 failed" : "");
       const stroke = b.failed ? ` stroke="${C.critical}" stroke-width="2"` : b.state === "working" ? ` stroke="${C.ink}" stroke-width="1"` : "";
       const op = b.state === "waiting" ? ' opacity="0.35"' : "";

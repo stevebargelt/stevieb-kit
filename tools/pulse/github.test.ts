@@ -4,13 +4,15 @@ import { createdFloor, GitHubClient, GitHubSource, type Fetch } from './github.j
 type Reply = { status: number; body?: unknown; etag?: string };
 
 /** A fake GitHub: routes by path (without the query string), records each request's headers. */
-function fakeGitHub(routes: Record<string, Reply | ((headers: Record<string, string>) => Reply)>) {
+export function fakeGitHub(routes: Record<string, Reply | ((headers: Record<string, string>) => Reply)>, etags = false) {
   const calls: { url: string; headers: Record<string, string> }[] = [];
   const fetchFn: Fetch = async (url, init) => {
     calls.push({ url, headers: init.headers });
-    const key = new URL(url).pathname;
-    const route = routes[key];
-    const r = typeof route === 'function' ? route(init.headers) : (route ?? { status: 404 });
+    const u = new URL(url);
+    const route = routes[u.pathname + u.search] ?? routes[u.pathname];
+    let r = typeof route === 'function' ? route(init.headers) : (route ?? { status: 404 });
+    // With `etags`, every answer has one, and a request that sends it back gets a 304.
+    if (etags && r.status === 200) r = init.headers['If-None-Match'] === `"${url}"` ? { status: 304 } : { ...r, etag: `"${url}"` };
     const headers: Record<string, string> = { 'x-ratelimit-remaining': '4999' };
     if (r.etag) headers.etag = r.etag;
     return new Response(r.status === 304 || r.status === 404 ? null : JSON.stringify(r.body), { status: r.status, headers });
@@ -101,5 +103,81 @@ describe('GitHubSource', () => {
     expect(calls.filter((c) => c.url.includes('/user/repos'))).toHaveLength(1);
     await src.read(new Date(now.getTime() + 15 * 60_000));
     expect(calls.filter((c) => c.url.includes('/user/repos'))).toHaveLength(2);
+  });
+});
+
+describe('GitHubSource pipeline', () => {
+  const now = new Date('2026-03-05T12:00:00Z');
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const issue = (number: number, labels: string[], o: object = {}) => ({ number, title: `Issue ${number}`, body: '', state: 'open', labels: labels.map((name) => ({ name })), created_at: at(600), ...o });
+  const pull = (number: number, body: string, o: object = {}) => ({ number, title: `PR ${number}`, body, state: 'open', draft: true, labels: [], created_at: at(120), updated_at: at(60), merged_at: null, auto_merge: null, head: { sha: `sha${number}` }, ...o });
+  const routes = () => ({
+    '/user/repos': { status: 200, body: [{ full_name: 'owner/acorn', archived: false, pushed_at: at(60) }] },
+    '/repos/owner/acorn/contents/.github/workflows/agent.yml': { status: 200, body: {} },
+    '/repos/owner/acorn/actions/runs': { status: 200, body: { workflow_runs: [
+      { id: 5, name: 'Agent review', display_title: 'PR 52', status: 'in_progress', conclusion: null, created_at: at(3), html_url: 'u5', check_suite_id: 500, pull_requests: [{ number: 52 }] },
+      { id: 6, name: 'Agent mention', display_title: 'PR 52', status: 'completed', conclusion: 'skipped', created_at: at(3), html_url: 'u6', check_suite_id: 600 },
+    ] } },
+    '/repos/owner/acorn/actions/runs/5/jobs': { status: 200, body: { jobs: [
+      { id: 99, name: 'review', status: 'in_progress', conclusion: null, started_at: at(2), completed_at: null, html_url: 'j99', steps: [{ name: 'Run anthropics/claude-code-action@v1' }] },
+    ] } },
+    '/repos/owner/acorn/issues?state=open&labels=ready-for-agent&per_page=100': { status: 200, body: [
+      issue(39, ['ready-for-agent', 'agent-working']),
+      issue(40, ['ready-for-agent'], { body: 'Blocked by: #38, #37' }),
+      issue(41, ['ready-for-agent'], { issue_dependencies_summary: { blocked_by: 2 } }),
+      issue(52, ['ready-for-agent'], { pull_request: {} }),
+    ] },
+    '/repos/owner/acorn/issues?state=open&labels=agent-working&per_page=100': { status: 200, body: [issue(39, ['ready-for-agent', 'agent-working'])] },
+    '/repos/owner/acorn/issues?state=open&labels=ready-for-human&per_page=100': { status: 200, body: [] },
+    '/repos/owner/acorn/pulls?state=open&per_page=100': { status: 200, body: [pull(52, 'Work.\n\nCloses #39'), pull(53, 'No issue here')] },
+    '/repos/owner/acorn/pulls?state=closed&sort=updated&direction=desc&per_page=50': { status: 200, body: [
+      pull(50, 'fixes #36', { state: 'closed', merged_at: at(120) }),
+      pull(49, 'Closes #35', { state: 'closed', merged_at: at(30 * 60) }),
+      pull(48, 'Closes #34', { state: 'closed' }),
+    ] },
+    '/repos/owner/acorn/issues/36': { status: 200, body: issue(36, [], { state: 'closed' }) },
+    '/repos/owner/acorn/issues/37': { status: 200, body: issue(37, [], { state: 'closed', state_reason: 'completed' }) },
+    '/repos/owner/acorn/issues/38': { status: 200, body: issue(38, []) },
+    '/repos/owner/acorn/issues/41/dependencies/blocked_by': { status: 200, body: [
+      { number: 30, state: 'closed', state_reason: 'completed' },
+      { number: 33, state: 'closed', state_reason: 'not_planned' },
+    ] },
+    ...Object.fromEntries([36, 40, 41, 50, 52].map((n) => [`/repos/owner/acorn/issues/${n}/events`, { status: 200, body: [] }])),
+    '/repos/owner/acorn/issues/39/events': { status: 200, body: [{ event: 'labeled', created_at: at(50), label: { name: 'agent-working' } }] },
+    '/repos/owner/acorn/commits/sha52/check-runs': { status: 200, body: { check_runs: [
+      { id: 7, name: 'test', status: 'completed', conclusion: 'success', completed_at: at(20), check_suite: { id: 1 } },
+      { id: 99, name: 'review', status: 'in_progress', conclusion: null, completed_at: null, check_suite: { id: 500 } },
+      { id: 8, name: 'mention', status: 'completed', conclusion: 'cancelled', completed_at: at(1), check_suite: { id: 600 } },
+    ] } },
+  });
+
+  it('reads each issue on its way, links its PR, rolls up the PR’s checks without the agent’s, and finds its blockers', async () => {
+    const { fetchFn } = fakeGitHub(routes());
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    const items = await src.readPipeline(now);
+    expect(items.map((i) => [i.issue, i.stage, i.pr, i.checks, i.blockedBy])).toEqual([
+      [36, 'merged', 50, null, []],
+      [39, 'review', 52, 'green', []],
+      [40, 'queued', null, null, [38]],
+      [41, 'queued', null, null, [33]],
+    ]);
+    expect(items[1]).toMatchObject({ id: 'owner/acorn#39', project: 'acorn', repo: 'owner/acorn', title: 'Issue 39', since: at(2) });
+    expect(items[1].events.map((e) => e.what)).toEqual(['opened pull request #52', 'labelled agent-working']);
+  });
+
+  it('sends If-None-Match on every request after the first read, and reuses each 304', async () => {
+    const { fetchFn, calls } = fakeGitHub(routes(), true);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    const first = await src.readPipeline(now);
+    const before = calls.length;
+    const later = new Date(now.getTime() + 60_000);
+    await src.read(later);
+    const second = await src.readPipeline(later);
+    const again = calls.slice(before).filter((c) => !c.url.includes('/user/repos') && !c.url.includes('/contents/'));
+    expect(again.length).toBeGreaterThan(10);
+    expect(again.filter((c) => !c.headers['If-None-Match']).map((c) => c.url)).toEqual([]);
+    expect(second.map((i) => [i.issue, i.stage])).toEqual(first.map((i) => [i.issue, i.stage]));
   });
 });

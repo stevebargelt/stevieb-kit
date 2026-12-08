@@ -51,7 +51,7 @@ describe('the page with pulse --sample', () => {
 
 describe('renderBody', () => {
   it('shows a reading message, not zeros, before the first reading', () => {
-    const html = renderBody(makeState({ sample: false, ready: false, repoCount: 0, rateRemaining: null, errors: [], runs: [], sessions: [] }, now), now.getTime());
+    const html = renderBody(makeState({ sample: false, ready: false, repoCount: 0, rateRemaining: null, errors: [], runs: [], sessions: [], items: [] }, now), now.getTime());
     expect(html).toContain("Reading GitHub and this machine's sessions…");
     expect(html).not.toContain('agents working now');
   });

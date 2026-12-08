@@ -28,6 +28,14 @@ _Avoid_: orchestrator, agent company, harness
 One time an agent runner drives a coding agent, on one issue or one pull request, for one job (build, review, a reply to `@claude`, a docs pass), from start to finish. On the GitHub Actions runner, one job that runs the Claude step.
 _Avoid_: session, workflow run
 
+**Pipeline item**:
+One issue on its way from `ready-for-agent` to a merged pull request, together with that pull request. pulse gives each one a stage (queued, building, checks, ready, review, merging, owner, parked, merged) and how long it has been there.
+_Avoid_: card, ticket, job
+
+**Stuck**:
+A pipeline item that will not move without the owner: either a nudge would move it (a label, a runner) or it needs the owner's decision (held for the owner, parked).
+_Avoid_: blocked (an issue waiting on another issue), stalled
+
 **Doc map**:
 The maintained list of a repository's docs that describe the running system, each paired with the source it must agree with and how to check it.
 _Avoid_: doc index, doc registry

@@ -1,5 +1,6 @@
 // The one reading pulse serves at /api/state and prints for `pulse --json`. Its shape is documented in README.md.
 
+import type { PipelineItem } from './pipeline.js';
 import type { AgentRun } from './runs.js';
 import type { Session } from './sessions.js';
 
@@ -18,6 +19,8 @@ export interface PulseState {
   errors: string[];
   runs: AgentRun[];
   sessions: Session[];
+  /** The pipeline: each issue between `ready-for-agent` and merged, its stage and whether it is stuck. */
+  items: PipelineItem[];
   /** The lanes for the last-24-hours chart, one per project, sorted by total activity. */
   lanes: Lane[];
 }

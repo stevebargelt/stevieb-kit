@@ -43,6 +43,29 @@ describe('Pulse', () => {
     }
   });
 
+  it('shows a failing pipeline read in one line, keeps the runs, and reads the pipeline every 60 s', async () => {
+    const urls: string[] = [];
+    const client = new GitHubClient(async (url) => {
+      urls.push(url);
+      const p = new URL(url).pathname;
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (p === '/user/repos') return json([{ full_name: 'o/acorn', archived: false, pushed_at: now.toISOString() }]);
+      if (p.endsWith('/agent.yml')) return json({});
+      if (p.endsWith('/actions/runs')) return json({ workflow_runs: [{ id: 1, name: 'Agent', display_title: 'x', status: 'in_progress', conclusion: null, created_at: now.toISOString(), html_url: '' }] });
+      if (p.endsWith('/jobs')) return json({ jobs: [] });
+      return new Response(null, { status: 502 });
+    }, 't');
+    const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
+    await p.tick(now);
+    expect(p.state(now)).toMatchObject({ ready: true, items: [], errors: ['pipeline: GitHub 502 for /repos/o/acorn/issues'] });
+    expect(p.state(now).runs).toHaveLength(1);
+    const pipelineReads = () => urls.filter((u) => u.includes('/issues?')).length;
+    await p.tick(new Date(now.getTime() + 30_000));
+    expect(pipelineReads()).toBe(1);
+    await p.tick(new Date(now.getTime() + 60_000));
+    expect(pipelineReads()).toBe(2);
+  });
+
   it('without a gh token says so and reads only the sessions', async () => {
     const p = new Pulse({ github: null, githubError: 'no GitHub token: run `gh auth login`', sessions });
     await p.tick(now);

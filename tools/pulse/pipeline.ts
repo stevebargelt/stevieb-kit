@@ -1,0 +1,271 @@
+// The pipeline: each issue between `ready-for-agent` and merged, its stage, how long it has been there, and
+// whether it is stuck. Pure: the poller (github.ts) fetches, this decides.
+
+const MIN = 60_000;
+
+/** Every stuck threshold, in one place for the tests and later tuning. */
+export const STUCK_AFTER_MS = {
+  queued: 30 * MIN,
+  checksGreen: 15 * MIN,
+  checksRed: 30 * MIN,
+  ready: 15 * MIN,
+  building: 90 * MIN,
+} as const;
+
+/** The labels whose `labeled` events time a stage. */
+export const STAGE_LABELS = ['ready-for-agent', 'agent-working', 'ready-for-human', 'agent-review', 'needs-owner'];
+
+export type Stage = 'queued' | 'building' | 'checks' | 'ready' | 'review' | 'merging' | 'owner' | 'parked' | 'merged';
+export type Checks = 'none' | 'pending' | 'green' | 'red';
+
+export interface GhLabel {
+  name: string;
+}
+
+export interface GhIssue {
+  number: number;
+  title: string;
+  body: string | null;
+  state: string;
+  labels: GhLabel[];
+  created_at: string;
+  pull_request?: unknown;
+  issue_dependencies_summary?: { blocked_by: number };
+}
+
+export interface GhPull {
+  number: number;
+  title: string;
+  body: string | null;
+  state: string;
+  draft: boolean;
+  labels: GhLabel[];
+  created_at: string;
+  updated_at: string;
+  merged_at: string | null;
+  auto_merge: unknown;
+  head: { sha: string };
+}
+
+export interface GhCheckRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  completed_at: string | null;
+  check_suite?: { id: number } | null;
+}
+
+export interface GhEvent {
+  event: string;
+  created_at: string;
+  label?: { name: string } | null;
+}
+
+/** An agent workflow run that is not completed, as the pipeline needs it. */
+export interface LiveAgentRun {
+  workflow: string;
+  title: string;
+  /** Pull request numbers the run is on (`pull_requests` of the workflow run). */
+  prs: number[];
+  state: 'working' | 'waiting';
+  start: string;
+}
+
+export interface Rollup {
+  checks: Checks;
+  failing: string[];
+  /** When it turned green or red (the latest `completed_at`), else null. */
+  at: string | null;
+}
+
+export interface Stuck {
+  sev: 'high' | 'med';
+  why: string;
+  fix: string;
+}
+
+export interface PipelineItem {
+  id: string;
+  project: string;
+  repo: string;
+  issue: number;
+  title: string;
+  pr: number | null;
+  stage: Stage;
+  since: string;
+  blockedBy: number[];
+  checks: Checks | null;
+  failing: string[];
+  events: { at: string; what: string }[];
+  stuck: Stuck | null;
+}
+
+const BAD = new Set(['failure', 'timed_out', 'cancelled']);
+
+/** The checks on a pull request's head, leaving out the ones `isAgent` says are an agent run's own jobs. */
+export function rollup(runs: GhCheckRun[], isAgent: (r: GhCheckRun) => boolean): Rollup {
+  const counted = runs.filter((r) => !isAgent(r));
+  if (counted.length === 0) return { checks: 'none', failing: [], at: null };
+  const failing = counted.filter((r) => r.conclusion !== null && BAD.has(r.conclusion)).map((r) => r.name);
+  const pending = counted.some((r) => r.status !== 'completed');
+  const at = counted.reduce<string | null>((a, r) => (r.completed_at && (!a || r.completed_at > a) ? r.completed_at : a), null);
+  if (failing.length) return { checks: 'red', failing, at };
+  if (pending) return { checks: 'pending', failing: [], at: null };
+  return { checks: 'green', failing: [], at };
+}
+
+/** The issues a pull request closes: `Closes #n`, `Fixes #n` or `Resolves #n`, any case. */
+export function linkedIssues(body: string | null): number[] {
+  const out: number[] = [];
+  for (const m of (body ?? '').matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi)) {
+    const n = Number(m[1]);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/** The issue numbers named by `Blocked by: #n` lines in a body, matched as the runner's gate in agent.yml
+ * matches them (`^\W*blocked by\W*:`, any case). */
+export function blockedByLines(body: string | null): number[] {
+  const out: number[] = [];
+  for (const line of (body ?? '').split('\n')) {
+    const m = /^\W*blocked by\W*:(.*)$/i.exec(line);
+    if (!m) continue;
+    for (const n of m[1].matchAll(/#(\d+)/g)) if (!out.includes(Number(n[1]))) out.push(Number(n[1]));
+  }
+  return out;
+}
+
+/** When `label` was last added, from an issue's or pull request's events, or null. */
+export function labelSince(events: GhEvent[], label: string): string | null {
+  let at: string | null = null;
+  for (const e of events) if (e.event === 'labeled' && e.label?.name === label && (!at || e.created_at > at)) at = e.created_at;
+  return at;
+}
+
+function lastEvent(events: GhEvent[], name: string): string | null {
+  let at: string | null = null;
+  for (const e of events) if (e.event === name && (!at || e.created_at > at)) at = e.created_at;
+  return at;
+}
+
+/** `2h 10m`, `40m`, `2h`, `1d 3h`. */
+export function dur(ms: number): string {
+  const x = Math.max(0, Math.round(ms / MIN));
+  if (x < 60) return `${x}m`;
+  if (x < 1440) return x % 60 ? `${Math.floor(x / 60)}h ${x % 60}m` : `${x / 60}h`;
+  const h = Math.floor((x % 1440) / 60);
+  return h ? `${Math.floor(x / 1440)}d ${h}h` : `${x / 1440}d`;
+}
+
+const has = (labels: GhLabel[], name: string) => labels.some((l) => l.name === name);
+
+const TRAIL: Record<string, (e: GhEvent) => string> = {
+  labeled: (e) => `labelled ${e.label?.name}`,
+  unlabeled: (e) => `unlabelled ${e.label?.name}`,
+  ready_for_review: () => 'ready for review',
+  convert_to_draft: () => 'converted to draft',
+  merged: () => 'merged',
+  closed: () => 'closed',
+  reopened: () => 'reopened',
+};
+
+export interface ItemInput {
+  repo: string;
+  issue: GhIssue;
+  issueEvents: GhEvent[];
+  /** The issue's pull request: its open one, else one merged in the last 24 hours, else null. */
+  pr: GhPull | null;
+  prEvents: GhEvent[];
+  /** The rollup of an open pull request's checks; null without one. */
+  rollup: Rollup | null;
+  /** Open issues it is blocked by. */
+  blockedBy: number[];
+  /** Agent workflow runs not completed in this repository. */
+  runs: LiveAgentRun[];
+}
+
+/** One issue and its pull request → its pipeline item, or null when it is not in the pipeline. */
+export function toItem(input: ItemInput, now: Date): PipelineItem | null {
+  const { repo, issue, pr, rollup: roll } = input;
+  const nowMs = now.getTime();
+  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= 24 * 60 * MIN ? pr : null;
+  const open = pr && pr.state === 'open' ? pr : null;
+  const reviewRun = open
+    ? input.runs.find((r) => r.workflow === 'Agent review' && (r.prs.includes(open.number) || r.title === open.title))
+    : undefined;
+  const issueSince = (label: string) => labelSince(input.issueEvents, label) ?? issue.created_at;
+  const prSince = (label: string) => labelSince(input.prEvents, label) ?? open!.created_at;
+
+  let stage: Stage;
+  let since: string;
+  if (merged) [stage, since] = ['merged', merged.merged_at!];
+  else if (open && has(open.labels, 'needs-owner')) [stage, since] = ['owner', prSince('needs-owner')];
+  else if (has(issue.labels, 'ready-for-human')) [stage, since] = ['parked', issueSince('ready-for-human')];
+  else if (open && open.auto_merge) [stage, since] = ['merging', open.updated_at];
+  else if (open && has(open.labels, 'agent-review')) [stage, since] = ['review', prSince('agent-review')];
+  else if (open && reviewRun) [stage, since] = ['review', reviewRun.start];
+  else if (open && !open.draft) [stage, since] = ['ready', lastEvent(input.prEvents, 'ready_for_review') ?? open.created_at];
+  else if (open) [stage, since] = ['checks', roll && (roll.checks === 'green' || roll.checks === 'red') && roll.at ? roll.at : open.created_at];
+  else if (has(issue.labels, 'agent-working')) [stage, since] = ['building', issueSince('agent-working')];
+  else if (has(issue.labels, 'ready-for-agent')) [stage, since] = ['queued', issueSince('ready-for-agent')];
+  else return null;
+
+  const thePr = open ?? merged;
+  const checks = open ? (roll?.checks ?? 'none') : null;
+  const failing = open && roll ? roll.failing : [];
+  const events = [
+    ...input.issueEvents.filter((e) => TRAIL[e.event]).map((e) => ({ at: e.created_at, what: TRAIL[e.event](e) })),
+    ...(thePr ? [{ at: thePr.created_at, what: `opened pull request #${thePr.number}` }] : []),
+    ...input.prEvents.filter((e) => TRAIL[e.event] && e.event !== 'closed').map((e) => ({ at: e.created_at, what: `#${thePr?.number}: ${TRAIL[e.event](e)}` })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+
+  const item: PipelineItem = {
+    id: `${repo}#${issue.number}`,
+    project: repo.split('/').pop() ?? repo,
+    repo,
+    issue: issue.number,
+    title: issue.title,
+    pr: thePr?.number ?? null,
+    stage,
+    since,
+    blockedBy: input.blockedBy,
+    checks,
+    failing,
+    events,
+    stuck: null,
+  };
+  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs }, now);
+  return item;
+}
+
+/** Whether an item will not move without the owner, why, and the command that unsticks it. First rule wins. */
+export function stuckOf(item: PipelineItem, ctx: { rollupAt: string | null; prBody: string | null; runs: LiveAgentRun[] }, now: Date): Stuck | null {
+  const nowMs = now.getTime();
+  const age = nowMs - Date.parse(item.since);
+  const { repo, pr, issue } = item;
+  if (item.stage === 'queued' && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued) {
+    return { sev: 'high', why: `Queued ${dur(age)}; no runner has picked it up`, fix: `gh run list --repo ${repo} --workflow agent.yml --status queued` };
+  }
+  if (item.stage === 'checks' && item.checks === 'green' && age > STUCK_AFTER_MS.checksGreen) {
+    return { sev: 'high', why: `Green for ${dur(age)}; waiting on nothing but the agent-review label`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };
+  }
+  if (item.checks === 'red' && ctx.rollupAt && nowMs - Date.parse(ctx.rollupAt) > STUCK_AFTER_MS.checksRed) {
+    return { sev: 'high', why: `Checks red for ${dur(nowMs - Date.parse(ctx.rollupAt))}: ${item.failing.join(', ')}`, fix: `gh pr checks ${pr} --repo ${repo}` };
+  }
+  if (item.stage === 'ready' && age > STUCK_AFTER_MS.ready) {
+    return { sev: 'high', why: `Ready for ${dur(age)}; not reviewed and not merging`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };
+  }
+  if (item.stage === 'building' && age > STUCK_AFTER_MS.building && !ctx.runs.some((r) => r.workflow === 'Agent' && r.state === 'working' && r.title === item.title)) {
+    return { sev: 'high', why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
+  }
+  if (item.stage === 'owner') {
+    const held = /Held for the owner: (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? '');
+    return { sev: 'med', why: held ? `Held for the owner: ${held[1]}` : 'Held for the owner', fix: `gh pr view ${pr} --repo ${repo} --web` };
+  }
+  if (item.stage === 'parked') {
+    return { sev: 'med', why: 'Agent parked it: ready-for-human', fix: `gh issue view ${issue} --repo ${repo} --web` };
+  }
+  return null;
+}

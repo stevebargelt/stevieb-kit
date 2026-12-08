@@ -26,6 +26,10 @@ export interface GhRun {
   conclusion: string | null;
   created_at: string;
   html_url: string;
+  /** The run's check suite: its jobs' check runs belong to it. */
+  check_suite_id?: number;
+  /** The pull requests a `pull_request` run is on. */
+  pull_requests?: { number: number }[];
 }
 
 export interface GhJob {
