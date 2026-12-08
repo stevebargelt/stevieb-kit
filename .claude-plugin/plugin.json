@@ -1,7 +1,7 @@
 {
   "name": "stevieb-kit",
   "version": "0.3.0",
-  "description": "Steve Bargelt's Kit: the skills, agent runners and installers every home repo installs.",
+  "description": "Steve Bargelt's Kit: the skills, agent runners and installers every home repo installs, including pin-bedrock-models, which verifies the Bedrock models an AWS role can call and pins Claude Code's model aliases to them.",
   "author": {
     "name": "Steve Bargelt"
   },

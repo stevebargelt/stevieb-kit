@@ -1,6 +1,6 @@
 // The one sanitiser for AWS error text. Only the account id and role name may be stored or shown:
 // ARNs, assumed-role session names (often an email), bare emails, key ids and account ids are replaced with
-// neutral tokens, whitespace is collapsed, and the length is capped. Shared by server and UI; no imports.
+// neutral tokens, whitespace is collapsed, and the length is capped. Used by every message that is stored or printed; no imports.
 
 export const MESSAGE_CAP = 300;
 

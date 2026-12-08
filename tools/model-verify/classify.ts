@@ -1,4 +1,4 @@
-// Pure classification and merge logic for the Settings "Models" verification.
+// Pure classification and merge logic for verifying Bedrock routes.
 // No AWS SDK imports and no I/O: raw probe facts go in, user-facing statuses come out at read time.
 // Only a successful real call (ProbeRecord.ok) earns 'verified usable'. An unrecognised error is
 // always 'could not be determined' - never defaulted to 'not enabled' or 'denied'.

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# build-bundle: builds model-verify (main.ts and everything it imports, the AWS SDK included) into one
+# file that runs with plain `node`, no install: skills/pin-bedrock-models/scripts/model-verify.cjs.
+# The bundler is esbuild at the exact version pinned in package.json; run `npm ci` here first.
+#
+#   tools/model-verify/build-bundle            rebuild the committed bundle
+#   tools/model-verify/build-bundle --check    fail when the committed bundle differs from a fresh build
+#
+# The bundle's first line refuses a Node older than MIN_NODE in one sentence, before anything else runs.
+# MIN_NODE follows the AWS SDK's own floor (its package.json "engines"); the skill states the same number.
+
+set -euo pipefail
+
+MIN_NODE=20
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KIT="$(cd "$HERE/../.." && pwd)"
+OUT="$KIT/skills/pin-bedrock-models/scripts/model-verify.cjs"
+ESBUILD="$HERE/node_modules/.bin/esbuild"
+[[ -x "$ESBUILD" ]] || { echo "build-bundle: no esbuild in $HERE/node_modules; run: npm ci --prefix tools/model-verify" >&2; exit 2; }
+
+GUARD="if (+process.versions.node.split('.')[0] < $MIN_NODE) { console.error('model-verify needs Node $MIN_NODE or newer; this is Node ' + process.versions.node + '.'); process.exit(1); }"
+
+build() { # build <outfile>
+  (cd "$HERE" && "$ESBUILD" main.ts --bundle --platform=node --format=cjs --target="node$MIN_NODE" \
+    --minify --legal-comments=none --log-level=warning \
+    --banner:js="// Built by tools/model-verify/build-bundle from tools/model-verify/. Do not edit; rebuild.
+\"use strict\";$GUARD" --outfile="$1")
+}
+
+if [[ "${1:-}" == --check ]]; then
+  T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+  build "$T/model-verify.cjs"
+  if cmp -s "$T/model-verify.cjs" "$OUT"; then
+    echo "ok    the committed bundle matches a fresh build"
+  else
+    echo "FAIL  ${OUT#"$KIT"/} is stale or missing: run tools/model-verify/build-bundle and commit it"
+    exit 1
+  fi
+else
+  mkdir -p "$(dirname "$OUT")"
+  build "$OUT"
+  echo "built ${OUT#"$KIT"/} ($(wc -c < "$OUT") bytes)"
+fi

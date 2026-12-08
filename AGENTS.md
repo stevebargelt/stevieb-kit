@@ -11,6 +11,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | `.claude-plugin/` | The plugin and its marketplace (`stevieb-kit@stevieb-kit`) |
 | `skills/<name>/SKILL.md` | The Kit's own skills. A skill another plugin ships (Matt Pocock's, pstack) is never copied here |
 | `skills/<name>/scripts/` | A skill's scripts and their tests (`test-<name>`), run by CI. Not a root `bin/`: a plugin's `bin/` ships as commands |
+| `tools/model-verify/` | The Bedrock model verifier and alias sync (TypeScript, tests, `build-bundle`). The `pin-bedrock-models` skill runs its committed bundle |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
 | `.github/release/` | The release-tag version check and its test, run by CI |
 | `docs/adr/` | The Kit's decisions |
@@ -33,8 +34,9 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
   resolves to Claude Code's current model for it. A machine that wants another model, or runs on
   Amazon Bedrock (`CLAUDE_CODE_USE_BEDROCK=1`, where an Anthropic model ID does not resolve), maps
   each alias in its own Claude Code settings (`~/.claude/settings.json`, under `env`):
-  `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and
-  `ANTHROPIC_DEFAULT_HAIKU_MODEL`, each set to the Bedrock model ID or inference profile. A
+  `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`
+  and `ANTHROPIC_DEFAULT_HAIKU_MODEL`, each set to the Bedrock model ID or inference profile; the
+  `pin-bedrock-models` skill verifies which ones the machine's AWS role can call and sets them. A
   GitHub Actions runner has no `~/.claude`: it sets the same variables under `env` in its
   workflow's `settings` input. Enforced by `runners/github-actions/bin/test-install-dry-run`, which fails on a full model ID
   in the templates, the baseline, the skills or the golden files.

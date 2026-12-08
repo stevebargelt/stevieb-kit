@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# test-pin-bedrock-models: drives the committed bundle (model-verify.cjs) with plain `node`, copied
+# into a temp directory with no node_modules anywhere above it, against a made-up results file and
+# a throwaway home. No AWS call is made: only `check`, `sync` and `show`, which read files.
+#
+# The results file: account 123456789012, role example-role, us-east-1. Sonnet 5.5, Sonnet 5,
+# Haiku 5.5 and Haiku 4.5 usable; Opus 5.5 and Fable 5.2 denied.
+#
+# Prints one line per check; exits 1 if any fails.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KIT="$(cd "$HERE/../../.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+cp "$HERE/model-verify.cjs" "$T/bin/"
+MV="$T/bin/model-verify.cjs"
+FAILED=0
+ok()   { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; [[ -f "$T/out" ]] && sed 's/^/        /' "$T/out"; FAILED=1; }
+
+# Route ids are put together here, so this file names no full model ID (the Kit's alias-only check).
+C=claude
+SONNET="us.anthropic.$C-sonnet-5-5"
+HAIKU="us.anthropic.$C-haiku-5-5"
+route() { # route <family> <version> <ok|denied>
+  local probe
+  if [[ "$3" == ok ]]; then probe='"lastDefinitive":{"ok":true,"attempts":1,"timestamp":"2026-01-01T00:00:00Z"},"lastVerifiedAt":"2026-01-01T00:00:00Z"'
+  else probe='"lastDefinitive":{"ok":false,"errorName":"AccessDeniedException","httpStatus":403,"message":"explicit deny","attempts":1,"timestamp":"2026-01-01T00:00:00Z"}'; fi
+  printf '{"modelId":"anthropic.%s-%s-%s","modelName":"%s %s","provider":"Anthropic","lifecycle":"ACTIVE","region":"us-east-1","routes":[{"modelId":"anthropic.%s-%s-%s","modelName":"%s %s","provider":"Anthropic","lifecycle":"ACTIVE","kind":"profile","routeId":"us.anthropic.%s-%s-%s","region":"us-east-1","listed":true,%s}]}' \
+    "$C" "$1" "$2" "$1" "$2" "$C" "$1" "$2" "$1" "$2" "$C" "$1" "$2" "$probe"
+}
+cat > "$T/results.json" <<EOF
+{"version":1,"facts":{"123456789012:example-role:us-east-1":{"identity":{"accountId":"123456789012","roleName":"example-role"},"region":"us-east-1","updatedAt":"2026-01-01T00:00:00.000Z","models":[
+$(route sonnet 5-5 ok),$(route sonnet 5 ok),$(route haiku 5-5 ok),$(route haiku 4-5 ok),$(route opus 5-5 denied),$(route fable 5-2 denied)]}}}
+EOF
+
+# home <name>: a fresh throwaway home with ~/.claude/settings.json holding <json>
+home() { H="$T/$1"; mkdir -p "$H/.claude"; printf '%s\n' "$2" > "$H/.claude/settings.json"; }
+# mvc <args...>: runs the bundle in $H with nothing from this shell's Claude Code or AWS setup
+mvc() { env -i PATH="$PATH" HOME="$H" ${EXTRA:+"$EXTRA"} node "$MV" "$@" --file "$T/results.json" > "$T/out" 2>&1; }
+backups() { find "$1" -maxdepth 1 -name 'settings.json.bak-*' | wc -l | tr -d ' '; }
+jq_env() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(s.env[process.argv[2]] ?? "(unset)")' "$1" "$2"; }
+
+# --- Not on Bedrock: the write is refused, the file is byte-for-byte unchanged, no backup.
+home off '{"model":"opus","env":{"AWS_PROFILE":"work"}}'
+cp "$H/.claude/settings.json" "$T/off-before"
+if ! mvc sync --write && cmp -s "$H/.claude/settings.json" "$T/off-before" && [[ "$(backups "$H/.claude")" -eq 0 ]] \
+   && grep -q '^Claude Code is not on Bedrock here' "$T/out" && [[ "$(wc -l < "$T/out")" -eq 1 ]]; then
+  ok "not on Bedrock: sync --write exits non-zero in one sentence, settings unchanged, no backup"
+else fail "not on Bedrock: sync --write must refuse and change nothing"; fi
+if ! mvc sync && ! mvc check; then ok "not on Bedrock: the dry run and check refuse too"; else fail "not on Bedrock: the dry run and check must refuse"; fi
+rm -rf "$H/.claude"
+if ! EXTRA=CLAUDE_CODE_USE_BEDROCK=1 mvc sync --write && grep -q '^No Claude Code settings file at ' "$T/out" && [[ "$(wc -l < "$T/out")" -eq 1 ]]; then
+  ok "no settings file: one plain sentence, no stack trace"
+else fail "no settings file: must refuse in one plain sentence"; fi
+
+# --- On Bedrock: dry run, write, second write, the remembered refusals.
+home on '{"model":"opus","permissions":{"allow":["Bash(ls)"]},"env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_PROFILE":"work"}}'
+S="$H/.claude/settings.json"
+mkdir -p "$H/.claude/cache"; echo '{}' > "$H/.claude/cache/model-access.json"
+cp "$S" "$T/on-before"
+if mvc check; then ok "on Bedrock: check passes"; else fail "on Bedrock: check must pass"; fi
+if mvc sync && cmp -s "$S" "$T/on-before" && [[ "$(backups "$H/.claude")" -eq 0 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
+  ok "dry run: settings, backups and the cache unchanged"
+else fail "dry run must change nothing"; fi
+if mvc sync --write && [[ "$(backups "$H/.claude")" -eq 1 ]] \
+   && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_OPUS_MODEL)" == "$SONNET" ]] && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_FABLE_MODEL)" == "$SONNET" ]] \
+   && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_SONNET_MODEL)" == "$SONNET" ]] && [[ "$(jq_env "$S" ANTHROPIC_DEFAULT_HAIKU_MODEL)" == "$HAIKU" ]] \
+   && [[ "$(jq_env "$S" AWS_PROFILE)" == work ]] && [[ "$(jq_env "$S" CLAUDE_CODE_USE_BEDROCK)" == 1 ]]; then
+  ok "write: backed up; opus, fable and sonnet on the newest usable Sonnet, haiku on the newest usable Haiku"
+else fail "write: wrong aliases or no backup"; fi
+if node -e 'const f=require("fs"),[a,b]=process.argv.slice(1).map(p=>JSON.parse(f.readFileSync(p,"utf8")));delete a.env;delete b.env;process.exit(JSON.stringify(a)===JSON.stringify(b)?0:1)' "$T/on-before" "$S"; then
+  ok "write: model and every other top-level key unchanged"
+else fail "write: a key outside env changed"; fi
+if [[ ! -e "$H/.claude/cache/model-access.json" ]] && grep -q "^Deleted $H/.claude/cache/model-access.json" "$T/out"; then
+  ok "write that changed something: cache/model-access.json deleted, and said so"
+else fail "write that changed something must delete cache/model-access.json"; fi
+cp "$S" "$T/on-written"; echo '{}' > "$H/.claude/cache/model-access.json"
+if mvc sync --write && cmp -s "$S" "$T/on-written" && [[ "$(backups "$H/.claude")" -eq 1 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
+  ok "second write: nothing changes, no new backup, the cache stays"
+else fail "second write must change nothing"; fi
+
+# --- CLAUDE_CONFIG_DIR: read and written there; ~/.claude untouched.
+home cfg '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}'
+cp "$H/.claude/settings.json" "$T/cfg-home-before"
+mkdir -p "$T/cfgdir/cache"; echo '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}' > "$T/cfgdir/settings.json"; echo '{}' > "$T/cfgdir/cache/model-access.json"
+mkdir -p "$H/.claude/cache"; echo '{}' > "$H/.claude/cache/model-access.json"
+if EXTRA="CLAUDE_CONFIG_DIR=$T/cfgdir" mvc sync --write && [[ "$(jq_env "$T/cfgdir/settings.json" ANTHROPIC_DEFAULT_HAIKU_MODEL)" == "$HAIKU" ]] \
+   && [[ "$(backups "$T/cfgdir")" -eq 1 ]] && [[ ! -e "$T/cfgdir/cache/model-access.json" ]] \
+   && cmp -s "$H/.claude/settings.json" "$T/cfg-home-before" && [[ "$(backups "$H/.claude")" -eq 0 ]] && [[ -f "$H/.claude/cache/model-access.json" ]]; then
+  ok "CLAUDE_CONFIG_DIR: settings and cache there, ~/.claude untouched"
+else fail "CLAUDE_CONFIG_DIR must be used instead of ~/.claude"; fi
+
+# --- Safe to paste: show --mask prints neither the account id nor the role; sync never does.
+home mask '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}'
+if mvc show && grep -q 123456789012 "$T/out" && grep -q example-role "$T/out"; then ok "show prints the account and role"; else fail "show must print the account and role"; fi
+if mvc show --mask && grep -q 'verified usable' "$T/out" && ! grep -qE '[0-9]{12}' "$T/out" && ! grep -q example-role "$T/out"; then
+  ok "show --mask: no 12-digit account id, no role name"
+else fail "show --mask leaked the account id or role"; fi
+mvc sync --write; cat "$T/out" > "$T/sync-out"
+if ! grep -qE '[0-9]{12}' "$T/sync-out" && ! grep -q example-role "$T/sync-out"; then ok "sync prints neither"; else fail "sync leaked the account id or role"; fi
+
+# --- Plain node only, of a version it supports.
+echo "Object.defineProperty(process,'versions',{value:{...process.versions,node:'18.19.0'}})" > "$T/old-node.cjs"
+if ! node --require "$T/old-node.cjs" "$MV" show > "$T/out" 2>&1 && [[ "$(cat "$T/out")" == "model-verify needs Node 20 or newer; this is Node 18.19.0." ]]; then
+  ok "an older Node is refused in one sentence"
+else fail "an older Node must be refused in one sentence"; fi
+if grep -q 'Node 20 or newer' "$HERE/../SKILL.md"; then ok "SKILL.md states the same minimum Node"; else fail "SKILL.md must state Node 20 or newer"; fi
+
+# --- The skill passes the mask option on every plan, run and show it names.
+if ! grep -E '"\$MV" (plan|run|show)' "$HERE/../SKILL.md" | grep -vq -- '--mask' && grep -qE '"\$MV" (plan|run|show)' "$HERE/../SKILL.md"; then
+  ok "SKILL.md passes --mask on every plan, run and show"
+else fail "SKILL.md must pass --mask on every plan, run and show"; fi
+
+# --- Wording: the tool is a command-line tool; no source file or README mentions a dashboard, a server or
+# Settings > Models.
+if hits="$(grep -rniE '\b(dashboard|server)\b|settings[^a-z]{1,5}models' "$KIT/tools/model-verify" --include='*.ts' --include='*.md' --exclude-dir=node_modules)"; then
+  echo "$hits" > "$T/out"; fail "tools/model-verify mentions a dashboard, a server or Settings > Models"
+else ok "tools/model-verify mentions no dashboard, server or Settings > Models"; fi
+
+exit "$FAILED"

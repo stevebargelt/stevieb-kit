@@ -1,13 +1,7 @@
-// Shared contract for the Settings "Models" section: which Bedrock models the dashboard
-// server's own AWS role can actually invoke, verified by a real 1-token test call.
-//
-// Routes (Express, server/bedrock-models-routes.ts):
-//   GET  /api/bedrock-models          stored last-good facts + derived statuses + free discovery + current
-//                                     consent plan. Read-only: never invokes a model. ?refresh=true re-runs
-//                                     free discovery only.
-//   PUT  /api/bedrock-models/config   body BedrockModelsConfig; validated regions/providers.
-//   POST /api/bedrock-models/verify   body VerifyRequest; the only path that spends money. Requires the
-//                                     server-issued planHash. 409 drift/busy, 400 over cap, 429 min interval.
+// Shared types for model-verify: which Bedrock models the AWS role this shell uses can actually invoke,
+// verified by a real 1-token test call. The commands (cli.ts) are `plan` (free discovery and the consent
+// plan, never invokes a model), `run` (the only command that spends money; it echoes the plan's hash) and
+// `show` (the saved results, no AWS calls).
 //
 // Persistence stores raw FACTS (ProbeRecord is outcome-class-free); user-facing ModelStatus is derived at
 // read time so classification rules can change without re-probing. Only accountId and roleName identify the
@@ -78,7 +72,7 @@ export interface StoredRegionFacts {
 }
 
 export interface BedrockModelsConfig {
-  /** Regions to check; default is the server's resolved region (AWS_REGION, else us-east-1). */
+  /** Regions to check; default is the resolved region (AWS_REGION, else us-east-1). */
   regions: string[];
   /** Provider allowlist for the candidate set; default ['Anthropic']. */
   providers: string[];
@@ -155,7 +149,7 @@ export interface PlanRoute {
   region: string;
 }
 
-/** Server-authored consent plan: exactly what a verify run will call. */
+/** The consent plan: exactly what a verify run will call. */
 export interface VerifyPlan {
   /** Deterministic hash over (identity, region set, sorted route ids, cap). POST must echo it. */
   planHash: string;
@@ -164,7 +158,7 @@ export interface VerifyPlan {
   routes: PlanRoute[];
   /** Number of routes (one call each); retry headroom is stated in notes. */
   callCount: number;
-  /** Hard server-side cap on total calls in a run, counting every retry attempt. */
+  /** Hard cap on total calls in a run, counting every retry attempt. */
   perRunCap: number;
   /** Dated worst-case cost ceiling in USD; an estimate, not a price table. */
   costCeilingUsd: number;
@@ -194,46 +188,4 @@ export interface DiscoveryResult {
   problemDetail?: string;
   /** ISO time of this discovery. */
   discoveredAt: string;
-}
-
-/** GET /api/bedrock-models */
-export interface BedrockModelsResponse {
-  config: BedrockModelsConfig;
-  /** Current caller identity from STS, or null when it could not be determined. */
-  identity: CallerIdentity | null;
-  /** Identity the stored results belong to; may differ from `identity`. */
-  storedIdentity: CallerIdentity | null;
-  /** True when stored results belong to a different identity than the current one. */
-  storedIdentityIsStale: boolean;
-  /** Last-good results with statuses derived at read time. */
-  models: ModelView[];
-  /** ISO time the shown results were last written. */
-  resultsAt: string | null;
-  runState: RunState;
-  discovery: { problem: DiscoveryProblem; problemDetail?: string; discoveredAt: string | null };
-  /** Current consent plan for the default selection; null when none can be built. */
-  plan: VerifyPlan | null;
-  /** Set when the plan was refused (e.g. over the per-run cap). */
-  planRefusal?: { reason: 'over-cap'; requested: number; cap: number };
-}
-
-/** POST /api/bedrock-models/verify (200). Credential failure is a run-level state, never an empty list. */
-export interface VerifyResponse extends BedrockModelsResponse {
-  run: {
-    startedAt: string;
-    finishedAt: string;
-    callsMade: number;
-    notChecked: number;
-    coalesced: boolean;
-  };
-}
-
-/** Error bodies: 409 drift/busy (drift carries the new plan), 400 over-cap, 429 min-interval. */
-export interface VerifyErrorResponse {
-  error: 'plan-drift' | 'busy' | 'over-cap' | 'min-interval' | 'bad-request';
-  message: string;
-  plan?: VerifyPlan;
-  requested?: number;
-  cap?: number;
-  retryAfterSeconds?: number;
 }

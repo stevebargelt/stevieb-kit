@@ -25,7 +25,7 @@ import type {
   VerifySelection,
 } from './types.js';
 
-/** Hard server-side cap on calls in one verification run (counts every attempt, including retries). */
+/** Hard cap on calls in one verification run (counts every attempt, including retries). */
 export const PER_RUN_CAP = 50;
 export const DEFAULT_PROVIDERS = ['Anthropic'];
 const FALLBACK_REGION = 'us-east-1';
@@ -81,7 +81,7 @@ function isAccessDenied(err: unknown): boolean {
 }
 
 export const NO_ROLE_ACCESS_DETAIL =
-  'AWS refused this role: your login has no access to it. Logging in again will not fix this; check which AWS profile and role the dashboard server runs as.';
+  'AWS refused this role: your login has no access to it. Logging in again will not fix this; check which AWS profile and role this shell uses.';
 
 /** Name plus the message through the shared sanitiser (ARNs, session names, emails, account ids), capped at 200. */
 function describeError(err: unknown): string {
@@ -263,7 +263,7 @@ function hashPlan(identity: CallerIdentity, regions: string[], keys: string[], c
 }
 
 /**
- * Server-authored consent plan for a selection against a discovery result. Over-cap selections are
+ * The consent plan for a selection against a discovery result. Over-cap selections are
  * refused with the count, never truncated; route keys outside the candidate set are refused, not dropped.
  */
 export function buildPlan(
@@ -323,7 +323,7 @@ export function buildPlan(
       `Makes ${callCount} real Bedrock Converse call(s), one per route listed, each a 1-token text request (max output 1 token), as ${role} in account ${identity.accountId}.`,
       `A throttled call may be retried with backoff, but every attempt counts toward a hard cap of ${cap} calls per run.`,
       `Cost ceiling is an estimate dated ${COST_ESTIMATE_DATE} (up to ${COST_INPUT_TOKENS_CEILING} input tokens at an assumed $${COST_INPUT_USD_PER_MTOK}/M plus ${COST_OUTPUT_TOKENS} output token at an assumed $${COST_OUTPUT_USD_PER_MTOK}/M, per call), not a quote. Failed or throttled calls are generally not billed.`,
-      'These calls appear in Bedrock usage logs and invocation logging under the server role, and are not filtered out of the existing Bedrock usage views.',
+      'These calls appear in Bedrock usage logs and invocation logging under this role, and are not filtered out of the existing Bedrock usage views.',
       `Plan computed ${planDate}.`,
     ],
   };
