@@ -1,0 +1,101 @@
+// GitHub Actions runs and jobs → agent runs. Pure: the poller (github.ts) fetches, this decides.
+
+/** The jobs in runners/github-actions/templates/agent-runner/ that hold the Claude step (runs.test.ts derives
+ * this list from the templates, so it cannot drift). A queued job lists no steps yet; its name is all there is. A matrix job's
+ * name carries its values after the key (`resolve (123)`). */
+export const AGENT_JOB_NAMES = ['docs', 'fail', 'implement', 'prove', 'resolve', 'respond', 'review'];
+
+/** The step that marks a job as an agent run: `Run anthropics/claude-code-action@v1`. */
+export const CLAUDE_STEP = 'claude-code-action';
+
+const JOB_LABELS: Record<string, string> = {
+  Agent: 'build',
+  'Agent review': 'review',
+  'Agent mention': '@claude reply',
+  'Agent checks': 'dev checks',
+  'Agent docs pass': 'docs pass',
+  'Agent architecture review': 'architecture',
+  'Agent update branch': 'branch update',
+};
+
+export interface GhRun {
+  id: number;
+  name: string | null;
+  display_title: string;
+  status: string | null;
+  conclusion: string | null;
+  created_at: string;
+  html_url: string;
+}
+
+export interface GhJob {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  html_url: string | null;
+  steps?: { name: string }[];
+}
+
+export type RunState = 'working' | 'waiting' | 'done';
+
+export interface AgentRun {
+  kind: 'run';
+  id: string;
+  project: string;
+  repo: string;
+  job: string;
+  title: string;
+  state: RunState;
+  /** The job's conclusion when done (`success`, `failure`, `cancelled`, ...), else null. */
+  conclusion: string | null;
+  /** ISO times. A waiting item starts when the run was created; a job when it started. */
+  start: string;
+  end: string | null;
+  url: string;
+}
+
+/** Runs worth fetching jobs for: an Agent workflow that was not skipped. Most runs are skipped by design. */
+export function isAgentWorkflowRun(run: GhRun): boolean {
+  return (run.name ?? '').startsWith('Agent') && run.conclusion !== 'skipped';
+}
+
+export function jobLabel(workflowName: string): string {
+  return JOB_LABELS[workflowName] ?? (workflowName.replace(/^Agent\s*/, '').toLowerCase() || 'agent');
+}
+
+function isAgentJob(job: GhJob): boolean {
+  if (job.conclusion === 'skipped') return false;
+  const steps = job.steps ?? [];
+  if (steps.some((s) => s.name.includes(CLAUDE_STEP))) return true;
+  return job.status !== 'in_progress' && job.status !== 'completed' && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name.replace(/ \(.*\)$/, ''));
+}
+
+/** One run and its jobs → its agent runs. A run that is not completed and has no job started or completed
+ * is one waiting item (held by a concurrency group, or never picked up), timed from the run's creation. */
+export function toAgentRuns(repo: string, run: GhRun, jobs: GhJob[]): AgentRun[] {
+  const project = repo.split('/').pop() ?? repo;
+  const job = jobLabel(run.name ?? '');
+  const base = { kind: 'run' as const, project, repo, job, title: run.display_title };
+  const out: AgentRun[] = [];
+  for (const j of jobs) {
+    if (!isAgentJob(j)) continue;
+    const state: RunState = j.status === 'in_progress' ? 'working' : j.status === 'completed' ? 'done' : 'waiting';
+    out.push({
+      ...base,
+      id: `${repo}#job${j.id}`,
+      state,
+      conclusion: state === 'done' ? j.conclusion : null,
+      start: (state === 'waiting' ? null : j.started_at) ?? run.created_at,
+      end: state === 'done' ? (j.completed_at ?? j.started_at ?? run.created_at) : null,
+      url: j.html_url ?? run.html_url,
+    });
+  }
+  const anyStarted = jobs.some((j) => j.status === 'in_progress' || j.status === 'completed');
+  if (out.length === 0 && run.status !== 'completed' && !anyStarted) {
+    out.push({ ...base, id: `${repo}#run${run.id}`, state: 'waiting', conclusion: null, start: run.created_at, end: null, url: run.html_url });
+  }
+  return out;
+}

@@ -1,0 +1,61 @@
+// The commands as the owner runs them: the committed bundle (pulse.cjs) with plain node, so main.ts's wiring of
+// flags and environment (--json, --sample, PULSE_PORT, CLAUDE_CONFIG_DIR, PULSE_CODE_ROOT) is what is tested.
+
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+const BUNDLE = fileURLToPath(new URL('./pulse.cjs', import.meta.url));
+let dir: string;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-cli-'));
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+/** Runs the bundle with no `gh` on PATH and a made-up home, so nothing of this machine is read. */
+const env = (extra: Record<string, string> = {}) => ({ PATH: '', HOME: path.join(dir, 'home'), ...extra });
+
+describe('pulse', () => {
+  it('--sample --json prints the sample reading', () => {
+    const out = JSON.parse(execFileSync(process.execPath, [BUNDLE, '--sample', '--json'], { env: env(), encoding: 'utf8' }));
+    expect(out).toMatchObject({ sample: true, ready: true });
+    expect(out.lanes.length).toBeGreaterThan(0);
+  });
+
+  it('--json reads sessions from $CLAUDE_CONFIG_DIR, names the project under $PULSE_CODE_ROOT, and says GitHub has no token', () => {
+    const claude = path.join(dir, 'claude');
+    const root = path.join(dir, 'src');
+    fs.mkdirSync(path.join(claude, 'projects', 'p'), { recursive: true });
+    const ts = new Date().toISOString();
+    fs.writeFileSync(path.join(claude, 'projects', 'p', 's1.jsonl'), JSON.stringify({ timestamp: ts, cwd: path.join(root, 'acorn', 'web'), aiTitle: 'Fix it' }) + '\n');
+    const out = JSON.parse(
+      execFileSync(process.execPath, [BUNDLE, '--json'], { env: env({ CLAUDE_CONFIG_DIR: claude, PULSE_CODE_ROOT: root }), encoding: 'utf8' }),
+    );
+    expect(out).toMatchObject({ sample: false, ready: true, errors: ['github: no GitHub token: run `gh auth login`'] });
+    expect(out.sessions).toEqual([expect.objectContaining({ kind: 'claude', project: 'acorn', title: 'Fix it', state: 'working' })]);
+  });
+
+  it('serves on $PULSE_PORT, bound to 127.0.0.1', async () => {
+    const port = await new Promise<number>((resolve) => {
+      const s = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = (s.address() as net.AddressInfo).port;
+        s.close(() => resolve(p));
+      });
+    });
+    const child = spawn(process.execPath, [BUNDLE, '--sample'], { env: env({ PULSE_PORT: String(port) }) });
+    try {
+      const line = await new Promise<string>((resolve, reject) => {
+        child.stdout.on('data', (d: Buffer) => resolve(d.toString()));
+        child.on('exit', (code) => reject(new Error(`pulse exited ${code}`)));
+      });
+      expect(line).toContain(`on http://127.0.0.1:${port}`);
+      expect(await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()).toMatchObject({ sample: true });
+    } finally {
+      child.kill();
+    }
+  });
+});

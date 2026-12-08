@@ -1,0 +1,51 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { GitHubClient, GitHubSource } from './github.js';
+import { Pulse } from './pulse.js';
+import { SessionSource } from './sessions.js';
+
+const now = new Date('2026-01-02T12:00:00Z');
+// A real SessionSource over folders that do not exist: no sessions.
+const nowhere = path.join(os.tmpdir(), 'pulse-no-such-dir');
+const sessions = new SessionSource({ claudeDir: nowhere, codexDir: nowhere, codeRoot: nowhere });
+
+describe('Pulse', () => {
+  it('is not ready before its first reading', () => {
+    const p = new Pulse({ github: null, githubError: null, sessions });
+    expect(p.state(now).ready).toBe(false);
+  });
+
+  it('shows a GitHub error in one line and still reads the sessions', async () => {
+    const client = new GitHubClient(async () => new Response('{}', { status: 502 }), 't');
+    const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
+    await p.tick(now);
+    expect(p.state(now)).toMatchObject({ ready: true, errors: ['github: GitHub 502 for /user/repos'] });
+  });
+
+  it('keeps reading sessions while a slow GitHub read is still going, and does not start it twice', async () => {
+    const claude = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-p-'));
+    try {
+      let calls = 0;
+      const client = new GitHubClient(() => (calls++, new Promise<Response>(() => {})), 't');
+      const live = new SessionSource({ claudeDir: claude, codexDir: nowhere, codeRoot: nowhere });
+      const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions: live });
+      void p.tick(now);
+      fs.mkdirSync(path.join(claude, 'projects', 'x'), { recursive: true });
+      fs.writeFileSync(path.join(claude, 'projects', 'x', 's.jsonl'), `{"timestamp":"${now.toISOString()}"}\n`);
+      const later = new Date(now.getTime() + 40_000);
+      await p.tick(later);
+      expect(p.state(later).sessions).toHaveLength(1);
+      expect(calls).toBe(1);
+    } finally {
+      fs.rmSync(claude, { recursive: true, force: true });
+    }
+  });
+
+  it('without a gh token says so and reads only the sessions', async () => {
+    const p = new Pulse({ github: null, githubError: 'no GitHub token: run `gh auth login`', sessions });
+    await p.tick(now);
+    expect(p.state(now)).toMatchObject({ ready: true, repoCount: 0, rateRemaining: null, errors: ['github: no GitHub token: run `gh auth login`'] });
+  });
+});

@@ -1,0 +1,123 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { AGENT_JOB_NAMES,isAgentWorkflowRun, jobLabel, toAgentRuns, type GhJob, type GhRun } from './runs.js';
+
+const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../runners/github-actions/templates/agent-runner');
+
+const run = (over: Partial<GhRun> = {}): GhRun => ({
+  id: 7,
+  name: 'Agent',
+  display_title: 'Add CSV export',
+  status: 'in_progress',
+  conclusion: null,
+  created_at: '2026-01-02T10:00:00Z',
+  html_url: 'https://github.com/example/acorn/actions/runs/7',
+  ...over,
+});
+const job = (over: Partial<GhJob> = {}): GhJob => ({
+  id: 70,
+  name: 'implement',
+  status: 'in_progress',
+  conclusion: null,
+  started_at: '2026-01-02T10:01:00Z',
+  completed_at: null,
+  html_url: 'https://github.com/example/acorn/actions/runs/7/job/70',
+  steps: [{ name: 'Set up job' }, { name: 'Run anthropics/claude-code-action@v1' }],
+  ...over,
+});
+
+describe('the job names that hold the Claude step', () => {
+  it('match the agent-runner templates, so a new or renamed job cannot drift', () => {
+    const found = new Set<string>();
+    for (const f of fs.readdirSync(TEMPLATES).filter((f) => f.endsWith('.yml'))) {
+      const text = fs.readFileSync(path.join(TEMPLATES, f), 'utf8');
+      const jobsAt = text.indexOf('\njobs:\n');
+      // Each job is a two-space key under `jobs:`; its body runs to the next one.
+      const blocks = text.slice(jobsAt).split(/\n(?=  [A-Za-z0-9_-]+:\s*\n)/).slice(1);
+      for (const b of blocks) {
+        const name = /^ {2}([A-Za-z0-9_-]+):/.exec(b)![1];
+        if (/^\s+uses: anthropics\/claude-code-action@/m.test(b)) found.add(name);
+      }
+    }
+    expect([...found].sort()).toEqual([...AGENT_JOB_NAMES].sort());
+    expect(found.size).toBeGreaterThan(3);
+  });
+});
+
+describe('isAgentWorkflowRun', () => {
+  it('keeps Agent workflows that were not skipped', () => {
+    expect(isAgentWorkflowRun(run())).toBe(true);
+    expect(isAgentWorkflowRun(run({ name: 'Agent review', status: 'completed', conclusion: 'success' }))).toBe(true);
+  });
+  it('drops skipped runs and other workflows', () => {
+    expect(isAgentWorkflowRun(run({ status: 'completed', conclusion: 'skipped' }))).toBe(false);
+    expect(isAgentWorkflowRun(run({ name: 'CI' }))).toBe(false);
+    expect(isAgentWorkflowRun(run({ name: null }))).toBe(false);
+  });
+});
+
+describe('toAgentRuns', () => {
+  it('a job with the claude-code-action step that is in progress is working, linked to the job', () => {
+    const [a, ...rest] = toAgentRuns('example/acorn', run(), [job()]);
+    expect(rest).toEqual([]);
+    expect(a).toMatchObject({ project: 'acorn', job: 'build', title: 'Add CSV export', state: 'working', start: '2026-01-02T10:01:00Z', end: null, url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
+  });
+
+  it('a completed job is done and keeps its conclusion', () => {
+    const [a] = toAgentRuns('example/acorn', run({ status: 'completed', conclusion: 'failure' }), [
+      job({ status: 'completed', conclusion: 'failure', completed_at: '2026-01-02T10:20:00Z' }),
+    ]);
+    expect(a).toMatchObject({ state: 'done', conclusion: 'failure', end: '2026-01-02T10:20:00Z' });
+  });
+
+  it('skips skipped jobs and jobs without the Claude step', () => {
+    const jobs = [
+      job({ id: 1, status: 'completed', conclusion: 'skipped', steps: [{ name: 'Run anthropics/claude-code-action@v1' }] }),
+      job({ id: 2, name: 'gate', status: 'completed', conclusion: 'success', steps: [{ name: 'Check labels' }] }),
+    ];
+    expect(toAgentRuns('example/acorn', run({ status: 'completed', conclusion: 'success' }), jobs)).toEqual([]);
+  });
+
+  it('matches the step by name containing claude-code-action', () => {
+    const [a] = toAgentRuns('example/acorn', run(), [job({ name: 'anything', steps: [{ name: 'Run anthropics/claude-code-action@v2' }] })]);
+    expect(a?.state).toBe('working');
+  });
+
+  it('a queued job with no steps yet counts only when its name is an agent job, as waiting from the run', () => {
+    const r = run({ status: 'queued' });
+    const queued = (name: string) => job({ name, status: 'queued', started_at: null, steps: [] });
+    const [a] = toAgentRuns('example/acorn', r, [queued('review')]);
+    expect(a).toMatchObject({ state: 'waiting', start: r.created_at });
+    // a queued non-agent job leaves the run with nothing started: one whole-run waiting item
+    // a matrix job held by its concurrency group: GitHub names it `<key> (<values>)`
+    expect(toAgentRuns('example/acorn', r, [job({ name: 'find', status: 'completed', conclusion: 'success', steps: [{ name: 'Find' }] }), queued('resolve (123)')])).toEqual([
+      expect.objectContaining({ state: 'waiting' }),
+    ]);
+    const whole = toAgentRuns('example/acorn', r, [queued('gate')]);
+    expect(whole).toHaveLength(1);
+    expect(whole[0]).toMatchObject({ id: 'example/acorn#run7', state: 'waiting', url: r.html_url });
+  });
+
+  it('a run not completed with no job started or completed is one waiting item, timed from its creation', () => {
+    const r = run({ status: 'pending', created_at: '2026-01-02T05:00:00Z' });
+    expect(toAgentRuns('example/acorn', r, [])).toEqual([
+      expect.objectContaining({ state: 'waiting', start: '2026-01-02T05:00:00Z', end: null, url: r.html_url }),
+    ]);
+  });
+
+  it('a run with a started non-agent job and no agent job is not waiting', () => {
+    const r = run({ status: 'in_progress' });
+    expect(toAgentRuns('example/acorn', r, [job({ name: 'gate', steps: [{ name: 'Check' }] })])).toEqual([]);
+  });
+});
+
+describe('jobLabel', () => {
+  it('names each Agent workflow', () => {
+    expect(['Agent', 'Agent review', 'Agent mention', 'Agent checks', 'Agent docs pass', 'Agent architecture review', 'Agent update branch'].map(jobLabel)).toEqual([
+      'build', 'review', '@claude reply', 'dev checks', 'docs pass', 'architecture', 'branch update',
+    ]);
+    expect(jobLabel('Agent Something New')).toBe('something new');
+  });
+});

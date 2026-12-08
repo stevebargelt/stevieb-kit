@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# test-login-agent: install-login-agent --print writes a plist that runs this Kit's bundle with the node and
+# PATH of the installing shell, keeps it alive and logs to ~/Library/Logs/pulse/pulse.log. Run by CI.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"; printf '#!/bin/sh\n' > "$T/bin/node"; chmod +x "$T/bin/node"
+out="$(HOME="$T/home" PATH="$T/bin:/usr/bin:/bin" "$HERE/install-login-agent" --print)"
+fail=0
+expect() { if grep -qF -- "$1" <<<"$out"; then echo "ok    $2"; else echo "FAIL  $2 (missing: $1)"; fail=1; fi; }
+expect "<string>$T/bin/node</string>" "runs the node found on the installing shell's PATH"
+expect "<string>$HERE/pulse.cjs</string>" "runs the committed bundle"
+expect "<key>PATH</key><string>$T/bin:/usr/bin:/bin</string>" "records the installing shell's PATH"
+expect "<key>KeepAlive</key><true/>" "keeps it running"
+expect "<key>RunAtLoad</key><true/>" "starts it at login"
+expect "<string>$T/home/Library/Logs/pulse/pulse.log</string>" "logs to ~/Library/Logs/pulse/pulse.log"
+[[ ! -e "$T/home/Library" ]] && echo "ok    --print installs nothing" || { echo "FAIL  --print wrote under ~/Library"; fail=1; }
+if command -v plutil >/dev/null; then plutil -lint - <<<"$out" >/dev/null && echo "ok    plutil accepts it"; fi
+exit "$fail"

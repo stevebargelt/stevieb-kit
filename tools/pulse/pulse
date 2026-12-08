@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# pulse: runs the committed bundle with plain node (20 or newer). See tools/pulse/README.md.
+#   pulse            serve the dashboard on http://127.0.0.1:4313 ($PULSE_PORT overrides)
+#   pulse --json     one reading on stdout, then exit
+#   pulse --sample   a made-up busy day (no credentials or files read)
+set -euo pipefail
+exec node "$(cd "$(dirname "$0")" && pwd)/pulse.cjs" "$@"
