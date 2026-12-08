@@ -86,4 +86,34 @@ describe('SessionSource', () => {
     // the timestamp older than 24 h is dropped from the bars
     expect(got[0].segments).toEqual([{ start: '2026-03-05T11:58:00.000Z', end: '2026-03-05T11:59:30.000Z' }]);
   });
+
+  it('keeps the latest tool call and assistant text for the cards, and serves usage and the latest activity on demand', () => {
+    const now = new Date('2026-03-05T12:00:00Z');
+    const claude = path.join(home, 'claude');
+    const file = path.join(claude, 'projects', '-home-o-code-acorn', 'sess.jsonl');
+    const usage = { input_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 0, output_tokens: 4 };
+    write(
+      file,
+      [
+        { type: 'user', timestamp: '2026-03-05T11:59:00Z', cwd: '/home/o/code/acorn', message: { content: 'Fix the build' } },
+        { type: 'assistant', timestamp: '2026-03-05T11:59:10Z', message: { id: 'm1', model: 'claude-y', content: [{ type: 'text', text: 'Looking.' }], usage } },
+        { type: 'assistant', timestamp: '2026-03-05T11:59:10Z', message: { id: 'm1', model: 'claude-y', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }], usage } },
+        { type: 'user', timestamp: '2026-03-05T11:59:20Z', message: { content: [{ type: 'tool_result', content: 'ok' }] } },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n',
+      new Date(now.getTime() - 30_000),
+    );
+    const src = new SessionSource({ claudeDir: claude, codexDir: path.join(home, 'codex'), codeRoot: '/home/o/code' });
+    const [s] = src.read(now);
+    expect([s.lastTool, s.lastText]).toEqual(['Bash · npm test', 'Looking.']);
+    expect(src.detail('sess')).toEqual({
+      transcript: 'sess.jsonl',
+      usage: { turns: 1, tokensIn: 102, tokensOut: 4, context: 102, model: 'claude-y' },
+      activity: [
+        { who: 'user', text: 'Fix the build' },
+        { who: 'assistant', text: 'Looking.' },
+        { who: 'tool', text: 'Bash · npm test' },
+      ],
+    });
+    expect(src.detail('nope')).toBeNull();
+  });
 });

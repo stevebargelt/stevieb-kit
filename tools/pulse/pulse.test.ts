@@ -12,6 +12,21 @@ const nowhere = path.join(os.tmpdir(), 'pulse-no-such-dir');
 const sessions = new SessionSource({ claudeDir: nowhere, codexDir: nowhere, codeRoot: nowhere });
 
 describe('Pulse', () => {
+  it('gives the drawer a session’s usage and latest activity, and null for an id not in the reading', async () => {
+    const claude = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-d-'));
+    try {
+      fs.mkdirSync(path.join(claude, 'projects', 'x'), { recursive: true });
+      const msg = { type: 'assistant', timestamp: now.toISOString(), message: { id: 'm', model: 'm1', content: [{ type: 'text', text: 'Hi' }], usage: { input_tokens: 3, output_tokens: 1 } } };
+      fs.writeFileSync(path.join(claude, 'projects', 'x', 'sess.jsonl'), JSON.stringify(msg) + '\n');
+      const p = new Pulse({ github: null, githubError: null, sessions: new SessionSource({ claudeDir: claude, codexDir: nowhere, codeRoot: nowhere }) });
+      await p.tick(now);
+      expect(p.detail('sess', now)).toMatchObject({ kind: 'session', detail: { usage: { turns: 1, tokensIn: 3 }, activity: [{ who: 'assistant', text: 'Hi' }] } });
+      expect(p.detail('nope', now)).toBeNull();
+    } finally {
+      fs.rmSync(claude, { recursive: true, force: true });
+    }
+  });
+
   it('is not ready before its first reading', () => {
     const p = new Pulse({ github: null, githubError: null, sessions });
     expect(p.state(now).ready).toBe(false);

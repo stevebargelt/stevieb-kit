@@ -59,6 +59,11 @@ describe('stage', () => {
     expect(item({ pr: pull(), rollup: null })).toMatchObject({ checks: 'none' });
   });
 
+  it('keeps auto-merge (as GitHub writes it for --auto --squash) in the events, for the drawer\'s Auto-merge step', () => {
+    const it = item({ pr: pull({ draft: false }), prEvents: [{ event: 'auto_squash_enabled', created_at: ago(5 * MIN) }] });
+    expect(it!.events).toContainEqual({ at: ago(5 * MIN), what: '#52: auto-merge enabled' });
+  });
+
   it('is ready for a PR out of draft, since its ready_for_review event', () => {
     const it = item({ pr: pull({ draft: false }), prEvents: [{ event: 'ready_for_review', created_at: ago(9 * MIN) }] });
     expect(it).toMatchObject({ stage: 'ready', since: ago(9 * MIN) });

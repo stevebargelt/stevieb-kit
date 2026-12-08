@@ -100,6 +100,10 @@ var TRAIL = {
   unlabeled: (e) => `unlabelled ${e.label?.name}`,
   ready_for_review: () => "ready for review",
   convert_to_draft: () => "converted to draft",
+  // `gh pr merge --auto --squash` writes auto_squash_enabled; the drawer's Auto-merge step takes its time from it.
+  auto_merge_enabled: () => "auto-merge enabled",
+  auto_squash_enabled: () => "auto-merge enabled",
+  auto_rebase_enabled: () => "auto-merge enabled",
   merged: () => "merged",
   closed: () => "closed",
   reopened: () => "reopened"
@@ -193,6 +197,13 @@ var JOB_LABELS = {
   "Agent architecture review": "architecture",
   "Agent update branch": "branch update"
 };
+var FAILED = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled", "startup_failure", "action_required"]);
+function toStep(s, nowMs) {
+  const state = s.status === "completed" ? s.conclusion && FAILED.has(s.conclusion) ? "failed" : s.conclusion === "skipped" || s.conclusion === "neutral" ? "skipped" : "done" : s.status === "in_progress" ? "working" : "waiting";
+  const start = s.started_at ? Date.parse(s.started_at) : NaN;
+  const end = s.completed_at ? Date.parse(s.completed_at) : state === "working" ? nowMs : NaN;
+  return { name: s.name, state, durationMs: Number.isNaN(start) || Number.isNaN(end) ? null : Math.max(0, end - start) };
+}
 function isAgentWorkflowRun(run) {
   return (run.name ?? "").startsWith("Agent") && run.conclusion !== "skipped";
 }
@@ -220,12 +231,13 @@ function toAgentRuns(repo, run, jobs) {
       conclusion: state === "done" ? j.conclusion : null,
       start: (state === "waiting" ? null : j.started_at) ?? run.created_at,
       end: state === "done" ? j.completed_at ?? j.started_at ?? run.created_at : null,
-      url: j.html_url ?? run.html_url
+      url: j.html_url ?? run.html_url,
+      step: state === "working" ? (j.steps ?? []).find((st) => st.status === "in_progress")?.name ?? null : null
     });
   }
   const anyStarted = jobs.some((j) => j.status === "in_progress" || j.status === "completed");
   if (out.length === 0 && run.status !== "completed" && !anyStarted) {
-    out.push({ ...base, id: `${repo}#run${run.id}`, state: "waiting", conclusion: null, start: run.created_at, end: null, url: run.html_url });
+    out.push({ ...base, id: `${repo}#run${run.id}`, state: "waiting", conclusion: null, start: run.created_at, end: null, url: run.html_url, step: null });
   }
   return out;
 }
@@ -293,6 +305,10 @@ var GitHubSource = class {
   doneJobs = /* @__PURE__ */ new Map();
   agentChecks = /* @__PURE__ */ new Map();
   merges = /* @__PURE__ */ new Map();
+  /** Each agent run's job, by agent run id, from the latest read: its steps are the drawer's. */
+  jobOf = /* @__PURE__ */ new Map();
+  /** Each open pull request's check runs (the rollup's), by item id, from the latest pipeline read. */
+  checksOf = /* @__PURE__ */ new Map();
   get repoCount() {
     return this.repos.length;
   }
@@ -310,7 +326,7 @@ var GitHubSource = class {
     this.reposCheckedAt = now2.getTime();
     return found;
   }
-  async readRepo(repo, now2, seen) {
+  async readRepo(repo, now2, seen, jobOf) {
     const floor = createdFloor(now2);
     const runs = [];
     for (let page = 1; page <= MAX_RUN_PAGES; page++) {
@@ -335,6 +351,8 @@ var GitHubSource = class {
       }
       for (const j of jobs) agent.jobs.add(j.id);
       for (const a of toAgentRuns(repo, run, jobs)) {
+        const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
+        if (job) jobOf.set(a.id, job);
         if (a.end === null || Date.parse(a.end) >= since) out.push(a);
         if (a.state !== "done") {
           agent.live.push({ workflow: run.name ?? "", title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
@@ -348,7 +366,9 @@ var GitHubSource = class {
    * agent runs that the pipeline leaves out of a pull request's checks. */
   async readPipeline(now2) {
     const out = [];
-    for (const repo of this.repos) out.push(...await this.readRepoPipeline(repo, now2));
+    const checksOf = /* @__PURE__ */ new Map();
+    for (const repo of this.repos) out.push(...await this.readRepoPipeline(repo, now2, checksOf));
+    this.checksOf = checksOf;
     for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
   }
@@ -356,6 +376,14 @@ var GitHubSource = class {
    * by `readPipeline`. */
   get mergedAt() {
     return [...this.merges.values()].flat();
+  }
+  /** An agent run's job steps, as the last read found them. */
+  steps(runId, now2) {
+    return (this.jobOf.get(runId)?.steps ?? []).map((s) => toStep(s, now2.getTime()));
+  }
+  /** The check runs on an item's open pull request, as the last pipeline read found them. */
+  checkRuns(itemId, now2) {
+    return (this.checksOf.get(itemId) ?? []).map((r) => toStep(r, now2.getTime()));
   }
   async issue(repo, n) {
     const res = await this.gh.get(`/repos/${repo}/issues/${n}`);
@@ -379,7 +407,7 @@ var GitHubSource = class {
     }
     return open.sort((a, b) => a - b);
   }
-  async readRepoPipeline(repo, now2) {
+  async readRepoPipeline(repo, now2, checksOf) {
     const issues = /* @__PURE__ */ new Map();
     for (const label of PIPELINE_LABELS) {
       const res = await this.gh.get(`/repos/${repo}/issues?state=open&labels=${label}&per_page=100`);
@@ -424,6 +452,7 @@ var GitHubSource = class {
       if (pr && pr.state === "open") {
         const res = await this.gh.get(`/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`);
         roll = rollup(res.body?.check_runs ?? [], isAgent);
+        checksOf.set(`${repo}#${issue.number}`, (res.body?.check_runs ?? []).filter((r) => !isAgent(r)));
       }
       const blockedBy = await this.blockers(repo, issue);
       const item = toItem({ repo, issue, issueEvents, pr, prEvents, rollup: roll, blockedBy, runs: agent.live }, now2);
@@ -436,12 +465,32 @@ var GitHubSource = class {
     const repos = await this.listRepos(now2);
     const all = [];
     const seen = /* @__PURE__ */ new Set();
-    for (const repo of repos) all.push(...await this.readRepo(repo, now2, seen));
+    const jobOf = /* @__PURE__ */ new Map();
+    for (const repo of repos) all.push(...await this.readRepo(repo, now2, seen, jobOf));
+    this.jobOf = jobOf;
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);
     if (rechecked) this.gh.sweep();
     return all;
   }
 };
+
+// detail.ts
+var ISSUE_RUNS = 5;
+function itemOfRun(items, run) {
+  return items.find((i) => i.repo === run.repo && (run.pr !== null ? i.pr === run.pr : i.title === run.title)) ?? null;
+}
+function itemDetail(state, id, src) {
+  const item = state.items.find((i) => i.id === id);
+  if (item) {
+    const runs = state.runs.filter((r) => itemOfRun(state.items, r) === item).sort((a, b) => Date.parse(b.start) - Date.parse(a.start)).slice(0, ISSUE_RUNS);
+    return { kind: "issue", item, checkRuns: item.pr === null ? [] : src.checkRuns(id), runs };
+  }
+  const run = state.runs.find((r) => r.id === id);
+  if (run) return { kind: "run", run, steps: src.steps(id), item: itemOfRun(state.items, run) };
+  const session = state.sessions.find((s) => s.id === id);
+  if (session) return { kind: "session", session, detail: src.session(id) };
+  return null;
+}
 
 // state.ts
 function packRows(bars, nowMs) {
@@ -545,6 +594,15 @@ var Pulse = class {
     }
     this.githubRead = true;
   }
+  /** The drawer's detail for an id in the current reading, or null when it is not in it. */
+  detail(id, now2) {
+    const gh = this.sources.github?.source;
+    return itemDetail(this.state(now2), id, {
+      checkRuns: (itemId) => gh?.checkRuns(itemId, now2) ?? [],
+      steps: (runId) => gh?.steps(runId, now2) ?? [],
+      session: (sid) => this.sources.sessions.detail(sid)
+    });
+  }
   state(now2) {
     const gh = this.sources.github;
     return makeState(
@@ -571,6 +629,129 @@ var import_node_path = __toESM(require("node:path"), 1);
 // transcripts.ts
 var import_node_fs = __toESM(require("node:fs"), 1);
 var FIRST_READ_MAX = 16 * 1024 * 1024;
+var TOOL_ARG_MAX = 120;
+var TEXT_MAX = 300;
+var ACTIVITY_BYTES = 256 * 1024;
+var ACTIVITY_ENTRIES = 12;
+function formatTool(name, input) {
+  let o = input;
+  if (typeof o === "string") {
+    try {
+      o = JSON.parse(o);
+    } catch {
+      o = { command: o };
+    }
+  }
+  const r = o ?? {};
+  const raw = r.file_path ?? r.command ?? r.cmd ?? r.description;
+  const arg = Array.isArray(raw) ? raw.join(" ") : typeof raw === "string" ? raw : "";
+  return arg ? `${name} \xB7 ${arg.slice(0, TOOL_ARG_MAX)}` : name;
+}
+function parse(line) {
+  try {
+    const o = JSON.parse(line);
+    return o && typeof o === "object" ? o : null;
+  } catch {
+    return null;
+  }
+}
+var textOf = (c) => typeof c === "string" ? c : "";
+function entriesOf(line) {
+  const o = parse(line);
+  if (!o) return [];
+  const out = [];
+  const say2 = (who, text) => {
+    const t = text.trim();
+    if (t) out.push({ who, text: t.slice(0, TEXT_MAX) });
+  };
+  if ((o.type === "user" || o.type === "assistant") && o.message && !o.isMeta) {
+    const c = o.message.content;
+    if (typeof c === "string") say2(o.type, c);
+    else if (Array.isArray(c)) {
+      for (const b of c) {
+        if (b?.type === "text") say2(o.type, textOf(b.text));
+        else if (b?.type === "tool_use") out.push({ who: "tool", text: formatTool(String(b.name), b.input) });
+      }
+    }
+  } else if (o.type === "response_item" && o.payload) {
+    const p = o.payload;
+    if (p.type === "message" && (p.role === "user" || p.role === "assistant") && Array.isArray(p.content)) {
+      for (const b of p.content) {
+        const t = textOf(b?.text);
+        if ((b?.type === "input_text" || b?.type === "output_text") && !t.trimStart().startsWith("<")) say2(p.role, t);
+      }
+    } else if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {
+      out.push({ who: "tool", text: formatTool(String(p.name ?? "shell"), p.arguments ?? p.action ?? p.input) });
+    }
+  }
+  return out;
+}
+var num = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+function scanUsage(line, facts) {
+  if (!/"type":"(?:assistant|response_item|event_msg|turn_context)"/.test(line)) return;
+  const o = parse(line);
+  if (!o) return;
+  const usage = () => facts.usage ??= { turns: 0, tokensIn: 0, tokensOut: 0, context: 0, model: facts.model };
+  const model = (name) => {
+    facts.model = name;
+    if (facts.usage) facts.usage.model = name;
+  };
+  if (o.type === "assistant" && o.message) {
+    const m = o.message;
+    if (typeof m.model === "string" && !m.model.startsWith("<")) {
+      usage();
+      model(m.model);
+    }
+    if (m.usage) {
+      const u = usage();
+      const tin = num(m.usage.input_tokens) + num(m.usage.cache_read_input_tokens) + num(m.usage.cache_creation_input_tokens);
+      const tout = num(m.usage.output_tokens);
+      const id = typeof m.id === "string" ? m.id : "";
+      const prev = facts.counted;
+      if (id && prev && prev.id === id) {
+        u.tokensIn += tin - prev.tokensIn;
+        u.tokensOut += tout - prev.tokensOut;
+      } else {
+        u.turns++;
+        u.tokensIn += tin;
+        u.tokensOut += tout;
+      }
+      u.context = tin;
+      facts.counted = { id, tokensIn: tin, tokensOut: tout };
+    }
+  } else if (o.type === "event_msg" && o.payload?.type === "token_count" && o.payload.info) {
+    const total = o.payload.info.total_token_usage ?? {};
+    const last = o.payload.info.last_token_usage ?? {};
+    const u = usage();
+    u.turns++;
+    u.tokensIn = num(total.input_tokens);
+    u.tokensOut = num(total.output_tokens);
+    u.context = num(last.input_tokens);
+  } else if (o.type === "turn_context" && typeof o.payload?.model === "string") {
+    model(o.payload.model);
+  }
+  for (const e of entriesOf(line)) {
+    if (e.who === "tool") facts.lastTool = e.text;
+    else if (e.who === "assistant") facts.lastText = e.text;
+  }
+}
+function latestActivity(file, maxBytes = ACTIVITY_BYTES, count = ACTIVITY_ENTRIES) {
+  const size = import_node_fs.default.statSync(file).size;
+  const from = Math.max(0, size - maxBytes - 1);
+  const buf = Buffer.alloc(size - from);
+  const fd = import_node_fs.default.openSync(file, "r");
+  try {
+    import_node_fs.default.readSync(fd, buf, 0, buf.length, from);
+  } finally {
+    import_node_fs.default.closeSync(fd);
+  }
+  const lines = buf.toString("utf8").split("\n");
+  if (from > 0) lines.shift();
+  return lines.flatMap(entriesOf).slice(-count);
+}
+function emptyFacts() {
+  return { timestamps: [], cwd: null, customTitle: null, aiTitle: null, usage: null, lastTool: null, lastText: null, model: null, counted: null };
+}
 var TS = /"timestamp":"([^"]+)"/;
 var CWD = /"cwd":"((?:[^"\\]|\\.)*)"/;
 var CUSTOM = /"customTitle":"((?:[^"\\]|\\.)*)"/;
@@ -597,6 +778,7 @@ function scanLines(lines, facts) {
     if (ct) facts.customTitle = unescape(ct[1]);
     const at = AI.exec(line);
     if (at) facts.aiTitle = unescape(at[1]);
+    scanUsage(line, facts);
   }
 }
 var TranscriptTail = class {
@@ -611,7 +793,7 @@ var TranscriptTail = class {
   /** The bytes after the last newline: a line still being written. Kept as bytes, so a character split
    * across two reads is decoded whole. */
   rest = Buffer.alloc(0);
-  facts = { timestamps: [], cwd: null, customTitle: null, aiTitle: null };
+  facts = emptyFacts();
   /** Reads what was appended and returns the complete lines it held. */
   read() {
     const size = import_node_fs.default.statSync(this.path).size;
@@ -641,10 +823,7 @@ var TranscriptTail = class {
   }
   reset() {
     this.rest = Buffer.alloc(0);
-    this.facts.timestamps = [];
-    this.facts.cwd = null;
-    this.facts.customTitle = null;
-    this.facts.aiTitle = null;
+    Object.assign(this.facts, emptyFacts());
   }
 };
 
@@ -746,11 +925,26 @@ var SessionSource = class {
         state: sessionState(last, nowMs),
         lastWrite: new Date(last).toISOString(),
         subagents,
-        segments: splitSegments(f.timestamps)
+        segments: splitSegments(f.timestamps),
+        lastTool: f.lastTool,
+        lastText: f.lastText
       });
     }
     for (const k of this.tails.keys()) if (!seen.has(k)) this.tails.delete(k);
     return out;
+  }
+  /** The usage summed while reading and the transcript's latest activity, for a session the last `read` found. */
+  detail(id) {
+    for (const [file, tail] of this.tails) {
+      if (import_node_path.default.basename(file, ".jsonl") !== id) continue;
+      let activity = [];
+      try {
+        activity = latestActivity(file);
+      } catch {
+      }
+      return { transcript: import_node_path.default.basename(file), usage: tail.facts.usage, activity };
+    }
+    return null;
   }
 };
 
@@ -791,29 +985,96 @@ function sampleState(now2, seed = 4313) {
       start: iso(start),
       end: iso(end),
       url: `https://github.com/example/${project}/actions`,
-      pr: null
+      pr: null,
+      step: null
     });
   }
   runs.push(
-    { kind: "run", id: "sample#w1", project: "acorn", repo: "example/acorn", job: "build", title: "Add CSV export to reports", state: "working", conclusion: null, start: iso(nowMs - 11 * min), end: null, url: "https://github.com/example/acorn/actions", pr: null },
-    { kind: "run", id: "sample#w2", project: "cedar-api", job: "review", repo: "example/cedar-api", title: "Paginate the audit log", state: "working", conclusion: null, start: iso(nowMs - 3 * min), end: null, url: "https://github.com/example/cedar-api/actions", pr: 61 },
-    { kind: "run", id: "sample#q1", project: "birch-app", repo: "example/birch-app", job: "build", title: "Dark mode for settings", state: "waiting", conclusion: null, start: iso(nowMs - 292 * min), end: null, url: "https://github.com/example/birch-app/actions", pr: null }
+    { kind: "run", id: "sample#w1", project: "acorn", repo: "example/acorn", job: "build", title: "Add CSV export to reports", state: "working", conclusion: null, start: iso(nowMs - 11 * min), end: null, url: "https://github.com/example/acorn/actions", pr: null, step: "Run anthropics/claude-code-action@v1" },
+    { kind: "run", id: "sample#w2", project: "cedar-api", job: "review", repo: "example/cedar-api", title: "Paginate the audit log", state: "working", conclusion: null, start: iso(nowMs - 3 * min), end: null, url: "https://github.com/example/cedar-api/actions", pr: 61, step: "Gate: pull request ready for review" },
+    { kind: "run", id: "sample#q1", project: "birch-app", repo: "example/birch-app", job: "build", title: "Dark mode for settings", state: "waiting", conclusion: null, start: iso(nowMs - 292 * min), end: null, url: "https://github.com/example/birch-app/actions", pr: null, step: null }
   );
-  const session = (kind, id, project, title, lastAgo, subagents, spans) => {
+  const session = (kind, id, project, title, lastAgo, subagents, spans, tx) => {
     const ts = [];
     for (const [a, b] of spans) for (let t = a; t >= b; t -= 2) ts.push(nowMs - t * min);
     const state = lastAgo * min <= 9e4 ? "working" : lastAgo <= 30 ? "idle" : "ended";
-    return { kind, id, project, cwd: `/home/owner/code/${project}`, title, state, lastWrite: iso(nowMs - lastAgo * min), subagents, segments: splitSegments(ts) };
+    const lastTool = [...tx].reverse().find((e) => e.who === "tool")?.text ?? null;
+    const lastText = [...tx].reverse().find((e) => e.who === "assistant")?.text ?? null;
+    return { kind, id, project, cwd: `/home/owner/code/${project}`, title, state, lastWrite: iso(nowMs - lastAgo * min), subagents, segments: splitSegments(ts), lastTool, lastText };
   };
   const sessions = [
-    session("claude", "s1", "acorn", "Plan the reports export", 1, 2, [[600, 540], [90, 1]]),
-    session("claude", "s2", "driftwood", "Grill the sync design", 7, 0, [[180, 120], [40, 7]]),
-    session("codex", "s3", "cedar-api", "Codex session", 0, 0, [[25, 0]]),
-    session("claude", "s4", "birch-app", "Triage the backlog", 400, 0, [[700, 400]])
+    session("claude", "s1", "acorn", "Plan the reports export", 1, 2, [[600, 540], [90, 1]], TX.s1),
+    session("claude", "s2", "driftwood", "Grill the sync design", 7, 0, [[180, 120], [40, 7]], TX.s2),
+    session("codex", "s3", "cedar-api", "Codex session", 0, 0, [[25, 0]], TX.s3),
+    session("claude", "s4", "birch-app", "Triage the backlog", 400, 0, [[700, 400]], TX.s4)
   ];
   const items = sampleItems(now2, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === "merged").length];
   return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items, merged7d }, now2);
+}
+var say = (who, text) => ({ who, text });
+var TX = {
+  s1: [
+    say("user", "Plan the reports export: CSV first, PDF later."),
+    say("assistant", "Two subagents: one maps every export path, one reads the report query layer."),
+    say("tool", "Agent \xB7 Explore: find every export path"),
+    say("tool", "Agent \xB7 Explore: read src/reports/query.ts"),
+    say("tool", "Read \xB7 /home/owner/code/acorn/src/reports/index.ts"),
+    say("assistant", "Export lives in three places today. Proposing one `exportReport(format)` seam.")
+  ],
+  s2: [
+    say("user", "Grill me on the sync design."),
+    say("assistant", "First: when the same record changes offline on two devices, which side wins?"),
+    say("user", "Last write wins, mostly."),
+    say("tool", "Read \xB7 /home/owner/code/driftwood/docs/sync.md"),
+    say("assistant", "Which side wins a conflict on `notes`: the server or the device?")
+  ],
+  s3: [
+    say("user", "Tighten the audit log index; queries over 30 days are slow."),
+    say("assistant", "Checking the query plan for the audit list endpoint."),
+    say("tool", 'shell \xB7 psql -c "EXPLAIN ANALYZE SELECT * FROM audit_events WHERE org_id = 1"'),
+    say("assistant", "Seq scan on audit_events. Adding a composite index on (org_id, created_at)."),
+    say("tool", "shell \xB7 npm test -- audit")
+  ],
+  s4: [say("user", "Triage the backlog."), say("assistant", "Labelled 6 issues ready-for-agent and 2 ready-for-human.")]
+};
+var SESSION_USAGE = {
+  s1: { turns: 84, tokensIn: 642e4, tokensOut: 61e3, context: 142e3, model: "opus" },
+  s2: { turns: 37, tokensIn: 191e4, tokensOut: 22400, context: 88e3, model: "sonnet" },
+  s3: { turns: 12, tokensIn: 31e4, tokensOut: 9800, context: 41e3, model: "gpt-5-codex" },
+  s4: null
+};
+var RUN_STEPS = ["Set up job", "Checkout", "Gate: issue ready, nothing blocking", "Mint App token", "Run anthropics/claude-code-action@v1", "Open draft PR", "Post summary", "Complete job"];
+function sampleSteps(run, nowMs) {
+  if (run.state === "waiting") return [];
+  const span = (run.end ? Date.parse(run.end) : nowMs) - Date.parse(run.start);
+  const at = 4;
+  const failed = run.conclusion === "failure";
+  return RUN_STEPS.map((name, i) => {
+    const state = i < at ? "done" : i === at ? run.state === "working" ? "working" : failed ? "failed" : "done" : run.state === "working" ? "waiting" : failed ? "skipped" : "done";
+    return { name, state, durationMs: state === "waiting" || state === "skipped" ? null : Math.round((i === at ? 0.75 : 0.035) * span) };
+  });
+}
+function sampleChecks(item) {
+  const names = ["lint", "typecheck", "test (node 20)", "test (node 22)", "agent-checks"];
+  return names.map((name, i) => {
+    const state = item.failing.includes(name) ? "failed" : item.checks === "pending" && i >= 3 ? "working" : "done";
+    return { name, state, durationMs: (1 + i) * 6e4 };
+  });
+}
+function sampleDetail(now2, id, seed = 4313) {
+  const state = sampleState(now2, seed);
+  return itemDetail(state, id, {
+    checkRuns: (itemId) => {
+      const item = state.items.find((i) => i.id === itemId);
+      return item && item.checks !== null ? sampleChecks(item) : [];
+    },
+    steps: (runId) => {
+      const run = state.runs.find((r) => r.id === runId);
+      return run ? sampleSteps(run, now2.getTime()) : [];
+    },
+    session: (sid) => sid in TX ? { transcript: `${sid}.jsonl`, usage: SESSION_USAGE[sid], activity: TX[sid] } : null
+  });
 }
 function sampleItems(now2, runs) {
   const nowMs = now2.getTime();
@@ -961,9 +1222,11 @@ in stage ${age}`) + (i.stuck ? `
       const it = itemOf(r);
       const pr = r.pr ?? it?.pr ?? null;
       const job = r.job + (it ? ` \xB7 #${it.issue}` : "") + (pr === null ? "" : ` \xB7 PR #${pr}`);
-      return { kind: "run", state: r.state, start: r.start, project: r.project, job, title: r.title, url: r.url };
+      const line = r.state === "waiting" ? "Queued: no runner has picked it up" : r.step ?? "";
+      return { id: r.id, kind: "run", state: r.state, start: r.start, project: r.project, job, title: r.title, line };
     }),
     ...state.sessions.filter((s) => s.state !== "ended").map((s) => ({
+      id: s.id,
       kind: s.kind,
       state: s.state,
       start: s.state === "idle" ? s.lastWrite : s.segments[s.segments.length - 1]?.start ?? s.lastWrite,
@@ -971,14 +1234,12 @@ in stage ${age}`) + (i.stuck ? `
       job: (s.kind === "codex" ? "Codex session" : "Claude session") + (s.subagents ? ` \xB7 ${s.subagents} subagent${s.subagents === 1 ? "" : "s"}` : ""),
       // A Codex session has no title of its own: show its folder, and say "Codex session" only on the job line.
       title: s.kind === "codex" && s.title === "Codex session" ? (s.cwd ?? "").split("/").filter(Boolean).pop() ?? s.project : s.title,
-      url: ""
+      line: s.state === "working" ? s.lastTool ?? "" : s.lastText ? `Waiting on you: ${s.lastText.slice(0, 80)}` : ""
     }))
   ].sort((a, b) => order[a.state] - order[b.state] || Date.parse(a.start) - Date.parse(b.start));
   const card = (c) => {
     const late = c.state === "waiting" && ago(c.start) > 30 * 6e4;
-    const inner = `<span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span><span class="state${late ? " late" : ""}">${esc(c.state)} ${esc(dur2(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>`;
-    const attrs = `class="card ${esc(c.state)}" style="border-left-color:${C[c.kind]}"`;
-    return c.url ? `<a ${attrs} href="${esc(c.url)}">${inner}</a>` : `<div ${attrs}>${inner}</div>`;
+    return `<div class="card ${esc(c.state)}" style="border-left-color:${C[c.kind]}" data-open="${esc(c.id)}"><span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span><span class="state${late ? " late" : ""}">${esc(c.state)} ${esc(dur2(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>` + (c.line ? `<span class="rightnow">${esc(c.line)}</span>` : "") + `</div>`;
   };
   const now2 = `<section id="now"><h2>Now <small>${runsWaiting.length} agent runs waiting \xB7 ${sessIdle.length} sessions idle (waiting on you)</small></h2>` + (cards.length ? `<div class="cards">${cards.map(card).join("")}</div>` : '<p class="quiet">Nothing working or waiting.</p>') + `</section>`;
   const W = 1e3;
@@ -1044,6 +1305,128 @@ function wire(win) {
     tip.style.top = `${Math.min(e.clientY + 14, win.innerHeight - r.height - 8)}px`;
   });
 }
+function renderDrawer(id, d, nowMs) {
+  const C = { run: "#338ced", claude: "#e76624", codex: "#00a888" };
+  const esc = (s2) => String(s2).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const dur2 = (ms) => {
+    const m = Math.max(0, Math.round(ms / 6e4));
+    return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  };
+  const secs = (ms) => ms === null ? "" : ms < 6e4 ? `${Math.round(ms / 1e3)}s` : dur2(ms);
+  const hhmm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+  const k = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+  const gh = (repo, path3) => `https://github.com/${repo}/${path3}`;
+  const ext = (href, label2) => `<a class="btn" target="_blank" rel="noopener" href="${esc(href)}">${esc(label2)} \u2197</a>`;
+  const close = `<button type="button" class="btn close" data-close>Esc \u2715</button>`;
+  const head = (kind, color, title) => `${close}<div class="kind"><i style="background:${color}"></i>${esc(kind)}</div><h3>${esc(title)}</h3>`;
+  const ICON = { done: "\u2713", failed: "\u2715", working: "\u25CF", waiting: "\u25CB", skipped: "\u25CB" };
+  const steps = (list2) => `<ul class="steps">${list2.map((s2) => `<li class="${esc(s2.state)}"><span class="icon" data-tip="${esc(s2.state)}">${ICON[s2.state] ?? "\u25CB"}</span><span class="name">${esc(s2.name)}</span><span class="dim">${esc(secs(s2.durationMs))}</span></li>`).join("")}</ul>`;
+  if (!d) return `${close}<h3>Not in the current reading</h3><p class="dim">${esc(id)} is not in what pulse read last: it may have finished or left the window.</p>`;
+  const trail = (it) => {
+    const held = it.stuck && it.stage === "owner" ? it.stuck.why.replace(/^Held for the owner:?\s*/, "") : "";
+    const labels = [
+      "Labelled <code>ready-for-agent</code>",
+      "Agent run builds it",
+      it.pr === null ? "Draft PR \xB7 checks" : `Draft PR #${esc(it.pr)} \xB7 checks ${esc(it.checks ?? "done")}`,
+      "<code>agent-review</code> reviews",
+      it.stage === "owner" ? `Held for you${held ? `: ${esc(held)}` : ""}` : it.stage === "parked" ? "Parked: <code>ready-for-human</code>" : "Auto-merge",
+      "Merged"
+    ];
+    const AT = { queued: 0, building: 1, checks: 2, ready: 3, review: 3, merging: 4, owner: 4, parked: it.pr === null ? 1 : 4, merged: 5 };
+    const at = AT[it.stage] ?? 0;
+    const MARK = ["labelled ready-for-agent", "labelled agent-working", "opened pull request", "labelled agent-review", "auto-merge", "merged"];
+    const when = (i) => [...it.events].reverse().find((e) => e.what.includes(MARK[i]))?.at;
+    const nowCls = it.stage === "merged" ? "done" : it.stuck ? it.stuck.sev === "high" ? "bad" : "warn" : "now";
+    return `<ol class="trail">${labels.map((l, i) => {
+      const t = i < at ? when(i) : void 0;
+      const cls = i < at ? "done" : i === at ? nowCls : "todo";
+      const time = i < at ? t ? hhmm(t) : "" : i === at ? it.stage === "merged" ? hhmm(it.since) : `for ${dur2(nowMs - Date.parse(it.since))}` : "";
+      return `<li class="${cls}">${l}${time ? `<span class="t">${esc(time)}</span>` : ""}</li>`;
+    }).join("")}</ol>`;
+  };
+  const runState = (r) => r.state === "done" ? r.conclusion === "failure" || r.conclusion === "timed_out" ? "failed" : "done" : r.state;
+  if (d.kind === "issue") {
+    const it = d.item;
+    const alert = it.stuck ? `<div class="alert ${esc(it.stuck.sev)}"><b>${it.stuck.sev === "high" ? "Stuck" : "Needs you"}</b> \xB7 ${esc(it.stuck.why)}<div class="cmd"><code>${esc(it.stuck.fix)}</code><button type="button" data-copy="${esc(it.stuck.fix)}">Copy</button></div></div>` : "";
+    const checks = it.pr === null ? "" : `<h4>Checks on PR #${esc(it.pr)}</h4>` + (d.checkRuns.length ? steps(d.checkRuns) : '<p class="dim">No checks read.</p>');
+    const runs = d.runs.length ? `<ul class="steps">${d.runs.map((r) => `<li class="clickable" data-open="${esc(r.id)}"><span style="color:${C.run}">\u25A0</span><span>${esc(r.job)} \xB7 ${esc(runState(r))}</span><span class="dim">${esc(hhmm(r.start))} \xB7 ${esc(dur2((r.end ? Date.parse(r.end) : nowMs) - Date.parse(r.start)))}</span></li>`).join("")}</ul>` : '<p class="dim">None in the last 24 hours.</p>';
+    return head(`Issue \xB7 ${it.project}`, C.run, `#${it.issue} ${it.title}`) + `<div class="links">${ext(gh(it.repo, `issues/${it.issue}`), `Issue #${it.issue}`)}${it.pr === null ? "" : ext(gh(it.repo, `pull/${it.pr}`), `PR #${it.pr}`)}</div>` + alert + `<h4>Path to merge</h4>${trail(it)}${checks}<h4>Agent runs for #${esc(it.issue)}</h4>${runs}`;
+  }
+  if (d.kind === "run") {
+    const r = d.run;
+    const st = runState(r);
+    const word = st === "done" ? "\u2713 done" : st === "failed" ? "\u2715 failed" : st;
+    const end = r.end ? Date.parse(r.end) : nowMs;
+    const pr = r.pr ?? d.item?.pr ?? null;
+    const issue = d.item ? `<a class="btn" href="#${esc(encodeURIComponent(d.item.id))}">Issue #${esc(d.item.issue)}</a>` : "";
+    return head(`Agent run \xB7 ${r.job} \xB7 ${r.project}`, C.run, r.title) + `<div class="dim">${esc(word)} \xB7 ${esc(hhmm(r.start))}\u2013${r.end ? esc(hhmm(r.end)) : "now"} (${esc(dur2(end - Date.parse(r.start)))})</div><div class="links">${ext(r.url, "Job log")}${issue}${pr === null ? "" : ext(gh(r.repo, `pull/${pr}`), `PR #${pr}`)}</div>` + (r.state === "working" && r.step ? `<h4>Right now</h4><div class="act">${esc(r.step)}</div>` : "") + `<h4>Steps</h4>${d.steps.length ? steps(d.steps) : '<p class="dim">No steps yet.</p>'}` + (d.item ? `<h4>Issue #${esc(d.item.issue)}: path to merge</h4>${trail(d.item)}` : "");
+  }
+  const s = d.session;
+  const label = s.kind === "codex" ? "Codex session" : "Claude session";
+  const started = s.segments[s.segments.length - 1]?.start ?? s.lastWrite;
+  const u = d.detail?.usage ?? null;
+  const usage = u ? `<h4>Usage</h4><div class="meter"><div><b>${esc(u.turns)}</b><span>turns</span></div><div><b>${esc(k(u.tokensIn))}</b><span>tokens in</span></div><div><b>${esc(k(u.tokensOut))}</b><span>tokens out</span></div><div><b>${esc(k(u.context))}</b><span>context now</span></div>` + (u.model ? `<div><b>${esc(u.model)}</b><span>model</span></div>` : "") + `</div>` : "";
+  const activity = d.detail?.activity ?? [];
+  return head(`${label} \xB7 ${s.project}`, C[s.kind], s.title) + `<div class="dim">${esc(s.state)} \xB7 started ${esc(hhmm(started))} \xB7 ${s.state === "working" ? `running ${esc(dur2(nowMs - Date.parse(started)))}` : `last write ${esc(dur2(nowMs - Date.parse(s.lastWrite)))} ago`}</div><h4>Session</h4><dl class="kv"><dt>Folder</dt><dd class="mono">${esc(s.cwd ?? "\u2013")}</dd><dt>Subagents</dt><dd>${esc(s.subagents)} working</dd><dt>Transcript</dt><dd class="mono dim">${esc(d.detail?.transcript ?? "\u2013")}</dd></dl>` + usage + `<h4>Latest activity</h4>` + (activity.length ? `<div class="tx">${activity.map((e) => `<div class="m ${esc(e.who)}"><div class="who">${esc(e.who)}</div>${esc(e.text)}</div>`).join("")}</div>` : '<p class="dim">Nothing read yet.</p>');
+}
+function wireDrawer(win, render, nowMs) {
+  const doc = win.document;
+  const dr = doc.getElementById("drawer");
+  const scrim = doc.getElementById("scrim");
+  const current = () => {
+    try {
+      return decodeURIComponent(win.location.hash.slice(1));
+    } catch {
+      return "";
+    }
+  };
+  let seq = 0;
+  const show = async (keepScroll) => {
+    const id = current();
+    const mine = ++seq;
+    if (!id) {
+      dr.classList.remove("open");
+      scrim.classList.remove("open");
+      dr.innerHTML = "";
+      return;
+    }
+    let detail = null;
+    try {
+      const res = await win.fetch(`/api/item/${encodeURIComponent(id)}`);
+      detail = res.ok ? await res.json() : null;
+    } catch {
+      if (keepScroll || mine !== seq) return;
+      dr.innerHTML = `<button type="button" class="btn close" data-close>Esc \u2715</button><h3>pulse is not answering</h3><p class="dim">Is it still running? The drawer opens again on the next refresh.</p>`;
+      dr.classList.add("open");
+      scrim.classList.add("open");
+      return;
+    }
+    if (mine !== seq) return;
+    const top = dr.scrollTop;
+    dr.innerHTML = render(id, detail, nowMs());
+    dr.classList.add("open");
+    scrim.classList.add("open");
+    dr.scrollTop = keepScroll ? top : 0;
+  };
+  const close = () => {
+    win.history.replaceState(null, "", win.location.pathname + win.location.search);
+    void show(false);
+  };
+  doc.addEventListener("click", (e) => {
+    const t = e.target;
+    if (!t?.closest) return;
+    if (t.closest("[data-copy]") || t.closest("a[href]")) return;
+    if (t.closest("[data-close]") || t === scrim) return close();
+    const o = t.closest("[data-open]");
+    if (o?.dataset.open) win.location.hash = o.dataset.open;
+  });
+  doc.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && current()) close();
+  });
+  win.addEventListener("hashchange", () => void show(false));
+  void show(false);
+  return () => current() ? show(true) : Promise.resolve();
+}
 var CSS = `
 body{margin:0;background:#0b0b0b;color:#efefef;font:14px/1.4 -apple-system,system-ui,sans-serif}
 main{max-width:1440px;margin:0 auto;padding:16px}
@@ -1078,24 +1461,53 @@ h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
 .card{display:flex;flex-direction:column;background:#222;border:1px solid #333;border-left:4px solid;border-radius:6px;padding:8px;color:#efefef;text-decoration:none}
 .card.waiting{border-style:dashed}.card.idle{opacity:.6}.card .job,.card .state{color:#9c9c9c}.card .state.late{color:#dc3c3d}.card .project{font-weight:600}
-.quiet,.loading{color:#9c9c9c}`;
+.card .rightnow{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#cfcfcf;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-open]{cursor:pointer}
+.quiet,.loading{color:#9c9c9c}
+#scrim{position:fixed;inset:0;background:#0007;opacity:0;pointer-events:none;transition:opacity .15s;z-index:9}#scrim.open{opacity:1;pointer-events:auto}
+#drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,100vw);box-sizing:border-box;background:#121212;border-left:1px solid #2c2c2c;transform:translateX(100%);transition:transform .18s ease;z-index:10;overflow-y:auto;padding:20px 22px 40px}
+#drawer.open{transform:none}#drawer .close{position:absolute;top:14px;right:16px}
+#drawer h3{margin:4px 0 2px;font-size:18px;padding-right:60px}#drawer .kind{font-size:12px;color:#9c9c9c;display:flex;align-items:center;gap:6px}
+#drawer .kind i{width:10px;height:10px;border-radius:2px;display:inline-block}
+#drawer h4{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#9c9c9c;margin:22px 0 8px}
+#drawer .dim{color:#9c9c9c}#drawer code,#drawer .mono,#drawer .act{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+#drawer .act{background:#1a1a1a;padding:8px;border-radius:6px}
+.btn{background:#2a2a2a;color:#efefef;border:1px solid #3a3a3a;border-radius:5px;font-size:12px;padding:3px 8px;cursor:pointer;text-decoration:none}
+#drawer .links{display:flex;gap:6px;margin:12px 0 4px;flex-wrap:wrap}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:13px;margin:0}.kv dt{color:#9c9c9c}.kv dd{margin:0;overflow-wrap:anywhere}
+.steps{list-style:none;margin:0;padding:0}.steps li{display:grid;grid-template-columns:18px 1fr auto;gap:8px;padding:5px 0;border-bottom:1px solid #1e1e1e;font-size:13px}
+.steps li.done .icon{color:#3fb950}.steps li.failed .icon,.steps li.failed .name{color:#dc3c3d}.steps li.failed .name{font-weight:600}.steps li.working .icon{color:#338ced}.steps li.waiting .icon,.steps li.skipped{color:#6b6b6b}
+.trail{list-style:none;margin:0;padding:0 0 0 14px;border-left:2px solid #2c2c2c}
+.trail li{position:relative;padding:0 0 12px 14px;font-size:13px}
+.trail li::before{content:'';position:absolute;left:-21px;top:5px;width:10px;height:10px;border-radius:50%;background:#2c2c2c;border:2px solid #121212}
+.trail li.done::before{background:#3fb950}.trail li.now::before{background:#338ced}.trail li.warn::before{background:#e0a526}.trail li.bad::before{background:#dc3c3d}
+.trail li.warn{color:#e0a526}.trail li.bad{color:#dc3c3d}.trail li.todo{color:#6b6b6b}.trail .t{color:#9c9c9c;font-size:12px;margin-left:6px}
+.alert{border:1px solid #dc3c3d;background:#2a1213;border-radius:8px;padding:10px 12px;margin-top:14px}.alert.med{border-color:#e0a526;background:#2a2312}
+.alert .cmd{margin-top:8px;max-width:none}
+.meter{display:flex;gap:18px;flex-wrap:wrap}.meter b{display:block;font-size:20px}.meter span{font-size:12px;color:#9c9c9c}
+.tx{display:flex;flex-direction:column;gap:6px}.tx .m{background:#1a1a1a;border-radius:6px;padding:6px 9px;font-size:13px;border-left:3px solid #333;overflow-wrap:anywhere}
+.tx .m.user{border-left-color:#9c9c9c}.tx .m.assistant{border-left-color:#e76624}.tx .m.tool{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#c8c8c8}
+.tx .who{font-size:11px;color:#6b6b6b;text-transform:uppercase;letter-spacing:.05em}`;
 function renderPage(state, nowMs) {
   const json = JSON.stringify(state).replace(/</g, "\\u003c");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>pulse</title><style>${CSS}</style></head><body><main id="root">${renderBody(state, nowMs)}</main><div id="tip" hidden></div>
+<div id="scrim"></div><aside id="drawer" aria-label="Details"></aside>
 <script>
 const renderBody = ${renderBody.toString()};
 (${wire.toString()})(window);
+const refreshDrawer = (${wireDrawer.toString()})(window, ${renderDrawer.toString()}, () => Date.now());
 let state = ${json};
 const paint = () => { document.getElementById('root').innerHTML = renderBody(state, Date.now()); };
-setInterval(async () => { try { state = await (await fetch('/api/state')).json(); } catch {} paint(); }, 10000);
+setInterval(async () => { try { state = await (await fetch('/api/state')).json(); } catch {} paint(); await refreshDrawer(); }, 10000);
 </script></body></html>`;
 }
 
 // server.ts
 var HOST = "127.0.0.1";
 var LOCAL_NAMES = /* @__PURE__ */ new Set(["127.0.0.1", "localhost"]);
-function createServer(getState, nowMs) {
+var ITEM = "/api/item/";
+function createServer({ state: getState, nowMs, item }) {
   return import_node_http.default.createServer((req, res) => {
     const url = (req.url ?? "/").split("?")[0];
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
@@ -1105,6 +1517,14 @@ function createServer(getState, nowMs) {
       res.writeHead(405, { Allow: "GET" }).end();
     } else if (url === "/api/state") {
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(getState()));
+    } else if (url.startsWith(ITEM)) {
+      let id = "";
+      try {
+        id = decodeURIComponent(url.slice(ITEM.length));
+      } catch {
+      }
+      const detail = id ? item(id) : null;
+      res.writeHead(detail ? 200 : 404, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(detail ?? { error: "Not in the current reading" }));
     } else if (url === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(renderPage(getState(), nowMs()));
     } else {
@@ -1112,8 +1532,8 @@ function createServer(getState, nowMs) {
     }
   });
 }
-function listen(getState, nowMs, port) {
-  const server = createServer(getState, nowMs);
+function listen(served, port) {
+  const server = createServer(served);
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, HOST, () => resolve(server));
@@ -1154,13 +1574,13 @@ async function main() {
   }
   const port = Number(env.PULSE_PORT || 4313);
   if (sample) {
-    await listen(() => sampleState(now()), () => Date.now(), port);
+    await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
     const pulse = new Pulse(sources());
     const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);
-    await listen(() => pulse.state(now()), () => Date.now(), port);
+    await listen({ state: () => pulse.state(now()), nowMs: () => Date.now(), item: (id) => pulse.detail(id, now()) }, port);
   }
   console.log(`pulse${sample ? " (sample data)" : ""} on http://127.0.0.1:${port}`);
 }

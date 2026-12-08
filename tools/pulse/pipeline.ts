@@ -67,6 +67,7 @@ export interface GhCheckRun {
   name: string;
   status: string;
   conclusion: string | null;
+  started_at?: string | null;
   completed_at: string | null;
   check_suite?: { id: number } | null;
 }
@@ -181,6 +182,10 @@ const TRAIL: Record<string, (e: GhEvent) => string> = {
   unlabeled: (e) => `unlabelled ${e.label?.name}`,
   ready_for_review: () => 'ready for review',
   convert_to_draft: () => 'converted to draft',
+  // `gh pr merge --auto --squash` writes auto_squash_enabled; the drawer's Auto-merge step takes its time from it.
+  auto_merge_enabled: () => 'auto-merge enabled',
+  auto_squash_enabled: () => 'auto-merge enabled',
+  auto_rebase_enabled: () => 'auto-merge enabled',
   merged: () => 'merged',
   closed: () => 'closed',
   reopened: () => 'reopened',

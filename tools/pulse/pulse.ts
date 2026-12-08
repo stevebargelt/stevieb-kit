@@ -1,6 +1,7 @@
 // One home's reading: GitHub runs every 30 s, the pipeline every 60 s, this machine's sessions every 10 s. Each source fails on its own:
 // its error is shown in one line and the other source still shows.
 
+import { itemDetail, type ItemDetail } from './detail.js';
 import type { GitHubClient, GitHubSource } from './github.js';
 import { mergedPerDay, type PipelineItem } from './pipeline.js';
 import type { AgentRun } from './runs.js';
@@ -70,6 +71,16 @@ export class Pulse {
       this.githubBusy = false;
     }
     this.githubRead = true;
+  }
+
+  /** The drawer's detail for an id in the current reading, or null when it is not in it. */
+  detail(id: string, now: Date): ItemDetail | null {
+    const gh = this.sources.github?.source;
+    return itemDetail(this.state(now), id, {
+      checkRuns: (itemId) => gh?.checkRuns(itemId, now) ?? [],
+      steps: (runId) => gh?.steps(runId, now) ?? [],
+      session: (sid) => this.sources.sessions.detail(sid),
+    });
   }
 
   state(now: Date): PulseState {

@@ -16,7 +16,7 @@ import {
   type LiveAgentRun,
   type PipelineItem,
 } from './pipeline.js';
-import { isAgentWorkflowRun, toAgentRuns, type AgentRun, type GhJob, type GhRun } from './runs.js';
+import { isAgentWorkflowRun, toAgentRuns, toStep, type AgentRun, type GhJob, type GhRun, type Step } from './runs.js';
 
 /** The issue lists the pipeline starts from. `agent-working` too: an issue the runner is building keeps its
  * place even when it has lost `ready-for-agent`. */
@@ -108,6 +108,10 @@ export class GitHubSource {
   private doneJobs = new Map<number, GhJob[]>();
   private agentChecks = new Map<string, AgentChecks>();
   private merges = new Map<string, string[]>();
+  /** Each agent run's job, by agent run id, from the latest read: its steps are the drawer's. */
+  private jobOf = new Map<string, GhJob>();
+  /** Each open pull request's check runs (the rollup's), by item id, from the latest pipeline read. */
+  private checksOf = new Map<string, GhCheckRun[]>();
 
   constructor(private readonly gh: GitHubClient) {}
 
@@ -130,7 +134,7 @@ export class GitHubSource {
     return found;
   }
 
-  private async readRepo(repo: string, now: Date, seen: Set<number>): Promise<AgentRun[]> {
+  private async readRepo(repo: string, now: Date, seen: Set<number>, jobOf: Map<string, GhJob>): Promise<AgentRun[]> {
     const floor = createdFloor(now);
     const runs: GhRun[] = [];
     for (let page = 1; page <= MAX_RUN_PAGES; page++) {
@@ -156,6 +160,8 @@ export class GitHubSource {
       }
       for (const j of jobs) agent.jobs.add(j.id);
       for (const a of toAgentRuns(repo, run, jobs)) {
+        const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
+        if (job) jobOf.set(a.id, job);
         if (a.end === null || Date.parse(a.end) >= since) out.push(a);
         if (a.state !== 'done') {
           agent.live.push({ workflow: run.name ?? '', title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
@@ -170,7 +176,9 @@ export class GitHubSource {
    * agent runs that the pipeline leaves out of a pull request's checks. */
   async readPipeline(now: Date): Promise<PipelineItem[]> {
     const out: PipelineItem[] = [];
-    for (const repo of this.repos) out.push(...(await this.readRepoPipeline(repo, now)));
+    const checksOf = new Map<string, GhCheckRun[]>();
+    for (const repo of this.repos) out.push(...(await this.readRepoPipeline(repo, now, checksOf)));
+    this.checksOf = checksOf;
     for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
   }
@@ -179,6 +187,16 @@ export class GitHubSource {
    * by `readPipeline`. */
   get mergedAt(): string[] {
     return [...this.merges.values()].flat();
+  }
+
+  /** An agent run's job steps, as the last read found them. */
+  steps(runId: string, now: Date): Step[] {
+    return (this.jobOf.get(runId)?.steps ?? []).map((s) => toStep(s, now.getTime()));
+  }
+
+  /** The check runs on an item's open pull request, as the last pipeline read found them. */
+  checkRuns(itemId: string, now: Date): Step[] {
+    return (this.checksOf.get(itemId) ?? []).map((r) => toStep(r, now.getTime()));
   }
 
   private async issue(repo: string, n: number): Promise<GhIssue | null> {
@@ -205,7 +223,7 @@ export class GitHubSource {
     return open.sort((a, b) => a - b);
   }
 
-  private async readRepoPipeline(repo: string, now: Date): Promise<PipelineItem[]> {
+  private async readRepoPipeline(repo: string, now: Date, checksOf: Map<string, GhCheckRun[]>): Promise<PipelineItem[]> {
     const issues = new Map<number, GhIssue>();
     for (const label of PIPELINE_LABELS) {
       const res = await this.gh.get<GhIssue[]>(`/repos/${repo}/issues?state=open&labels=${label}&per_page=100`);
@@ -252,6 +270,7 @@ export class GitHubSource {
       if (pr && pr.state === 'open') {
         const res = await this.gh.get<{ check_runs: GhCheckRun[] }>(`/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`);
         roll = rollup(res.body?.check_runs ?? [], isAgent);
+        checksOf.set(`${repo}#${issue.number}`, (res.body?.check_runs ?? []).filter((r) => !isAgent(r)));
       }
       const blockedBy = await this.blockers(repo, issue);
       const item = toItem({ repo, issue, issueEvents, pr, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
@@ -265,7 +284,9 @@ export class GitHubSource {
     const repos = await this.listRepos(now);
     const all: AgentRun[] = [];
     const seen = new Set<number>();
-    for (const repo of repos) all.push(...(await this.readRepo(repo, now, seen)));
+    const jobOf = new Map<string, GhJob>();
+    for (const repo of repos) all.push(...(await this.readRepo(repo, now, seen, jobOf)));
+    this.jobOf = jobOf;
     // A run that left the 24-hour window is never asked for again: forget its jobs.
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);
     // Sweep with the repository recheck, so every URL a 15-minute cycle asks for keeps its ETag.

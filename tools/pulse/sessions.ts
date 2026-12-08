@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { TranscriptTail } from './transcripts.js';
+import { latestActivity, TranscriptTail, type Entry, type Usage } from './transcripts.js';
 
 const DAY = 24 * 3600_000;
 export const WORKING_MS = 90_000;
@@ -30,6 +30,20 @@ export interface Session {
   /** Claude subagents whose transcripts were written in the last 90 s. */
   subagents: number;
   segments: Segment[];
+  /** The latest tool call (`Read · src/a.ts`), or null. */
+  lastTool: string | null;
+  /** The latest assistant text, first 300 chars, or null. */
+  lastText: string | null;
+}
+
+/** What the drawer shows of a session beyond its reading: read on demand. */
+export interface SessionDetail {
+  /** The transcript's file name. */
+  transcript: string;
+  /** Null for a Codex transcript with no `token_count` events. */
+  usage: Usage | null;
+  /** The transcript's last entries, oldest first. */
+  activity: Entry[];
 }
 
 /** working = written in the last 90 s; idle (waiting on the owner) = in the last 30 min; else ended. */
@@ -144,9 +158,26 @@ export class SessionSource {
         lastWrite: new Date(last).toISOString(),
         subagents,
         segments: splitSegments(f.timestamps),
+        lastTool: f.lastTool,
+        lastText: f.lastText,
       });
     }
     for (const k of this.tails.keys()) if (!seen.has(k)) this.tails.delete(k);
     return out;
+  }
+
+  /** The usage summed while reading and the transcript's latest activity, for a session the last `read` found. */
+  detail(id: string): SessionDetail | null {
+    for (const [file, tail] of this.tails) {
+      if (path.basename(file, '.jsonl') !== id) continue;
+      let activity: Entry[] = [];
+      try {
+        activity = latestActivity(file);
+      } catch {
+        // the file went away between reads: show what was summed
+      }
+      return { transcript: path.basename(file), usage: tail.facts.usage, activity };
+    }
+    return null;
   }
 }

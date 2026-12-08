@@ -166,6 +166,29 @@ describe('GitHubSource pipeline', () => {
     expect(items[1].events.map((e) => e.what)).toEqual(['opened pull request #52', 'labelled agent-working']);
   });
 
+  it('keeps the PR’s own check runs (not the agent’s) for the issue’s drawer, and the agent run’s steps for its own', async () => {
+    const r = routes() as Record<string, any>;
+    r['/repos/owner/acorn/commits/sha52/check-runs'].body.check_runs[0].started_at = at(25);
+    r['/repos/owner/acorn/actions/runs/5/jobs'].body.jobs[0].steps = [
+      { name: 'Set up job', status: 'completed', conclusion: 'success', started_at: at(2), completed_at: at(1.5) },
+      { name: 'Run anthropics/claude-code-action@v1', status: 'in_progress', conclusion: null, started_at: at(1.5), completed_at: null },
+      { name: 'Post summary', status: 'queued', conclusion: null, started_at: null, completed_at: null },
+    ];
+    const { fetchFn } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    const runs = await src.read(now);
+    await src.readPipeline(now);
+    expect(src.checkRuns('owner/acorn#39', now)).toEqual([{ name: 'test', state: 'done', durationMs: 5 * 60_000 }]);
+    expect(src.checkRuns('owner/acorn#40', now)).toEqual([]);
+    expect(runs[0]).toMatchObject({ id: 'owner/acorn#job99', state: 'working', step: 'Run anthropics/claude-code-action@v1' });
+    expect(src.steps('owner/acorn#job99', now)).toEqual([
+      { name: 'Set up job', state: 'done', durationMs: 30_000 },
+      { name: 'Run anthropics/claude-code-action@v1', state: 'working', durationMs: 90_000 },
+      { name: 'Post summary', state: 'waiting', durationMs: null },
+    ]);
+    expect(src.steps('owner/acorn#job1', now)).toEqual([]);
+  });
+
   it('counts merges that close an issue over 7 days, reading closed PRs a page further while the last page reaches back that far', async () => {
     const r = routes() as Record<string, unknown>;
     const page1 = Array.from({ length: 50 }, (_, i) => pull(200 - i, `Closes #${300 + i}`, { state: 'closed', merged_at: at(60 * 24 * 2), updated_at: at(60 * 24 * 2) }));
