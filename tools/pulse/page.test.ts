@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { renderBody, renderPage, wire } from './page.js';
-import { sampleState } from './sample.js';
+import { renderBody, renderDrawer, renderPage, wire, wireDrawer } from './page.js';
+import { sampleDetail, sampleState } from './sample.js';
 import { makeState } from './state.js';
 
 const now = new Date('2026-01-02T12:00:00Z');
@@ -81,7 +81,8 @@ describe('the page with pulse --sample', () => {
     expect(states).toEqual(['working 1h 30m', 'working 25m', 'working 11m', 'working 3m', 'waiting 4h 52m', 'idle 7m']);
     expect(html).toContain('<span class="job">Claude session · 2 subagents</span>');
     expect(html).toContain('<h2>Now <small>1 agent runs waiting · 1 sessions idle (waiting on you)</small></h2>');
-    expect(html).toContain('href="https://github.com/example/acorn/actions"');
+    // A card opens its drawer, where the job log is linked.
+    expect(html).toContain('<div class="card working" style="border-left-color:#338ced" data-open="sample#w1">');
   });
 
   it('draws a lane per project and marks failed runs in words, not only colour', () => {
@@ -118,7 +119,7 @@ describe('the Now cards', () => {
   });
 
   it('shows a Codex session with no title as its folder, saying "Codex session" once', () => {
-    const codex = html.match(/<div class="card working" style="border-left-color:#00a888">.*?<\/div>/)![0];
+    const codex = html.match(/<div class="card working" style="border-left-color:#00a888" data-open="s3">.*?<\/div>/)![0];
     expect(codex.match(/Codex session/g)).toHaveLength(1);
     expect(codex).toContain('<span class="title">cedar-api</span>');
   });
@@ -128,8 +129,23 @@ describe('the Now cards', () => {
     const c = s.sessions.find((x) => x.kind === 'codex')!;
     c.cwd = null;
     c.project = 'elm';
-    const codex = renderBody(s, now.getTime()).match(/<div class="card working" style="border-left-color:#00a888">.*?<\/div>/)![0];
+    const codex = renderBody(s, now.getTime()).match(/<div class="card working" style="border-left-color:#00a888" data-open="s3">.*?<\/div>/)![0];
     expect(codex).toContain('<span class="title">elm</span>');
+  });
+
+  it('adds a "right now" line: the step in progress, queued, the latest tool call, or waiting on you', () => {
+    const line = (id: string) => new RegExp(`data-open="${id}">.*?(?:<span class="rightnow">([^<]*)</span>)?</div>`).exec(html)?.[1];
+    expect(line('sample#w1')).toBe('Run anthropics/claude-code-action@v1');
+    expect(line('sample#q1')).toBe('Queued: no runner has picked it up');
+    expect(line('s3')).toBe('shell · npm test -- audit');
+    expect(line('s2')).toBe('Waiting on you: Which side wins a conflict on `notes`: the server or the device?');
+    const s = sampleState(now);
+    const idle = s.sessions.find((x) => x.id === 's2')!;
+    idle.lastText = 'x'.repeat(200);
+    expect(renderBody(s, now.getTime())).toContain(`<span class="rightnow">Waiting on you: ${'x'.repeat(80)}</span>`);
+    // Nothing known yet: no line, not an empty one.
+    s.runs.find((r) => r.id === 'sample#w1')!.step = null;
+    expect(renderBody(s, now.getTime())).toMatch(/data-open="sample#w1"><span class="project">acorn<\/span>.*?<span class="title">Add CSV export to reports<\/span><\/div>/);
   });
 
   it('matches a run on a pull request by that pull request only, not by a title another issue shares', () => {
@@ -147,7 +163,7 @@ describe('renderBody', () => {
   it('sums agent-run time inside the 24-hour window, leaving out waiting runs', () => {
     const s = sampleState(now);
     const t = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
-    const base = { kind: 'run' as const, project: 'acorn', repo: 'example/acorn', job: 'build', title: 'x', url: '', pr: null };
+    const base = { kind: 'run' as const, project: 'acorn', repo: 'example/acorn', job: 'build', title: 'x', url: '', pr: null, step: null };
     s.runs = [
       { ...base, id: 'a', state: 'done', conclusion: 'success', start: t(26 * 60), end: t(23 * 60) }, // 1 h inside
       { ...base, id: 'b', state: 'working', conclusion: null, start: t(30), end: null }, // 0.5 h
@@ -249,6 +265,14 @@ describe('renderPage', () => {
     expect(page).toContain(`(${wire.toString()})(window);`);
   });
 
+  it('ships the drawer, its routing and renderer, and refreshes the open drawer with the page', () => {
+    const page = renderPage(sampleState(now), now.getTime());
+    expect(page).toContain('<div id="scrim"></div><aside id="drawer" aria-label="Details"></aside>');
+    expect(page).toContain(`const refreshDrawer = (${wireDrawer.toString()})(window, ${renderDrawer.toString()}, () => Date.now());`);
+    expect(page).toContain('paint(); await refreshDrawer(); }, 10000);');
+    expect(page).toContain('#drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,100vw)');
+  });
+
   it('embeds the reading safely and refreshes from /api/state every 10 s', () => {
     const state = sampleState(now);
     state.runs[0].title = '</script><script>alert(1)</script>';
@@ -256,5 +280,206 @@ describe('renderPage', () => {
     expect(page.match(/<\/script>/g)).toHaveLength(1);
     expect(page).toContain("fetch('/api/state')");
     expect(page).toContain('}, 10000);');
+  });
+});
+
+describe('renderDrawer with pulse --sample', () => {
+  const nowMs = now.getTime();
+  const draw = (id: string) => renderDrawer(id, sampleDetail(now, id), nowMs);
+  const trail = (html: string) => [...html.matchAll(/<li class="(\w+)">(.*?)(?:<span class="t">([^<]*)<\/span>)?<\/li>/g)].map((m) => [m[1], m[2], m[3] ?? '']);
+
+  it('shows an issue: header, links, the stuck alert with Copy, the path to merge, its checks and its agent runs', () => {
+    const html = draw('example/acorn#39');
+    expect(html).toContain('<div class="kind"><i style="background:#338ced"></i>Issue · acorn</div><h3>#39 Retry webhook on 502</h3>');
+    expect(html).toContain('<a class="btn" target="_blank" rel="noopener" href="https://github.com/example/acorn/issues/39">Issue #39 ↗</a>');
+    expect(html).toContain('href="https://github.com/example/acorn/pull/52">PR #52 ↗</a>');
+    expect(html).toContain('<div class="alert high"><b>Stuck</b> · Green for 2h 10m; waiting on nothing but the agent-review label');
+    expect(html).toContain('<button type="button" data-copy="gh pr edit 52 --repo example/acorn --add-label agent-review">Copy</button>');
+    const steps = trail(html.slice(html.indexOf('<ol class="trail">'), html.indexOf('</ol>')));
+    expect(steps.map((s) => s[0])).toEqual(['done', 'done', 'bad', 'todo', 'todo', 'todo']);
+    expect(steps[0][2]).toMatch(/^\d\d:\d\d$/);
+    expect(steps[2]).toEqual(['bad', 'Draft PR #52 · checks green', 'for 2h 10m']);
+    expect(steps[5]).toEqual(['todo', 'Merged', '']);
+    expect(html).toContain('<h4>Checks on PR #52</h4><ul class="steps"><li class="done"><span class="icon" data-tip="done">✓</span><span class="name">lint</span><span class="dim">1m</span></li>');
+    expect(html).toContain('<h4>Agent runs for #39</h4>');
+  });
+
+  it('colours the current step amber for a decision, green when merged, and says what holds it', () => {
+    const held = trail(draw('example/birch-app#15'));
+    expect(held.find((s) => s[0] === 'warn')).toEqual(['warn', 'Held for you: changes .github/workflows/ci.yml and eas.json', 'for 1h 35m']);
+    expect(draw('example/birch-app#15')).toContain('<div class="alert med"><b>Needs you</b>');
+    const merged = trail(draw('example/acorn#36'));
+    expect(merged.map((s) => s[0])).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
+    expect(merged[5][2]).toBe(new Date(now.getTime() - 3 * 3600_000).toTimeString().slice(0, 5));
+    expect(trail(draw('example/driftwood#9')).find((s) => s[0] === 'warn')?.[1]).toBe('Agent run builds it');
+    expect(draw('example/cedar-api#25')).toContain('<li class="failed"><span class="icon" data-tip="failed">✕</span><span class="name">test (node 20)</span>');
+  });
+
+  it('lists an issue’s agent runs, each opening its own drawer', () => {
+    const html = draw('example/acorn#44');
+    expect(html).toContain('<li class="clickable" data-open="sample#w1"><span style="color:#338ced">■</span><span>build · working</span><span class="dim">11:49 · 11m</span></li>'.replace('11:49', new Date(now.getTime() - 11 * 60_000).toTimeString().slice(0, 5)));
+    expect(html).not.toContain('<h4>Checks on PR');
+  });
+
+  it('shows an agent run: header, state and times, links, right now, steps and its issue’s path to merge', () => {
+    const html = draw('sample#w1');
+    const t = (m: number) => new Date(now.getTime() - m * 60_000).toTimeString().slice(0, 5);
+    expect(html).toContain('<div class="kind"><i style="background:#338ced"></i>Agent run · build · acorn</div><h3>Add CSV export to reports</h3>');
+    expect(html).toContain(`<div class="dim">working · ${t(11)}–now (11m)</div>`);
+    expect(html).toContain('href="https://github.com/example/acorn/actions">Job log ↗</a><a class="btn" data-open="example/acorn#44">Issue #44</a>');
+    expect(html).toContain('<h4>Right now</h4><div class="act">Run anthropics/claude-code-action@v1</div>');
+    expect(html).toContain('<li class="working"><span class="icon" data-tip="working">●</span><span class="name">Run anthropics/claude-code-action@v1</span>');
+    expect(html).toContain('<h4>Issue #44: path to merge</h4><ol class="trail">');
+    expect(html).not.toMatch(/turns|cost/);
+    const done = sampleState(now).runs.find((r) => r.state === 'done' && r.conclusion === 'failure')!;
+    const failed = draw(done.id);
+    expect(failed).toContain(`<div class="dim">✕ failed · ${new Date(done.start).toTimeString().slice(0, 5)}–${new Date(done.end!).toTimeString().slice(0, 5)}`);
+    expect(failed).not.toContain('Right now');
+    expect(draw('sample#w2')).toContain('href="https://github.com/example/cedar-api/pull/61">PR #61 ↗</a>');
+  });
+
+  it('shows a session: header, state, folder, subagents, transcript, usage with context now, and the latest activity', () => {
+    const html = draw('s1');
+    expect(html).toContain('<div class="kind"><i style="background:#e76624"></i>Claude session · acorn</div><h3>Plan the reports export</h3>');
+    expect(html).toMatch(/<div class="dim">working · started \d\d:\d\d · running 1h 30m<\/div>/);
+    expect(html).toContain('<dt>Folder</dt><dd class="mono">/home/owner/code/acorn</dd><dt>Subagents</dt><dd>2 working</dd><dt>Transcript</dt><dd class="mono dim">s1.jsonl</dd>');
+    expect(html).toContain('<div><b>84</b><span>turns</span></div><div><b>6.4M</b><span>tokens in</span></div><div><b>61k</b><span>tokens out</span></div><div><b>142k</b><span>context now</span></div><div><b>opus</b><span>model</span></div>');
+    expect(html).toContain('<div class="m tool"><div class="who">tool</div>Agent · Explore: find every export path</div>');
+    expect(draw('s2')).toContain('<div class="dim">idle · started');
+    expect(draw('s2')).toContain('last write 7m ago</div>');
+    expect(draw('s3')).toContain('Codex session · cedar-api');
+    expect(draw('s4')).not.toContain('<h4>Usage</h4>');
+  });
+
+  it('says "Not in the current reading" with a close button for an id the server does not have', () => {
+    const html = renderDrawer('example/acorn#999', null, nowMs);
+    expect(html).toContain('<button type="button" class="btn close" data-close>Esc ✕</button><h3>Not in the current reading</h3>');
+  });
+
+  it('escapes what it shows', () => {
+    const d = sampleDetail(now, 's1')!;
+    if (d.kind === 'session') d.detail!.activity = [{ who: 'user', text: '<img src=x onerror=alert(1)>' }];
+    expect(renderDrawer('s1', d, nowMs)).not.toContain('<img');
+  });
+
+  it('is self-contained, so the source the page ships to the browser renders the same', () => {
+    const shipped = new Function(`return ${renderDrawer.toString()}`)() as typeof renderDrawer;
+    for (const id of ['example/acorn#39', 'sample#w1', 's1']) expect(shipped(id, sampleDetail(now, id), nowMs)).toBe(draw(id));
+  });
+});
+
+describe('wireDrawer', () => {
+  // A fake window with hash routing: just enough for the drawer's listeners and fetch.
+  const fake = (hash = '', answer: (id: string) => object | null = (id) => sampleDetail(now, id)) => {
+    const doc: Record<string, (e: unknown) => void> = {};
+    const win: Record<string, (e: unknown) => void> = {};
+    const el = () => {
+      const classes = new Set<string>();
+      return { innerHTML: '', scrollTop: 0, classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c) }, classes };
+    };
+    const drawer = el();
+    const scrim = { ...el(), closest: () => null };
+    const fetched: string[] = [];
+    const location = {
+      pathname: '/',
+      search: '',
+      get hash() {
+        return hash;
+      },
+      set hash(v: string) {
+        hash = v ? `#${encodeURIComponent(v).replace(/%2F/g, '/')}` : '';
+        win.hashchange?.({});
+      },
+    };
+    const w = {
+      location,
+      history: { pushState: (_s: unknown, _t: string, url: string) => (hash = url.includes('#') ? url.slice(url.indexOf('#')) : '') },
+      addEventListener: (k: string, f: (e: unknown) => void) => (win[k] = f),
+      fetch: async (url: string) => {
+        fetched.push(url);
+        const d = answer(decodeURIComponent(url.slice('/api/item/'.length)));
+        return { ok: !!d, json: async () => d };
+      },
+      document: {
+        addEventListener: (k: string, f: (e: unknown) => void) => (doc[k] = f),
+        getElementById: (id: string) => (id === 'drawer' ? drawer : id === 'scrim' ? scrim : null),
+      },
+    };
+    const refresh = wireDrawer(w as unknown as Window, renderDrawer, () => now.getTime());
+    const settle = () => new Promise((r) => setImmediate(r));
+    const click = (attrs: Record<string, string>) =>
+      doc.click({ target: { closest: (sel: string) => (sel === '[data-open]' && attrs.open ? { dataset: attrs } : sel === '[data-close]' && 'close' in attrs ? {} : null) } });
+    return { doc, win, drawer, scrim, fetched, refresh, settle, click, back: (to: string) => ((hash = to), win.hashchange({})), hash: () => hash };
+  };
+
+  it('opens the drawer for a data-open click through location.hash, fetching /api/item/<id>', async () => {
+    const f = fake();
+    await f.settle();
+    expect(f.drawer.classes.has('open')).toBe(false);
+    f.click({ open: 'example/acorn#39' });
+    await f.settle();
+    expect(f.hash()).toBe('#example/acorn%2339');
+    expect(f.fetched).toEqual(['/api/item/example%2Facorn%2339']);
+    expect(f.drawer.classes.has('open')).toBe(true);
+    expect(f.scrim.classes.has('open')).toBe(true);
+    expect(f.drawer.innerHTML).toContain('<h3>#39 Retry webhook on 502</h3>');
+  });
+
+  it('reopens the drawer named by the hash on a reload', async () => {
+    const f = fake('#s1');
+    await f.settle();
+    expect(f.drawer.classes.has('open')).toBe(true);
+    expect(f.drawer.innerHTML).toContain('<h3>Plan the reports export</h3>');
+  });
+
+  it('closes on Esc, on the close button, on the dim background and on Back', async () => {
+    for (const close of [
+      (f: ReturnType<typeof fake>) => f.doc.keydown({ key: 'Escape' }),
+      (f: ReturnType<typeof fake>) => f.click({ close: '' }),
+      (f: ReturnType<typeof fake>) => f.doc.click({ target: f.scrim }),
+      (f: ReturnType<typeof fake>) => f.back(''),
+    ]) {
+      const f = fake('#s1');
+      await f.settle();
+      close(f);
+      await f.settle();
+      expect(f.hash()).toBe('');
+      expect(f.drawer.classes.has('open')).toBe(false);
+      expect(f.scrim.classes.has('open')).toBe(false);
+    }
+  });
+
+  it('re-renders the open drawer in place on refresh, keeping its scroll; a new item opens at the top', async () => {
+    const f = fake('#s1');
+    await f.settle();
+    f.drawer.scrollTop = 240;
+    await f.refresh();
+    expect(f.fetched).toEqual(['/api/item/s1', '/api/item/s1']);
+    expect(f.drawer.scrollTop).toBe(240);
+    f.click({ open: 'sample#w1' });
+    await f.settle();
+    expect(f.drawer.scrollTop).toBe(0);
+  });
+
+  it('does nothing on refresh with no drawer open', async () => {
+    const f = fake();
+    await f.settle();
+    await f.refresh();
+    expect(f.fetched).toEqual([]);
+  });
+
+  it('says "Not in the current reading" for an id the server answers 404', async () => {
+    const f = fake('#gone', () => null);
+    await f.settle();
+    expect(f.drawer.classes.has('open')).toBe(true);
+    expect(f.drawer.innerHTML).toContain('Not in the current reading');
+  });
+
+  it('leaves a Copy button and a link to their own work, inside a data-open row', async () => {
+    const f = fake();
+    await f.settle();
+    f.doc.click({ target: { closest: (sel: string) => (sel === '[data-copy]' ? {} : sel === '[data-open]' ? { dataset: { open: 'x' } } : null) } });
+    f.doc.click({ target: { closest: (sel: string) => (sel === 'a[href]' ? {} : sel === '[data-open]' ? { dataset: { open: 'x' } } : null) } });
+    expect(f.hash()).toBe('');
   });
 });

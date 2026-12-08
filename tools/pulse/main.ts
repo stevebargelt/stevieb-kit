@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GitHubClient, GitHubSource } from './github.js';
 import { Pulse, SESSIONS_EVERY_MS, type Sources } from './pulse.js';
-import { sampleState } from './sample.js';
+import { sampleDetail, sampleState } from './sample.js';
 import { listen } from './server.js';
 import { SessionSource } from './sessions.js';
 
@@ -52,13 +52,13 @@ async function main(): Promise<void> {
   }
   const port = Number(env.PULSE_PORT || 4313);
   if (sample) {
-    await listen(() => sampleState(now()), () => Date.now(), port);
+    await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
     const pulse = new Pulse(sources());
     const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);
-    await listen(() => pulse.state(now()), () => Date.now(), port);
+    await listen({ state: () => pulse.state(now()), nowMs: () => Date.now(), item: (id) => pulse.detail(id, now()) }, port);
   }
   console.log(`pulse${sample ? ' (sample data)' : ''} on http://127.0.0.1:${port}`);
 }

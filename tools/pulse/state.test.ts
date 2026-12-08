@@ -26,10 +26,10 @@ describe('buildLanes', () => {
     const now = new Date(t(10));
     const lanes = buildLanes(
       [
-        { kind: 'run', id: '1', project: 'quiet', repo: 'o/quiet', job: 'build', title: 'x', state: 'done', conclusion: 'failure', start: t(1), end: t(1.5), url: '', pr: null },
+        { kind: 'run', id: '1', project: 'quiet', repo: 'o/quiet', job: 'build', title: 'x', state: 'done', conclusion: 'failure', start: t(1), end: t(1.5), url: '', pr: null, step: null },
       ],
       [
-        { kind: 'claude', id: 's', project: 'busy', cwd: null, title: 'y', state: 'working', lastWrite: t(10), subagents: 0, segments: [{ start: t(2), end: t(3) }, { start: t(8), end: t(9.9) }] },
+        { kind: 'claude', id: 's', project: 'busy', cwd: null, title: 'y', state: 'working', lastWrite: t(10), subagents: 0, segments: [{ start: t(2), end: t(3) }, { start: t(8), end: t(9.9) }], lastTool: null, lastText: null },
       ],
       now,
     );
@@ -41,7 +41,7 @@ describe('buildLanes', () => {
   it('marks a timed-out run failed, and does not count waiting time as activity', () => {
     const now = new Date(t(10));
     const run = (project: string, state: 'done' | 'waiting', start: number, end: number | null, conclusion: string | null) =>
-      ({ kind: 'run' as const, id: project, project, repo: `o/${project}`, job: 'build', title: 'x', state, conclusion, start: t(start), end: end === null ? null : t(end), url: '', pr: null });
+      ({ kind: 'run' as const, id: project, project, repo: `o/${project}`, job: 'build', title: 'x', state, conclusion, start: t(start), end: end === null ? null : t(end), url: '', pr: null, step: null });
     const lanes = buildLanes([run('queued', 'waiting', 0, null, null), run('worked', 'done', 8, 9, 'timed_out')], [], now);
     expect(lanes.map((l) => l.project)).toEqual(['worked', 'queued']);
     expect(lanes[0].bars[0]).toMatchObject({ failed: true });

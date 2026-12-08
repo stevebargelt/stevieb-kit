@@ -40,7 +40,45 @@ export interface GhJob {
   started_at: string | null;
   completed_at: string | null;
   html_url: string | null;
-  steps?: { name: string }[];
+  steps?: GhStep[];
+}
+
+export interface GhStep {
+  name: string;
+  status?: string;
+  conclusion?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+/** done ✓, failed ✕, working ●, waiting or skipped ○. */
+export type StepState = 'done' | 'failed' | 'working' | 'waiting' | 'skipped';
+
+/** A job's step or a pull request's check run, as the drawer lists it. */
+export interface Step {
+  name: string;
+  state: StepState;
+  /** Null until it has started. */
+  durationMs: number | null;
+}
+
+const FAILED = new Set(['failure', 'timed_out', 'cancelled', 'startup_failure', 'action_required']);
+
+/** A step or check run's state and duration, from GitHub's status, conclusion and times. */
+export function toStep(s: { name: string; status?: string; conclusion?: string | null; started_at?: string | null; completed_at?: string | null }, nowMs: number): Step {
+  const state: StepState =
+    s.status === 'completed'
+      ? s.conclusion && FAILED.has(s.conclusion)
+        ? 'failed'
+        : s.conclusion === 'skipped' || s.conclusion === 'neutral'
+          ? 'skipped'
+          : 'done'
+      : s.status === 'in_progress'
+        ? 'working'
+        : 'waiting';
+  const start = s.started_at ? Date.parse(s.started_at) : NaN;
+  const end = s.completed_at ? Date.parse(s.completed_at) : state === 'working' ? nowMs : NaN;
+  return { name: s.name, state, durationMs: Number.isNaN(start) || Number.isNaN(end) ? null : Math.max(0, end - start) };
 }
 
 export type RunState = 'working' | 'waiting' | 'done';
@@ -61,6 +99,8 @@ export interface AgentRun {
   url: string;
   /** The pull request the run is on (the first of the workflow run's `pull_requests`), else null. */
   pr: number | null;
+  /** The name of the step in progress while working, else null. */
+  step: string | null;
 }
 
 /** Runs worth fetching jobs for: an Agent workflow that was not skipped. Most runs are skipped by design. */
@@ -97,11 +137,12 @@ export function toAgentRuns(repo: string, run: GhRun, jobs: GhJob[]): AgentRun[]
       start: (state === 'waiting' ? null : j.started_at) ?? run.created_at,
       end: state === 'done' ? (j.completed_at ?? j.started_at ?? run.created_at) : null,
       url: j.html_url ?? run.html_url,
+      step: state === 'working' ? ((j.steps ?? []).find((st) => st.status === 'in_progress')?.name ?? null) : null,
     });
   }
   const anyStarted = jobs.some((j) => j.status === 'in_progress' || j.status === 'completed');
   if (out.length === 0 && run.status !== 'completed' && !anyStarted) {
-    out.push({ ...base, id: `${repo}#run${run.id}`, state: 'waiting', conclusion: null, start: run.created_at, end: null, url: run.html_url });
+    out.push({ ...base, id: `${repo}#run${run.id}`, state: 'waiting', conclusion: null, start: run.created_at, end: null, url: run.html_url, step: null });
   }
   return out;
 }

@@ -1,6 +1,7 @@
 // The page. renderBody is self-contained (no imports, no outside names) because the page ships its source
 // to the browser, which re-renders from /api/state every 10 s: one renderer, server and browser alike.
 
+import type { ItemDetail } from './detail.js';
 import type { PulseState } from './state.js';
 
 /** The HTML inside <main> for a reading. Must not reference anything outside its own body. */
@@ -133,11 +134,13 @@ export function renderBody(state: PulseState, nowMs: number): string {
         const it = itemOf(r);
         const pr = r.pr ?? it?.pr ?? null;
         const job = r.job + (it ? ` · #${it.issue}` : '') + (pr === null ? '' : ` · PR #${pr}`);
-        return { kind: 'run', state: r.state, start: r.start, project: r.project, job, title: r.title, url: r.url };
+        const line = r.state === 'waiting' ? 'Queued: no runner has picked it up' : (r.step ?? '');
+        return { id: r.id, kind: 'run', state: r.state, start: r.start, project: r.project, job, title: r.title, line };
       }),
     ...state.sessions
       .filter((s) => s.state !== 'ended')
       .map((s) => ({
+        id: s.id,
         kind: s.kind,
         state: s.state,
         start: s.state === 'idle' ? s.lastWrite : (s.segments[s.segments.length - 1]?.start ?? s.lastWrite),
@@ -145,16 +148,18 @@ export function renderBody(state: PulseState, nowMs: number): string {
         job: (s.kind === 'codex' ? 'Codex session' : 'Claude session') + (s.subagents ? ` · ${s.subagents} subagent${s.subagents === 1 ? '' : 's'}` : ''),
         // A Codex session has no title of its own: show its folder, and say "Codex session" only on the job line.
         title: s.kind === 'codex' && s.title === 'Codex session' ? ((s.cwd ?? '').split('/').filter(Boolean).pop() ?? s.project) : s.title,
-        url: '',
+        line: s.state === 'working' ? (s.lastTool ?? '') : s.lastText ? `Waiting on you: ${s.lastText.slice(0, 80)}` : '',
       })),
   ].sort((a, b) => order[a.state] - order[b.state] || Date.parse(a.start) - Date.parse(b.start));
   const card = (c: (typeof cards)[number]) => {
     const late = c.state === 'waiting' && ago(c.start) > 30 * 60_000;
-    const inner =
+    return (
+      `<div class="card ${esc(c.state)}" style="border-left-color:${(C as Record<string, string>)[c.kind]}" data-open="${esc(c.id)}">` +
       `<span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span>` +
-      `<span class="state${late ? ' late' : ''}">${esc(c.state)} ${esc(dur(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>`;
-    const attrs = `class="card ${esc(c.state)}" style="border-left-color:${(C as Record<string, string>)[c.kind]}"`;
-    return c.url ? `<a ${attrs} href="${esc(c.url)}">${inner}</a>` : `<div ${attrs}>${inner}</div>`;
+      `<span class="state${late ? ' late' : ''}">${esc(c.state)} ${esc(dur(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>` +
+      (c.line ? `<span class="rightnow">${esc(c.line)}</span>` : '') +
+      `</div>`
+    );
   };
   const now =
     `<section id="now"><h2>Now <small>${runsWaiting.length} agent runs waiting · ${sessIdle.length} sessions idle (waiting on you)</small></h2>` +
@@ -233,6 +238,178 @@ export function wire(win: Window): void {
   });
 }
 
+/** The drawer's HTML for an id: its detail, or "Not in the current reading" when the server has none (null).
+ * Self-contained, like renderBody: the page ships its source and the browser renders the drawer. */
+export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): string {
+  const C = { run: '#338ced', claude: '#e76624', codex: '#00a888' };
+  const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const dur = (ms: number) => {
+    const m = Math.max(0, Math.round(ms / 60000));
+    return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  };
+  const secs = (ms: number | null) => (ms === null ? '' : ms < 60000 ? `${Math.round(ms / 1000)}s` : dur(ms));
+  const hhmm = (iso: string | number) => new Date(iso).toTimeString().slice(0, 5);
+  const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+  const gh = (repo: string, path: string) => `https://github.com/${repo}/${path}`;
+  const ext = (href: string, label: string) => `<a class="btn" target="_blank" rel="noopener" href="${esc(href)}">${esc(label)} ↗</a>`;
+  const close = `<button type="button" class="btn close" data-close>Esc ✕</button>`;
+  const head = (kind: string, color: string, title: string) => `${close}<div class="kind"><i style="background:${color}"></i>${esc(kind)}</div><h3>${esc(title)}</h3>`;
+  const ICON: Record<string, string> = { done: '✓', failed: '✕', working: '●', waiting: '○', skipped: '○' };
+  const steps = (list: { name: string; state: string; durationMs: number | null }[]) =>
+    `<ul class="steps">${list
+      .map((s) => `<li class="${esc(s.state)}"><span class="icon" data-tip="${esc(s.state)}">${ICON[s.state] ?? '○'}</span><span class="name">${esc(s.name)}</span><span class="dim">${esc(secs(s.durationMs))}</span></li>`)
+      .join('')}</ul>`;
+  if (!d) return `${close}<h3>Not in the current reading</h3><p class="dim">${esc(id)} is not in what pulse read last: it may have finished or left the window.</p>`;
+
+  type Item = Extract<ItemDetail, { kind: 'issue' }>['item'];
+  const trail = (it: Item) => {
+    const held = it.stuck && it.stage === 'owner' ? it.stuck.why.replace(/^Held for the owner:?\s*/, '') : '';
+    const labels = [
+      'Labelled <code>ready-for-agent</code>',
+      'Agent run builds it',
+      it.pr === null ? 'Draft PR · checks' : `Draft PR #${esc(it.pr)} · checks ${esc(it.checks ?? 'done')}`,
+      '<code>agent-review</code> reviews',
+      it.stage === 'owner' ? `Held for you${held ? `: ${esc(held)}` : ''}` : it.stage === 'parked' ? 'Parked: <code>ready-for-human</code>' : 'Auto-merge',
+      'Merged',
+    ];
+    const AT: Record<string, number> = { queued: 0, building: 1, checks: 2, ready: 3, review: 3, merging: 4, owner: 4, parked: it.pr === null ? 1 : 4, merged: 5 };
+    const at = AT[it.stage] ?? 0;
+    // Each step's time is the latest event that marks it.
+    const MARK = ['labelled ready-for-agent', 'labelled agent-working', 'opened pull request', 'labelled agent-review', 'auto-merge', 'merged'];
+    const when = (i: number) => [...it.events].reverse().find((e) => e.what.includes(MARK[i]))?.at;
+    const nowCls = it.stage === 'merged' ? 'done' : it.stuck ? (it.stuck.sev === 'high' ? 'bad' : 'warn') : 'now';
+    return `<ol class="trail">${labels
+      .map((l, i) => {
+        const t = i < at ? when(i) : undefined;
+        const cls = i < at ? 'done' : i === at ? nowCls : 'todo';
+        const time = i < at ? (t ? hhmm(t) : '') : i === at ? (it.stage === 'merged' ? hhmm(it.since) : `for ${dur(nowMs - Date.parse(it.since))}`) : '';
+        return `<li class="${cls}">${l}${time ? `<span class="t">${esc(time)}</span>` : ''}</li>`;
+      })
+      .join('')}</ol>`;
+  };
+  const runState = (r: { state: string; conclusion: string | null }) =>
+    r.state === 'done' ? (r.conclusion === 'failure' || r.conclusion === 'timed_out' ? 'failed' : 'done') : r.state;
+
+  if (d.kind === 'issue') {
+    const it = d.item;
+    const alert = it.stuck
+      ? `<div class="alert ${esc(it.stuck.sev)}"><b>${it.stuck.sev === 'high' ? 'Stuck' : 'Needs you'}</b> · ${esc(it.stuck.why)}` +
+        `<div class="cmd"><code>${esc(it.stuck.fix)}</code><button type="button" data-copy="${esc(it.stuck.fix)}">Copy</button></div></div>`
+      : '';
+    const checks =
+      it.pr === null
+        ? ''
+        : `<h4>Checks on PR #${esc(it.pr)}</h4>` + (d.checkRuns.length ? steps(d.checkRuns) : '<p class="dim">No checks read.</p>');
+    const runs = d.runs.length
+      ? `<ul class="steps">${d.runs
+          .map((r) => `<li class="clickable" data-open="${esc(r.id)}"><span style="color:${C.run}">■</span><span>${esc(r.job)} · ${esc(runState(r))}</span><span class="dim">${esc(hhmm(r.start))} · ${esc(dur((r.end ? Date.parse(r.end) : nowMs) - Date.parse(r.start)))}</span></li>`)
+          .join('')}</ul>`
+      : '<p class="dim">None in the last 24 hours.</p>';
+    return (
+      head(`Issue · ${it.project}`, C.run, `#${it.issue} ${it.title}`) +
+      `<div class="links">${ext(gh(it.repo, `issues/${it.issue}`), `Issue #${it.issue}`)}${it.pr === null ? '' : ext(gh(it.repo, `pull/${it.pr}`), `PR #${it.pr}`)}</div>` +
+      alert +
+      `<h4>Path to merge</h4>${trail(it)}${checks}<h4>Agent runs for #${esc(it.issue)}</h4>${runs}`
+    );
+  }
+  if (d.kind === 'run') {
+    const r = d.run;
+    const st = runState(r);
+    const word = st === 'done' ? '✓ done' : st === 'failed' ? '✕ failed' : st;
+    const end = r.end ? Date.parse(r.end) : nowMs;
+    const pr = r.pr ?? d.item?.pr ?? null;
+    const issue = d.item ? `<a class="btn" data-open="${esc(d.item.id)}">Issue #${esc(d.item.issue)}</a>` : '';
+    return (
+      head(`Agent run · ${r.job} · ${r.project}`, C.run, r.title) +
+      `<div class="dim">${esc(word)} · ${esc(hhmm(r.start))}–${r.end ? esc(hhmm(r.end)) : 'now'} (${esc(dur(end - Date.parse(r.start)))})</div>` +
+      `<div class="links">${ext(r.url, 'Job log')}${issue}${pr === null ? '' : ext(gh(r.repo, `pull/${pr}`), `PR #${pr}`)}</div>` +
+      (r.state === 'working' && r.step ? `<h4>Right now</h4><div class="act">${esc(r.step)}</div>` : '') +
+      `<h4>Steps</h4>${d.steps.length ? steps(d.steps) : '<p class="dim">No steps yet.</p>'}` +
+      (d.item ? `<h4>Issue #${esc(d.item.issue)}: path to merge</h4>${trail(d.item)}` : '')
+    );
+  }
+  const s = d.session;
+  const label = s.kind === 'codex' ? 'Codex session' : 'Claude session';
+  const started = s.segments[s.segments.length - 1]?.start ?? s.lastWrite;
+  const u = d.detail?.usage ?? null;
+  const usage = u
+    ? `<h4>Usage</h4><div class="meter"><div><b>${esc(u.turns)}</b><span>turns</span></div><div><b>${esc(k(u.tokensIn))}</b><span>tokens in</span></div>` +
+      `<div><b>${esc(k(u.tokensOut))}</b><span>tokens out</span></div><div><b>${esc(k(u.context))}</b><span>context now</span></div>` +
+      (u.model ? `<div><b>${esc(u.model)}</b><span>model</span></div>` : '') +
+      `</div>`
+    : '';
+  const activity = d.detail?.activity ?? [];
+  return (
+    head(`${label} · ${s.project}`, (C as Record<string, string>)[s.kind], s.title) +
+    `<div class="dim">${esc(s.state)} · started ${esc(hhmm(started))} · ${s.state === 'working' ? `running ${esc(dur(nowMs - Date.parse(started)))}` : `last write ${esc(dur(nowMs - Date.parse(s.lastWrite)))} ago`}</div>` +
+    `<h4>Session</h4><dl class="kv"><dt>Folder</dt><dd class="mono">${esc(s.cwd ?? '–')}</dd><dt>Subagents</dt><dd>${esc(s.subagents)} working</dd>` +
+    `<dt>Transcript</dt><dd class="mono dim">${esc(d.detail?.transcript ?? '–')}</dd></dl>` +
+    usage +
+    `<h4>Latest activity</h4>` +
+    (activity.length ? `<div class="tx">${activity.map((e) => `<div class="m ${esc(e.who)}"><div class="who">${esc(e.who)}</div>${esc(e.text)}</div>`).join('')}</div>` : '<p class="dim">Nothing read yet.</p>')
+  );
+}
+
+/** The drawer's routing, on the document's listeners: `location.hash = <id>` opens it (so a reload or a shared
+ * link reopens it); Back, Esc, the close button or a click on the dim background closes it. Anything with
+ * `data-open` opens its id. Returns the refresh the page calls every 10 s: it fetches the open item again and
+ * keeps the drawer's scroll. Self-contained: the page ships its source. */
+export function wireDrawer(win: Window, render: typeof renderDrawer, nowMs: () => number): () => Promise<void> {
+  const doc = win.document;
+  const dr = doc.getElementById('drawer') as HTMLElement;
+  const scrim = doc.getElementById('scrim') as HTMLElement;
+  const current = () => {
+    try {
+      return decodeURIComponent(win.location.hash.slice(1));
+    } catch {
+      return '';
+    }
+  };
+  let seq = 0;
+  const show = async (keepScroll: boolean) => {
+    const id = current();
+    const mine = ++seq;
+    if (!id) {
+      dr.classList.remove('open');
+      scrim.classList.remove('open');
+      dr.innerHTML = '';
+      return;
+    }
+    let detail = null;
+    try {
+      const res = await win.fetch(`/api/item/${encodeURIComponent(id)}`);
+      detail = res.ok ? await res.json() : null;
+    } catch {
+      // pulse is not answering: keep what the drawer shows on a refresh
+      if (keepScroll) return;
+    }
+    if (mine !== seq) return;
+    const top = dr.scrollTop;
+    dr.innerHTML = render(id, detail, nowMs());
+    dr.classList.add('open');
+    scrim.classList.add('open');
+    dr.scrollTop = keepScroll ? top : 0;
+  };
+  const close = () => {
+    win.history.pushState('', '', win.location.pathname + win.location.search);
+    void show(false);
+  };
+  doc.addEventListener('click', (e) => {
+    const t = e.target as Element | null;
+    if (!t?.closest) return;
+    if (t.closest('[data-copy]') || t.closest('a[href]')) return;
+    if (t.closest('[data-close]') || t === scrim) return close();
+    const o = t.closest('[data-open]') as HTMLElement | null;
+    if (o?.dataset.open) win.location.hash = o.dataset.open;
+  });
+  doc.addEventListener('keydown', (e) => {
+    if ((e as KeyboardEvent).key === 'Escape' && current()) close();
+  });
+  win.addEventListener('hashchange', () => void show(false));
+  void show(false);
+  return () => (current() ? show(true) : Promise.resolve());
+}
+
 const CSS = `
 body{margin:0;background:#0b0b0b;color:#efefef;font:14px/1.4 -apple-system,system-ui,sans-serif}
 main{max-width:1440px;margin:0 auto;padding:16px}
@@ -267,18 +444,46 @@ h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
 .card{display:flex;flex-direction:column;background:#222;border:1px solid #333;border-left:4px solid;border-radius:6px;padding:8px;color:#efefef;text-decoration:none}
 .card.waiting{border-style:dashed}.card.idle{opacity:.6}.card .job,.card .state{color:#9c9c9c}.card .state.late{color:#dc3c3d}.card .project{font-weight:600}
-.quiet,.loading{color:#9c9c9c}`;
+.card .rightnow{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#cfcfcf;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-open]{cursor:pointer}
+.quiet,.loading{color:#9c9c9c}
+#scrim{position:fixed;inset:0;background:#0007;opacity:0;pointer-events:none;transition:opacity .15s;z-index:9}#scrim.open{opacity:1;pointer-events:auto}
+#drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,100vw);box-sizing:border-box;background:#121212;border-left:1px solid #2c2c2c;transform:translateX(100%);transition:transform .18s ease;z-index:10;overflow-y:auto;padding:20px 22px 40px}
+#drawer.open{transform:none}#drawer .close{position:absolute;top:14px;right:16px}
+#drawer h3{margin:4px 0 2px;font-size:18px;padding-right:60px}#drawer .kind{font-size:12px;color:#9c9c9c;display:flex;align-items:center;gap:6px}
+#drawer .kind i{width:10px;height:10px;border-radius:2px;display:inline-block}
+#drawer h4{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#9c9c9c;margin:22px 0 8px}
+#drawer .dim{color:#9c9c9c}#drawer code,#drawer .mono,#drawer .act{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+#drawer .act{background:#1a1a1a;padding:8px;border-radius:6px}
+.btn{background:#2a2a2a;color:#efefef;border:1px solid #3a3a3a;border-radius:5px;font-size:12px;padding:3px 8px;cursor:pointer;text-decoration:none}
+#drawer .links{display:flex;gap:6px;margin:12px 0 4px;flex-wrap:wrap}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:13px;margin:0}.kv dt{color:#9c9c9c}.kv dd{margin:0;overflow-wrap:anywhere}
+.steps{list-style:none;margin:0;padding:0}.steps li{display:grid;grid-template-columns:18px 1fr auto;gap:8px;padding:5px 0;border-bottom:1px solid #1e1e1e;font-size:13px}
+.steps li.done .icon{color:#3fb950}.steps li.failed .icon,.steps li.failed .name{color:#dc3c3d}.steps li.failed .name{font-weight:600}.steps li.working .icon{color:#338ced}.steps li.waiting .icon,.steps li.skipped{color:#6b6b6b}
+.trail{list-style:none;margin:0;padding:0 0 0 14px;border-left:2px solid #2c2c2c}
+.trail li{position:relative;padding:0 0 12px 14px;font-size:13px}
+.trail li::before{content:'';position:absolute;left:-21px;top:5px;width:10px;height:10px;border-radius:50%;background:#2c2c2c;border:2px solid #121212}
+.trail li.done::before{background:#3fb950}.trail li.now::before{background:#338ced}.trail li.warn::before{background:#e0a526}.trail li.bad::before{background:#dc3c3d}
+.trail li.warn{color:#e0a526}.trail li.bad{color:#dc3c3d}.trail li.todo{color:#6b6b6b}.trail .t{color:#9c9c9c;font-size:12px;margin-left:6px}
+.alert{border:1px solid #dc3c3d;background:#2a1213;border-radius:8px;padding:10px 12px;margin-top:14px}.alert.med{border-color:#e0a526;background:#2a2312}
+.alert .cmd{margin-top:8px;max-width:none}
+.meter{display:flex;gap:18px;flex-wrap:wrap}.meter b{display:block;font-size:20px}.meter span{font-size:12px;color:#9c9c9c}
+.tx{display:flex;flex-direction:column;gap:6px}.tx .m{background:#1a1a1a;border-radius:6px;padding:6px 9px;font-size:13px;border-left:3px solid #333;overflow-wrap:anywhere}
+.tx .m.user{border-left-color:#9c9c9c}.tx .m.assistant{border-left-color:#e76624}.tx .m.tool{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#c8c8c8}
+.tx .who{font-size:11px;color:#6b6b6b;text-transform:uppercase;letter-spacing:.05em}`;
 
 /** The whole page: the first reading rendered in place, then the browser re-renders every 10 s. */
 export function renderPage(state: PulseState, nowMs: number): string {
   const json = JSON.stringify(state).replace(/</g, '\\u003c');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>pulse</title><style>${CSS}</style></head><body><main id="root">${renderBody(state, nowMs)}</main><div id="tip" hidden></div>
+<div id="scrim"></div><aside id="drawer" aria-label="Details"></aside>
 <script>
 const renderBody = ${renderBody.toString()};
 (${wire.toString()})(window);
+const refreshDrawer = (${wireDrawer.toString()})(window, ${renderDrawer.toString()}, () => Date.now());
 let state = ${json};
 const paint = () => { document.getElementById('root').innerHTML = renderBody(state, Date.now()); };
-setInterval(async () => { try { state = await (await fetch('/api/state')).json(); } catch {} paint(); }, 10000);
+setInterval(async () => { try { state = await (await fetch('/api/state')).json(); } catch {} paint(); await refreshDrawer(); }, 10000);
 </script></body></html>`;
 }

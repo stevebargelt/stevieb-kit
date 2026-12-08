@@ -54,6 +54,9 @@ describe('pulse', () => {
       });
       expect(line).toContain(`on http://127.0.0.1:${port}`);
       expect(await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()).toMatchObject({ sample: true });
+      // main.ts wires the sample's detail to /api/item.
+      expect(await (await fetch(`http://127.0.0.1:${port}/api/item/${encodeURIComponent('example/acorn#39')}`)).json()).toMatchObject({ kind: 'issue', item: { issue: 39 } });
+      expect((await fetch(`http://127.0.0.1:${port}/api/item/nope`)).status).toBe(404);
     } finally {
       child.kill();
     }

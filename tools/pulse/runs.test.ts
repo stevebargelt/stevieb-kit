@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { AGENT_JOB_NAMES,isAgentWorkflowRun, jobLabel, toAgentRuns, type GhJob, type GhRun } from './runs.js';
+import { AGENT_JOB_NAMES, isAgentWorkflowRun, jobLabel, toAgentRuns, toStep, type GhJob, type GhRun } from './runs.js';
 
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../runners/github-actions/templates/agent-runner');
 
@@ -65,6 +65,13 @@ describe('toAgentRuns', () => {
     expect(a).toMatchObject({ project: 'acorn', job: 'build', title: 'Add CSV export', state: 'working', start: '2026-01-02T10:01:00Z', end: null, url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
   });
 
+  it('names the step in progress while working, and none when done or waiting', () => {
+    const steps = [{ name: 'Set up job', status: 'completed' }, { name: 'Run anthropics/claude-code-action@v1', status: 'in_progress' }];
+    expect(toAgentRuns('example/acorn', run(), [job({ steps })])[0].step).toBe('Run anthropics/claude-code-action@v1');
+    expect(toAgentRuns('example/acorn', run(), [job({ status: 'completed', conclusion: 'success', steps })])[0].step).toBeNull();
+    expect(toAgentRuns('example/acorn', run({ status: 'queued' }), [])[0].step).toBeNull();
+  });
+
   it('carries the pull request the run is on, else null', () => {
     expect(toAgentRuns('example/acorn', run({ pull_requests: [{ number: 52 }] }), [job()])[0].pr).toBe(52);
     expect(toAgentRuns('example/acorn', run(), [job()])[0].pr).toBeNull();
@@ -124,5 +131,18 @@ describe('jobLabel', () => {
       'build', 'review', '@claude reply', 'dev checks', 'docs pass', 'architecture', 'branch update',
     ]);
     expect(jobLabel('Agent Something New')).toBe('something new');
+  });
+});
+
+describe('toStep', () => {
+  const t = (m: number) => new Date(Date.parse('2026-01-02T10:00:00Z') + m * 60_000).toISOString();
+  const nowMs = Date.parse(t(10));
+  it('says done, failed, skipped, working or waiting, with a duration once started', () => {
+    expect(toStep({ name: 'a', status: 'completed', conclusion: 'success', started_at: t(0), completed_at: t(2) }, nowMs)).toEqual({ name: 'a', state: 'done', durationMs: 120_000 });
+    expect(toStep({ name: 'b', status: 'completed', conclusion: 'failure', started_at: t(0), completed_at: t(1) }, nowMs).state).toBe('failed');
+    expect(toStep({ name: 'b', status: 'completed', conclusion: 'timed_out', started_at: t(0), completed_at: t(1) }, nowMs).state).toBe('failed');
+    expect(toStep({ name: 'c', status: 'completed', conclusion: 'skipped', started_at: null, completed_at: null }, nowMs)).toEqual({ name: 'c', state: 'skipped', durationMs: null });
+    expect(toStep({ name: 'd', status: 'in_progress', conclusion: null, started_at: t(4), completed_at: null }, nowMs)).toEqual({ name: 'd', state: 'working', durationMs: 6 * 60_000 });
+    expect(toStep({ name: 'e', status: 'queued' }, nowMs)).toEqual({ name: 'e', state: 'waiting', durationMs: null });
   });
 });

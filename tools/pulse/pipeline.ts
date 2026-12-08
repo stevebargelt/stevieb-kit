@@ -67,6 +67,7 @@ export interface GhCheckRun {
   name: string;
   status: string;
   conclusion: string | null;
+  started_at?: string | null;
   completed_at: string | null;
   check_suite?: { id: number } | null;
 }

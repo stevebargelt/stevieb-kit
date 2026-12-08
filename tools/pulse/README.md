@@ -44,7 +44,7 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 `If-None-Match`: open issues labelled `ready-for-agent`, `agent-working` or `ready-for-human`; open pull
 requests and the last 50 closed (merged in the last 24 h), with 50 more a page, up to 200, until they reach
 back 7 days (for the merged-per-day sparkline); each open pull request's check runs, leaving out
-those of an `Agent…` workflow run (the agent's own review is not a check); each issue's and pull request's
+those of an `Agent…` workflow run (the agent's own review is not a check), kept for the drawer; each issue's and pull request's
 events (when each label was added); and its blockers (GitHub's blocked-by links and `Blocked by: #n` lines,
 as the runner's gate reads them). A pull request belongs to the issue its body `Closes`, `Fixes` or
 `Resolves`. Each **pipeline item** gets a stage, first match wins:
@@ -72,6 +72,9 @@ for over 90 min with no agent run working on it, held for the owner, or parked. 
   `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl` for today and the two days before. Files changed in the last 24 h.
 - **working**: written in the last 90 s; **idle** (waiting on you): in the last 30 minutes; else ended.
   Claude subagents working now: `<session>/subagents/*.jsonl` written in the last 90 s.
+- While reading, each session keeps its usage, its latest tool call and its latest assistant text (for
+  the Now cards and the drawer), parsing only assistant, Codex `response_item`, `token_count` and
+  `turn_context` lines.
 - Project from the session's `cwd`: `<code root>/worktrees/<app>/…` or `<code root>/<app>/…` gives `<app>`,
   else the folder name. The code root is `~/code`; `PULSE_CODE_ROOT` overrides.
 
@@ -79,7 +82,8 @@ A source that fails shows one line in the header; the other still shows.
 
 ## `pulse --json`
 
-`/api/state` serves the same reading, and the page re-renders from it every 10 s. `state.test.ts` checks
+`/api/state` serves the same reading, and the page re-renders from it every 10 s. The drawer's detail is
+not in it: see [The drawer](#the-drawer). `state.test.ts` checks
 that these keys are exactly the ones a reading has.
 
 <!-- json-shape -->
@@ -103,7 +107,8 @@ that these keys are exactly the ones a reading has.
     "start": "2026-01-02T11:49:00Z",
     "end": null,                            // null until done
     "url": "https://github.com/owner/acorn/actions/runs/7/job/70",
-    "pr": 52                                // the pull request the run is on, else null
+    "pr": 52,                               // the pull request the run is on, else null
+    "step": "Run anthropics/claude-code-action@v1" // the step in progress while working, else null
   }],
   "sessions": [{
     "kind": "claude",                       // claude | codex
@@ -114,7 +119,9 @@ that these keys are exactly the ones a reading has.
     "state": "idle",                        // working | idle | ended
     "lastWrite": "2026-01-02T11:53:00.000Z",
     "subagents": 0,                         // Claude subagents working now
-    "segments": [{ "start": "2026-01-02T11:20:00.000Z", "end": "2026-01-02T11:53:00.000Z" }]
+    "segments": [{ "start": "2026-01-02T11:20:00.000Z", "end": "2026-01-02T11:53:00.000Z" }],
+    "lastTool": "Read · /Users/owner/code/acorn/src/reports.ts", // the latest tool call, or null
+    "lastText": "Which side wins a conflict on notes?" // the latest assistant text (first 300 chars), or null
   }],
   "items": [{                               // the pipeline: one per issue between ready-for-agent and merged
     "id": "owner/acorn#39",                 // repo#issue
@@ -168,14 +175,44 @@ Top to bottom:
   needs you (`med`), blue edge an agent run is working on it, dashed blocked, dimmed merged. Hovering
   shows its title, PR, blockers, time and why it is stuck, in one shared tooltip.
 - **Now**: a card per working or waiting agent run (its `#issue` and `PR #n` on the job line; a wait over
-  30 min in red) and per working or idle session.
+  30 min in red) and per working or idle session. Under each, a monospace "right now" line: a working
+  agent run's step in progress, "Queued: no runner has picked it up" for a waiting one, a working
+  session's latest tool call, or "Waiting on you: …" and the first 80 chars of an idle session's last
+  assistant text.
 - **Last 24 hours, by project**: an SVG lane per project, busiest first by time worked, not time waiting;
   gridlines on the clock's 3-hour marks; failed or timed-out runs are outlined red and say "✕ failed" in
   the tooltip; the legend under it.
 
-Needs-you rows and chips carry `data-open="<item id>"` for the item drawer to come. `renderBody` in
-`page.ts` renders the page on the server and, from its own source shipped in the page, in the browser;
-`wire` does the same for Copy and the tooltip.
+### The drawer
+
+Clicking a Needs-you row, a chip or a Now card opens a **drawer** on the right (`min(560px, 100vw)` wide,
+over a dimmed page) with its detail. It is routed by `location.hash = <id>`, so a reload or a shared link
+reopens it; Back, Esc, the close button or a click on the dim background closes it. Each 10 s refresh
+fetches it again and keeps its scroll. An id no longer in the reading shows "Not in the current reading".
+
+- **Issue** (a pipeline item): links to the issue and its PR; when stuck, a red (`high`) or amber (`med`)
+  alert with why and the `fix` command with Copy; **Path to merge**, a stepper from `ready-for-agent` to
+  Merged (done steps green with their time from `events`, the current one "for 2h 10m", red when stuck
+  `high`, amber `med`, green when merged); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
+  with its duration, a failing one in red); **Agent runs for #n**, the last 5, each opening its own drawer.
+- **Agent run**: its job, state, `HH:MM–HH:MM` and duration; links to the job log, the issue (its drawer
+  when it is a pipeline item) and the PR; **Right now**, the step in progress; **Steps**, the job's steps;
+  and its issue's path to merge.
+- **Session**: its state, start and "running 25m" or "last write 7m ago"; the folder, the subagents
+  working now and the transcript's file name; **Usage**, summed while the transcript is read (Claude:
+  assistant messages as turns, tokens in = input + cache read + cache creation, tokens out, and **context
+  now**, the latest message's tokens in; Codex: the same from its `token_count` events, left out without
+  them; the latest model as written); **Latest activity**, the last 12 user and assistant texts and tool
+  calls (`Read · <file_path, command or description>`, 120 chars; text cut at 300) from the transcript's
+  last 256 KB, read when the drawer asks. Tool results, images, thinking and system lines are left out.
+
+The detail comes from `GET /api/item/<url-encoded id>` (`detail.ts`; a 404 for an id not in the reading),
+so `/api/state` stays lean. It answers only `127.0.0.1` and `localhost`, like `/api/state`: a transcript
+never leaves this machine. `--sample` serves detail for every sample item.
+
+`renderBody` in `page.ts` renders the page on the server and, from its own source shipped in the page, in
+the browser; `renderDrawer` renders the drawer in the browser; `wire` does the same for Copy and the
+tooltip, and `wireDrawer` for the drawer's routing.
 
 ## Developing
 
