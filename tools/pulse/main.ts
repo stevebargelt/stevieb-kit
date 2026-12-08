@@ -22,7 +22,8 @@ const env = process.env;
 const home = os.homedir();
 const now = () => new Date();
 
-/** The history store (README: "The history store"), kept by the dashboard only: `--json` reads the last 24 hours. */
+/** The history store (README: "The history store"), kept by the dashboard only: `--json` has the agent runs of the last 24 hours only
+ * (and the sessions of the last 7 days, read from the transcripts). */
 function sources(withHistory = false): Sources {
   const sessions = new SessionSource({
     claudeDir: env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'),

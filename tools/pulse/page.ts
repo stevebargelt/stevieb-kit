@@ -237,7 +237,8 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   let svg = '';
   for (const [i, lane] of lanes.entries()) {
     const height = lane.rows * ROW;
-    if (i % 2) svg += `<rect class="band" x="0" y="${y - 3}" width="${W}" height="${height + 6}" fill="#ffffff" opacity="0.03"/>`;
+    // The band covers the whole lane: its rows, or its name and count when they are taller.
+    if (i % 2) svg += `<rect class="band" x="0" y="${y - 3}" width="${W}" height="${Math.max(height, 30) + 6}" fill="#ffffff" opacity="0.03"/>`;
     svg +=
       `<text class="lane-label" data-solo="${esc(lane.project)}" x="0" y="${y + 12}" fill="${C.ink}" font-size="12" font-weight="600">${esc(lane.project)}</text>` +
       `<text class="lane-count" x="0" y="${y + 26}" fill="${C.ink2}" font-size="10">${lane.runs} runs · ${lane.sessions} sessions</text>`;
@@ -343,8 +344,11 @@ export function nextView(view: TimelineView | null, control: { zoom?: string; ki
 export function wireTimeline(win: Window, next: typeof nextView, projects: () => string[], repaint: () => void): () => TimelineView | null {
   const KEY = 'pulse.timeline';
   const read = (): TimelineView | null => {
+    // Anything but a view (bad JSON, or JSON of another shape) is none: renderBody and next read its lists.
     try {
-      return JSON.parse(win.localStorage.getItem(KEY) ?? 'null');
+      const v = JSON.parse(win.localStorage.getItem(KEY) ?? 'null');
+      const strings = (a: unknown) => Array.isArray(a) && a.every((s) => typeof s === 'string');
+      return v && typeof v === 'object' && typeof v.zoom === 'string' && strings(v.kindsOff) && strings(v.projectsOff) ? v : null;
     } catch {
       return null;
     }

@@ -37,8 +37,10 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
 - Once per start, a **backfill**: the completed workflow runs created since the UTC date of 7 days ago (up to
   20 pages of 100 per repository) and the jobs of each completed `Agent…` run. What it finds, and every
-  agent run that completes while pulse runs, goes into the [history store](#the-history-store). A backfill
-  that fails says so on a `history:` line and is not tried again until the next start.
+  agent run that completes while pulse runs, goes into the [history store](#the-history-store). It starts
+  after the first read is on the page, which meanwhile shows the store; the 30 s reads wait for it. A
+  repository it cannot read is named on a `history:` line, the others are kept, and it is not tried again
+  until the next start.
 - An **agent run** is a job, not skipped, with a step whose name contains `claude-code-action`, or a queued
   job with no steps yet named like a Claude job in `runners/github-actions/templates/agent-runner/` (a
   matrix job's values after the name, as in `resolve (123)`, are ignored).

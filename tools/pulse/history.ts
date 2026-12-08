@@ -49,7 +49,13 @@ export function parseHistory(text: string): History {
     const runs = h.runs.filter(
       (r): r is AgentRun => !!r && typeof r === 'object' && r.kind === 'run' && typeof r.id === 'string' && typeof r.project === 'string' && typeof r.start === 'string' && typeof r.end === 'string',
     );
-    return { runs, jobs: h.jobs };
+    // A job is kept only when its steps are a list of objects: the drawer maps over them.
+    const jobs: Record<string, GhJob> = {};
+    for (const [id, j] of Object.entries(h.jobs as Record<string, unknown>)) {
+      const steps = (j as Partial<GhJob> | null)?.steps;
+      if (j && typeof j === 'object' && Array.isArray(steps) && steps.every((s) => !!s && typeof s === 'object')) jobs[id] = j as GhJob;
+    }
+    return { runs, jobs };
   } catch {
     return emptyHistory();
   }

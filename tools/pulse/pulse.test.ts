@@ -98,14 +98,15 @@ describe('Pulse with the history store', () => {
     end: endAgo === null ? null : new Date(now.getTime() - endAgo).toISOString(), url: '', pr: null, step: null,
   });
   const job = (id: number): GhJob => ({ id, name: 'implement', status: 'completed', conclusion: 'success', started_at: null, completed_at: null, html_url: null, steps: [{ name: 'Checkout', status: 'completed', conclusion: 'success' }] });
-  /** A GitHub source that answers from lists, counting what it was asked; `read` waits on `gate` when given one. */
-  const fakeSource = (live: AgentRun[], back: { runs: AgentRun[]; jobs: Record<string, GhJob> }, gate?: Promise<void>) => {
+  /** A GitHub source that answers from lists, counting what it was asked; `read` waits on `gate` and
+   * `backfill` on `backGate` when given them. */
+  const fakeSource = (live: AgentRun[], back: { runs: AgentRun[]; jobs: Record<string, GhJob>; failed?: string[] }, gate?: Promise<void>, backGate?: Promise<void>) => {
     const asked = { read: 0, backfill: 0 };
     const source = {
       repoCount: 1,
       mergedAt: [],
       read: async () => (asked.read++, await gate, live),
-      backfill: async () => (asked.backfill++, back),
+      backfill: async () => (asked.backfill++, await backGate, { failed: [], ...back }),
       readPipeline: async () => [],
       job: (id: string) => (id === 'live-done' ? job(7) : undefined),
       steps: () => [],
@@ -150,6 +151,31 @@ describe('Pulse with the history store', () => {
     open();
     await first;
     expect(f.asked.backfill).toBe(1);
+  });
+
+  it('is ready with the store and the live read while the backfill is still going', async () => {
+    let open = () => {};
+    const f = fakeSource([run('live', null)], { runs: [run('day3', 3 * 24 * H)], jobs: {} }, undefined, new Promise<void>((r) => (open = r)));
+    const p = new Pulse({ github: f.github, githubError: null, sessions, history: memoryStore({ runs: [run('stored', 2 * 24 * H)], jobs: {} }).store });
+    const first = p.tick(now);
+    for (let i = 0; i < 10 && f.asked.backfill === 0; i++) await Promise.resolve();
+    expect(f.asked.backfill).toBe(1);
+    expect(p.state(now)).toMatchObject({ ready: true });
+    expect(p.state(now).runs.map((r) => r.id)).toEqual(['stored', 'live']);
+    // A tick while the backfill runs reads the sessions but starts no second GitHub read.
+    await p.tick(new Date(now.getTime() + 30_000));
+    expect(f.asked.read).toBe(1);
+    open();
+    await first;
+    expect(p.state(now).runs.map((r) => r.id)).toEqual(['day3', 'stored', 'live']);
+  });
+
+  it('keeps what a partly failed backfill found, and names the repositories it could not read', async () => {
+    const f = fakeSource([], { runs: [run('day3', 3 * 24 * H)], jobs: {}, failed: ['o/birch: GitHub 502 for /repos/o/birch/actions/runs'] });
+    const p = new Pulse({ github: f.github, githubError: null, sessions, history: memoryStore({ runs: [], jobs: {} }).store });
+    await p.tick(now);
+    expect(p.state(now)).toMatchObject({ errors: ['history: o/birch: GitHub 502 for /repos/o/birch/actions/runs'] });
+    expect(p.state(now).runs.map((r) => r.id)).toEqual(['day3']);
   });
 
   it('shows a failing backfill in one line, keeps the live runs, and does not retry it', async () => {

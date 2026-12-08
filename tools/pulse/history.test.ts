@@ -47,6 +47,11 @@ describe('parseHistory', () => {
     for (const text of ['', '{"runs":[', 'null', '[]', '{"runs":{},"jobs":{}}', '{"runs":[],"jobs":[]}']) expect(parseHistory(text)).toEqual({ runs: [], jobs: {} });
     expect(parseHistory(JSON.stringify({ runs: [run('a', H), { id: 'half' }, null], jobs: {} })).runs.map((r) => r.id)).toEqual(['a']);
   });
+
+  it('drops a stored job whose steps are not a list of steps, so the drawer never maps over them', () => {
+    const jobs = { a: job(1), b: { ...job(2), steps: 5 }, c: null, d: { ...job(4), steps: [null] }, e: 'x' };
+    expect(Object.keys(parseHistory(JSON.stringify({ runs: [run('a', H)], jobs })).jobs)).toEqual(['a']);
+  });
 });
 
 describe('historyPath', () => {

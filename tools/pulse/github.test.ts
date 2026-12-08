@@ -128,6 +128,20 @@ describe('GitHubSource', () => {
     expect(calls.some((c) => c.url.includes('/runs/2/jobs'))).toBe(false);
   });
 
+  it('keeps the other repositories when one fails in a backfill, and names the one that failed', async () => {
+    const r = routes() as Record<string, unknown>;
+    r['/user/repos'] = { status: 200, body: [
+      { full_name: 'owner/acorn', archived: false, pushed_at: '2026-03-04T00:00:00Z' },
+      { full_name: 'owner/birch', archived: false, pushed_at: '2026-03-04T00:00:00Z' },
+    ] };
+    r['/repos/owner/birch/contents/.github/workflows/agent.yml'] = { status: 200, body: {} };
+    r['/repos/owner/birch/actions/runs'] = { status: 502 };
+    const { fetchFn } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const got = await new GitHubSource(new GitHubClient(fetchFn, 't')).backfill(now);
+    expect(got.runs.map((a) => a.id)).toEqual(['owner/acorn#job10']);
+    expect(got.failed).toEqual(['owner/birch: GitHub 502 for /repos/owner/birch/actions/runs']);
+  });
+
   it('reads up to 20 pages of runs per repository in a backfill', async () => {
     const r = routes() as Record<string, unknown>;
     const full = Array.from({ length: 100 }, (_, i) => ({ id: 1000 + i, name: 'CI', display_title: 'ci', status: 'completed', conclusion: 'success', created_at: '2026-03-02T09:00:00Z', html_url: '' }));

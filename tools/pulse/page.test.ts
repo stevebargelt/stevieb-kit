@@ -695,6 +695,11 @@ describe('wireTimeline', () => {
     expect(f.read()).toBeNull();
     f.click({ open: 'x' });
     expect(f.painted()).toBe(0);
+    // JSON of another shape is none too: renderBody would otherwise call a list method on it and paint nothing.
+    for (const text of ['"7d"', '[1]', '{"zoom":"7d","kindsOff":"run","projectsOff":[]}', '{"zoom":"7d","kindsOff":[],"projectsOff":[5]}']) {
+      expect(fake(text).read()).toBeNull();
+    }
+    expect(fake('{"zoom":"7d","kindsOff":["codex"],"projectsOff":[]}').read()).toEqual({ zoom: '7d', kindsOff: ['codex'], projectsOff: [] });
   });
 
   it('ships with the page, which paints with the stored view', () => {

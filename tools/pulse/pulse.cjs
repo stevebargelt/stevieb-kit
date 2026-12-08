@@ -381,30 +381,45 @@ var GitHubSource = class {
   }
   /** The completed agent runs of the last 7 days in every repository, and their jobs: what the history store
    * is filled from when pulse starts. Reads up to `MAX_BACKFILL_PAGES` pages of runs per repository, and the
-   * jobs of each completed Agent run. The client forgets these answers at its next sweep. */
+   * jobs of each completed Agent run. The client forgets these answers at its next sweep. A repository whose
+   * reading fails adds nothing and is named in `failed`, with its error; the others are kept. */
   async backfill(now2) {
     const floor = new Date(now2.getTime() - BACKFILL_DAYS * DAY).toISOString().slice(0, 10);
     const since = now2.getTime() - BACKFILL_DAYS * DAY;
     const out = [];
     const jobsOf = {};
+    const failed = [];
     for (const repo of await this.listRepos(now2)) {
-      const runs = [];
-      for (let page = 1; page <= MAX_BACKFILL_PAGES; page++) {
-        const res = await this.gh.get(
-          `/repos/${repo}/actions/runs?status=completed&created=%3E%3D${floor}&per_page=100&page=${page}`
-        );
-        const got = res.body?.workflow_runs ?? [];
-        runs.push(...got);
-        if (got.length < 100) break;
+      try {
+        const got = await this.backfillRepo(repo, floor, since);
+        out.push(...got.runs);
+        Object.assign(jobsOf, got.jobs);
+      } catch (e) {
+        failed.push(`${repo}: ${e instanceof Error ? e.message : String(e)}`);
       }
-      for (const run of runs.filter((r) => r.status === "completed" && isAgentWorkflowRun(r))) {
-        const jobs = this.doneJobs.get(run.id) ?? (await this.gh.get(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)).body?.jobs ?? [];
-        for (const a of toAgentRuns(repo, run, jobs)) {
-          if (a.state !== "done" || a.end === null || Date.parse(a.end) < since) continue;
-          out.push(a);
-          const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
-          if (job) jobsOf[a.id] = job;
-        }
+    }
+    return { runs: out, jobs: jobsOf, failed };
+  }
+  /** One repository's part of the backfill: all of it, or a throw. */
+  async backfillRepo(repo, floor, since) {
+    const out = [];
+    const jobsOf = {};
+    const runs = [];
+    for (let page = 1; page <= MAX_BACKFILL_PAGES; page++) {
+      const res = await this.gh.get(
+        `/repos/${repo}/actions/runs?status=completed&created=%3E%3D${floor}&per_page=100&page=${page}`
+      );
+      const got = res.body?.workflow_runs ?? [];
+      runs.push(...got);
+      if (got.length < 100) break;
+    }
+    for (const run of runs.filter((r) => r.status === "completed" && isAgentWorkflowRun(r))) {
+      const jobs = this.doneJobs.get(run.id) ?? (await this.gh.get(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)).body?.jobs ?? [];
+      for (const a of toAgentRuns(repo, run, jobs)) {
+        if (a.state !== "done" || a.end === null || Date.parse(a.end) < since) continue;
+        out.push(a);
+        const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
+        if (job) jobsOf[a.id] = job;
       }
     }
     return { runs: out, jobs: jobsOf };
@@ -542,7 +557,12 @@ function parseHistory(text) {
     const runs = h.runs.filter(
       (r) => !!r && typeof r === "object" && r.kind === "run" && typeof r.id === "string" && typeof r.project === "string" && typeof r.start === "string" && typeof r.end === "string"
     );
-    return { runs, jobs: h.jobs };
+    const jobs = {};
+    for (const [id, j] of Object.entries(h.jobs)) {
+      const steps = j?.steps;
+      if (j && typeof j === "object" && Array.isArray(steps) && steps.every((s) => !!s && typeof s === "object")) jobs[id] = j;
+    }
+    return { runs, jobs };
   } catch {
     return emptyHistory();
   }
@@ -687,16 +707,6 @@ var Pulse = class {
     try {
       this.runs = await gh.source.read(now2);
       this.errors.delete("github");
-      if (!this.backfilled) {
-        this.backfilled = true;
-        try {
-          const back = await gh.source.backfill(now2);
-          this.remember(back.runs, back.jobs, now2);
-          this.errors.delete("history");
-        } catch (e) {
-          this.errors.set("history", e instanceof Error ? e.message : String(e));
-        }
-      }
       const jobs = {};
       for (const r of this.runs) {
         const j = gh.source.job(r.id);
@@ -718,6 +728,20 @@ var Pulse = class {
       this.githubBusy = false;
     }
     this.githubRead = true;
+    if (!this.backfilled && !this.errors.has("github")) {
+      this.backfilled = true;
+      this.githubBusy = true;
+      try {
+        const back = await gh.source.backfill(now2);
+        this.remember(back.runs, back.jobs, now2);
+        if (back.failed.length) this.errors.set("history", back.failed.join("; "));
+        else this.errors.delete("history");
+      } catch (e) {
+        this.errors.set("history", e instanceof Error ? e.message : String(e));
+      } finally {
+        this.githubBusy = false;
+      }
+    }
   }
   /** Merges completed runs into the history store and writes it when it gained or lost a run. */
   remember(runs, jobs, now2) {
@@ -1467,7 +1491,7 @@ in stage ${age}`) + (i.stuck ? `
   let svg = "";
   for (const [i, lane] of lanes.entries()) {
     const height = lane.rows * ROW;
-    if (i % 2) svg += `<rect class="band" x="0" y="${y - 3}" width="${W}" height="${height + 6}" fill="#ffffff" opacity="0.03"/>`;
+    if (i % 2) svg += `<rect class="band" x="0" y="${y - 3}" width="${W}" height="${Math.max(height, 30) + 6}" fill="#ffffff" opacity="0.03"/>`;
     svg += `<text class="lane-label" data-solo="${esc(lane.project)}" x="0" y="${y + 12}" fill="${C.ink}" font-size="12" font-weight="600">${esc(lane.project)}</text><text class="lane-count" x="0" y="${y + 26}" fill="${C.ink2}" font-size="10">${lane.runs} runs \xB7 ${lane.sessions} sessions</text>`;
     for (const b of lane.bars) {
       const s = Date.parse(b.start);
@@ -1544,7 +1568,9 @@ function wireTimeline(win, next, projects, repaint) {
   const KEY = "pulse.timeline";
   const read = () => {
     try {
-      return JSON.parse(win.localStorage.getItem(KEY) ?? "null");
+      const v = JSON.parse(win.localStorage.getItem(KEY) ?? "null");
+      const strings = (a) => Array.isArray(a) && a.every((s) => typeof s === "string");
+      return v && typeof v === "object" && typeof v.zoom === "string" && strings(v.kindsOff) && strings(v.projectsOff) ? v : null;
     } catch {
       return null;
     }

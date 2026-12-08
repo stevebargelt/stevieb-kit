@@ -71,17 +71,6 @@ export class Pulse {
     try {
       this.runs = await gh.source.read(now);
       this.errors.delete('github');
-      // Once per start: the completed runs of the last 7 days. It fails on its own line and is not retried.
-      if (!this.backfilled) {
-        this.backfilled = true;
-        try {
-          const back = await gh.source.backfill(now);
-          this.remember(back.runs, back.jobs, now);
-          this.errors.delete('history');
-        } catch (e) {
-          this.errors.set('history', e instanceof Error ? e.message : String(e));
-        }
-      }
       const jobs: Record<string, GhJob> = {};
       for (const r of this.runs) {
         const j = gh.source.job(r.id);
@@ -104,6 +93,23 @@ export class Pulse {
       this.githubBusy = false;
     }
     this.githubRead = true;
+    // Once per start, after the first read is on the page: the completed runs of the last 7 days. It can take
+    // hundreds of requests, so the page shows the store and the live read meanwhile. A repository it could not
+    // read fails on its own line, the others are kept, and it is not retried.
+    if (!this.backfilled && !this.errors.has('github')) {
+      this.backfilled = true;
+      this.githubBusy = true;
+      try {
+        const back = await gh.source.backfill(now);
+        this.remember(back.runs, back.jobs, now);
+        if (back.failed.length) this.errors.set('history', back.failed.join('; '));
+        else this.errors.delete('history');
+      } catch (e) {
+        this.errors.set('history', e instanceof Error ? e.message : String(e));
+      } finally {
+        this.githubBusy = false;
+      }
+    }
   }
 
   /** Merges completed runs into the history store and writes it when it gained or lost a run. */

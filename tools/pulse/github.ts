@@ -194,30 +194,46 @@ export class GitHubSource {
 
   /** The completed agent runs of the last 7 days in every repository, and their jobs: what the history store
    * is filled from when pulse starts. Reads up to `MAX_BACKFILL_PAGES` pages of runs per repository, and the
-   * jobs of each completed Agent run. The client forgets these answers at its next sweep. */
-  async backfill(now: Date): Promise<{ runs: AgentRun[]; jobs: Record<string, GhJob> }> {
+   * jobs of each completed Agent run. The client forgets these answers at its next sweep. A repository whose
+   * reading fails adds nothing and is named in `failed`, with its error; the others are kept. */
+  async backfill(now: Date): Promise<{ runs: AgentRun[]; jobs: Record<string, GhJob>; failed: string[] }> {
     const floor = new Date(now.getTime() - BACKFILL_DAYS * DAY).toISOString().slice(0, 10);
     const since = now.getTime() - BACKFILL_DAYS * DAY;
     const out: AgentRun[] = [];
     const jobsOf: Record<string, GhJob> = {};
+    const failed: string[] = [];
     for (const repo of await this.listRepos(now)) {
-      const runs: GhRun[] = [];
-      for (let page = 1; page <= MAX_BACKFILL_PAGES; page++) {
-        const res = await this.gh.get<{ workflow_runs: GhRun[] }>(
-          `/repos/${repo}/actions/runs?status=completed&created=%3E%3D${floor}&per_page=100&page=${page}`,
-        );
-        const got = res.body?.workflow_runs ?? [];
-        runs.push(...got);
-        if (got.length < 100) break;
+      try {
+        const got = await this.backfillRepo(repo, floor, since);
+        out.push(...got.runs);
+        Object.assign(jobsOf, got.jobs);
+      } catch (e) {
+        failed.push(`${repo}: ${e instanceof Error ? e.message : String(e)}`);
       }
-      for (const run of runs.filter((r) => r.status === 'completed' && isAgentWorkflowRun(r))) {
-        const jobs = this.doneJobs.get(run.id) ?? (await this.gh.get<{ jobs: GhJob[] }>(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)).body?.jobs ?? [];
-        for (const a of toAgentRuns(repo, run, jobs)) {
-          if (a.state !== 'done' || a.end === null || Date.parse(a.end) < since) continue;
-          out.push(a);
-          const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
-          if (job) jobsOf[a.id] = job;
-        }
+    }
+    return { runs: out, jobs: jobsOf, failed };
+  }
+
+  /** One repository's part of the backfill: all of it, or a throw. */
+  private async backfillRepo(repo: string, floor: string, since: number): Promise<{ runs: AgentRun[]; jobs: Record<string, GhJob> }> {
+    const out: AgentRun[] = [];
+    const jobsOf: Record<string, GhJob> = {};
+    const runs: GhRun[] = [];
+    for (let page = 1; page <= MAX_BACKFILL_PAGES; page++) {
+      const res = await this.gh.get<{ workflow_runs: GhRun[] }>(
+        `/repos/${repo}/actions/runs?status=completed&created=%3E%3D${floor}&per_page=100&page=${page}`,
+      );
+      const got = res.body?.workflow_runs ?? [];
+      runs.push(...got);
+      if (got.length < 100) break;
+    }
+    for (const run of runs.filter((r) => r.status === 'completed' && isAgentWorkflowRun(r))) {
+      const jobs = this.doneJobs.get(run.id) ?? (await this.gh.get<{ jobs: GhJob[] }>(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)).body?.jobs ?? [];
+      for (const a of toAgentRuns(repo, run, jobs)) {
+        if (a.state !== 'done' || a.end === null || Date.parse(a.end) < since) continue;
+        out.push(a);
+        const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
+        if (job) jobsOf[a.id] = job;
       }
     }
     return { runs: out, jobs: jobsOf };
