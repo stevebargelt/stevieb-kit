@@ -5,6 +5,7 @@ import {
   dur,
   labelSince,
   linkedIssues,
+  partOfIssues,
   rollup,
   STUCK_AFTER_MS,
   toItem,
@@ -34,8 +35,10 @@ const pull = (o: Partial<GhPull> = {}): GhPull => ({
 const green = (ms: number): Rollup => ({ checks: 'green', failing: [], at: ago(ms) });
 const red = (ms: number): Rollup => ({ checks: 'red', failing: ['test (node 20)', 'lint'], at: ago(ms) });
 
-function item(o: Partial<ItemInput> = {}) {
-  return toItem({ repo: 'owner/acorn', issue: issue(), issueEvents: [], pr: null, prEvents: [], rollup: null, blockedBy: [], runs: [], ...o }, now);
+/** One item; `pr` is shorthand for `pulls: [pr]`. */
+function item(o: Partial<ItemInput> & { pr?: GhPull | null } = {}) {
+  const { pr, ...rest } = o;
+  return toItem({ repo: 'owner/acorn', issue: issue(), issueEvents: [], pulls: pr ? [pr] : [], prEvents: [], rollup: null, blockedBy: [], runs: [], ...rest }, now);
 }
 
 describe('stage', () => {
@@ -164,6 +167,56 @@ describe('stuck', () => {
   });
 });
 
+describe('a partial pull request (Part of #n)', () => {
+  const unlabelled = (name: string, ms: number): GhEvent => ({ event: 'unlabeled', created_at: ago(ms), label: { name } });
+  const partial = (o: Partial<GhPull> = {}) => pull({ body: 'Did the first half.\n\nPart of #39', ...o });
+  const mergedPartial = (o: Partial<GhPull> = {}) => partial({ number: 48, state: 'closed', draft: false, created_at: ago(5 * 60 * MIN), merged_at: ago(2 * 60 * MIN), ...o });
+
+  it('in review → the item is in review, with its PR, and not stuck in the queue', () => {
+    const run: LiveAgentRun = { workflow: 'Agent review', title: 'Retry webhook on 502', prs: [52], state: 'working', start: ago(20 * MIN) };
+    const it = item({ issueEvents: [labelled('ready-for-agent', 115 * MIN)], pr: partial({ draft: false }), runs: [run] });
+    expect(it).toMatchObject({ stage: 'review', since: ago(20 * MIN), pr: 52, prs: [52], stuck: null });
+  });
+
+  it('merged, with the issue labelled ready-for-agent again → queued, since the later of the label and the end of the last build', () => {
+    const issueEvents = [labelled('ready-for-agent', 6 * 60 * MIN), labelled('agent-working', 5.5 * 60 * MIN), unlabelled('agent-working', 5 * 60 * MIN)];
+    const it = item({ issueEvents, pulls: [mergedPartial({ merged_at: ago(40 * MIN) })] });
+    expect(it).toMatchObject({ stage: 'queued', since: ago(5 * 60 * MIN), pr: 48, prs: [48], checks: null });
+    expect(it!.stuck).toEqual({ sev: 'high', why: 'Back in the queue for 5h after a partial PR', fix: 'gh run list --repo owner/acorn --workflow agent.yml --status queued' });
+    // Labelled again after the build ended: since that label.
+    expect(item({ issueEvents: [...issueEvents, labelled('ready-for-agent', 10 * MIN)], pulls: [mergedPartial()] })).toMatchObject({ stage: 'queued', since: ago(10 * MIN), stuck: null });
+  });
+
+  it('a build that ended without a PR: back in the queue after an agent run', () => {
+    const it = item({ issueEvents: [labelled('ready-for-agent', 3 * 60 * MIN), labelled('agent-working', 2 * 60 * MIN), unlabelled('agent-working', 100 * MIN)] });
+    expect(it).toMatchObject({ stage: 'queued', since: ago(100 * MIN) });
+    expect(it!.stuck!.why).toBe('Back in the queue for 1h 40m after an agent run');
+  });
+
+  it('the queued rule stays silent while any agent run on the issue or one of its PRs is working or waiting', () => {
+    const queued = (runs: LiveAgentRun[]) => item({ issueEvents: [labelled('ready-for-agent', 115 * MIN)], pulls: [mergedPartial()], runs })!.stuck;
+    const run = (o: Partial<LiveAgentRun>): LiveAgentRun => ({ workflow: 'Agent review', title: 'Other', prs: [], state: 'working', start: ago(5 * MIN), ...o });
+    expect(queued([run({ prs: [48] })])).toBeNull();
+    expect(queued([run({ workflow: 'Agent', title: 'Retry webhook on 502', state: 'waiting' })])).toBeNull();
+    expect(queued([run({ workflow: 'Agent mention', prs: [48], state: 'waiting' })])).toBeNull();
+    // Another issue's run, or a workflow that is not an agent's, does not count.
+    expect(queued([run({ prs: [77] })])!.why).toBe('Queued 1h 55m; no runner has picked it up');
+    expect(queued([run({ workflow: 'CI', prs: [48] })])).not.toBeNull();
+  });
+
+  it('one merged partial PR and one open one: the stage and pr come from the open one, prs lists both', () => {
+    const it = item({ pulls: [partial({ number: 55, created_at: ago(60 * MIN) }), mergedPartial()], rollup: { checks: 'green', failing: [], at: ago(5 * MIN) } });
+    expect(it).toMatchObject({ stage: 'checks', pr: 55, prs: [48, 55], checks: 'green' });
+    expect(it!.events.map((e) => e.what)).toEqual(['opened pull request #48', '#48: merged', 'opened pull request #55']);
+  });
+
+  it('a merged partial PR is not merged: the issue is still open; a PR that closes it is', () => {
+    expect(item({ issue: issue({ labels: [] }), pulls: [mergedPartial()] })).toBeNull();
+    const closing = pull({ number: 60, body: 'Closes #39', state: 'closed', merged_at: ago(30 * MIN) });
+    expect(item({ issue: issue({ state: 'closed', labels: [] }), pulls: [mergedPartial(), closing] })).toMatchObject({ stage: 'merged', pr: 60, prs: [48, 60] });
+  });
+});
+
 describe('rollup', () => {
   const cr = (o: Partial<GhCheckRun>): GhCheckRun => ({ id: 1, name: 'test', status: 'completed', conclusion: 'success', completed_at: ago(10 * MIN), ...o });
   const none = () => false;
@@ -192,6 +245,12 @@ describe('linking and blocking', () => {
     expect(linkedIssues('Closes #62\nfixes #7, RESOLVES #8\nPart of #61\nresolved #9')).toEqual([62, 7, 8, 9]);
     expect(linkedIssues(null)).toEqual([]);
     expect(linkedIssues('Closes #620x')).toEqual([]);
+  });
+
+  it('reads a PR that does part of an issue from its Part of #n line, in any case', () => {
+    expect(partOfIssues('Did half.\n\nPart of #29\npart of #30, PART OF #29')).toEqual([29, 30]);
+    expect(partOfIssues('Closes #29')).toEqual([]);
+    expect(partOfIssues(null)).toEqual([]);
   });
 
   it('reads Blocked by: lines as the runner’s gate does', () => {

@@ -62,11 +62,14 @@ back 7 days (for the merged-per-day sparkline); each open pull request's check r
 those of an `Agent…` workflow run (the agent's own review is not a check), kept for the drawer; each issue's and pull request's
 events (when each label was added); and its blockers (GitHub's blocked-by links and `Blocked by: #n` lines,
 as the runner's gate reads them). A pull request belongs to the issue its body `Closes`, `Fixes` or
-`Resolves`. Each **pipeline item** gets a stage, first match wins:
+`Resolves`, or is `Part of` (a pull request that does only part of an issue; the runner starts the issue
+again when it merges). An issue can have several: its merged partial ones and an open one. The stage below
+reads the open one; only a merged pull request that closes the issue makes it `merged`, and only those count
+in the sparkline. Each **pipeline item** gets a stage, first match wins:
 
 | Stage | When | Since |
 |---|---|---|
-| `merged` | its PR merged in the last 24 h | `merged_at` |
+| `merged` | a PR that closes it merged in the last 24 h | `merged_at` |
 | `owner` | open PR labelled `needs-owner` | that label |
 | `parked` | issue labelled `ready-for-human` | that label |
 | `merging` | open PR with auto-merge set | PR updated |
@@ -74,11 +77,12 @@ as the runner's gate reads them). A pull request belongs to the issue its body `
 | `ready` | open PR, not a draft | it left draft |
 | `checks` | open draft PR | checks turned green or red, else PR opened |
 | `building` | issue labelled `agent-working` | that label |
-| `queued` | issue labelled `ready-for-agent` | that label |
+| `queued` | issue labelled `ready-for-agent` | that label, or the last `agent-working` removal when later |
 
 An item is **stuck** (high: a nudge moves it; med: it needs a decision) when it is queued and not blocked
-for over 30 min, green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building`
-for over 90 min with no agent run working on it, held for the owner, or parked. The thresholds are
+for over 30 min with no agent run (any `Agent…` workflow, working or waiting) on the issue or one of its pull
+requests (an issue built before says `Back in the queue for 40m after a partial PR`, or `after an agent
+run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked. The thresholds are
 `STUCK_AFTER_MS` in `pipeline.ts`; each stuck item carries the `gh` command that unsticks it.
 
 **This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
@@ -165,7 +169,8 @@ that these keys are exactly the ones a reading has.
     "repo": "owner/acorn",
     "issue": 39,
     "title": "Retry webhook on 502",
-    "pr": 52,                               // null until there is one
+    "pr": 52,                               // the open pull request, else the latest merged one, else null
+    "prs": [48, 52],                        // its open pull requests and those merged in the last 24 h (Closes or Part of #n), oldest first
     "stage": "checks",                      // queued | building | checks | ready | review | merging | owner | parked | merged
     "since": "2026-01-02T09:50:00Z",        // entered this stage
     "blockedBy": [],                        // open issue numbers

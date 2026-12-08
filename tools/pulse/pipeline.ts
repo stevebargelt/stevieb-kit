@@ -107,7 +107,11 @@ export interface PipelineItem {
   repo: string;
   issue: number;
   title: string;
+  /** The open pull request, else the latest merged one, else null. */
   pr: number | null;
+  /** The issue's pull requests (Closes or Part of), oldest first: the open ones and those merged in the last 24 hours
+   * (older ones are not read). */
+  prs: number[];
   stage: Stage;
   since: string;
   blockedBy: number[];
@@ -141,6 +145,28 @@ export function linkedIssues(body: string | null): number[] {
   return out;
 }
 
+/** The issues a pull request does part of: `Part of #n`, any case. The runner writes it, never `Closes`, on a
+ * pull request that finishes only part of an issue, and starts the issue again when it merges (agent.yml). */
+export function partOfIssues(body: string | null): number[] {
+  const out: number[] = [];
+  for (const m of (body ?? '').matchAll(/\bpart\s+of\s+#(\d+)\b/gi)) {
+    const n = Number(m[1]);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/** An issue's pull requests, from `pulls` (any order): the open one (the newest), the newest merged in the last
+ * 24 hours that closes it, and `pr`, the one the item shows: the open one, else the latest merged one. */
+export function pickPulls(issue: number, pulls: GhPull[], now: Date): { open: GhPull | null; closing: GhPull | null; pr: GhPull | null } {
+  const newest = (ps: GhPull[], at: (p: GhPull) => number) => ps.reduce<GhPull | null>((a, p) => (!a || at(p) > at(a) ? p : a), null);
+  const open = newest(pulls.filter((p) => p.state === 'open'), (p) => p.number);
+  const merged = pulls.filter((p) => p.merged_at);
+  const mergedAt = (p: GhPull) => Date.parse(p.merged_at!);
+  const closing = newest(merged.filter((p) => linkedIssues(p.body).includes(issue) && now.getTime() - mergedAt(p) <= MERGED_WITHIN_MS), mergedAt);
+  return { open, closing, pr: open ?? closing ?? newest(merged, mergedAt) };
+}
+
 /** The issue numbers named by `Blocked by: #n` lines in a body, matched as the runner's gate in agent.yml
  * matches them (`^\W*blocked by\W*:`, any case). */
 export function blockedByLines(body: string | null): number[] {
@@ -157,6 +183,13 @@ export function blockedByLines(body: string | null): number[] {
 export function labelSince(events: GhEvent[], label: string): string | null {
   let at: string | null = null;
   for (const e of events) if (e.event === 'labeled' && e.label?.name === label && (!at || e.created_at > at)) at = e.created_at;
+  return at;
+}
+
+/** When `label` was last removed, or null. */
+function unlabelSince(events: GhEvent[], label: string): string | null {
+  let at: string | null = null;
+  for (const e of events) if (e.event === 'unlabeled' && e.label?.name === label && (!at || e.created_at > at)) at = e.created_at;
   return at;
 }
 
@@ -195,8 +228,9 @@ export interface ItemInput {
   repo: string;
   issue: GhIssue;
   issueEvents: GhEvent[];
-  /** The issue's pull request: its open one, else one merged in the last 24 hours, else null. */
-  pr: GhPull | null;
+  /** The issue's pull requests (Closes or Part of #n): open ones, and ones merged in the last 24 hours. */
+  pulls: GhPull[];
+  /** The events of the pull request `pickPulls` shows, else none. */
   prEvents: GhEvent[];
   /** The rollup of an open pull request's checks; null without one. */
   rollup: Rollup | null;
@@ -208,10 +242,9 @@ export interface ItemInput {
 
 /** One issue and its pull request → its pipeline item, or null when it is not in the pipeline. */
 export function toItem(input: ItemInput, now: Date): PipelineItem | null {
-  const { repo, issue, pr, rollup: roll } = input;
-  const nowMs = now.getTime();
-  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= MERGED_WITHIN_MS ? pr : null;
-  const open = pr && pr.state === 'open' ? pr : null;
+  const { repo, issue, pulls, rollup: roll } = input;
+  // A merged `Part of` pull request does not make the item merged: the issue is still open, and the runner starts it again.
+  const { open, closing: merged, pr: thePr } = pickPulls(issue.number, pulls, now);
   const reviewRun = open
     ? input.runs.find((r) => r.workflow === 'Agent review' && (r.prs.includes(open.number) || r.title === open.title))
     : undefined;
@@ -229,15 +262,20 @@ export function toItem(input: ItemInput, now: Date): PipelineItem | null {
   else if (open && !open.draft) [stage, since] = ['ready', lastEvent(input.prEvents, 'ready_for_review') ?? open.created_at];
   else if (open) [stage, since] = ['checks', roll && (roll.checks === 'green' || roll.checks === 'red') && roll.at ? roll.at : open.created_at];
   else if (has(issue.labels, 'agent-working')) [stage, since] = ['building', issueSince('agent-working')];
-  else if (has(issue.labels, 'ready-for-agent')) [stage, since] = ['queued', issueSince('ready-for-agent')];
-  else return null;
+  else if (has(issue.labels, 'ready-for-agent')) {
+    // Back in the queue after a build: from when that build's agent-working label came off, when that is later.
+    const built = unlabelSince(input.issueEvents, 'agent-working');
+    const labelled = issueSince('ready-for-agent');
+    [stage, since] = ['queued', built && built > labelled ? built : labelled];
+  } else return null;
 
-  const thePr = open ?? merged;
   const checks = open ? (roll?.checks ?? 'none') : null;
   const failing = open && roll ? roll.failing : [];
   const events = [
     ...input.issueEvents.filter((e) => TRAIL[e.event]).map((e) => ({ at: e.created_at, what: TRAIL[e.event](e) })),
-    ...(thePr ? [{ at: thePr.created_at, what: `opened pull request #${thePr.number}` }] : []),
+    ...pulls.map((p) => ({ at: p.created_at, what: `opened pull request #${p.number}` })),
+    // The merges of the pull requests other than the one shown; its own merge is in its events.
+    ...pulls.filter((p) => p.merged_at && p !== thePr).map((p) => ({ at: p.merged_at!, what: `#${p.number}: merged` })),
     ...input.prEvents.filter((e) => TRAIL[e.event] && e.event !== 'closed').map((e) => ({ at: e.created_at, what: `#${thePr?.number}: ${TRAIL[e.event](e)}` })),
   ].sort((a, b) => a.at.localeCompare(b.at));
 
@@ -248,6 +286,7 @@ export function toItem(input: ItemInput, now: Date): PipelineItem | null {
     issue: issue.number,
     title: issue.title,
     pr: thePr?.number ?? null,
+    prs: pulls.map((p) => p.number).sort((a, b) => a - b),
     stage,
     since,
     blockedBy: input.blockedBy,
@@ -256,17 +295,32 @@ export function toItem(input: ItemInput, now: Date): PipelineItem | null {
     events,
     stuck: null,
   };
-  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs }, now);
+  const back = !input.issueEvents.some((e) => e.event === 'unlabeled' && e.label?.name === 'agent-working')
+    ? null
+    : pulls.some((p) => p.merged_at && !linkedIssues(p.body).includes(issue.number)) ? 'partial' : 'run';
+  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs, back }, now);
   return item;
 }
 
+export interface StuckContext {
+  rollupAt: string | null;
+  prBody: string | null;
+  runs: LiveAgentRun[];
+  /** Why a queued item is back in the queue: a partial pull request merged, or an agent run ended; null when
+   * it was never built. */
+  back: 'partial' | 'run' | null;
+}
+
 /** Whether an item will not move without the owner, why, and the command that unsticks it. First rule wins. */
-export function stuckOf(item: PipelineItem, ctx: { rollupAt: string | null; prBody: string | null; runs: LiveAgentRun[] }, now: Date): Stuck | null {
+export function stuckOf(item: PipelineItem, ctx: StuckContext, now: Date): Stuck | null {
   const nowMs = now.getTime();
   const age = nowMs - Date.parse(item.since);
   const { repo, pr, issue } = item;
-  if (item.stage === 'queued' && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued) {
-    return { sev: 'high', why: `Queued ${dur(age)}; no runner has picked it up`, fix: `gh run list --repo ${repo} --workflow agent.yml --status queued` };
+  // Any agent run (`Agent…` workflow), working or waiting, on the issue (by its title) or one of its pull requests.
+  const onIt = (r: LiveAgentRun) => r.workflow.startsWith('Agent') && (r.title === item.title || r.prs.some((n) => item.prs.includes(n)));
+  if (item.stage === 'queued' && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued && !ctx.runs.some(onIt)) {
+    const why = ctx.back ? `Back in the queue for ${dur(age)} after ${ctx.back === 'partial' ? 'a partial PR' : 'an agent run'}` : `Queued ${dur(age)}; no runner has picked it up`;
+    return { sev: 'high', why, fix: `gh run list --repo ${repo} --workflow agent.yml --status queued` };
   }
   if (item.stage === 'checks' && item.checks === 'green' && age > STUCK_AFTER_MS.checksGreen) {
     return { sev: 'high', why: `Green for ${dur(age)}; waiting on nothing but the agent-review label`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };

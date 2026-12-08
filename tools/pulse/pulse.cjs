@@ -68,6 +68,22 @@ function linkedIssues(body) {
   }
   return out;
 }
+function partOfIssues(body) {
+  const out = [];
+  for (const m of (body ?? "").matchAll(/\bpart\s+of\s+#(\d+)\b/gi)) {
+    const n = Number(m[1]);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+function pickPulls(issue, pulls, now2) {
+  const newest = (ps, at) => ps.reduce((a, p) => !a || at(p) > at(a) ? p : a, null);
+  const open = newest(pulls.filter((p) => p.state === "open"), (p) => p.number);
+  const merged = pulls.filter((p) => p.merged_at);
+  const mergedAt = (p) => Date.parse(p.merged_at);
+  const closing = newest(merged.filter((p) => linkedIssues(p.body).includes(issue) && now2.getTime() - mergedAt(p) <= MERGED_WITHIN_MS), mergedAt);
+  return { open, closing, pr: open ?? closing ?? newest(merged, mergedAt) };
+}
 function blockedByLines(body) {
   const out = [];
   for (const line of (body ?? "").split("\n")) {
@@ -80,6 +96,11 @@ function blockedByLines(body) {
 function labelSince(events, label) {
   let at = null;
   for (const e of events) if (e.event === "labeled" && e.label?.name === label && (!at || e.created_at > at)) at = e.created_at;
+  return at;
+}
+function unlabelSince(events, label) {
+  let at = null;
+  for (const e of events) if (e.event === "unlabeled" && e.label?.name === label && (!at || e.created_at > at)) at = e.created_at;
   return at;
 }
 function lastEvent(events, name) {
@@ -109,10 +130,8 @@ var TRAIL = {
   reopened: () => "reopened"
 };
 function toItem(input, now2) {
-  const { repo, issue, pr, rollup: roll } = input;
-  const nowMs = now2.getTime();
-  const merged = pr?.merged_at && nowMs - Date.parse(pr.merged_at) <= MERGED_WITHIN_MS ? pr : null;
-  const open = pr && pr.state === "open" ? pr : null;
+  const { repo, issue, pulls, rollup: roll } = input;
+  const { open, closing: merged, pr: thePr } = pickPulls(issue.number, pulls, now2);
   const reviewRun = open ? input.runs.find((r) => r.workflow === "Agent review" && (r.prs.includes(open.number) || r.title === open.title)) : void 0;
   const issueSince = (label) => labelSince(input.issueEvents, label) ?? issue.created_at;
   const prSince = (label) => labelSince(input.prEvents, label) ?? open.created_at;
@@ -127,14 +146,18 @@ function toItem(input, now2) {
   else if (open && !open.draft) [stage, since] = ["ready", lastEvent(input.prEvents, "ready_for_review") ?? open.created_at];
   else if (open) [stage, since] = ["checks", roll && (roll.checks === "green" || roll.checks === "red") && roll.at ? roll.at : open.created_at];
   else if (has(issue.labels, "agent-working")) [stage, since] = ["building", issueSince("agent-working")];
-  else if (has(issue.labels, "ready-for-agent")) [stage, since] = ["queued", issueSince("ready-for-agent")];
-  else return null;
-  const thePr = open ?? merged;
+  else if (has(issue.labels, "ready-for-agent")) {
+    const built = unlabelSince(input.issueEvents, "agent-working");
+    const labelled = issueSince("ready-for-agent");
+    [stage, since] = ["queued", built && built > labelled ? built : labelled];
+  } else return null;
   const checks = open ? roll?.checks ?? "none" : null;
   const failing = open && roll ? roll.failing : [];
   const events = [
     ...input.issueEvents.filter((e) => TRAIL[e.event]).map((e) => ({ at: e.created_at, what: TRAIL[e.event](e) })),
-    ...thePr ? [{ at: thePr.created_at, what: `opened pull request #${thePr.number}` }] : [],
+    ...pulls.map((p) => ({ at: p.created_at, what: `opened pull request #${p.number}` })),
+    // The merges of the pull requests other than the one shown; its own merge is in its events.
+    ...pulls.filter((p) => p.merged_at && p !== thePr).map((p) => ({ at: p.merged_at, what: `#${p.number}: merged` })),
     ...input.prEvents.filter((e) => TRAIL[e.event] && e.event !== "closed").map((e) => ({ at: e.created_at, what: `#${thePr?.number}: ${TRAIL[e.event](e)}` }))
   ].sort((a, b) => a.at.localeCompare(b.at));
   const item = {
@@ -144,6 +167,7 @@ function toItem(input, now2) {
     issue: issue.number,
     title: issue.title,
     pr: thePr?.number ?? null,
+    prs: pulls.map((p) => p.number).sort((a, b) => a - b),
     stage,
     since,
     blockedBy: input.blockedBy,
@@ -152,15 +176,18 @@ function toItem(input, now2) {
     events,
     stuck: null
   };
-  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs }, now2);
+  const back = !input.issueEvents.some((e) => e.event === "unlabeled" && e.label?.name === "agent-working") ? null : pulls.some((p) => p.merged_at && !linkedIssues(p.body).includes(issue.number)) ? "partial" : "run";
+  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs, back }, now2);
   return item;
 }
 function stuckOf(item, ctx, now2) {
   const nowMs = now2.getTime();
   const age = nowMs - Date.parse(item.since);
   const { repo, pr, issue } = item;
-  if (item.stage === "queued" && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued) {
-    return { sev: "high", why: `Queued ${dur(age)}; no runner has picked it up`, fix: `gh run list --repo ${repo} --workflow agent.yml --status queued` };
+  const onIt = (r) => r.workflow.startsWith("Agent") && (r.title === item.title || r.prs.some((n) => item.prs.includes(n)));
+  if (item.stage === "queued" && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued && !ctx.runs.some(onIt)) {
+    const why = ctx.back ? `Back in the queue for ${dur(age)} after ${ctx.back === "partial" ? "a partial PR" : "an agent run"}` : `Queued ${dur(age)}; no runner has picked it up`;
+    return { sev: "high", why, fix: `gh run list --repo ${repo} --workflow agent.yml --status queued` };
   }
   if (item.stage === "checks" && item.checks === "green" && age > STUCK_AFTER_MS.checksGreen) {
     return { sev: "high", why: `Green for ${dur(age)}; waiting on nothing but the agent-review label`, fix: `gh pr edit ${pr} --repo ${repo} --add-label agent-review` };
@@ -606,10 +633,11 @@ var GitHubSource = class {
     }
     this.merges.set(repo, [...mergeOf.values()]);
     const merged = closed.filter((p) => p.merged_at && now2.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
-    const prOf = /* @__PURE__ */ new Map();
-    const byNumber = (a, b) => a.number - b.number;
-    for (const p of [...merged.sort(byNumber), ...[...open].sort(byNumber)]) for (const n of linkedIssues(p.body)) prOf.set(n, p);
-    for (const n of prOf.keys()) {
+    const pullsOf = /* @__PURE__ */ new Map();
+    for (const p of [...merged, ...open]) {
+      for (const n of /* @__PURE__ */ new Set([...linkedIssues(p.body), ...partOfIssues(p.body)])) pullsOf.set(n, [...pullsOf.get(n) ?? [], p]);
+    }
+    for (const n of pullsOf.keys()) {
       if (issues.has(n)) continue;
       const i = await this.issue(repo, n);
       if (i && !i.pull_request) issues.set(n, i);
@@ -618,7 +646,8 @@ var GitHubSource = class {
     const isAgent = (r) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
     const out = [];
     for (const issue of [...issues.values()].sort((a, b) => a.number - b.number)) {
-      const pr = prOf.get(issue.number) ?? null;
+      const pulls = pullsOf.get(issue.number) ?? [];
+      const { pr } = pickPulls(issue.number, pulls, now2);
       const issueEvents = (await this.gh.get(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)).body ?? [];
       const prEvents = pr ? (await this.gh.get(`/repos/${repo}/issues/${pr.number}/events?per_page=100`)).body ?? [] : [];
       let roll = null;
@@ -628,7 +657,7 @@ var GitHubSource = class {
         checksOf.set(`${repo}#${issue.number}`, (res.body?.check_runs ?? []).filter((r) => !isAgent(r)));
       }
       const blockedBy = await this.blockers(repo, issue);
-      const item = toItem({ repo, issue, issueEvents, pr, prEvents, rollup: roll, blockedBy, runs: agent.live }, now2);
+      const item = toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now2);
       if (item) out.push(item);
     }
     return out;
@@ -651,7 +680,7 @@ var GitHubSource = class {
 // detail.ts
 var ISSUE_RUNS = 5;
 function itemOfRun(items, run) {
-  return items.find((i) => i.repo === run.repo && (run.pr !== null ? i.pr === run.pr : i.title === run.title)) ?? null;
+  return items.find((i) => i.repo === run.repo && (run.pr !== null ? i.prs.includes(run.pr) : i.title === run.title)) ?? null;
 }
 function itemDetail(state, id, src) {
   const item = state.items.find((i) => i.id === id);
@@ -1359,8 +1388,16 @@ function sampleItems(now2, runs) {
   const I = (project, issue, title, stage, ago, o = {}) => {
     const repo = `example/${project}`;
     const since = iso(nowMs - ago);
-    const checks = o.pr && stage !== "merged" ? o.checks ?? "pending" : null;
-    const events = [{ at: iso(nowMs - ago - 40 * min), what: "labelled ready-for-agent" }];
+    const partOf = o.partOf ?? [];
+    const pr = o.pr ?? partOf[partOf.length - 1] ?? null;
+    const open = o.pr !== void 0 && stage !== "merged";
+    const checks = open ? o.checks ?? "pending" : null;
+    const events = [{ at: iso(nowMs - ago - 40 * min - partOf.length * 2 * hr), what: "labelled ready-for-agent" }];
+    partOf.forEach((n, i) => {
+      const at = nowMs - ago - (partOf.length - i) * 2 * hr;
+      events.push({ at: iso(at), what: `opened pull request #${n}` }, { at: iso(at + hr), what: `#${n}: merged` });
+    });
+    if (partOf.length && stage === "queued") events.push({ at: since, what: "unlabelled agent-working" });
     if (stage !== "queued") events.push({ at: since, what: ENTERED[stage] });
     const item = {
       id: `${repo}#${issue}`,
@@ -1368,7 +1405,8 @@ function sampleItems(now2, runs) {
       repo,
       issue,
       title,
-      pr: o.pr ?? null,
+      pr,
+      prs: [...partOf, ...o.pr === void 0 ? [] : [o.pr]],
       stage,
       since,
       blockedBy: o.blockedBy ?? [],
@@ -1378,7 +1416,8 @@ function sampleItems(now2, runs) {
       stuck: null
     };
     const prBody = o.held ? `Held for the owner: ${o.held}. Read it, then merge it yourself.` : null;
-    item.stuck = stuckOf(item, { rollupAt: checks === "red" || checks === "green" ? since : null, prBody, runs: live }, now2);
+    const back = stage === "queued" && partOf.length ? "partial" : null;
+    item.stuck = stuckOf(item, { rollupAt: checks === "red" || checks === "green" ? since : null, prBody, runs: live, back }, now2);
     return item;
   };
   return [
@@ -1386,6 +1425,8 @@ function sampleItems(now2, runs) {
     I("acorn", 42, "Speed up the search index", "building", 2 * hr),
     I("acorn", 39, "Retry webhook on 502", "checks", 2 * hr + 10 * min, { pr: 52, checks: "green" }),
     I("acorn", 37, "Paginate the reports list", "review", 9 * min, { pr: 50, checks: "green" }),
+    I("acorn", 33, "Bulk invite users", "review", 25 * min, { pr: 46, partOf: [43], checks: "green" }),
+    I("acorn", 31, "Audit trail for exports", "queued", 55 * min, { partOf: [45] }),
     I("acorn", 36, "Fix timezone in charts", "merged", 3 * hr, { pr: 49 }),
     I("acorn", 35, "Cache the dashboard query", "merged", 9 * hr, { pr: 47 }),
     I("birch-app", 18, "Dark mode for settings", "queued", 4 * hr + 52 * min),
@@ -1398,6 +1439,7 @@ function sampleItems(now2, runs) {
     I("cedar-api", 22, "Drop the legacy v1 routes", "merged", hr, { pr: 55 }),
     I("cedar-api", 21, "Fix CORS on preview deploys", "merged", 6 * hr, { pr: 54 }),
     I("driftwood", 11, "Fix flaky sync test", "ready", 40 * min, { pr: 14, checks: "green" }),
+    I("driftwood", 12, "Export notes as Markdown", "queued", 50 * min),
     I("driftwood", 9, "Sync conflict resolution", "parked", 40 * min),
     I("driftwood", 8, "Import from CSV", "merged", 20 * hr, { pr: 12 })
   ];
@@ -1430,7 +1472,7 @@ function renderBody(state, nowMs, view) {
   const finished = ended.length;
   const spend = ended.reduce((n, r) => n + (r.usage ? r.usage.costUsd : 0), 0);
   const unreported = ended.filter((r) => !r.usage).length;
-  const itemOf = (r) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
+  const itemOf = (r) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.prs.includes(r.pr) : i.title === r.title));
   const stuck = items.filter((i) => i.stuck).sort((a, b) => a.stuck.sev === b.stuck.sev ? Date.parse(a.since) - Date.parse(b.since) : a.stuck.sev === "high" ? -1 : 1);
   const high = stuck.filter((i) => i.stuck.sev === "high").length;
   const inFlight = items.filter((i) => i.stage !== "merged");

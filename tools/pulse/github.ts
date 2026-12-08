@@ -4,6 +4,8 @@
 import {
   blockedByLines,
   linkedIssues,
+  partOfIssues,
+  pickPulls,
   MERGED_WITHIN_MS,
   SPARK_DAY_MS,
   SPARK_DAYS,
@@ -339,11 +341,12 @@ export class GitHubSource {
     }
     this.merges.set(repo, [...mergeOf.values()]);
     const merged = closed.filter((p) => p.merged_at && now.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
-    // An issue's pull request: its open one (the newest), else its newest merged in the last 24 hours.
-    const prOf = new Map<number, GhPull>();
-    const byNumber = (a: GhPull, b: GhPull) => a.number - b.number;
-    for (const p of [...merged.sort(byNumber), ...[...open].sort(byNumber)]) for (const n of linkedIssues(p.body)) prOf.set(n, p);
-    for (const n of prOf.keys()) {
+    // An issue's pull requests: open ones and ones merged in the last 24 hours that close it or do part of it.
+    const pullsOf = new Map<number, GhPull[]>();
+    for (const p of [...merged, ...open]) {
+      for (const n of new Set([...linkedIssues(p.body), ...partOfIssues(p.body)])) pullsOf.set(n, [...(pullsOf.get(n) ?? []), p]);
+    }
+    for (const n of pullsOf.keys()) {
       if (issues.has(n)) continue;
       const i = await this.issue(repo, n);
       if (i && !i.pull_request) issues.set(n, i);
@@ -352,7 +355,8 @@ export class GitHubSource {
     const isAgent = (r: GhCheckRun) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
     const out: PipelineItem[] = [];
     for (const issue of [...issues.values()].sort((a, b) => a.number - b.number)) {
-      const pr = prOf.get(issue.number) ?? null;
+      const pulls = pullsOf.get(issue.number) ?? [];
+      const { pr } = pickPulls(issue.number, pulls, now);
       const issueEvents = (await this.gh.get<GhEvent[]>(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)).body ?? [];
       const prEvents = pr ? ((await this.gh.get<GhEvent[]>(`/repos/${repo}/issues/${pr.number}/events?per_page=100`)).body ?? []) : [];
       let roll = null;
@@ -362,7 +366,7 @@ export class GitHubSource {
         checksOf.set(`${repo}#${issue.number}`, (res.body?.check_runs ?? []).filter((r) => !isAgent(r)));
       }
       const blockedBy = await this.blockers(repo, issue);
-      const item = toItem({ repo, issue, issueEvents, pr, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
+      const item = toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
       if (item) out.push(item);
     }
     return out;

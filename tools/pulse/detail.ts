@@ -24,10 +24,10 @@ export interface DetailSource {
   session(id: string): SessionDetail | null;
 }
 
-/** The item an agent run is on: the pull request it runs on, else (a run on no PR) the issue whose title it
- * carries. The page's `itemOf` makes the same match: renderBody cannot import. */
+/** The item an agent run is on: one of the pull requests it runs on, else (a run on no PR) the issue whose title
+ * it carries. The page's `itemOf` makes the same match: renderBody cannot import. */
 export function itemOfRun(items: PipelineItem[], run: AgentRun): PipelineItem | null {
-  return items.find((i) => i.repo === run.repo && (run.pr !== null ? i.pr === run.pr : i.title === run.title)) ?? null;
+  return items.find((i) => i.repo === run.repo && (run.pr !== null ? i.prs.includes(run.pr) : i.title === run.title)) ?? null;
 }
 
 /** The drawer's detail for an id in the reading (an item, an agent run or a session), or null when it is not in it. */
