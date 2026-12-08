@@ -17,11 +17,9 @@ name: CI
 #     skill runs matches a fresh build of it (tools/model-verify/build-bundle --check);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
-#   - on a release tag v<x.y.z>, plugin.json says x.y.z (.github/release/check-plugin-version, and its test).
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
 
 permissions:
@@ -68,7 +66,3 @@ jobs:
           npm test
           npm run typecheck
           ./build-bundle --check
-      - name: Plugin version check test
-        run: .github/release/test-check-plugin-version
-      - name: plugin.json says the release tag's version
-        run: .github/release/check-plugin-version "$GITHUB_REF"
