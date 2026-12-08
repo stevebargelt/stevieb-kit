@@ -310,7 +310,7 @@ for ctx in work personal; do
   check "follows main: a $ctx home adds the Kit's marketplace with no ref" \
     test "$(cat "$T/kit-$ctx.txt")" = 'claude plugin marketplace add https://github.com/stevebargelt/stevieb-kit.git'
   check "follows main: a $ctx home's plan ends with the owner's auto-update step" \
-    grep -qx '== owner step, after the plugins install: turn on auto-update for the stevieb-kit marketplace' "$T/plan-$ctx.txt"
+    test "$(grep '^== ' "$T/plan-$ctx.txt" | tail -n 2)" = $'== plugins (run after the owner confirms them; scaffold-home never runs them)\n== owner step, after the plugins install: turn on auto-update for the stevieb-kit marketplace'
   check "follows main: a $ctx home's auto-update step gives the clicks" \
     grep -qx '  2. Select stevieb-kit to open its menu, then turn auto-update on.' "$T/plan-$ctx.txt"
   check "follows main: a $ctx home's auto-update step names what turns updates off" \

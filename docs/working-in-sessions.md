@@ -113,7 +113,9 @@ claude plugin update stevieb-kit@stevieb-kit
 ```
 
 **Move a machine from a tag to `main`.** A machine whose Kit marketplace was added with a `#v0.x.y`
-ref stays on that tag: there is no command that changes a marketplace's ref in place. Remove the
+ref stays on that tag: Claude Code's marketplace commands list, update and remove a marketplace,
+and none of them changes its source's ref
+(<https://code.claude.com/docs/en/plugins/install.md#manage-marketplaces>). Remove the
 marketplace (which also uninstalls the plugins installed from it,
 <https://code.claude.com/docs/en/plugins/install.md#manage-marketplaces>), add it again with no ref,
 install, then turn on auto-update as above:
@@ -127,8 +129,7 @@ claude plugin install stevieb-kit@stevieb-kit
 
 `claude plugin marketplace list` then shows the source with no `#`, and `claude plugin list` shows
 a commit as the Kit's version. Re-run `create-home` in the machine's home afterwards: it rewrites
-the pointers file's line naming the tag to say the machine follows `main`. That there is no in-place
-command is from the issue that made this change, not from Claude Code's docs (unverified).
+the pointers file's line naming the tag to say the machine follows `main`.
 
 ## Leaving Forge
 
