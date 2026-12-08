@@ -54,7 +54,7 @@ tracker_of() {
 
 # Prints the lines of the file in one part, where the part is: above (before the begin marker),
 # below (after the end marker that follows it) or markers (managed, broken or none, one word).
-# Matching the begin line by its prefix keeps a file managed when a Kit release rewords the
+# Matching the begin line by its prefix keeps a file managed when a Kit change rewords the
 # marker's comment; a line's trailing CR is ignored, so a file with CRLF endings is managed too.
 BEGIN_PREFIX='<!-- kit-baseline:begin'
 part() {

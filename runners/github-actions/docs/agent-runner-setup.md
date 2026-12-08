@@ -20,7 +20,7 @@ export AGENT_CLONE_ROOT=~/code      # where the apps are cloned; ~/code when uns
 bin/install-agent-action <app> --dry-run
 ```
 
-A machine that follows `main` pulls the clone before installing; one that pins a release checks out its tag (`git -C ~/code/stevieb-kit checkout v0.x.y`). The home's pointers file says where its Kit clone lives. Paths below (`bin/`, `templates/`, `test/`) are relative to `runners/github-actions/` in that clone.
+Every machine follows the Kit's `main` ([ADR 0005](../../../docs/adr/0005-every-machine-follows-main.md)), so pull the clone before installing (`git -C ~/code/stevieb-kit pull --ff-only`). The home's pointers file says where its Kit clone lives. Paths below (`bin/`, `templates/`, `test/`) are relative to `runners/github-actions/` in that clone.
 
 ## What gets installed
 

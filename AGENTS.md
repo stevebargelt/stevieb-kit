@@ -13,7 +13,6 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | `skills/<name>/scripts/` | A skill's scripts and their tests (`test-<name>`), run by CI. Not a root `bin/`: a plugin's `bin/` ships as commands |
 | `tools/model-verify/` | The Bedrock model verifier and alias sync (TypeScript, tests, `build-bundle`). The `pin-bedrock-models` skill runs its committed bundle |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
-| `.github/release/` | The release-tag version check and its test, run by CI |
 | `docs/adr/` | The Kit's decisions |
 
 ## Docs
@@ -26,6 +25,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | [docs/adr/0002-agent-runner-per-issue.md](docs/adr/0002-agent-runner-per-issue.md) | ADR 0002: an agent run gets macOS only for iOS work |
 | [docs/adr/0003-kit-installed-by-each-home.md](docs/adr/0003-kit-installed-by-each-home.md) | ADR 0003: the Kit is installed by each home, and work runs in sessions on markdown tickets |
 | [docs/adr/0004-merge-installs-staged-workflows.md](docs/adr/0004-merge-installs-staged-workflows.md) | ADR 0004: merging a pull request installs its staged workflows |
+| [docs/adr/0005-every-machine-follows-main.md](docs/adr/0005-every-machine-follows-main.md) | ADR 0005: every machine follows the Kit's `main`, and each one auto-updates |
 
 ## Conventions
 
@@ -41,9 +41,10 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
   workflow's `settings` input. Enforced by `runners/github-actions/bin/test-install-dry-run`, which fails on a full model ID
   in the templates, the baseline, the skills or the golden files.
 - Nothing from a home flows back into the Kit: no app names, no employer details.
-- Releases are tags (`v0.x.y`). The personal home follows `main`; a work machine pins a tag.
-- Bump `.claude-plugin/plugin.json`'s `version` to the release's in a pull request before tagging
-  `v<x.y.z>`. Enforced by `.github/release/check-plugin-version`, which fails CI on a tag the version does not match.
+- Every merge to `main` is an update, and every machine follows `main` ([ADR 0005](docs/adr/0005-every-machine-follows-main.md)).
+  `.claude-plugin/plugin.json` and the marketplace entry carry no `version`: Claude Code then takes
+  the plugin's version from its commit, and a `version` would hold every machine on its cached copy
+  until the string changed (<https://code.claude.com/docs/en/plugins/loading.md#how-claude-code-computes-the-version>).
 - `claude plugin validate .` passes before every push.
 
 ## Agent skills

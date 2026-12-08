@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scaffold-home — the files create-home writes into a home repo, and the plugin commands it runs.
 #
-#   scaffold-home <home-dir> --context <name> --kit <main|vX.Y.Z> --kit-clone <path>
+#   scaffold-home <home-dir> --context <name> --kit-clone <path>
 #                 [--pstack-marketplace <source>] [--pstack-plugin <plugin@marketplace>]
 #                 [--app <name>=<where>]... [--models-file <path>]
 #                 [--ref <name>=<remote>=<what it is>]... [--ref-dir <~/path or /path>]
@@ -11,6 +11,11 @@
 # ("== new", "== change", or "== same" when nothing would change), then the plugin commands.
 # With --write it writes every new file, and changes an existing file only when --accept names
 # it (its path as the plan prints it). It never runs the plugin commands.
+#
+# Every machine follows the Kit's main (docs/adr/0005-every-machine-follows-main.md): the Kit's
+# marketplace is added with no ref, and the plan ends with the owner's step that turns on its
+# auto-update. --kit, which once chose a tag, is refused. A home whose pointers file still names
+# a tag gets that line rewritten to follow main on a re-run.
 #
 # pstack installs from marketplace cursor/plugins as pstack@cursor-plugins unless --pstack-marketplace
 # or --pstack-plugin names another; each overrides its half alone.
@@ -42,16 +47,16 @@ FULL_ID='claude-((opus|sonnet|haiku|fable)-)?[0-9]|anthropic\.claude'
 
 die() { echo "scaffold-home: $*" >&2; exit 2; }
 
-HOME_DIR="" CONTEXT="" KIT_REF="" KIT_CLONE=""
+HOME_DIR="" CONTEXT="" KIT_CLONE=""
 PSTACK_MARKETPLACE="cursor/plugins" PSTACK_PLUGIN="pstack@cursor-plugins"
 # REF_DIR keeps its ~ unexpanded: it is written as is into the pointers file and the permission rule.
 MODELS_FILE="$HOME/.claude/pstack-models.md" WRITE=0 REF_DIR=\~/code/ref
 APPS=() REFS=() ACCEPT=()
 while (( $# )); do
-  [[ "$1" != --* || "$1" == --write || $# -ge 2 ]] || die "$1 needs a value"
+  [[ "$1" != --* || "$1" == --write || "$1" == --kit || $# -ge 2 ]] || die "$1 needs a value"
   case "$1" in
     --context) CONTEXT="${2:-}"; shift 2 ;;
-    --kit) KIT_REF="${2:-}"; shift 2 ;;
+    --kit) die "--kit is gone: every machine follows the Kit's main (the Kit's docs/adr/0005-every-machine-follows-main.md); leave it out" ;;
     --kit-clone) KIT_CLONE="${2:-}"; shift 2 ;;
     --pstack-marketplace) PSTACK_MARKETPLACE="${2:-}"; shift 2 ;;
     --pstack-plugin) PSTACK_PLUGIN="${2:-}"; shift 2 ;;
@@ -70,7 +75,6 @@ done
 [[ -n "$KIT_CLONE" ]] || die "--kit-clone is required: where this machine's clone of the Kit lives"
 [[ -n "$PSTACK_MARKETPLACE" ]] || die "--pstack-marketplace cannot be empty: leave it out for cursor/plugins"
 [[ -n "$PSTACK_PLUGIN" ]] || die "--pstack-plugin cannot be empty: leave it out for pstack@cursor-plugins"
-[[ "$KIT_REF" == main || "$KIT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--kit is main or a release tag such as v0.2.0, not '$KIT_REF'"
 [[ "$CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.-]*$ ]] || die "--context is letters, digits, spaces, '.', '_' or '-', not '$CONTEXT'"
 for value in "$HOME_DIR" "$KIT_CLONE" "$PSTACK_MARKETPLACE" "$PSTACK_PLUGIN" "$MODELS_FILE" "$REF_DIR" \
              "${APPS[@]+"${APPS[@]}"}" "${REFS[@]+"${REFS[@]}"}"; do
@@ -104,20 +108,16 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
 # --- What each file should hold ---------------------------------------------------------------
 
-if [[ "$KIT_REF" == main ]]; then
-  FOLLOWS="This machine follows the Kit's \`main\`: a fix reaches it as soon as it merges."
-else
-  FOLLOWS="This machine pins the Kit at \`$KIT_REF\`: nothing changes here until the owner moves the pin."
-fi
-
+# The whole Kit section is rewritten on every run, so a home created when the Kit could be pinned
+# to a tag loses that statement here and nothing else changes.
 kit_section() {
   cat <<EOF
 <!-- kit:start -->
 ## The Kit
 
-$FOLLOWS The Kit's clone on this machine: \`$KIT_CLONE\`.
+This machine follows the Kit's \`main\`: every merge is an update, which arrives by itself once the \`stevieb-kit\` marketplace's auto-update is on. The Kit's clone on this machine: \`$KIT_CLONE\`.
 Coding standards: [docs/coding-standards.md](docs/coding-standards.md), the Kit's baseline plus this
-home's own rules. Re-run the Kit's \`create-home\` skill to refresh the baseline or move the pin.
+home's own rules. Re-run the Kit's \`create-home\` skill to refresh the baseline.
 <!-- kit:end -->
 EOF
 }
@@ -425,13 +425,28 @@ paste_safe() {
   if [[ "$1" =~ ^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$ ]]; then printf '%s' "$1"
   else printf "'%s'" "${1//\'/\'\\\'\'}"; fi
 }
-if [[ "$KIT_REF" == main ]]; then kit_source="$KIT_URL"; else kit_source="$KIT_URL#$KIT_REF"; fi
 echo "== plugins (run after the owner confirms them; scaffold-home never runs them)"
 cat <<EOF
-claude plugin marketplace add $(paste_safe "$kit_source")
+claude plugin marketplace add $(paste_safe "$KIT_URL")
 claude plugin install stevieb-kit@stevieb-kit
 claude plugin marketplace add https://github.com/anthropics/claude-plugins-official.git
 claude plugin install mattpocock-skills@claude-plugins-official
 claude plugin marketplace add $(paste_safe "$PSTACK_MARKETPLACE")
 claude plugin install $(paste_safe "$PSTACK_PLUGIN")
+EOF
+# The owner's step, never scaffold-home's: the Kit does not edit a user's settings. Claude Code's
+# behaviour here is from https://code.claude.com/docs/en/plugins/install.md#keep-plugins-updated
+# and https://code.claude.com/docs/en/plugins/loading.md#when-auto-update-runs.
+cat <<'EOF'
+== owner step, after the plugins install: turn on auto-update for the stevieb-kit marketplace
+Auto-update is off by default for a marketplace that is not Anthropic's, so without this step the Kit
+changes only when updated by hand. In a Claude Code session on this machine:
+  1. Run /plugin and go to the Marketplaces tab.
+  2. Select stevieb-kit to open its menu, then turn auto-update on.
+After a session's first message, Claude Code waits up to ten minutes, then refreshes the marketplace
+and updates its installed plugins; run /reload-plugins, or start a new session, to load them.
+DISABLE_AUTOUPDATER=1, DISABLE_UPDATES=1 or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 turns the
+whole pass off and hides the toggle, unless FORCE_AUTOUPDATE_PLUGINS=1 is set too.
+Sources: https://code.claude.com/docs/en/plugins/install.md#turn-auto-update-on-or-off-for-a-marketplace
+and https://code.claude.com/docs/en/plugins/loading.md#when-auto-update-runs
 EOF
