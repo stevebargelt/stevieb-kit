@@ -109,7 +109,8 @@ export interface PipelineItem {
   title: string;
   /** The open pull request, else the latest merged one, else null. */
   pr: number | null;
-  /** Every pull request on the issue (Closes or Part of), oldest first: merged partial ones and the open one. */
+  /** The issue's pull requests (Closes or Part of), oldest first: the open ones and those merged in the last 24 hours
+   * (older ones are not read). */
   prs: number[];
   stage: Stage;
   since: string;

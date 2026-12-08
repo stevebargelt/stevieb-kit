@@ -32,6 +32,16 @@ describe('itemDetail', () => {
     expect(itemDetail(state, 'sample#w2', src)).toMatchObject({ kind: 'run', steps: [{ name: 'steps of sample#w2' }], item: { id: 'example/cedar-api#27', pr: 61 } });
   });
 
+  it('matches a run on an issue’s earlier partial pull request to that issue, both ways', () => {
+    const s = structuredClone(state);
+    const base = s.runs.find((r) => r.id === 'sample#w2')!;
+    // acorn #33's open PR is #46; #43 is its merged partial one.
+    s.runs.push({ ...base, id: 'p43', project: 'acorn', repo: 'example/acorn', title: 'First half of bulk invite', state: 'done', pr: 43 });
+    expect(itemDetail(s, 'p43', src)).toMatchObject({ kind: 'run', item: { id: 'example/acorn#33', pr: 46, prs: [43, 46] } });
+    const d = itemDetail(s, 'example/acorn#33', src);
+    expect(d?.kind === 'issue' && d.runs.map((r) => r.id)).toContain('p43');
+  });
+
   it('gives a session its detail, and null for an id not in the reading', () => {
     expect(itemDetail(state, 's2', src)).toMatchObject({ kind: 'session', session: { id: 's2' }, detail: { transcript: 's2.jsonl' } });
     expect(itemDetail(state, 'gone', src)).toBeNull();

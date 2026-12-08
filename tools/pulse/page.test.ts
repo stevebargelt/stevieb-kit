@@ -162,6 +162,14 @@ describe('the Now cards', () => {
     expect(out).not.toContain('<span class="job">build · #44');
     expect(out).toContain('<span class="chip" data-open="example/acorn#44"');
   });
+
+  it('matches a run on an issue’s earlier partial pull request to that issue', () => {
+    const s = sampleState(now);
+    const w = s.runs.find((r) => r.id === 'sample#w1')!;
+    // acorn #33's open PR is #46; #43 is its merged partial one.
+    w.pr = 43;
+    expect(renderBody(s, now.getTime())).toContain('<span class="job">build · #33 · PR #43</span>');
+  });
 });
 
 describe('renderBody', () => {

@@ -170,7 +170,7 @@ that these keys are exactly the ones a reading has.
     "issue": 39,
     "title": "Retry webhook on 502",
     "pr": 52,                               // the open pull request, else the latest merged one, else null
-    "prs": [48, 52],                        // every pull request on the issue (Closes or Part of #n), oldest first
+    "prs": [48, 52],                        // its open pull requests and those merged in the last 24 h (Closes or Part of #n), oldest first
     "stage": "checks",                      // queued | building | checks | ready | review | merging | owner | parked | merged
     "since": "2026-01-02T09:50:00Z",        // entered this stage
     "blockedBy": [],                        // open issue numbers
