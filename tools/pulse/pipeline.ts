@@ -15,6 +15,19 @@ export const STUCK_AFTER_MS = {
 /** How long a merged pull request stays in the pipeline (`merged`). */
 export const MERGED_WITHIN_MS = 24 * 60 * MIN;
 
+/** How far back the hero's merged-per-day sparkline reaches. */
+export const SPARK_DAYS = 7;
+
+/** Merges per 24 hours over the last `SPARK_DAYS`, oldest first: the last count is the 24 h up to now. */
+export function mergedPerDay(mergedAt: string[], now: Date): number[] {
+  const out = new Array<number>(SPARK_DAYS).fill(0);
+  for (const at of mergedAt) {
+    const ago = Math.floor((now.getTime() - Date.parse(at)) / MERGED_WITHIN_MS);
+    if (ago >= 0 && ago < SPARK_DAYS) out[SPARK_DAYS - 1 - ago]++;
+  }
+  return out;
+}
+
 export type Stage = 'queued' | 'building' | 'checks' | 'ready' | 'review' | 'merging' | 'owner' | 'parked' | 'merged';
 export type Checks = 'none' | 'pending' | 'green' | 'red';
 

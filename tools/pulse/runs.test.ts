@@ -65,6 +65,11 @@ describe('toAgentRuns', () => {
     expect(a).toMatchObject({ project: 'acorn', job: 'build', title: 'Add CSV export', state: 'working', start: '2026-01-02T10:01:00Z', end: null, url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
   });
 
+  it('carries the pull request the run is on, else null', () => {
+    expect(toAgentRuns('example/acorn', run({ pull_requests: [{ number: 52 }] }), [job()])[0].pr).toBe(52);
+    expect(toAgentRuns('example/acorn', run(), [job()])[0].pr).toBeNull();
+  });
+
   it('a completed job is done and keeps its conclusion', () => {
     const [a] = toAgentRuns('example/acorn', run({ status: 'completed', conclusion: 'failure' }), [
       job({ status: 'completed', conclusion: 'failure', completed_at: '2026-01-02T10:20:00Z' }),

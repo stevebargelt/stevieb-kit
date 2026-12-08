@@ -166,6 +166,34 @@ describe('GitHubSource pipeline', () => {
     expect(items[1].events.map((e) => e.what)).toEqual(['opened pull request #52', 'labelled agent-working']);
   });
 
+  it('counts merges that close an issue over 7 days, reading closed PRs a page further while the last page reaches back that far', async () => {
+    const r = routes() as Record<string, unknown>;
+    const page1 = Array.from({ length: 50 }, (_, i) => pull(200 - i, `Closes #${300 + i}`, { state: 'closed', merged_at: at(60 * 24 * 2), updated_at: at(60 * 24 * 2) }));
+    page1[0] = pull(200, 'No issue', { state: 'closed', merged_at: at(60), updated_at: at(60) });
+    r['/repos/owner/acorn/pulls?state=closed&sort=updated&direction=desc&per_page=50'] = { status: 200, body: page1 };
+    r['/repos/owner/acorn/pulls?state=closed&sort=updated&direction=desc&per_page=50&page=2'] = { status: 200, body: [
+      pull(140, 'Closes #36', { state: 'closed', merged_at: at(60 * 24 * 6.5), updated_at: at(60 * 24 * 6.5) }),
+      pull(139, 'Closes #35', { state: 'closed', merged_at: at(60 * 24 * 8), updated_at: at(60 * 24 * 8) }),
+    ] };
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    await src.readPipeline(now);
+    expect(calls.filter((c) => c.url.includes('state=closed')).map((c) => new URL(c.url).searchParams.get('page'))).toEqual([null, '2']);
+    expect(src.mergedAt).toHaveLength(50);
+    expect(src.mergedAt).toContain(at(60 * 24 * 6.5));
+    expect(src.mergedAt).not.toContain(at(60));
+  });
+
+  it('reads one closed page when it does not reach back 7 days', async () => {
+    const { fetchFn, calls } = fakeGitHub(routes());
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    await src.readPipeline(now);
+    expect(calls.filter((c) => c.url.includes('state=closed'))).toHaveLength(1);
+    expect(src.mergedAt.sort()).toEqual([at(30 * 60), at(120)]);
+  });
+
   it('sends If-None-Match on every request after the first read, and reuses each 304', async () => {
     const { fetchFn, calls } = fakeGitHub(routes(), true);
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
