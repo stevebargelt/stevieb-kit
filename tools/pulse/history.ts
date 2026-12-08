@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentRun, GhJob } from './runs.js';
+import { toUsage, type AgentRun, type GhJob } from './runs.js';
 
 /** Entries that ended longer ago than this are dropped: a day more than the timeline's 7. */
 export const KEEP_MS = 8 * 24 * 3600_000;
@@ -46,9 +46,17 @@ export function parseHistory(text: string): History {
   try {
     const h = JSON.parse(text) as Partial<History> | null;
     if (!h || !Array.isArray(h.runs) || typeof h.jobs !== 'object' || h.jobs === null || Array.isArray(h.jobs)) return emptyHistory();
-    const runs = h.runs.filter(
-      (r): r is AgentRun => !!r && typeof r === 'object' && r.kind === 'run' && typeof r.id === 'string' && typeof r.project === 'string' && typeof r.start === 'string' && typeof r.end === 'string',
-    );
+    const runs = h.runs
+      .filter(
+        (r): r is AgentRun => !!r && typeof r === 'object' && r.kind === 'run' && typeof r.id === 'string' && typeof r.project === 'string' && typeof r.start === 'string' && typeof r.end === 'string',
+      )
+      .map((r) => {
+        // A run stored before pulse read usage has no `usage`: it is left without one, so its annotations are
+        // read once more. A `usage` that is not one (null means "reported nothing") is dropped the same way.
+        if (r.usage === null || (r.usage !== undefined && toUsage(r.usage))) return r;
+        const { usage: _drop, ...rest } = r;
+        return rest as AgentRun;
+      });
     // A job is kept only when its steps are a list of objects: the drawer maps over them.
     const jobs: Record<string, GhJob> = {};
     for (const [id, j] of Object.entries(h.jobs as Record<string, unknown>)) {

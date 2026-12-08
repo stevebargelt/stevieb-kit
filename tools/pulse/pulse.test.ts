@@ -95,14 +95,17 @@ describe('Pulse with the history store', () => {
   const run = (id: string, endAgo: number | null): AgentRun => ({
     kind: 'run', id, project: 'acorn', repo: 'o/acorn', job: 'build', title: id, state: endAgo === null ? 'working' : 'done',
     conclusion: endAgo === null ? null : 'success', start: new Date(now.getTime() - (endAgo ?? 0) - H).toISOString(),
-    end: endAgo === null ? null : new Date(now.getTime() - endAgo).toISOString(), url: '', pr: null, step: null,
+    end: endAgo === null ? null : new Date(now.getTime() - endAgo).toISOString(), url: '', pr: null, step: null, usage: null,
   });
   const job = (id: number): GhJob => ({ id, name: 'implement', status: 'completed', conclusion: 'success', started_at: null, completed_at: null, html_url: null, steps: [{ name: 'Checkout', status: 'completed', conclusion: 'success' }] });
   /** A GitHub source that answers from lists, counting what it was asked; `read` waits on `gate` and
    * `backfill` on `backGate` when given them. */
   const fakeSource = (live: AgentRun[], back: { runs: AgentRun[]; jobs: Record<string, GhJob>; failed?: string[] }, gate?: Promise<void>, backGate?: Promise<void>) => {
     const asked = { read: 0, backfill: 0 };
+    const known: AgentRun[] = [];
     const source = {
+      known,
+      knowUsage: (runs: AgentRun[]) => void known.push(...runs),
       repoCount: 1,
       mergedAt: [],
       read: async () => (asked.read++, await gate, live),
@@ -112,7 +115,7 @@ describe('Pulse with the history store', () => {
       steps: () => [],
       checkRuns: () => [],
     };
-    return { asked, github: { source: source as unknown as GitHubSource, client: { rateRemaining: 1 } as unknown as GitHubClient } };
+    return { asked, known, github: { source: source as unknown as GitHubSource, client: { rateRemaining: 1 } as unknown as GitHubClient } };
   };
   const memoryStore = (start: History) => {
     const saved: History[] = [];
@@ -176,6 +179,28 @@ describe('Pulse with the history store', () => {
     await p.tick(now);
     expect(p.state(now)).toMatchObject({ errors: ['history: o/birch: GitHub 502 for /repos/o/birch/actions/runs'] });
     expect(p.state(now).runs.map((r) => r.id)).toEqual(['day3']);
+  });
+
+  it('hands the stored runs’ usage to the source, shows a run stored without usage as not reported, and saves when its usage arrives', async () => {
+    const usage = { turns: 41, costUsd: 1.23, input: 812_345, output: 20_311, durationMs: 604_000 };
+    // A run stored before pulse read usage has no `usage` key at all.
+    const { usage: _none, ...old } = run('old', 3 * 24 * H);
+    const stored = run('stored', 2 * 24 * H);
+    stored.usage = usage;
+    let open = () => {};
+    const f = fakeSource([], { runs: [{ ...run('old', 3 * 24 * H), usage }], jobs: {} }, undefined, new Promise<void>((r) => (open = r)));
+    const m = memoryStore({ runs: [old as AgentRun, stored], jobs: {} });
+    const p = new Pulse({ github: f.github, githubError: null, sessions, history: m.store });
+    const first = p.tick(now);
+    for (let i = 0; i < 10 && f.asked.backfill === 0; i++) await Promise.resolve();
+    expect(f.known.map((r) => [r.id, r.usage])).toEqual([['old', undefined], ['stored', usage]]);
+    expect(p.state(now).runs.map((r) => [r.id, r.usage])).toEqual([['old', null], ['stored', usage]]);
+    expect(m.saved).toHaveLength(0);
+    open();
+    await first;
+    // The same runs, but `old` now has its usage: the store is written.
+    expect(m.saved).toHaveLength(1);
+    expect(m.saved[0].runs.map((r) => [r.id, r.usage])).toEqual([['old', usage], ['stored', usage]]);
   });
 
   it('shows a failing backfill in one line, keeps the live runs, and does not retry it', async () => {

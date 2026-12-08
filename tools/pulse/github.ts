@@ -16,7 +16,8 @@ import {
   type LiveAgentRun,
   type PipelineItem,
 } from './pipeline.js';
-import { isAgentWorkflowRun, toAgentRuns, toStep, type AgentRun, type GhJob, type GhRun, type Step } from './runs.js';
+import { KEEP_MS } from './history.js';
+import { isAgentWorkflowRun, parseUsage, toAgentRuns, toStep, type AgentRun, type GhAnnotation, type GhJob, type GhRun, type Step, type Usage } from './runs.js';
 
 /** The issue lists the pipeline starts from. `agent-working` too: an issue the runner is building keeps its
  * place even when it has lost `ready-for-agent`. */
@@ -115,11 +116,38 @@ export class GitHubSource {
   private jobOf = new Map<string, GhJob>();
   /** Each open pull request's check runs (the rollup's), by item id, from the latest pipeline read. */
   private checksOf = new Map<string, GhCheckRun[]>();
+  /** Each done agent run's usage, by agent run id, read once from its job's annotations and kept (with when the
+   * run ended) until it is older than the history store keeps. */
+  private usageOf = new Map<string, { usage: Usage | null; endMs: number }>();
 
   constructor(private readonly gh: GitHubClient) {}
 
   get repoCount(): number {
     return this.repos.length;
+  }
+
+  /** Takes the usage of done runs that already carry it (the history store's), so their annotations are not
+   * read again. A run without a `usage` key (stored before pulse read usage) is read once more. */
+  knowUsage(runs: AgentRun[]): void {
+    for (const r of runs) {
+      if (r.state !== 'done' || r.end === null || r.usage === undefined || this.usageOf.has(r.id)) continue;
+      this.usageOf.set(r.id, { usage: r.usage, endMs: Date.parse(r.end) });
+    }
+  }
+
+  /** A done agent run's usage: its job's first `agent-usage` annotation, read once and kept, or null when it has
+   * none. A failed read is not kept, so the next read tries again; meanwhile the run shows null. */
+  private async usage(repo: string, run: AgentRun, jobId: number): Promise<Usage | null> {
+    const hit = this.usageOf.get(run.id);
+    if (hit) return hit.usage;
+    try {
+      const res = await this.gh.get<GhAnnotation[]>(`/repos/${repo}/check-runs/${jobId}/annotations?per_page=100`);
+      const usage = parseUsage(res.body ?? []);
+      this.usageOf.set(run.id, { usage, endMs: Date.parse(run.end ?? run.start) });
+      return usage;
+    } catch {
+      return null;
+    }
   }
 
   async listRepos(now: Date): Promise<string[]> {
@@ -165,6 +193,7 @@ export class GitHubSource {
       for (const a of toAgentRuns(repo, run, jobs)) {
         const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
         if (job) jobOf.set(a.id, job);
+        if (job && a.state === 'done') a.usage = await this.usage(repo, a, job.id);
         if (a.end === null || Date.parse(a.end) >= since) out.push(a);
         if (a.state !== 'done') {
           agent.live.push({ workflow: run.name ?? '', title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
@@ -233,7 +262,10 @@ export class GitHubSource {
         if (a.state !== 'done' || a.end === null || Date.parse(a.end) < since) continue;
         out.push(a);
         const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
-        if (job) jobsOf[a.id] = job;
+        if (job) {
+          jobsOf[a.id] = job;
+          a.usage = await this.usage(repo, a, job.id);
+        }
       }
     }
     return { runs: out, jobs: jobsOf };
@@ -344,6 +376,8 @@ export class GitHubSource {
     this.jobOf = jobOf;
     // A run that left the 24-hour window is never asked for again: forget its jobs.
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);
+    // Usage is kept as long as the history store keeps its run: the backfill and a restart need it.
+    for (const [id, u] of this.usageOf) if (u.endMs < now.getTime() - KEEP_MS) this.usageOf.delete(id);
     // Sweep with the repository recheck, so every URL a 15-minute cycle asks for keeps its ETag.
     if (rechecked) this.gh.sweep();
     return all;

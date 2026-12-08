@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { AGENT_JOB_NAMES, isAgentWorkflowRun, jobLabel, toAgentRuns, toStep, type GhJob, type GhRun } from './runs.js';
+import { AGENT_JOB_NAMES, isAgentWorkflowRun, jobLabel, parseUsage, toAgentRuns, toStep, USAGE_TITLE, type GhJob, type GhRun } from './runs.js';
 
 const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../runners/github-actions/templates/agent-runner');
 
@@ -144,5 +144,23 @@ describe('toStep', () => {
     expect(toStep({ name: 'c', status: 'completed', conclusion: 'skipped', started_at: null, completed_at: null }, nowMs)).toEqual({ name: 'c', state: 'skipped', durationMs: null });
     expect(toStep({ name: 'd', status: 'in_progress', conclusion: null, started_at: t(4), completed_at: null }, nowMs)).toEqual({ name: 'd', state: 'working', durationMs: 6 * 60_000 });
     expect(toStep({ name: 'e', status: 'queued' }, nowMs)).toEqual({ name: 'e', state: 'waiting', durationMs: null });
+  });
+});
+
+describe('parseUsage', () => {
+  const usage = { turns: 41, costUsd: 1.23, input: 812_345, output: 20_311, durationMs: 604_000 };
+  const note = (message: string, title = USAGE_TITLE) => ({ title, message });
+
+  it('reads the first agent-usage annotation, the line the runner’s Report the usage step writes', () => {
+    const line = '{"turns":41,"costUsd":1.23,"input":812345,"output":20311,"durationMs":604000}';
+    expect(parseUsage([note('Node 20 is deprecated', 'Deprecation'), note(line), note('{"turns":1,"costUsd":9,"input":1,"output":1,"durationMs":1}')])).toEqual(usage);
+  });
+
+  it('is null for a job that reported nothing, a message that is not JSON, or one missing a number', () => {
+    expect(parseUsage([])).toBeNull();
+    expect(parseUsage([note('{"turns":41,', USAGE_TITLE)])).toBeNull();
+    expect(parseUsage([note(JSON.stringify({ ...usage, costUsd: undefined }))])).toBeNull();
+    expect(parseUsage([note(JSON.stringify({ ...usage, turns: '41' }))])).toBeNull();
+    expect(parseUsage([{ title: USAGE_TITLE, message: null }])).toBeNull();
   });
 });

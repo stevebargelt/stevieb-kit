@@ -39,7 +39,11 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   const items = state.items;
   const from = nowMs - 24 * 3600_000;
   // state.runs reaches back 7 days for the timeline; the hero counts the last 24 hours.
-  const finished = state.runs.filter((r) => r.state === 'done' && r.end !== null && Date.parse(r.end) >= from).length;
+  const ended = state.runs.filter((r) => r.state === 'done' && r.end !== null && Date.parse(r.end) >= from);
+  const finished = ended.length;
+  // Agent spend: what the agent runs that ended in the last 24 hours reported; a run that reported nothing is counted apart.
+  const spend = ended.reduce((n, r) => n + (r.usage ? r.usage.costUsd : 0), 0);
+  const unreported = ended.filter((r) => !r.usage).length;
   // The item an agent run is on: the pull request it runs on, else (a run on no PR) the issue whose title it carries.
   const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
 
@@ -75,7 +79,8 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
     `<small>${items.filter((i) => i.stage === 'queued').length} queued · ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div>` +
     `<div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div>` +
     `<div class="stat"><b>${(runnerMs / 3600_000).toFixed(1)}h</b><span>runner time in 24 h</span>` +
-    `<small>${finished} agent runs finished · ${runsWaiting.length} waiting</small></div></section>`;
+    `<small>${finished} agent runs finished · ${runsWaiting.length} waiting</small>` +
+    `<small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} runs not reported)` : ''}</small></div></section>`;
 
   // Needs you: every stuck item, high first, then the longest stuck.
   const needs =
@@ -449,11 +454,19 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
     const pr = r.pr ?? d.item?.pr ?? null;
     // A plain hash link: the browser sets location.hash, which opens the issue's drawer, and the keyboard reaches it.
     const issue = d.item ? `<a class="btn" href="#${esc(encodeURIComponent(d.item.id))}">Issue #${esc(d.item.issue)}</a>` : '';
+    const u = r.usage;
+    const usage =
+      `<h4>Usage</h4>` +
+      (u
+        ? `<div class="meter"><div><b>${esc(u.turns)}</b><span>turns</span></div><div><b>${esc(k(u.input))}</b><span>tokens in</span></div>` +
+          `<div><b>${esc(k(u.output))}</b><span>tokens out</span></div><div><b>$${esc(u.costUsd.toFixed(2))}</b><span>cost</span></div></div>`
+        : `<p class="dim">${r.state === 'done' ? 'not reported' : 'not reported until the run ends'}</p>`);
     return (
       head(`Agent run · ${r.job} · ${r.project}`, C.run, r.title) +
       `<div class="dim">${esc(word)} · ${esc(hhmm(r.start))}–${r.end ? esc(hhmm(r.end)) : 'now'} (${esc(dur(end - Date.parse(r.start)))})</div>` +
       `<div class="links">${ext(r.url, 'Job log')}${issue}${pr === null ? '' : ext(gh(r.repo, `pull/${pr}`), `PR #${pr}`)}</div>` +
       (r.state === 'working' && r.step ? `<h4>Right now</h4><div class="act">${esc(r.step)}</div>` : '') +
+      usage +
       `<h4>Steps</h4>${d.steps.length ? steps(d.steps) : '<p class="dim">No steps yet.</p>'}` +
       (d.item ? `<h4>Issue #${esc(d.item.issue)}: path to merge</h4>${trail(d.item)}` : '')
     );

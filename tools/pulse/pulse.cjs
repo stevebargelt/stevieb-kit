@@ -185,6 +185,10 @@ function stuckOf(item, ctx, now2) {
   return null;
 }
 
+// history.ts
+var import_node_fs = __toESM(require("node:fs"), 1);
+var import_node_path = __toESM(require("node:path"), 1);
+
 // runs.ts
 var AGENT_JOB_NAMES = ["docs", "fail", "implement", "prove", "resolve", "respond", "review"];
 var CLAUDE_STEP = "claude-code-action";
@@ -203,6 +207,23 @@ function toStep(s, nowMs) {
   const start = s.started_at ? Date.parse(s.started_at) : NaN;
   const end = s.completed_at ? Date.parse(s.completed_at) : state === "working" ? nowMs : NaN;
   return { name: s.name, state, durationMs: Number.isNaN(start) || Number.isNaN(end) ? null : Math.max(0, end - start) };
+}
+var USAGE_TITLE = "agent-usage";
+function parseUsage(annotations) {
+  const note = annotations.find((a) => a.title === USAGE_TITLE);
+  if (!note?.message) return null;
+  try {
+    return toUsage(JSON.parse(note.message));
+  } catch {
+    return null;
+  }
+}
+function toUsage(v) {
+  if (!v || typeof v !== "object") return null;
+  const u = v;
+  const keys = ["turns", "costUsd", "input", "output", "durationMs"];
+  if (!keys.every((k) => typeof u[k] === "number" && Number.isFinite(u[k]))) return null;
+  return { turns: u.turns, costUsd: u.costUsd, input: u.input, output: u.output, durationMs: u.durationMs };
 }
 function isAgentWorkflowRun(run) {
   return (run.name ?? "").startsWith("Agent") && run.conclusion !== "skipped";
@@ -232,15 +253,85 @@ function toAgentRuns(repo, run, jobs) {
       start: (state === "waiting" ? null : j.started_at) ?? run.created_at,
       end: state === "done" ? j.completed_at ?? j.started_at ?? run.created_at : null,
       url: j.html_url ?? run.html_url,
-      step: state === "working" ? (j.steps ?? []).find((st) => st.status === "in_progress")?.name ?? null : null
+      step: state === "working" ? (j.steps ?? []).find((st) => st.status === "in_progress")?.name ?? null : null,
+      usage: null
     });
   }
   const anyStarted = jobs.some((j) => j.status === "in_progress" || j.status === "completed");
   if (out.length === 0 && run.status !== "completed" && !anyStarted) {
-    out.push({ ...base, id: `${repo}#run${run.id}`, state: "waiting", conclusion: null, start: run.created_at, end: null, url: run.html_url, step: null });
+    out.push({ ...base, id: `${repo}#run${run.id}`, state: "waiting", conclusion: null, start: run.created_at, end: null, url: run.html_url, step: null, usage: null });
   }
   return out;
 }
+
+// history.ts
+var KEEP_MS = 8 * 24 * 36e5;
+function emptyHistory() {
+  return { runs: [], jobs: {} };
+}
+function pruneHistory(h, now2) {
+  const since = now2.getTime() - KEEP_MS;
+  const runs = h.runs.filter((r) => r.end !== null && Date.parse(r.end) >= since);
+  const jobs = {};
+  for (const r of runs) if (h.jobs[r.id]) jobs[r.id] = h.jobs[r.id];
+  return { runs, jobs };
+}
+function mergeHistory(h, runs, jobs, now2) {
+  const byId = new Map(h.runs.map((r) => [r.id, r]));
+  const merged = { ...h.jobs };
+  for (const r of runs) {
+    if (r.state !== "done" || r.end === null) continue;
+    byId.set(r.id, r);
+    if (jobs[r.id]) merged[r.id] = jobs[r.id];
+  }
+  const sorted = [...byId.values()].sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.id.localeCompare(b.id));
+  return pruneHistory({ runs: sorted, jobs: merged }, now2);
+}
+function parseHistory(text) {
+  try {
+    const h = JSON.parse(text);
+    if (!h || !Array.isArray(h.runs) || typeof h.jobs !== "object" || h.jobs === null || Array.isArray(h.jobs)) return emptyHistory();
+    const runs = h.runs.filter(
+      (r) => !!r && typeof r === "object" && r.kind === "run" && typeof r.id === "string" && typeof r.project === "string" && typeof r.start === "string" && typeof r.end === "string"
+    ).map((r) => {
+      if (r.usage === null || r.usage !== void 0 && toUsage(r.usage)) return r;
+      const { usage: _drop, ...rest } = r;
+      return rest;
+    });
+    const jobs = {};
+    for (const [id, j] of Object.entries(h.jobs)) {
+      const steps = j?.steps;
+      if (j && typeof j === "object" && Array.isArray(steps) && steps.every((s) => !!s && typeof s === "object")) jobs[id] = j;
+    }
+    return { runs, jobs };
+  } catch {
+    return emptyHistory();
+  }
+}
+function historyPath(platform, home2, env2) {
+  if (platform === "darwin") return import_node_path.default.join(home2, "Library", "Caches", "pulse", "history.json");
+  return import_node_path.default.join(env2.XDG_CACHE_HOME || import_node_path.default.join(home2, ".cache"), "pulse", "history.json");
+}
+var HistoryFile = class {
+  constructor(file) {
+    this.file = file;
+  }
+  file;
+  load() {
+    try {
+      return parseHistory(import_node_fs.default.readFileSync(this.file, "utf8"));
+    } catch {
+      return emptyHistory();
+    }
+  }
+  /** Writes a temporary file and renames it over the store, so a crash mid-write never leaves half a file. */
+  save(h) {
+    import_node_fs.default.mkdirSync(import_node_path.default.dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.tmp`;
+    import_node_fs.default.writeFileSync(tmp, JSON.stringify(h));
+    import_node_fs.default.renameSync(tmp, this.file);
+  }
+};
 
 // github.ts
 var PIPELINE_LABELS = ["ready-for-agent", "agent-working", "ready-for-human"];
@@ -311,8 +402,33 @@ var GitHubSource = class {
   jobOf = /* @__PURE__ */ new Map();
   /** Each open pull request's check runs (the rollup's), by item id, from the latest pipeline read. */
   checksOf = /* @__PURE__ */ new Map();
+  /** Each done agent run's usage, by agent run id, read once from its job's annotations and kept (with when the
+   * run ended) until it is older than the history store keeps. */
+  usageOf = /* @__PURE__ */ new Map();
   get repoCount() {
     return this.repos.length;
+  }
+  /** Takes the usage of done runs that already carry it (the history store's), so their annotations are not
+   * read again. A run without a `usage` key (stored before pulse read usage) is read once more. */
+  knowUsage(runs) {
+    for (const r of runs) {
+      if (r.state !== "done" || r.end === null || r.usage === void 0 || this.usageOf.has(r.id)) continue;
+      this.usageOf.set(r.id, { usage: r.usage, endMs: Date.parse(r.end) });
+    }
+  }
+  /** A done agent run's usage: its job's first `agent-usage` annotation, read once and kept, or null when it has
+   * none. A failed read is not kept, so the next read tries again; meanwhile the run shows null. */
+  async usage(repo, run, jobId) {
+    const hit = this.usageOf.get(run.id);
+    if (hit) return hit.usage;
+    try {
+      const res = await this.gh.get(`/repos/${repo}/check-runs/${jobId}/annotations?per_page=100`);
+      const usage = parseUsage(res.body ?? []);
+      this.usageOf.set(run.id, { usage, endMs: Date.parse(run.end ?? run.start) });
+      return usage;
+    } catch {
+      return null;
+    }
   }
   async listRepos(now2) {
     if (now2.getTime() - this.reposCheckedAt < REPO_RECHECK_MS) return this.repos;
@@ -355,6 +471,7 @@ var GitHubSource = class {
       for (const a of toAgentRuns(repo, run, jobs)) {
         const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
         if (job) jobOf.set(a.id, job);
+        if (job && a.state === "done") a.usage = await this.usage(repo, a, job.id);
         if (a.end === null || Date.parse(a.end) >= since) out.push(a);
         if (a.state !== "done") {
           agent.live.push({ workflow: run.name ?? "", title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
@@ -419,7 +536,10 @@ var GitHubSource = class {
         if (a.state !== "done" || a.end === null || Date.parse(a.end) < since) continue;
         out.push(a);
         const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
-        if (job) jobsOf[a.id] = job;
+        if (job) {
+          jobsOf[a.id] = job;
+          a.usage = await this.usage(repo, a, job.id);
+        }
       }
     }
     return { runs: out, jobs: jobsOf };
@@ -520,75 +640,9 @@ var GitHubSource = class {
     for (const repo of repos) all.push(...await this.readRepo(repo, now2, seen, jobOf));
     this.jobOf = jobOf;
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);
+    for (const [id, u] of this.usageOf) if (u.endMs < now2.getTime() - KEEP_MS) this.usageOf.delete(id);
     if (rechecked) this.gh.sweep();
     return all;
-  }
-};
-
-// history.ts
-var import_node_fs = __toESM(require("node:fs"), 1);
-var import_node_path = __toESM(require("node:path"), 1);
-var KEEP_MS = 8 * 24 * 36e5;
-function emptyHistory() {
-  return { runs: [], jobs: {} };
-}
-function pruneHistory(h, now2) {
-  const since = now2.getTime() - KEEP_MS;
-  const runs = h.runs.filter((r) => r.end !== null && Date.parse(r.end) >= since);
-  const jobs = {};
-  for (const r of runs) if (h.jobs[r.id]) jobs[r.id] = h.jobs[r.id];
-  return { runs, jobs };
-}
-function mergeHistory(h, runs, jobs, now2) {
-  const byId = new Map(h.runs.map((r) => [r.id, r]));
-  const merged = { ...h.jobs };
-  for (const r of runs) {
-    if (r.state !== "done" || r.end === null) continue;
-    byId.set(r.id, r);
-    if (jobs[r.id]) merged[r.id] = jobs[r.id];
-  }
-  const sorted = [...byId.values()].sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.id.localeCompare(b.id));
-  return pruneHistory({ runs: sorted, jobs: merged }, now2);
-}
-function parseHistory(text) {
-  try {
-    const h = JSON.parse(text);
-    if (!h || !Array.isArray(h.runs) || typeof h.jobs !== "object" || h.jobs === null || Array.isArray(h.jobs)) return emptyHistory();
-    const runs = h.runs.filter(
-      (r) => !!r && typeof r === "object" && r.kind === "run" && typeof r.id === "string" && typeof r.project === "string" && typeof r.start === "string" && typeof r.end === "string"
-    );
-    const jobs = {};
-    for (const [id, j] of Object.entries(h.jobs)) {
-      const steps = j?.steps;
-      if (j && typeof j === "object" && Array.isArray(steps) && steps.every((s) => !!s && typeof s === "object")) jobs[id] = j;
-    }
-    return { runs, jobs };
-  } catch {
-    return emptyHistory();
-  }
-}
-function historyPath(platform, home2, env2) {
-  if (platform === "darwin") return import_node_path.default.join(home2, "Library", "Caches", "pulse", "history.json");
-  return import_node_path.default.join(env2.XDG_CACHE_HOME || import_node_path.default.join(home2, ".cache"), "pulse", "history.json");
-}
-var HistoryFile = class {
-  constructor(file) {
-    this.file = file;
-  }
-  file;
-  load() {
-    try {
-      return parseHistory(import_node_fs.default.readFileSync(this.file, "utf8"));
-    } catch {
-      return emptyHistory();
-    }
-  }
-  /** Writes a temporary file and renames it over the store, so a crash mid-write never leaves half a file. */
-  save(h) {
-    import_node_fs.default.mkdirSync(import_node_path.default.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    import_node_fs.default.writeFileSync(tmp, JSON.stringify(h));
-    import_node_fs.default.renameSync(tmp, this.file);
   }
 };
 
@@ -695,6 +749,7 @@ var Pulse = class {
       } catch {
         this.history = emptyHistory();
       }
+      this.sources.github?.source.knowUsage(this.history.runs);
     }
     const gh = this.sources.github;
     if (!gh) {
@@ -748,7 +803,7 @@ var Pulse = class {
     const before = this.history ?? emptyHistory();
     const after = mergeHistory(before, runs, jobs, now2);
     this.history = after;
-    const changed = after.runs.length !== before.runs.length || after.runs.some((r, i) => r.id !== before.runs[i].id || r.end !== before.runs[i].end);
+    const changed = after.runs.length !== before.runs.length || after.runs.some((r, i) => r.id !== before.runs[i].id || r.end !== before.runs[i].end || JSON.stringify(r.usage) !== JSON.stringify(before.runs[i].usage));
     if (!changed || !this.sources.history) return;
     try {
       this.sources.history.save(after);
@@ -762,7 +817,7 @@ var Pulse = class {
     const since = now2.getTime() - HISTORY_DAYS * 24 * 36e5;
     const live = new Set(this.runs.map((r) => r.id));
     const old = (this.history?.runs ?? []).filter((r) => !live.has(r.id) && r.end !== null && Date.parse(r.end) >= since);
-    return [...old, ...this.runs];
+    return [...old, ...this.runs].map((r) => r.usage === void 0 ? { ...r, usage: null } : r);
   }
   /** The drawer's detail for an id in the current reading, or null when it is not in it. */
   detail(id, now2) {
@@ -1136,6 +1191,12 @@ function rng(seed) {
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   };
 }
+function sampleUsage(i, start, end) {
+  if (i % 7 === 3) return null;
+  const durationMs = end - start;
+  const turns = 12 + i * 17 % 48;
+  return { turns, costUsd: Math.round(turns * (2.1 + i % 5 * 0.6)) / 100, input: turns * (14e3 + i % 3 * 5e3), output: turns * (420 + i % 4 * 90), durationMs };
+}
 function sampleState(now2, seed = 4313) {
   const r = rng(seed);
   const pick = (xs) => xs[Math.floor(r() * xs.length)];
@@ -1160,13 +1221,14 @@ function sampleState(now2, seed = 4313) {
       end: iso(end),
       url: `https://github.com/example/${project}/actions`,
       pr: null,
-      step: null
+      step: null,
+      usage: sampleUsage(i, start, end)
     });
   }
   runs.push(
-    { kind: "run", id: "sample#w1", project: "acorn", repo: "example/acorn", job: "build", title: "Add CSV export to reports", state: "working", conclusion: null, start: iso(nowMs - 11 * min), end: null, url: "https://github.com/example/acorn/actions", pr: null, step: "Run anthropics/claude-code-action@v1" },
-    { kind: "run", id: "sample#w2", project: "cedar-api", job: "review", repo: "example/cedar-api", title: "Paginate the audit log", state: "working", conclusion: null, start: iso(nowMs - 3 * min), end: null, url: "https://github.com/example/cedar-api/actions", pr: 61, step: "Gate: pull request ready for review" },
-    { kind: "run", id: "sample#q1", project: "birch-app", repo: "example/birch-app", job: "build", title: "Dark mode for settings", state: "waiting", conclusion: null, start: iso(nowMs - 292 * min), end: null, url: "https://github.com/example/birch-app/actions", pr: null, step: null }
+    { kind: "run", id: "sample#w1", project: "acorn", repo: "example/acorn", job: "build", title: "Add CSV export to reports", state: "working", conclusion: null, start: iso(nowMs - 11 * min), end: null, url: "https://github.com/example/acorn/actions", pr: null, step: "Run anthropics/claude-code-action@v1", usage: null },
+    { kind: "run", id: "sample#w2", project: "cedar-api", job: "review", repo: "example/cedar-api", title: "Paginate the audit log", state: "working", conclusion: null, start: iso(nowMs - 3 * min), end: null, url: "https://github.com/example/cedar-api/actions", pr: 61, step: "Gate: pull request ready for review", usage: null },
+    { kind: "run", id: "sample#q1", project: "birch-app", repo: "example/birch-app", job: "build", title: "Dark mode for settings", state: "waiting", conclusion: null, start: iso(nowMs - 292 * min), end: null, url: "https://github.com/example/birch-app/actions", pr: null, step: null, usage: null }
   );
   const rh = rng(seed + 1);
   const older = [];
@@ -1187,7 +1249,8 @@ function sampleState(now2, seed = 4313) {
       end: iso(end),
       url: `https://github.com/example/${project}/actions`,
       pr: null,
-      step: null
+      step: null,
+      usage: sampleUsage(i, start, end)
     });
   }
   const session = (kind, id, project, title, lastAgo, subagents, spans, tx) => {
@@ -1361,7 +1424,10 @@ function renderBody(state, nowMs, view) {
   const subs = state.sessions.reduce((n, s) => n + s.subagents, 0);
   const items = state.items;
   const from = nowMs - 24 * 36e5;
-  const finished = state.runs.filter((r) => r.state === "done" && r.end !== null && Date.parse(r.end) >= from).length;
+  const ended = state.runs.filter((r) => r.state === "done" && r.end !== null && Date.parse(r.end) >= from);
+  const finished = ended.length;
+  const spend = ended.reduce((n, r) => n + (r.usage ? r.usage.costUsd : 0), 0);
+  const unreported = ended.filter((r) => !r.usage).length;
   const itemOf = (r) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
   const stuck = items.filter((i) => i.stuck).sort((a, b) => a.stuck.sev === b.stuck.sev ? Date.parse(a.since) - Date.parse(b.since) : a.stuck.sev === "high" ? -1 : 1);
   const high = stuck.filter((i) => i.stuck.sev === "high").length;
@@ -1374,7 +1440,7 @@ function renderBody(state, nowMs, view) {
     const h = Math.max(1, Math.round(v / top * 22));
     return `<rect x="${i * 17}" y="${22 - h}" width="12" height="${h}" rx="1" fill="${i === days.length - 1 ? C.ink : "#444"}"/>`;
   }).join("") + `</svg>`;
-  const hero = `<section id="hero">` + (stuck.length ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge \xB7 ${stuck.length - high} need your decision</span></div>` : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) + `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div class="stat"><b>${inFlight.length}</b><span>issues in flight</span><small>${items.filter((i) => i.stage === "queued").length} queued \xB7 ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div><div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div><div class="stat"><b>${(runnerMs / 36e5).toFixed(1)}h</b><span>runner time in 24 h</span><small>${finished} agent runs finished \xB7 ${runsWaiting.length} waiting</small></div></section>`;
+  const hero = `<section id="hero">` + (stuck.length ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge \xB7 ${stuck.length - high} need your decision</span></div>` : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) + `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div class="stat"><b>${inFlight.length}</b><span>issues in flight</span><small>${items.filter((i) => i.stage === "queued").length} queued \xB7 ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div><div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div><div class="stat"><b>${(runnerMs / 36e5).toFixed(1)}h</b><span>runner time in 24 h</span><small>${finished} agent runs finished \xB7 ${runsWaiting.length} waiting</small><small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} runs not reported)` : ""}</small></div></section>`;
   const needs = `<section id="needs"><h2>Needs you <span class="count">${stuck.length}</span></h2>` + (stuck.length ? stuck.map(
     (i) => `<div class="row" data-open="${esc(i.id)}"><i class="sev ${esc(i.stuck.sev)}"></i><div><div class="proj">${esc(i.project)}</div><div class="what">#${esc(i.issue)}${i.pr === null ? "" : ` \xB7 PR #${esc(i.pr)}`}</div></div><div><div class="why">${esc(i.stuck.why)}</div><div class="what">${esc(i.title)}</div></div><div class="cmd"><code>${esc(i.stuck.fix)}</code><button type="button" data-copy="${esc(i.stuck.fix)}">Copy</button></div></div>`
   ).join("") : '<p class="allclear">Nothing is stuck.</p>') + `</section>`;
@@ -1641,7 +1707,9 @@ function renderDrawer(id, d, nowMs) {
     const end = r.end ? Date.parse(r.end) : nowMs;
     const pr = r.pr ?? d.item?.pr ?? null;
     const issue = d.item ? `<a class="btn" href="#${esc(encodeURIComponent(d.item.id))}">Issue #${esc(d.item.issue)}</a>` : "";
-    return head(`Agent run \xB7 ${r.job} \xB7 ${r.project}`, C.run, r.title) + `<div class="dim">${esc(word)} \xB7 ${esc(hhmm(r.start))}\u2013${r.end ? esc(hhmm(r.end)) : "now"} (${esc(dur2(end - Date.parse(r.start)))})</div><div class="links">${ext(r.url, "Job log")}${issue}${pr === null ? "" : ext(gh(r.repo, `pull/${pr}`), `PR #${pr}`)}</div>` + (r.state === "working" && r.step ? `<h4>Right now</h4><div class="act">${esc(r.step)}</div>` : "") + `<h4>Steps</h4>${d.steps.length ? steps(d.steps) : '<p class="dim">No steps yet.</p>'}` + (d.item ? `<h4>Issue #${esc(d.item.issue)}: path to merge</h4>${trail(d.item)}` : "");
+    const u2 = r.usage;
+    const usage2 = `<h4>Usage</h4>` + (u2 ? `<div class="meter"><div><b>${esc(u2.turns)}</b><span>turns</span></div><div><b>${esc(k(u2.input))}</b><span>tokens in</span></div><div><b>${esc(k(u2.output))}</b><span>tokens out</span></div><div><b>$${esc(u2.costUsd.toFixed(2))}</b><span>cost</span></div></div>` : `<p class="dim">${r.state === "done" ? "not reported" : "not reported until the run ends"}</p>`);
+    return head(`Agent run \xB7 ${r.job} \xB7 ${r.project}`, C.run, r.title) + `<div class="dim">${esc(word)} \xB7 ${esc(hhmm(r.start))}\u2013${r.end ? esc(hhmm(r.end)) : "now"} (${esc(dur2(end - Date.parse(r.start)))})</div><div class="links">${ext(r.url, "Job log")}${issue}${pr === null ? "" : ext(gh(r.repo, `pull/${pr}`), `PR #${pr}`)}</div>` + (r.state === "working" && r.step ? `<h4>Right now</h4><div class="act">${esc(r.step)}</div>` : "") + usage2 + `<h4>Steps</h4>${d.steps.length ? steps(d.steps) : '<p class="dim">No steps yet.</p>'}` + (d.item ? `<h4>Issue #${esc(d.item.issue)}: path to merge</h4>${trail(d.item)}` : "");
   }
   const s = d.session;
   const label = s.kind === "codex" ? "Codex session" : "Claude session";

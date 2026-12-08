@@ -59,6 +59,8 @@ export class Pulse {
       } catch {
         this.history = emptyHistory();
       }
+      // The stored runs' usage, so it is not read from GitHub again.
+      this.sources.github?.source.knowUsage(this.history.runs);
     }
     const gh = this.sources.github;
     if (!gh) {
@@ -117,7 +119,9 @@ export class Pulse {
     const before = this.history ?? emptyHistory();
     const after = mergeHistory(before, runs, jobs, now);
     this.history = after;
-    const changed = after.runs.length !== before.runs.length || after.runs.some((r, i) => r.id !== before.runs[i].id || r.end !== before.runs[i].end);
+    const changed =
+      after.runs.length !== before.runs.length ||
+      after.runs.some((r, i) => r.id !== before.runs[i].id || r.end !== before.runs[i].end || JSON.stringify(r.usage) !== JSON.stringify(before.runs[i].usage));
     if (!changed || !this.sources.history) return;
     try {
       this.sources.history.save(after);
@@ -132,7 +136,8 @@ export class Pulse {
     const since = now.getTime() - HISTORY_DAYS * 24 * 3600_000;
     const live = new Set(this.runs.map((r) => r.id));
     const old = (this.history?.runs ?? []).filter((r) => !live.has(r.id) && r.end !== null && Date.parse(r.end) >= since);
-    return [...old, ...this.runs];
+    // A stored run from before pulse read usage has none until the backfill reads it: it shows as not reported.
+    return [...old, ...this.runs].map((r) => (r.usage === undefined ? { ...r, usage: null } : r));
   }
 
   /** The drawer's detail for an id in the current reading, or null when it is not in it. */
