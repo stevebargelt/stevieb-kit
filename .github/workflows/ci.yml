@@ -13,6 +13,10 @@ name: CI
 #     was not accepted (skills/create-home/scripts/test-create-home);
 #   - leave-forge's forge-to-scratch, run against a fake `forge`, writes each open ticket once
 #     and nothing when `forge` fails (skills/leave-forge/scripts/test-leave-forge);
+#   - tools/model-verify's tests and type-check pass, and the committed bundle the pin-bedrock-models
+#     skill runs matches a fresh build of it (tools/model-verify/build-bundle --check);
+#   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
+#     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
 #   - on a release tag v<x.y.z>, plugin.json says x.y.z (.github/release/check-plugin-version, and its test).
 on:
   push:
@@ -55,6 +59,15 @@ jobs:
         run: skills/create-home/scripts/test-create-home
       - name: leave-forge script test
         run: skills/leave-forge/scripts/test-leave-forge
+      - name: pin-bedrock-models script test (the committed bundle, before any npm install)
+        run: skills/pin-bedrock-models/scripts/test-pin-bedrock-models
+      - name: model-verify tests, type-check and bundle is current
+        working-directory: tools/model-verify
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run typecheck
+          ./build-bundle --check
       - name: Plugin version check test
         run: .github/release/test-check-plugin-version
       - name: plugin.json says the release tag's version
