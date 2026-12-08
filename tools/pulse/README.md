@@ -40,6 +40,31 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   In progress is **working**, completed is **done**, queued is **waiting**. A run that is not completed and
   has no job started is one **waiting** item, timed from when the run was created.
 
+**The pipeline** (`pipeline.ts` decides, `github.ts` reads), every 60 s per repository, each request with
+`If-None-Match`: open issues labelled `ready-for-agent`, `agent-working` or `ready-for-human`; open pull
+requests and the last 50 closed (merged in the last 24 h); each open pull request's check runs, leaving out
+those of an `Agent…` workflow run (the agent's own review is not a check); each issue's and pull request's
+events (when each label was added); and its blockers (GitHub's blocked-by links and `Blocked by: #n` lines,
+as the runner's gate reads them). A pull request belongs to the issue its body `Closes`, `Fixes` or
+`Resolves`. Each **pipeline item** gets a stage, first match wins:
+
+| Stage | When | Since |
+|---|---|---|
+| `merged` | its PR merged in the last 24 h | `merged_at` |
+| `owner` | open PR labelled `needs-owner` | that label |
+| `parked` | issue labelled `ready-for-human` | that label |
+| `merging` | open PR with auto-merge set | PR updated |
+| `review` | open PR labelled `agent-review`, or an `Agent review` run on it | that label, or the run's start |
+| `ready` | open PR, not a draft | it left draft |
+| `checks` | open draft PR | checks turned green or red, else PR opened |
+| `building` | issue labelled `agent-working` | that label |
+| `queued` | issue labelled `ready-for-agent` | that label |
+
+An item is **stuck** (high: a nudge moves it; med: it needs a decision) when it is queued and not blocked
+for over 30 min, green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building`
+for over 90 min with no agent run working on it, held for the owner, or parked. The thresholds are
+`STUCK_AFTER_MS` in `pipeline.ts`; each stuck item carries the `gh` command that unsticks it.
+
 **This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
 
 - Claude Code: `$CLAUDE_CONFIG_DIR/projects/*/*.jsonl`, else `~/.claude/projects/*/*.jsonl`. Codex:
@@ -88,6 +113,21 @@ that these keys are exactly the ones a reading has.
     "lastWrite": "2026-01-02T11:53:00.000Z",
     "subagents": 0,                         // Claude subagents working now
     "segments": [{ "start": "2026-01-02T11:20:00.000Z", "end": "2026-01-02T11:53:00.000Z" }]
+  }],
+  "items": [{                               // the pipeline: one per issue between ready-for-agent and merged
+    "id": "owner/acorn#39",                 // repo#issue
+    "project": "acorn",
+    "repo": "owner/acorn",
+    "issue": 39,
+    "title": "Retry webhook on 502",
+    "pr": 52,                               // null until there is one
+    "stage": "checks",                      // queued | building | checks | ready | review | merging | owner | parked | merged
+    "since": "2026-01-02T09:50:00Z",        // entered this stage
+    "blockedBy": [],                        // open issue numbers
+    "checks": "green",                      // none | pending | green | red, or null (no open PR)
+    "failing": [],                          // names of failing checks
+    "events": [{ "at": "2026-01-02T09:00:00Z", "what": "labelled ready-for-agent" }], // label and PR events, oldest first
+    "stuck": { "sev": "high", "why": "Green for 2h 10m; waiting on nothing but the agent-review label", "fix": "gh pr edit 52 --repo owner/acorn --add-label agent-review" } // or null
   }],
   "lanes": [{                               // the 24-hour chart: one lane per project, busiest first
     "project": "acorn",

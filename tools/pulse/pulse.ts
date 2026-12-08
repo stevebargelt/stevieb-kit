@@ -1,13 +1,15 @@
-// One home's reading: GitHub every 30 s, this machine's sessions every 10 s. Each source fails on its own:
+// One home's reading: GitHub runs every 30 s, the pipeline every 60 s, this machine's sessions every 10 s. Each source fails on its own:
 // its error is shown in one line and the other source still shows.
 
 import type { GitHubClient, GitHubSource } from './github.js';
+import type { PipelineItem } from './pipeline.js';
 import type { AgentRun } from './runs.js';
 import type { Session, SessionSource } from './sessions.js';
 import { makeState, type PulseState } from './state.js';
 
 export const GITHUB_EVERY_MS = 30_000;
 export const SESSIONS_EVERY_MS = 10_000;
+export const PIPELINE_EVERY_MS = 60_000;
 
 export interface Sources {
   /** Null when GitHub cannot be read at all (no `gh` token); `githubError` says why. */
@@ -19,6 +21,8 @@ export interface Sources {
 export class Pulse {
   private runs: AgentRun[] = [];
   private sessions: Session[] = [];
+  private items: PipelineItem[] = [];
+  private lastPipeline = -Infinity;
   private errors = new Map<string, string>();
   private githubRead = false;
   private sessionsRead = false;
@@ -50,6 +54,16 @@ export class Pulse {
     try {
       this.runs = await gh.source.read(now);
       this.errors.delete('github');
+      // The pipeline every 60 s, after the runs it reads the agent's checks from. It fails on its own line.
+      if (now.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
+        this.lastPipeline = now.getTime();
+        try {
+          this.items = await gh.source.readPipeline(now);
+          this.errors.delete('pipeline');
+        } catch (e) {
+          this.errors.set('pipeline', e instanceof Error ? e.message : String(e));
+        }
+      }
     } catch (e) {
       this.errors.set('github', e instanceof Error ? e.message : String(e));
     } finally {
@@ -69,6 +83,7 @@ export class Pulse {
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
         runs: this.runs,
         sessions: this.sessions,
+        items: this.items,
       },
       now,
     );

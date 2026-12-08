@@ -61,5 +61,19 @@ describe('the documented --json shape', () => {
     expect(keys(shape.sessions[0].segments[0])).toEqual(keys(s.sessions[0].segments[0]));
     expect(keys(shape.lanes[0])).toEqual(keys(s.lanes[0]));
     expect(keys(shape.lanes[0].bars[0])).toEqual(keys(s.lanes[0].bars[0]));
+    for (const item of s.items) expect(keys(item)).toEqual(keys(shape.items[0]));
+    expect(keys(shape.items[0].events[0])).toEqual(keys(s.items[0].events[0]));
+    expect(keys(shape.items[0].stuck)).toEqual(keys(s.items.find((i) => i.stuck)!.stuck!));
+  });
+});
+
+describe('the sample pipeline', () => {
+  it('has an item in every stage and one for every stuck rule', () => {
+    const s = sampleState(new Date(t(10)));
+    expect(new Set(s.items.map((i) => i.stage))).toEqual(new Set(['queued', 'building', 'checks', 'ready', 'review', 'merging', 'owner', 'parked', 'merged']));
+    const why = s.items.map((i) => i.stuck?.why ?? '');
+    for (const rule of [/^Queued /, /^Green for /, /^Checks red for /, /^Ready for /, /^Labelled agent-working for /, /^Held for the owner/, /^Agent parked it/]) {
+      expect(why.some((w) => rule.test(w)), String(rule)).toBe(true);
+    }
   });
 });

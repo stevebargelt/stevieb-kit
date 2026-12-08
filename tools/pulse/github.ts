@@ -1,7 +1,32 @@
 // Reading GitHub: the owner's agent-runner repositories and their agent runs over the last 24 hours.
 // Every request sends If-None-Match; a 304 costs no rate limit, and the cached body is reused.
 
+import {
+  blockedByLines,
+  linkedIssues,
+  MERGED_WITHIN_MS,
+  rollup,
+  toItem,
+  type GhCheckRun,
+  type GhEvent,
+  type GhIssue,
+  type GhPull,
+  type LiveAgentRun,
+  type PipelineItem,
+} from './pipeline.js';
 import { isAgentWorkflowRun, toAgentRuns, type AgentRun, type GhJob, type GhRun } from './runs.js';
+
+/** The issue lists the pipeline starts from. `agent-working` too: an issue the runner is building keeps its
+ * place even when it has lost `ready-for-agent`. */
+export const PIPELINE_LABELS = ['ready-for-agent', 'agent-working', 'ready-for-human'];
+
+/** What a repository's agent runs tell the pipeline: their check suites and job ids (left out of a pull
+ * request's checks), and the ones not completed. */
+interface AgentChecks {
+  suites: Set<number>;
+  jobs: Set<number>;
+  live: LiveAgentRun[];
+}
 
 const API = 'https://api.github.com';
 const DAY = 24 * 3600_000;
@@ -76,6 +101,7 @@ export class GitHubSource {
   private repos: string[] = [];
   private reposCheckedAt = -Infinity;
   private doneJobs = new Map<number, GhJob[]>();
+  private agentChecks = new Map<string, AgentChecks>();
 
   constructor(private readonly gh: GitHubClient) {}
 
@@ -111,6 +137,9 @@ export class GitHubSource {
     }
     const since = now.getTime() - DAY;
     const out: AgentRun[] = [];
+    const agent: AgentChecks = { suites: new Set(), jobs: new Set(), live: [] };
+    // Every Agent… run's check suite, skipped ones too: their check runs are not a pull request's checks.
+    for (const run of runs) if ((run.name ?? '').startsWith('Agent') && run.check_suite_id) agent.suites.add(run.check_suite_id);
     for (const run of runs.filter(isAgentWorkflowRun)) {
       seen.add(run.id);
       let jobs = this.doneJobs.get(run.id);
@@ -119,9 +148,83 @@ export class GitHubSource {
         jobs = res.body?.jobs ?? [];
         if (run.status === 'completed') this.doneJobs.set(run.id, jobs);
       }
+      for (const j of jobs) agent.jobs.add(j.id);
       for (const a of toAgentRuns(repo, run, jobs)) {
         if (a.end === null || Date.parse(a.end) >= since) out.push(a);
+        if (a.state !== 'done') {
+          agent.live.push({ workflow: run.name ?? '', title: run.display_title, prs: (run.pull_requests ?? []).map((p) => p.number), state: a.state, start: a.start });
+        }
       }
+    }
+    this.agentChecks.set(repo, agent);
+    return out;
+  }
+
+  /** The pipeline of every repository read: call after `read(now)`, which finds the repositories and the
+   * agent runs that the pipeline leaves out of a pull request's checks. */
+  async readPipeline(now: Date): Promise<PipelineItem[]> {
+    const out: PipelineItem[] = [];
+    for (const repo of this.repos) out.push(...(await this.readRepoPipeline(repo, now)));
+    return out;
+  }
+
+  private async issue(repo: string, n: number): Promise<GhIssue | null> {
+    const res = await this.gh.get<GhIssue>(`/repos/${repo}/issues/${n}`);
+    return res.body;
+  }
+
+  /** Open blockers: GitHub's blocked-by links and `Blocked by: #n` lines, kept unless closed as completed
+   * (the runner's gate in agent.yml uses the same two rules). */
+  private async blockers(repo: string, issue: GhIssue): Promise<number[]> {
+    const named: { number: number; state?: string; state_reason?: string | null }[] = [];
+    if ((issue.issue_dependencies_summary?.blocked_by ?? 0) > 0) {
+      const res = await this.gh.get<{ number: number; state: string; state_reason: string | null }[]>(
+        `/repos/${repo}/issues/${issue.number}/dependencies/blocked_by?per_page=100`,
+      );
+      named.push(...(res.body ?? []));
+    }
+    for (const n of blockedByLines(issue.body)) if (n !== issue.number && !named.some((b) => b.number === n)) named.push({ number: n });
+    const open: number[] = [];
+    for (const b of named) {
+      const it = b.state ? b : await this.issue(repo, b.number);
+      if (it && !(it.state === 'closed' && it.state_reason === 'completed')) open.push(b.number);
+    }
+    return open.sort((a, b) => a - b);
+  }
+
+  private async readRepoPipeline(repo: string, now: Date): Promise<PipelineItem[]> {
+    const issues = new Map<number, GhIssue>();
+    for (const label of PIPELINE_LABELS) {
+      const res = await this.gh.get<GhIssue[]>(`/repos/${repo}/issues?state=open&labels=${label}&per_page=100`);
+      for (const i of res.body ?? []) if (!i.pull_request) issues.set(i.number, i);
+    }
+    const open = (await this.gh.get<GhPull[]>(`/repos/${repo}/pulls?state=open&per_page=100`)).body ?? [];
+    const closed = (await this.gh.get<GhPull[]>(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`)).body ?? [];
+    const merged = closed.filter((p) => p.merged_at && now.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
+    // An issue's pull request: its open one (the newest), else its newest merged in the last 24 hours.
+    const prOf = new Map<number, GhPull>();
+    const byNumber = (a: GhPull, b: GhPull) => a.number - b.number;
+    for (const p of [...merged.sort(byNumber), ...[...open].sort(byNumber)]) for (const n of linkedIssues(p.body)) prOf.set(n, p);
+    for (const n of prOf.keys()) {
+      if (issues.has(n)) continue;
+      const i = await this.issue(repo, n);
+      if (i && !i.pull_request) issues.set(n, i);
+    }
+    const agent = this.agentChecks.get(repo) ?? { suites: new Set<number>(), jobs: new Set<number>(), live: [] };
+    const isAgent = (r: GhCheckRun) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
+    const out: PipelineItem[] = [];
+    for (const issue of [...issues.values()].sort((a, b) => a.number - b.number)) {
+      const pr = prOf.get(issue.number) ?? null;
+      const issueEvents = (await this.gh.get<GhEvent[]>(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)).body ?? [];
+      const prEvents = pr ? ((await this.gh.get<GhEvent[]>(`/repos/${repo}/issues/${pr.number}/events?per_page=100`)).body ?? []) : [];
+      let roll = null;
+      if (pr && pr.state === 'open') {
+        const res = await this.gh.get<{ check_runs: GhCheckRun[] }>(`/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`);
+        roll = rollup(res.body?.check_runs ?? [], isAgent);
+      }
+      const blockedBy = await this.blockers(repo, issue);
+      const item = toItem({ repo, issue, issueEvents, pr, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
+      if (item) out.push(item);
     }
     return out;
   }
