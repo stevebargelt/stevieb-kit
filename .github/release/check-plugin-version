@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# Retired: the Kit has no versions or release tags (docs/adr/0005-every-machine-follows-main.md).
-# This stays only until the staged ci.yml, which no longer runs it, is installed on main; the next
-# run on Kit #58 deletes this folder.
-echo "retired: the Kit has no release tags (ADR 0005)"
