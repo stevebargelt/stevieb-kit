@@ -39,6 +39,16 @@ var STUCK_AFTER_MS = {
   building: 90 * MIN
 };
 var MERGED_WITHIN_MS = 24 * 60 * MIN;
+var SPARK_DAYS = 7;
+var SPARK_DAY_MS = 24 * 60 * MIN;
+function mergedPerDay(mergedAt, now2) {
+  const out = new Array(SPARK_DAYS).fill(0);
+  for (const at of mergedAt) {
+    const ago = Math.floor((now2.getTime() - Date.parse(at)) / SPARK_DAY_MS);
+    if (ago >= 0 && ago < SPARK_DAYS) out[SPARK_DAYS - 1 - ago]++;
+  }
+  return out;
+}
 var BAD = /* @__PURE__ */ new Set(["failure", "timed_out", "cancelled"]);
 function rollup(runs, isAgent) {
   const counted = runs.filter((r) => !isAgent(r));
@@ -198,7 +208,7 @@ function isAgentJob(job) {
 function toAgentRuns(repo, run, jobs) {
   const project = repo.split("/").pop() ?? repo;
   const job = jobLabel(run.name ?? "");
-  const base = { kind: "run", project, repo, job, title: run.display_title };
+  const base = { kind: "run", project, repo, job, title: run.display_title, pr: run.pull_requests?.[0]?.number ?? null };
   const out = [];
   for (const j of jobs) {
     if (!isAgentJob(j)) continue;
@@ -227,6 +237,8 @@ var DAY = 24 * 36e5;
 var REPO_RECHECK_MS = 15 * 6e4;
 var ACTIVE_DAYS = 60;
 var MAX_RUN_PAGES = 5;
+var CLOSED_PER_PAGE = 50;
+var MAX_CLOSED_PAGES = 4;
 var GitHubClient = class {
   constructor(fetchFn, token) {
     this.fetchFn = fetchFn;
@@ -280,6 +292,7 @@ var GitHubSource = class {
   reposCheckedAt = -Infinity;
   doneJobs = /* @__PURE__ */ new Map();
   agentChecks = /* @__PURE__ */ new Map();
+  merges = /* @__PURE__ */ new Map();
   get repoCount() {
     return this.repos.length;
   }
@@ -336,7 +349,13 @@ var GitHubSource = class {
   async readPipeline(now2) {
     const out = [];
     for (const repo of this.repos) out.push(...await this.readRepoPipeline(repo, now2));
+    for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
+  }
+  /** When each issue a merged pull request closes was merged (its newest merge), over the last `SPARK_DAYS`, in every repository read
+   * by `readPipeline`. */
+  get mergedAt() {
+    return [...this.merges.values()].flat();
   }
   async issue(repo, n) {
     const res = await this.gh.get(`/repos/${repo}/issues/${n}`);
@@ -367,7 +386,24 @@ var GitHubSource = class {
       for (const i of res.body ?? []) if (!i.pull_request) issues.set(i.number, i);
     }
     const open = (await this.gh.get(`/repos/${repo}/pulls?state=open&per_page=100`)).body ?? [];
-    const closed = (await this.gh.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`)).body ?? [];
+    const closed = [];
+    const reach = now2.getTime() - SPARK_DAYS * SPARK_DAY_MS;
+    for (let page = 1; page <= MAX_CLOSED_PAGES; page++) {
+      const more = page === 1 ? "" : `&page=${page}`;
+      const got = (await this.gh.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=${CLOSED_PER_PAGE}${more}`)).body ?? [];
+      closed.push(...got);
+      const oldest = got[got.length - 1];
+      if (got.length < CLOSED_PER_PAGE || Date.parse(oldest.updated_at) < reach) break;
+    }
+    const mergeOf = /* @__PURE__ */ new Map();
+    for (const p of closed) {
+      if (!p.merged_at || Date.parse(p.merged_at) < reach) continue;
+      for (const n of linkedIssues(p.body)) {
+        const had = mergeOf.get(n);
+        if (!had || Date.parse(had) < Date.parse(p.merged_at)) mergeOf.set(n, p.merged_at);
+      }
+    }
+    this.merges.set(repo, [...mergeOf.values()]);
     const merged = closed.filter((p) => p.merged_at && now2.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
     const prOf = /* @__PURE__ */ new Map();
     const byNumber = (a, b) => a.number - b.number;
@@ -520,7 +556,8 @@ var Pulse = class {
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
         runs: this.runs,
         sessions: this.sessions,
-        items: this.items
+        items: this.items,
+        merged7d: mergedPerDay(gh?.source.mergedAt ?? [], now2)
       },
       now2
     );
@@ -753,13 +790,14 @@ function sampleState(now2, seed = 4313) {
       conclusion: r() < 0.15 ? "failure" : "success",
       start: iso(start),
       end: iso(end),
-      url: `https://github.com/example/${project}/actions`
+      url: `https://github.com/example/${project}/actions`,
+      pr: null
     });
   }
   runs.push(
-    { kind: "run", id: "sample#w1", project: "acorn", repo: "example/acorn", job: "build", title: "Add CSV export to reports", state: "working", conclusion: null, start: iso(nowMs - 11 * min), end: null, url: "https://github.com/example/acorn/actions" },
-    { kind: "run", id: "sample#w2", project: "cedar-api", job: "review", repo: "example/cedar-api", title: "Paginate the audit log", state: "working", conclusion: null, start: iso(nowMs - 3 * min), end: null, url: "https://github.com/example/cedar-api/actions" },
-    { kind: "run", id: "sample#q1", project: "birch-app", repo: "example/birch-app", job: "build", title: "Dark mode for settings", state: "waiting", conclusion: null, start: iso(nowMs - 292 * min), end: null, url: "https://github.com/example/birch-app/actions" }
+    { kind: "run", id: "sample#w1", project: "acorn", repo: "example/acorn", job: "build", title: "Add CSV export to reports", state: "working", conclusion: null, start: iso(nowMs - 11 * min), end: null, url: "https://github.com/example/acorn/actions", pr: null },
+    { kind: "run", id: "sample#w2", project: "cedar-api", job: "review", repo: "example/cedar-api", title: "Paginate the audit log", state: "working", conclusion: null, start: iso(nowMs - 3 * min), end: null, url: "https://github.com/example/cedar-api/actions", pr: 61 },
+    { kind: "run", id: "sample#q1", project: "birch-app", repo: "example/birch-app", job: "build", title: "Dark mode for settings", state: "waiting", conclusion: null, start: iso(nowMs - 292 * min), end: null, url: "https://github.com/example/birch-app/actions", pr: null }
   );
   const session = (kind, id, project, title, lastAgo, subagents, spans) => {
     const ts = [];
@@ -773,7 +811,9 @@ function sampleState(now2, seed = 4313) {
     session("codex", "s3", "cedar-api", "Codex session", 0, 0, [[25, 0]]),
     session("claude", "s4", "birch-app", "Triage the backlog", 400, 0, [[700, 400]])
   ];
-  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items: sampleItems(now2, runs) }, now2);
+  const items = sampleItems(now2, runs);
+  const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === "merged").length];
+  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items, merged7d }, now2);
 }
 function sampleItems(now2, runs) {
   const nowMs = now2.getTime();
@@ -861,31 +901,90 @@ function renderBody(state, nowMs) {
   const sessIdle = state.sessions.filter((s) => s.state === "idle");
   const subs = state.sessions.reduce((n, s) => n + s.subagents, 0);
   const finished = state.runs.filter((r) => r.state === "done").length;
-  const hero = `<section id="hero"><div class="big"><b>${runsWorking.length + sessWorking.length}</b><span>agents working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div><b>${runsWaiting.length}</b><span>agent runs waiting</span></div><div><b>${sessIdle.length}</b><span>sessions idle (waiting on you)</span></div><div><b>${finished}</b><span>agent runs finished in 24 h</span></div><ul class="legend"><li><i style="background:${C.run}"></i>Agent run</li><li><i style="background:${C.claude}"></i>Claude session</li><li><i style="background:${C.codex}"></i>Codex session</li></ul></section>`;
+  const items = state.items;
+  const from = nowMs - 24 * 36e5;
+  const itemOf = (r) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
+  const stuck = items.filter((i) => i.stuck).sort((a, b) => a.stuck.sev === b.stuck.sev ? Date.parse(a.since) - Date.parse(b.since) : a.stuck.sev === "high" ? -1 : 1);
+  const high = stuck.filter((i) => i.stuck.sev === "high").length;
+  const inFlight = items.filter((i) => i.stage !== "merged");
+  const mergedNow = items.filter((i) => i.stage === "merged").length;
+  const runnerMs = state.runs.filter((r) => r.state !== "waiting").reduce((n, r) => n + Math.max(0, (r.end ? Date.parse(r.end) : nowMs) - Math.max(Date.parse(r.start), from)), 0);
+  const days = state.merged7d.length ? state.merged7d : [0];
+  const top = Math.max(1, ...days);
+  const spark = `<svg class="spark" width="${days.length * 17}" height="22" role="img" aria-label="Merged per day over the last ${days.length} days: ${esc(days.join(", "))}">` + days.map((v, i) => {
+    const h = Math.max(1, Math.round(v / top * 22));
+    return `<rect x="${i * 17}" y="${22 - h}" width="12" height="${h}" rx="1" fill="${i === days.length - 1 ? C.ink : "#444"}"/>`;
+  }).join("") + `</svg>`;
+  const hero = `<section id="hero">` + (stuck.length ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge \xB7 ${stuck.length - high} need your decision</span></div>` : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) + `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div class="stat"><b>${inFlight.length}</b><span>issues in flight</span><small>${items.filter((i) => i.stage === "queued").length} queued \xB7 ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div><div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div><div class="stat"><b>${(runnerMs / 36e5).toFixed(1)}h</b><span>runner time in 24 h</span><small>${finished} agent runs finished \xB7 ${runsWaiting.length} waiting</small></div></section>`;
+  const needs = `<section id="needs"><h2>Needs you <span class="count">${stuck.length}</span></h2>` + (stuck.length ? stuck.map(
+    (i) => `<div class="row" data-open="${esc(i.id)}"><i class="sev ${esc(i.stuck.sev)}"></i><div><div class="proj">${esc(i.project)}</div><div class="what">#${esc(i.issue)}${i.pr === null ? "" : ` \xB7 PR #${esc(i.pr)}`}</div></div><div><div class="why">${esc(i.stuck.why)}</div><div class="what">${esc(i.title)}</div></div><div class="cmd"><code>${esc(i.stuck.fix)}</code><button type="button" data-copy="${esc(i.stuck.fix)}">Copy</button></div></div>`
+  ).join("") : '<p class="allclear">Nothing is stuck.</p>') + `</section>`;
+  const COLS = [
+    ["queued", "Queued", ["queued"]],
+    ["building", "Building", ["building"]],
+    ["checks", "PR checks", ["checks"]],
+    ["review", "Review", ["review", "ready"]],
+    ["you", "Needs you", ["owner", "parked"]],
+    ["merging", "Merging", ["merging"]],
+    ["merged", "Merged 24h", ["merged"]]
+  ];
+  const working = runsWorking.map(itemOf);
+  const chip = (i) => {
+    const cls = [
+      i.stuck ? i.stuck.sev === "high" ? "stuck" : "warn" : "",
+      i.stage === "merged" ? "done" : "",
+      i.blockedBy.length ? "blocked" : "",
+      working.includes(i) ? "live" : ""
+    ].filter(Boolean);
+    const age = dur2(nowMs - Date.parse(i.since));
+    const tip = `#${i.issue} ${i.title}` + (i.pr === null ? "" : `
+PR #${i.pr}`) + (i.blockedBy.length ? `
+blocked by ${i.blockedBy.map((n) => `#${n}`).join(", ")}` : "") + (i.stage === "merged" ? `
+merged ${age} ago` : `
+in stage ${age}`) + (i.stuck ? `
+\u26A0 ${i.stuck.why}` : "");
+    return `<span class="chip${cls.map((c) => ` ${c}`).join("")}" data-open="${esc(i.id)}" data-tip="${esc(tip)}"><b>#${esc(i.issue)}</b><span>${esc(age)}</span></span>`;
+  };
+  const projects = [...new Set(items.map((i) => i.project))].sort();
+  let cells = `<div class="colh"></div>` + COLS.map(([k, label, stages]) => `<div class="colh${k === "you" ? " you" : ""}"><span>${label}</span><b>${items.filter((i) => stages.includes(i.stage)).length}</b></div>`).join("");
+  for (const p of projects) {
+    cells += `<div class="rowh">${esc(p)}</div>`;
+    for (const [, , stages] of COLS) {
+      const here = items.filter((i) => i.project === p && stages.includes(i.stage)).sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+      cells += `<div class="cell">${here.map(chip).join("")}</div>`;
+    }
+  }
+  const pipeline = `<section id="pipeline"><h2>Pipeline <small>ready-for-agent \u2192 run \u2192 draft PR \u2192 agent-review \u2192 merge</small></h2>` + (items.length ? `<div class="grid">${cells}</div>` : '<p class="quiet">Nothing in the pipeline.</p>') + `</section>`;
   const order = { working: 0, waiting: 1, idle: 2 };
   const cards = [
-    ...state.runs.filter((r) => r.state !== "done").map((r) => ({ kind: "run", state: r.state, start: r.start, project: r.project, job: r.job, title: r.title, url: r.url })),
+    ...state.runs.filter((r) => r.state !== "done").map((r) => {
+      const it = itemOf(r);
+      const pr = r.pr ?? it?.pr ?? null;
+      const job = r.job + (it ? ` \xB7 #${it.issue}` : "") + (pr === null ? "" : ` \xB7 PR #${pr}`);
+      return { kind: "run", state: r.state, start: r.start, project: r.project, job, title: r.title, url: r.url };
+    }),
     ...state.sessions.filter((s) => s.state !== "ended").map((s) => ({
       kind: s.kind,
       state: s.state,
       start: s.state === "idle" ? s.lastWrite : s.segments[s.segments.length - 1]?.start ?? s.lastWrite,
       project: s.project,
       job: (s.kind === "codex" ? "Codex session" : "Claude session") + (s.subagents ? ` \xB7 ${s.subagents} subagent${s.subagents === 1 ? "" : "s"}` : ""),
-      title: s.title,
+      // A Codex session has no title of its own: show its folder, and say "Codex session" only on the job line.
+      title: s.kind === "codex" && s.title === "Codex session" ? (s.cwd ?? "").split("/").filter(Boolean).pop() ?? s.project : s.title,
       url: ""
     }))
   ].sort((a, b) => order[a.state] - order[b.state] || Date.parse(a.start) - Date.parse(b.start));
   const card = (c) => {
-    const inner = `<span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span><span class="state">${esc(c.state)} ${esc(dur2(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>`;
+    const late = c.state === "waiting" && ago(c.start) > 30 * 6e4;
+    const inner = `<span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span><span class="state${late ? " late" : ""}">${esc(c.state)} ${esc(dur2(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>`;
     const attrs = `class="card ${esc(c.state)}" style="border-left-color:${C[c.kind]}"`;
     return c.url ? `<a ${attrs} href="${esc(c.url)}">${inner}</a>` : `<div ${attrs}>${inner}</div>`;
   };
-  const now2 = `<section id="now"><h2>Now</h2>${cards.length ? `<div class="cards">${cards.map(card).join("")}</div>` : '<p class="quiet">Nothing working or waiting.</p>'}</section>`;
+  const now2 = `<section id="now"><h2>Now <small>${runsWaiting.length} agent runs waiting \xB7 ${sessIdle.length} sessions idle (waiting on you)</small></h2>` + (cards.length ? `<div class="cards">${cards.map(card).join("")}</div>` : '<p class="quiet">Nothing working or waiting.</p>') + `</section>`;
   const W = 1e3;
   const LABEL = 140;
   const ROW = 14;
   const GAP = 10;
-  const from = nowMs - 24 * 36e5;
   const x = (t) => LABEL + (Math.max(t, from) - from) / (nowMs - from) * (W - LABEL);
   let y = 22;
   let svg = "";
@@ -916,29 +1015,77 @@ ${b.state}` + (b.failed ? "\n\u2715 failed" : "");
     y += height + GAP;
   }
   svg += `<line x1="${W}" x2="${W}" y1="14" y2="${y}" stroke="${C.ink}" stroke-dasharray="4 3"/><text x="${W - 24}" y="10" fill="${C.ink}" font-size="10">now</text>`;
-  const chart = `<section id="day"><h2>Last 24 hours, by project</h2>` + (state.lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last 24 hours">${svg}</svg>` : '<p class="quiet">No activity in the last 24 hours.</p>') + `</section>`;
-  return header + hero + now2 + chart;
+  const chart = `<section id="day"><h2>Last 24 hours, by project</h2>` + (state.lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last 24 hours">${svg}</svg>` : '<p class="quiet">No activity in the last 24 hours.</p>') + `<ul class="legend"><li><i style="background:${C.run}"></i>Agent run</li><li><i style="background:${C.claude}"></i>Claude session</li><li><i style="background:${C.codex}"></i>Codex session</li></ul></section>`;
+  return header + hero + needs + pipeline + now2 + chart;
+}
+function wire(win) {
+  const doc = win.document;
+  doc.addEventListener("click", (e) => {
+    const b = e.target?.closest?.("[data-copy]");
+    if (!b) return;
+    e.stopPropagation();
+    win.navigator.clipboard.writeText(b.dataset.copy ?? "").then(() => {
+      b.textContent = "Copied";
+      win.setTimeout(() => b.textContent = "Copy", 1e3);
+    });
+  });
+  doc.addEventListener("mousemove", (e) => {
+    const tip = doc.getElementById("tip");
+    if (!tip) return;
+    const el = e.target?.closest?.("[data-tip]");
+    if (!el) {
+      tip.hidden = true;
+      return;
+    }
+    tip.textContent = el.dataset.tip ?? "";
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = `${Math.min(e.clientX + 14, win.innerWidth - r.width - 8)}px`;
+    tip.style.top = `${Math.min(e.clientY + 14, win.innerHeight - r.height - 8)}px`;
+  });
 }
 var CSS = `
 body{margin:0;background:#0b0b0b;color:#efefef;font:14px/1.4 -apple-system,system-ui,sans-serif}
-main{max-width:1100px;margin:0 auto;padding:16px}
+main{max-width:1440px;margin:0 auto;padding:16px}
 header{display:flex;gap:18px;align-items:baseline;color:#9c9c9c}header h1{color:#efefef;font-size:20px;margin:0}
 .sample{font-size:12px;border:1px solid #efefef;padding:1px 6px;margin-left:8px}
 .errors{color:#efefef;border-left:3px solid #dc3c3d;padding-left:8px}
-section{background:#191919;border-radius:8px;padding:14px;margin:12px 0}h2{font-size:14px;margin:0 0 10px;color:#9c9c9c}
-#hero{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-end}#hero div{display:flex;flex-direction:column}
-#hero b{font-size:28px}#hero .big b{font-size:56px;line-height:1}#hero span,#hero small{color:#9c9c9c}
-.legend{list-style:none;display:flex;gap:12px;margin:0 0 0 auto;padding:0;color:#9c9c9c}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+section{background:#191919;border-radius:8px;padding:14px;margin:12px 0}
+h2{font-size:14px;margin:0 0 10px;color:#9c9c9c;display:flex;gap:10px;align-items:baseline}h2 small{font-weight:400;color:#6b6b6b}
+h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font-size:12px}
+#hero{display:grid;grid-template-columns:minmax(260px,1.3fr) repeat(4,1fr);padding:0;overflow:hidden}
+#hero>div{display:flex;flex-direction:column;justify-content:center;padding:16px 18px;border-right:1px solid #2c2c2c}#hero>div:last-child{border-right:0}
+#hero .verdict b{font-size:30px;line-height:1.1}#hero .verdict.bad b{color:#dc3c3d}#hero .verdict.good b{color:#3fb950}
+#hero .stat b{font-size:34px;line-height:1.1}#hero span{color:#9c9c9c}#hero small{color:#6b6b6b;font-size:12px}
+.spark{display:block;margin-top:6px}
+#needs .row{display:grid;grid-template-columns:8px 150px 1fr auto;gap:14px;align-items:center;padding:8px 12px;border-radius:8px;background:#222;margin-bottom:6px}
+#needs .sev{align-self:stretch;min-height:34px;border-radius:4px}#needs .sev.high{background:#dc3c3d}#needs .sev.med{background:#e0a526}
+#needs .proj{font-weight:600}#needs .what{color:#9c9c9c;font-size:12px}
+.cmd{display:flex;align-items:center;gap:6px;background:#111;border:1px solid #2c2c2c;border-radius:6px;padding:4px 4px 4px 8px;max-width:440px}
+.cmd code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#cfcfcf}
+.cmd button{background:#2a2a2a;color:#efefef;border:1px solid #3a3a3a;border-radius:5px;font-size:12px;padding:3px 8px;cursor:pointer}
+.allclear{color:#3fb950;margin:0}
+#pipeline .grid{display:grid;grid-template-columns:130px repeat(7,1fr);gap:1px;background:#2c2c2c;border:1px solid #2c2c2c;border-radius:8px;overflow:hidden}
+#pipeline .grid>div{background:#191919;padding:8px;min-height:40px}
+#pipeline .colh{font-size:12px;color:#9c9c9c;display:flex;justify-content:space-between;align-items:baseline;background:#131313!important}
+#pipeline .colh b{color:#efefef}#pipeline .colh.you b,#pipeline .colh.you span{color:#e0a526}
+#pipeline .rowh{font-weight:600}#pipeline .cell{display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start}
+.chip{display:inline-flex;gap:6px;align-items:baseline;background:#222;border:1px solid #333;border-radius:5px;padding:2px 7px;font-size:12px}
+.chip span{color:#9c9c9c}.chip.stuck{border-color:#dc3c3d;box-shadow:inset 3px 0 0 #dc3c3d}.chip.warn{border-color:#e0a526}
+.chip.live{box-shadow:inset 3px 0 0 #338ced}.chip.stuck.live{box-shadow:inset 3px 0 0 #dc3c3d,inset 6px 0 0 #338ced}.chip.blocked{border-style:dashed}.chip.done{opacity:.55}
+#tip{position:fixed;z-index:9;pointer-events:none;white-space:pre-line;background:#000;border:1px solid #3a3a3a;border-radius:6px;padding:6px 8px;font-size:12px;max-width:320px}
+.legend{list-style:none;display:flex;gap:12px;margin:8px 0 0;padding:0;color:#9c9c9c}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
 .card{display:flex;flex-direction:column;background:#222;border:1px solid #333;border-left:4px solid;border-radius:6px;padding:8px;color:#efefef;text-decoration:none}
-.card.waiting{border-style:dashed}.card.idle{opacity:.6}.card .job,.card .state{color:#9c9c9c}.card .project{font-weight:600}
+.card.waiting{border-style:dashed}.card.idle{opacity:.6}.card .job,.card .state{color:#9c9c9c}.card .state.late{color:#dc3c3d}.card .project{font-weight:600}
 .quiet,.loading{color:#9c9c9c}`;
 function renderPage(state, nowMs) {
   const json = JSON.stringify(state).replace(/</g, "\\u003c");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>pulse</title><style>${CSS}</style></head><body><main id="root">${renderBody(state, nowMs)}</main>
+<title>pulse</title><style>${CSS}</style></head><body><main id="root">${renderBody(state, nowMs)}</main><div id="tip" hidden></div>
 <script>
 const renderBody = ${renderBody.toString()};
+(${wire.toString()})(window);
 let state = ${json};
 const paint = () => { document.getElementById('root').innerHTML = renderBody(state, Date.now()); };
 setInterval(async () => { try { state = await (await fetch('/api/state')).json(); } catch {} paint(); }, 10000);

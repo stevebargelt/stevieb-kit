@@ -5,6 +5,8 @@ import {
   blockedByLines,
   linkedIssues,
   MERGED_WITHIN_MS,
+  SPARK_DAY_MS,
+  SPARK_DAYS,
   rollup,
   toItem,
   type GhCheckRun,
@@ -33,6 +35,9 @@ const DAY = 24 * 3600_000;
 const REPO_RECHECK_MS = 15 * 60_000;
 const ACTIVE_DAYS = 60;
 const MAX_RUN_PAGES = 5;
+/** Closed pull requests are read 50 a page, newest updated first, until a page reaches back `SPARK_DAYS`. */
+const CLOSED_PER_PAGE = 50;
+const MAX_CLOSED_PAGES = 4;
 
 export type Fetch = (url: string, init: { headers: Record<string, string> }) => Promise<Response>;
 
@@ -102,6 +107,7 @@ export class GitHubSource {
   private reposCheckedAt = -Infinity;
   private doneJobs = new Map<number, GhJob[]>();
   private agentChecks = new Map<string, AgentChecks>();
+  private merges = new Map<string, string[]>();
 
   constructor(private readonly gh: GitHubClient) {}
 
@@ -165,7 +171,14 @@ export class GitHubSource {
   async readPipeline(now: Date): Promise<PipelineItem[]> {
     const out: PipelineItem[] = [];
     for (const repo of this.repos) out.push(...(await this.readRepoPipeline(repo, now)));
+    for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
+  }
+
+  /** When each issue a merged pull request closes was merged (its newest merge), over the last `SPARK_DAYS`, in every repository read
+   * by `readPipeline`. */
+  get mergedAt(): string[] {
+    return [...this.merges.values()].flat();
   }
 
   private async issue(repo: string, n: number): Promise<GhIssue | null> {
@@ -199,7 +212,25 @@ export class GitHubSource {
       for (const i of res.body ?? []) if (!i.pull_request) issues.set(i.number, i);
     }
     const open = (await this.gh.get<GhPull[]>(`/repos/${repo}/pulls?state=open&per_page=100`)).body ?? [];
-    const closed = (await this.gh.get<GhPull[]>(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`)).body ?? [];
+    const closed: GhPull[] = [];
+    const reach = now.getTime() - SPARK_DAYS * SPARK_DAY_MS;
+    for (let page = 1; page <= MAX_CLOSED_PAGES; page++) {
+      const more = page === 1 ? '' : `&page=${page}`;
+      const got = (await this.gh.get<GhPull[]>(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=${CLOSED_PER_PAGE}${more}`)).body ?? [];
+      closed.push(...got);
+      const oldest = got[got.length - 1];
+      if (got.length < CLOSED_PER_PAGE || Date.parse(oldest.updated_at) < reach) break;
+    }
+    // One merge per issue closed, at its newest merge: the same count the `merged` stage makes of items.
+    const mergeOf = new Map<number, string>();
+    for (const p of closed) {
+      if (!p.merged_at || Date.parse(p.merged_at) < reach) continue;
+      for (const n of linkedIssues(p.body)) {
+        const had = mergeOf.get(n);
+        if (!had || Date.parse(had) < Date.parse(p.merged_at)) mergeOf.set(n, p.merged_at);
+      }
+    }
+    this.merges.set(repo, [...mergeOf.values()]);
     const merged = closed.filter((p) => p.merged_at && now.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
     // An issue's pull request: its open one (the newest), else its newest merged in the last 24 hours.
     const prOf = new Map<number, GhPull>();

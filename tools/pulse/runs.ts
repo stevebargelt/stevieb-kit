@@ -59,6 +59,8 @@ export interface AgentRun {
   start: string;
   end: string | null;
   url: string;
+  /** The pull request the run is on (the first of the workflow run's `pull_requests`), else null. */
+  pr: number | null;
 }
 
 /** Runs worth fetching jobs for: an Agent workflow that was not skipped. Most runs are skipped by design. */
@@ -82,7 +84,7 @@ function isAgentJob(job: GhJob): boolean {
 export function toAgentRuns(repo: string, run: GhRun, jobs: GhJob[]): AgentRun[] {
   const project = repo.split('/').pop() ?? repo;
   const job = jobLabel(run.name ?? '');
-  const base = { kind: 'run' as const, project, repo, job, title: run.display_title };
+  const base = { kind: 'run' as const, project, repo, job, title: run.display_title, pr: run.pull_requests?.[0]?.number ?? null };
   const out: AgentRun[] = [];
   for (const j of jobs) {
     if (!isAgentJob(j)) continue;

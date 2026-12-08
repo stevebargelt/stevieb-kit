@@ -42,7 +42,8 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 
 **The pipeline** (`pipeline.ts` decides, `github.ts` reads), every 60 s per repository, each request with
 `If-None-Match`: open issues labelled `ready-for-agent`, `agent-working` or `ready-for-human`; open pull
-requests and the last 50 closed (merged in the last 24 h); each open pull request's check runs, leaving out
+requests and the last 50 closed (merged in the last 24 h), with 50 more a page, up to 200, until they reach
+back 7 days (for the merged-per-day sparkline); each open pull request's check runs, leaving out
 those of an `Agent…` workflow run (the agent's own review is not a check); each issue's and pull request's
 events (when each label was added); and its blockers (GitHub's blocked-by links and `Blocked by: #n` lines,
 as the runner's gate reads them). A pull request belongs to the issue its body `Closes`, `Fixes` or
@@ -101,7 +102,8 @@ that these keys are exactly the ones a reading has.
     "conclusion": null,                     // the job's conclusion when done (success, failure, cancelled...)
     "start": "2026-01-02T11:49:00Z",
     "end": null,                            // null until done
-    "url": "https://github.com/owner/acorn/actions/runs/7/job/70"
+    "url": "https://github.com/owner/acorn/actions/runs/7/job/70",
+    "pr": 52                                // the pull request the run is on, else null
   }],
   "sessions": [{
     "kind": "claude",                       // claude | codex
@@ -129,6 +131,7 @@ that these keys are exactly the ones a reading has.
     "events": [{ "at": "2026-01-02T09:00:00Z", "what": "labelled ready-for-agent" }], // label and PR events, oldest first
     "stuck": { "sev": "high", "why": "Green for 2h 10m; waiting on nothing but the agent-review label", "fix": "gh pr edit 52 --repo owner/acorn --add-label agent-review" } // or null
   }],
+  "merged7d": [3, 5, 2, 6, 4, 7, 5],        // issues closed by a merged PR per 24 h over 7 days, oldest first; last is the 24 h up to now
   "lanes": [{                               // the 24-hour chart: one lane per project, busiest first
     "project": "acorn",
     "rows": 2,
@@ -148,12 +151,31 @@ that these keys are exactly the ones a reading has.
 
 ## The page
 
-Header (repos, last update, GitHub API calls left, any source error), hero numbers (agents working now,
-agent runs waiting, sessions idle, agent runs finished in 24 h), **Now** (a card per working or waiting
-agent run and per working or idle session), and **Last 24 hours, by project** (an SVG lane per project,
-busiest first by time worked, not time waiting; gridlines on the clock's 3-hour marks; failed or timed-out
-runs are outlined red and say "✕ failed" in the tooltip). `renderBody` in `page.ts` renders it on
-the server and, from its own source shipped in the page, in the browser.
+Top to bottom:
+
+- **Header**: repos, last update, GitHub API calls left, any source error.
+- **Hero**: the verdict first, **N stuck** in red ("N blocked on nothing but a nudge · N need your
+  decision", the `high` and `med` counts) or **All moving** in green; then **working now** (agent runs and
+  sessions, with subagents), **issues in flight** (items not merged: queued, in PR), **merged in 24 h**
+  with a sparkline of `merged7d` (today the bright bar), and **runner time in 24 h** (hours agent runs
+  worked inside the window; agent runs finished and waiting under it).
+- **Needs you**: a row per stuck item, `high` first, then the longest stuck: a red or amber severity bar,
+  the project with `#issue · PR #n`, why with the title, and the `gh` command that unsticks it with a
+  **Copy** button. "Nothing is stuck." when there is none.
+- **Pipeline**: a row per project with items, a column per stage group (Queued, Building, PR checks, Review
+  = `review` + `ready`, **Needs you** = `owner` + `parked`, Merging, Merged 24h), each with its count. A
+  chip per item, oldest first, shows `#issue` and its time in the stage: red edge stuck (`high`), amber
+  needs you (`med`), blue edge an agent run is working on it, dashed blocked, dimmed merged. Hovering
+  shows its title, PR, blockers, time and why it is stuck, in one shared tooltip.
+- **Now**: a card per working or waiting agent run (its `#issue` and `PR #n` on the job line; a wait over
+  30 min in red) and per working or idle session.
+- **Last 24 hours, by project**: an SVG lane per project, busiest first by time worked, not time waiting;
+  gridlines on the clock's 3-hour marks; failed or timed-out runs are outlined red and say "✕ failed" in
+  the tooltip; the legend under it.
+
+Needs-you rows and chips carry `data-open="<item id>"` for the item drawer to come. `renderBody` in
+`page.ts` renders the page on the server and, from its own source shipped in the page, in the browser;
+`wire` does the same for Copy and the tooltip.
 
 ## Developing
 

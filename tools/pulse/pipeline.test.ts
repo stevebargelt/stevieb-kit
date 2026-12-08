@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  mergedPerDay,
   blockedByLines,
   dur,
   labelSince,
@@ -199,5 +200,14 @@ describe('linking and blocking', () => {
 
   it('writes durations as the stuck reasons do', () => {
     expect([dur(40 * MIN), dur(120 * MIN), dur(130 * MIN), dur(26 * 60 * MIN)]).toEqual(['40m', '2h', '2h 10m', '1d 2h']);
+  });
+});
+
+describe('mergedPerDay', () => {
+  it('counts merges per 24 hours over 7 days, oldest first, the last being the 24 h up to now', () => {
+    const now = new Date('2026-03-05T12:00:00Z');
+    const h = (n: number) => new Date(now.getTime() - n * 3600_000).toISOString();
+    expect(mergedPerDay([h(1), h(23), h(25), h(24 * 6 + 1), h(24 * 7 + 1), h(-1)], now)).toEqual([1, 0, 0, 0, 0, 1, 2]);
+    expect(mergedPerDay([], now)).toEqual([0, 0, 0, 0, 0, 0, 0]);
   });
 });

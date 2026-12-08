@@ -21,6 +21,9 @@ export interface PulseState {
   sessions: Session[];
   /** The pipeline: each issue between `ready-for-agent` and merged, its stage and whether it is stuck. */
   items: PipelineItem[];
+  /** Issues closed by a merged pull request, per 24 hours over the last 7 days, oldest first: the last is
+   * the 24 h up to now. */
+  merged7d: number[];
   /** The lanes for the last-24-hours chart, one per project, sorted by total activity. */
   lanes: Lane[];
 }

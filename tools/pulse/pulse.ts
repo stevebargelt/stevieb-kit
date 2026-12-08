@@ -2,7 +2,7 @@
 // its error is shown in one line and the other source still shows.
 
 import type { GitHubClient, GitHubSource } from './github.js';
-import type { PipelineItem } from './pipeline.js';
+import { mergedPerDay, type PipelineItem } from './pipeline.js';
 import type { AgentRun } from './runs.js';
 import type { Session, SessionSource } from './sessions.js';
 import { makeState, type PulseState } from './state.js';
@@ -84,6 +84,7 @@ export class Pulse {
         runs: this.runs,
         sessions: this.sessions,
         items: this.items,
+        merged7d: mergedPerDay(gh?.source.mergedAt ?? [], now),
       },
       now,
     );

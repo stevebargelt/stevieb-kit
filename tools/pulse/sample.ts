@@ -35,13 +35,13 @@ export function sampleState(now: Date, seed = 4313): PulseState {
     runs.push({
       kind: 'run', id: `sample#${i}`, project, repo: `example/${project}`, job: pick(JOBS), title: pick(TITLES),
       state: 'done', conclusion: r() < 0.15 ? 'failure' : 'success', start: iso(start), end: iso(end),
-      url: `https://github.com/example/${project}/actions`,
+      url: `https://github.com/example/${project}/actions`, pr: null,
     });
   }
   runs.push(
-    { kind: 'run', id: 'sample#w1', project: 'acorn', repo: 'example/acorn', job: 'build', title: 'Add CSV export to reports', state: 'working', conclusion: null, start: iso(nowMs - 11 * min), end: null, url: 'https://github.com/example/acorn/actions' },
-    { kind: 'run', id: 'sample#w2', project: 'cedar-api', job: 'review', repo: 'example/cedar-api', title: 'Paginate the audit log', state: 'working', conclusion: null, start: iso(nowMs - 3 * min), end: null, url: 'https://github.com/example/cedar-api/actions' },
-    { kind: 'run', id: 'sample#q1', project: 'birch-app', repo: 'example/birch-app', job: 'build', title: 'Dark mode for settings', state: 'waiting', conclusion: null, start: iso(nowMs - 292 * min), end: null, url: 'https://github.com/example/birch-app/actions' },
+    { kind: 'run', id: 'sample#w1', project: 'acorn', repo: 'example/acorn', job: 'build', title: 'Add CSV export to reports', state: 'working', conclusion: null, start: iso(nowMs - 11 * min), end: null, url: 'https://github.com/example/acorn/actions', pr: null },
+    { kind: 'run', id: 'sample#w2', project: 'cedar-api', job: 'review', repo: 'example/cedar-api', title: 'Paginate the audit log', state: 'working', conclusion: null, start: iso(nowMs - 3 * min), end: null, url: 'https://github.com/example/cedar-api/actions', pr: 61 },
+    { kind: 'run', id: 'sample#q1', project: 'birch-app', repo: 'example/birch-app', job: 'build', title: 'Dark mode for settings', state: 'waiting', conclusion: null, start: iso(nowMs - 292 * min), end: null, url: 'https://github.com/example/birch-app/actions', pr: null },
   );
   const session = (kind: 'claude' | 'codex', id: string, project: string, title: string, lastAgo: number, subagents: number, spans: [number, number][]): Session => {
     const ts: number[] = [];
@@ -55,7 +55,9 @@ export function sampleState(now: Date, seed = 4313): PulseState {
     session('codex', 's3', 'cedar-api', 'Codex session', 0, 0, [[25, 0]]),
     session('claude', 's4', 'birch-app', 'Triage the backlog', 400, 0, [[700, 400]]),
   ];
-  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items: sampleItems(now, runs) }, now);
+  const items = sampleItems(now, runs);
+  const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === 'merged').length];
+  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items, merged7d }, now);
 }
 
 /** The prototype's pipeline (#61), plus a `ready` item and a `building` item no run is working on: every stage
