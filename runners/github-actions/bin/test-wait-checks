@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# test-wait-checks — runs templates/agent-runner/wait-checks.sh against a stand-in `gh`.
+#
+#   test-wait-checks        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: `gh` is a stand-in. Its `api` call (the base branch's required
+# status checks) prints $PROTECTION and exits $PROTECTION_EXIT, the way the real `gh api` prints
+# an error body to stdout and ignores --jq when the call fails. `pr checks` prints $CHECKS.
+# Each case runs with --limit-minutes 0: a script that waits on the wrong checks times out on
+# its first poll (exit 2) instead of passing.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$HOME_REPO/templates/agent-runner/wait-checks.sh"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") echo main ;;
+  "pr checks") printf '%s\n' "${CHECKS:-[]}" ;;
+  "api "*) printf '%s\n' "${PROTECTION:-}"; exit "${PROTECTION_EXIT:-0}" ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH"
+
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# run <protection> <protection exit> <checks json>: sets $out and $code.
+run() {
+  out=$(PROTECTION="$1" PROTECTION_EXIT="$2" CHECKS="$3" timeout 20 "$SCRIPT" 7 --limit-minutes 0 2>&1)
+  code=$?
+}
+
+check_pass='[{"name":"check","bucket":"pass","link":"https://example.invalid/1"}]'
+forbidden='{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest","status":"403"}'
+
+case="protection call fails with an error body: waits on check, passes when check passes"
+run "$forbidden" 1 "$check_pass"
+if [[ $code -eq 0 && "$out" == *"waiting on: check "* && "$out" == *"PASSED:check"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="protection answer that is not check names (exit 0): falls back to check"
+run "$forbidden" 0 "$check_pass"
+if [[ $code -eq 0 && "$out" == *"waiting on: check "* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="protection with real contexts: waits on them, not on check"
+run "build test" 0 '[{"name":"build","bucket":"pass","link":"l"},{"name":"test","bucket":"pass","link":"l"}]'
+if [[ $code -eq 0 && "$out" == *"waiting on: build test "* && "$out" == *"PASSED:build test"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="protection with real contexts: one still missing is waited on"
+run "build test" 0 '[{"name":"build","bucket":"pass","link":"l"},{"name":"check","bucket":"pass","link":"l"}]'
+if [[ $code -eq 2 && "$out" == *"missing: test"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="a failing required check exits 1"
+run "" 1 '[{"name":"check","bucket":"fail","link":"https://example.invalid/2"}]'
+if [[ $code -eq 1 && "$out" == *"FAILED: check"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="the installed copy matches the template"
+if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/wait-checks.sh"; then pass "$case"
+else fail "$case" "update .github/agent-runner/wait-checks.sh from the template"; fi
+
+(( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
+echo "all cases passed"
