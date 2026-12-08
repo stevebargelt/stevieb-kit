@@ -29,8 +29,8 @@ export function renderBody(state: PulseState, nowMs: number): string {
   const finished = state.runs.filter((r) => r.state === 'done').length;
   const items = state.items;
   const from = nowMs - 24 * 3600_000;
-  // The item an agent run is on: the pull request it runs on, else the issue whose title it carries.
-  const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && ((r.pr !== null && i.pr === r.pr) || i.title === r.title));
+  // The item an agent run is on: the pull request it runs on, else (a run on no PR) the issue whose title it carries.
+  const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
 
   // Hero: the verdict, then four numbers.
   const stuck = items
@@ -144,7 +144,7 @@ export function renderBody(state: PulseState, nowMs: number): string {
         project: s.project,
         job: (s.kind === 'codex' ? 'Codex session' : 'Claude session') + (s.subagents ? ` · ${s.subagents} subagent${s.subagents === 1 ? '' : 's'}` : ''),
         // A Codex session has no title of its own: show its folder, and say "Codex session" only on the job line.
-        title: s.kind === 'codex' && s.title === 'Codex session' ? ((s.cwd ?? '').split('/').filter(Boolean).pop() ?? '') : s.title,
+        title: s.kind === 'codex' && s.title === 'Codex session' ? ((s.cwd ?? '').split('/').filter(Boolean).pop() ?? s.project) : s.title,
         url: '',
       })),
   ].sort((a, b) => order[a.state] - order[b.state] || Date.parse(a.start) - Date.parse(b.start));
@@ -261,7 +261,7 @@ h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font
 #pipeline .rowh{font-weight:600}#pipeline .cell{display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start}
 .chip{display:inline-flex;gap:6px;align-items:baseline;background:#222;border:1px solid #333;border-radius:5px;padding:2px 7px;font-size:12px}
 .chip span{color:#9c9c9c}.chip.stuck{border-color:#dc3c3d;box-shadow:inset 3px 0 0 #dc3c3d}.chip.warn{border-color:#e0a526}
-.chip.live{box-shadow:inset 3px 0 0 #338ced}.chip.blocked{border-style:dashed}.chip.done{opacity:.55}
+.chip.live{box-shadow:inset 3px 0 0 #338ced}.chip.stuck.live{box-shadow:inset 3px 0 0 #dc3c3d,inset 6px 0 0 #338ced}.chip.blocked{border-style:dashed}.chip.done{opacity:.55}
 #tip{position:fixed;z-index:9;pointer-events:none;white-space:pre-line;background:#000;border:1px solid #3a3a3a;border-radius:6px;padding:6px 8px;font-size:12px;max-width:320px}
 .legend{list-style:none;display:flex;gap:12px;margin:8px 0 0;padding:0;color:#9c9c9c}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}

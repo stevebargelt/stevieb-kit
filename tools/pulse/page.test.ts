@@ -48,6 +48,9 @@ describe('the page with pulse --sample', () => {
     const since = (id: string) => Date.parse(state.items.find((i) => i.id === id)!.since);
     const highs = rows.filter((r) => r[1] === 'high').map((r) => since(r[0]));
     expect(highs).toEqual([...highs].sort((a, b) => a - b));
+    const meds = rows.filter((r) => r[1] === 'med').map((r) => since(r[0]));
+    expect(meds.length).toBeGreaterThan(1);
+    expect(meds).toEqual([...meds].sort((a, b) => a - b));
     expect(needs).toContain('<div class="proj">acorn</div><div class="what">#39 · PR #52</div>');
     expect(needs).toContain('<code>gh pr edit 52 --repo example/acorn --add-label agent-review</code><button type="button" data-copy="gh pr edit 52 --repo example/acorn --add-label agent-review">Copy</button>');
   });
@@ -119,9 +122,49 @@ describe('the Now cards', () => {
     expect(codex.match(/Codex session/g)).toHaveLength(1);
     expect(codex).toContain('<span class="title">cedar-api</span>');
   });
+
+  it('shows a Codex session with no title and no folder as its project', () => {
+    const s = sampleState(now);
+    const c = s.sessions.find((x) => x.kind === 'codex')!;
+    c.cwd = null;
+    c.project = 'elm';
+    const codex = renderBody(s, now.getTime()).match(/<div class="card working" style="border-left-color:#00a888">.*?<\/div>/)![0];
+    expect(codex).toContain('<span class="title">elm</span>');
+  });
+
+  it('matches a run on a pull request by that pull request only, not by a title another issue shares', () => {
+    const s = sampleState(now);
+    const w = s.runs.find((r) => r.id === 'sample#w1')!;
+    w.pr = 999;
+    const out = renderBody(s, now.getTime());
+    expect(out).toContain('<span class="job">build · PR #999</span>');
+    expect(out).not.toContain('<span class="job">build · #44');
+    expect(out).toContain('<span class="chip" data-open="example/acorn#44"');
+  });
 });
 
 describe('renderBody', () => {
+  it('sums agent-run time inside the 24-hour window, leaving out waiting runs', () => {
+    const s = sampleState(now);
+    const t = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+    const base = { kind: 'run' as const, project: 'acorn', repo: 'example/acorn', job: 'build', title: 'x', url: '', pr: null };
+    s.runs = [
+      { ...base, id: 'a', state: 'done', conclusion: 'success', start: t(26 * 60), end: t(23 * 60) }, // 1 h inside
+      { ...base, id: 'b', state: 'working', conclusion: null, start: t(30), end: null }, // 0.5 h
+      { ...base, id: 'c', state: 'waiting', conclusion: null, start: t(120), end: null }, // not counted
+    ];
+    expect(renderBody(s, now.getTime())).toContain('<b>1.5h</b><span>runner time in 24 h</span><small>1 agent runs finished · 1 waiting</small>');
+  });
+
+  it('keeps a stuck chip’s red edge when an agent run is also on it', () => {
+    const s = sampleState(now);
+    const it44 = s.items.find((i) => i.id === 'example/acorn#44')!;
+    it44.stuck = { sev: 'high', why: 'w', fix: 'f' };
+    const out = renderPage(s, now.getTime());
+    expect(out).toContain('<span class="chip stuck live" data-open="example/acorn#44"');
+    expect(out).toContain('.chip.stuck.live{box-shadow:inset 3px 0 0 #dc3c3d,inset 6px 0 0 #338ced}');
+  });
+
   it('with no items, says Nothing is stuck and Nothing in the pipeline, and the verdict is All moving', () => {
     const s = sampleState(now);
     s.items = [];

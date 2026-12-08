@@ -40,10 +40,11 @@ var STUCK_AFTER_MS = {
 };
 var MERGED_WITHIN_MS = 24 * 60 * MIN;
 var SPARK_DAYS = 7;
+var SPARK_DAY_MS = 24 * 60 * MIN;
 function mergedPerDay(mergedAt, now2) {
   const out = new Array(SPARK_DAYS).fill(0);
   for (const at of mergedAt) {
-    const ago = Math.floor((now2.getTime() - Date.parse(at)) / MERGED_WITHIN_MS);
+    const ago = Math.floor((now2.getTime() - Date.parse(at)) / SPARK_DAY_MS);
     if (ago >= 0 && ago < SPARK_DAYS) out[SPARK_DAYS - 1 - ago]++;
   }
   return out;
@@ -351,7 +352,7 @@ var GitHubSource = class {
     for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
   }
-  /** When each pull request that closes an issue merged, over the last `SPARK_DAYS`, in every repository read
+  /** When each issue a merged pull request closes was merged (its newest merge), over the last `SPARK_DAYS`, in every repository read
    * by `readPipeline`. */
   get mergedAt() {
     return [...this.merges.values()].flat();
@@ -386,7 +387,7 @@ var GitHubSource = class {
     }
     const open = (await this.gh.get(`/repos/${repo}/pulls?state=open&per_page=100`)).body ?? [];
     const closed = [];
-    const reach = now2.getTime() - SPARK_DAYS * MERGED_WITHIN_MS;
+    const reach = now2.getTime() - SPARK_DAYS * SPARK_DAY_MS;
     for (let page = 1; page <= MAX_CLOSED_PAGES; page++) {
       const more = page === 1 ? "" : `&page=${page}`;
       const got = (await this.gh.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=${CLOSED_PER_PAGE}${more}`)).body ?? [];
@@ -394,7 +395,15 @@ var GitHubSource = class {
       const oldest = got[got.length - 1];
       if (got.length < CLOSED_PER_PAGE || Date.parse(oldest.updated_at) < reach) break;
     }
-    this.merges.set(repo, closed.filter((p) => p.merged_at && Date.parse(p.merged_at) >= reach && linkedIssues(p.body).length > 0).map((p) => p.merged_at));
+    const mergeOf = /* @__PURE__ */ new Map();
+    for (const p of closed) {
+      if (!p.merged_at || Date.parse(p.merged_at) < reach) continue;
+      for (const n of linkedIssues(p.body)) {
+        const had = mergeOf.get(n);
+        if (!had || Date.parse(had) < Date.parse(p.merged_at)) mergeOf.set(n, p.merged_at);
+      }
+    }
+    this.merges.set(repo, [...mergeOf.values()]);
     const merged = closed.filter((p) => p.merged_at && now2.getTime() - Date.parse(p.merged_at) <= MERGED_WITHIN_MS);
     const prOf = /* @__PURE__ */ new Map();
     const byNumber = (a, b) => a.number - b.number;
@@ -894,7 +903,7 @@ function renderBody(state, nowMs) {
   const finished = state.runs.filter((r) => r.state === "done").length;
   const items = state.items;
   const from = nowMs - 24 * 36e5;
-  const itemOf = (r) => items.find((i) => i.repo === r.repo && (r.pr !== null && i.pr === r.pr || i.title === r.title));
+  const itemOf = (r) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
   const stuck = items.filter((i) => i.stuck).sort((a, b) => a.stuck.sev === b.stuck.sev ? Date.parse(a.since) - Date.parse(b.since) : a.stuck.sev === "high" ? -1 : 1);
   const high = stuck.filter((i) => i.stuck.sev === "high").length;
   const inFlight = items.filter((i) => i.stage !== "merged");
@@ -961,7 +970,7 @@ in stage ${age}`) + (i.stuck ? `
       project: s.project,
       job: (s.kind === "codex" ? "Codex session" : "Claude session") + (s.subagents ? ` \xB7 ${s.subagents} subagent${s.subagents === 1 ? "" : "s"}` : ""),
       // A Codex session has no title of its own: show its folder, and say "Codex session" only on the job line.
-      title: s.kind === "codex" && s.title === "Codex session" ? (s.cwd ?? "").split("/").filter(Boolean).pop() ?? "" : s.title,
+      title: s.kind === "codex" && s.title === "Codex session" ? (s.cwd ?? "").split("/").filter(Boolean).pop() ?? s.project : s.title,
       url: ""
     }))
   ].sort((a, b) => order[a.state] - order[b.state] || Date.parse(a.start) - Date.parse(b.start));
@@ -1063,7 +1072,7 @@ h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font
 #pipeline .rowh{font-weight:600}#pipeline .cell{display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start}
 .chip{display:inline-flex;gap:6px;align-items:baseline;background:#222;border:1px solid #333;border-radius:5px;padding:2px 7px;font-size:12px}
 .chip span{color:#9c9c9c}.chip.stuck{border-color:#dc3c3d;box-shadow:inset 3px 0 0 #dc3c3d}.chip.warn{border-color:#e0a526}
-.chip.live{box-shadow:inset 3px 0 0 #338ced}.chip.blocked{border-style:dashed}.chip.done{opacity:.55}
+.chip.live{box-shadow:inset 3px 0 0 #338ced}.chip.stuck.live{box-shadow:inset 3px 0 0 #dc3c3d,inset 6px 0 0 #338ced}.chip.blocked{border-style:dashed}.chip.done{opacity:.55}
 #tip{position:fixed;z-index:9;pointer-events:none;white-space:pre-line;background:#000;border:1px solid #3a3a3a;border-radius:6px;padding:6px 8px;font-size:12px;max-width:320px}
 .legend{list-style:none;display:flex;gap:12px;margin:8px 0 0;padding:0;color:#9c9c9c}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}

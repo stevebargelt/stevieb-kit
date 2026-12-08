@@ -131,7 +131,7 @@ that these keys are exactly the ones a reading has.
     "events": [{ "at": "2026-01-02T09:00:00Z", "what": "labelled ready-for-agent" }], // label and PR events, oldest first
     "stuck": { "sev": "high", "why": "Green for 2h 10m; waiting on nothing but the agent-review label", "fix": "gh pr edit 52 --repo owner/acorn --add-label agent-review" } // or null
   }],
-  "merged7d": [3, 5, 2, 6, 4, 7, 5],        // PRs that close an issue merged per 24 h over 7 days, oldest first; last is the 24 h up to now
+  "merged7d": [3, 5, 2, 6, 4, 7, 5],        // issues closed by a merged PR per 24 h over 7 days, oldest first; last is the 24 h up to now
   "lanes": [{                               // the 24-hour chart: one lane per project, busiest first
     "project": "acorn",
     "rows": 2,

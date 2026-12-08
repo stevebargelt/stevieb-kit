@@ -194,6 +194,20 @@ describe('GitHubSource pipeline', () => {
     expect(src.mergedAt.sort()).toEqual([at(30 * 60), at(120)]);
   });
 
+  it('counts a merge per issue closed: two for a PR closing two issues, one for an issue two PRs close', async () => {
+    const r = routes() as Record<string, unknown>;
+    r['/repos/owner/acorn/pulls?state=closed&sort=updated&direction=desc&per_page=50'] = { status: 200, body: [
+      pull(90, 'Closes #70, closes #71', { state: 'closed', merged_at: at(60), updated_at: at(60) }),
+      pull(89, 'Closes #72', { state: 'closed', merged_at: at(120), updated_at: at(120) }),
+      pull(88, 'Closes #72', { state: 'closed', merged_at: at(60 * 30), updated_at: at(60 * 30) }),
+    ] };
+    const { fetchFn } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    await src.readPipeline(now);
+    expect(src.mergedAt.sort()).toEqual([at(120), at(60), at(60)]);
+  });
+
   it('sends If-None-Match on every request after the first read, and reuses each 304', async () => {
     const { fetchFn, calls } = fakeGitHub(routes(), true);
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
