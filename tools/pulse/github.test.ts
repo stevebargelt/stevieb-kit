@@ -104,6 +104,38 @@ describe('GitHubSource', () => {
     await src.read(new Date(now.getTime() + 15 * 60_000));
     expect(calls.filter((c) => c.url.includes('/user/repos'))).toHaveLength(2);
   });
+
+  it('backfills the completed agent runs of the last 7 days, with their jobs', async () => {
+    const r = routes() as Record<string, unknown>;
+    r['/repos/owner/acorn/actions/runs'] = { status: 200, body: { workflow_runs: [
+      { id: 1, name: 'Agent', display_title: 'Three days ago', status: 'completed', conclusion: 'success', created_at: '2026-03-02T09:00:00Z', html_url: 'u1' },
+      { id: 4, name: 'Agent', display_title: 'Eight days ago', status: 'completed', conclusion: 'success', created_at: '2026-02-26T09:00:00Z', html_url: 'u4' },
+      { id: 2, name: 'Agent', display_title: 'Skipped', status: 'completed', conclusion: 'skipped', created_at: '2026-03-02T09:00:00Z', html_url: 'u2' },
+    ] } };
+    r['/repos/owner/acorn/actions/runs/1/jobs'] = { status: 200, body: { jobs: [
+      { id: 10, name: 'implement', status: 'completed', conclusion: 'failure', started_at: '2026-03-02T09:01:00Z', completed_at: '2026-03-02T09:30:00Z', html_url: 'j10', steps: [{ name: 'Run anthropics/claude-code-action@v1' }] },
+    ] } };
+    r['/repos/owner/acorn/actions/runs/4/jobs'] = { status: 200, body: { jobs: [
+      { id: 40, name: 'implement', status: 'completed', conclusion: 'success', started_at: '2026-02-26T09:01:00Z', completed_at: '2026-02-26T09:30:00Z', html_url: 'j40', steps: [{ name: 'Run anthropics/claude-code-action@v1' }] },
+    ] } };
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    const got = await src.backfill(now);
+    expect(got.runs.map((a) => [a.id, a.title, a.conclusion])).toEqual([['owner/acorn#job10', 'Three days ago', 'failure']]);
+    expect(got.jobs['owner/acorn#job10'].id).toBe(10);
+    const list = calls.find((c) => c.url.includes('/actions/runs?'))!.url;
+    expect(list).toContain('status=completed&created=%3E%3D2026-02-26&per_page=100&page=1');
+    expect(calls.some((c) => c.url.includes('/runs/2/jobs'))).toBe(false);
+  });
+
+  it('reads up to 20 pages of runs per repository in a backfill', async () => {
+    const r = routes() as Record<string, unknown>;
+    const full = Array.from({ length: 100 }, (_, i) => ({ id: 1000 + i, name: 'CI', display_title: 'ci', status: 'completed', conclusion: 'success', created_at: '2026-03-02T09:00:00Z', html_url: '' }));
+    r['/repos/owner/acorn/actions/runs'] = { status: 200, body: { workflow_runs: full } };
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    await new GitHubSource(new GitHubClient(fetchFn, 't')).backfill(now);
+    expect(calls.filter((c) => c.url.includes('/actions/runs?')).map((c) => new URL(c.url).searchParams.get('page'))).toEqual(Array.from({ length: 20 }, (_, i) => String(i + 1)));
+  });
 });
 
 describe('GitHubSource pipeline', () => {

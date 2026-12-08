@@ -55,7 +55,7 @@ describe('SessionSource', () => {
     fs.utimesSync(file, mtime, mtime);
   };
 
-  it('finds Claude and Codex transcripts changed in the last 24 h, with titles, state and working subagents', () => {
+  it('finds Claude and Codex transcripts changed in the last 7 days, with titles, state and working subagents', () => {
     const now = new Date('2026-03-05T12:00:00Z');
     const ago = (ms: number) => new Date(now.getTime() - ms);
     const claude = path.join(home, 'claude');
@@ -65,25 +65,31 @@ describe('SessionSource', () => {
       [
         { timestamp: '2026-03-05T11:58:00Z', cwd: '/home/o/code/acorn', aiTitle: 'AI title' },
         { timestamp: '2026-03-05T11:59:30Z', customTitle: 'My title' },
-        { timestamp: '2026-03-03T00:00:00Z' },
+        { timestamp: '2026-02-20T00:00:00Z' },
       ].map((o) => JSON.stringify(o)).join('\n') + '\n',
       ago(30_000),
     );
     write(path.join(proj, 'abc', 'subagents', 'a1.jsonl'), '{}\n', ago(10_000));
     write(path.join(proj, 'abc', 'subagents', 'a2.jsonl'), '{}\n', ago(10 * 60_000));
     write(path.join(proj, 'idle.jsonl'), JSON.stringify({ timestamp: '2026-03-05T11:50:00Z', cwd: '/home/o/code/worktrees/birch/x', aiTitle: 'Idle one' }) + '\n', ago(10 * 60_000));
-    write(path.join(proj, 'stale.jsonl'), '{}\n', ago(25 * 3600_000));
+    write(path.join(proj, 'stale.jsonl'), '{}\n', ago(8 * 24 * 3600_000));
+    write(path.join(proj, 'lastweek.jsonl'), JSON.stringify({ timestamp: '2026-02-27T10:00:00Z', cwd: '/home/o/code/acorn', aiTitle: 'Six days ago' }) + '\n', ago(6 * 24 * 3600_000));
     const codex = path.join(home, 'codex');
     write(path.join(codex, 'sessions', '2026', '03', '04', 'rollout-1.jsonl'), JSON.stringify({ timestamp: '2026-03-04T23:00:00Z', payload: { cwd: '/srv/cedar' } }) + '\n', ago(13 * 3600_000));
+    write(path.join(codex, 'sessions', '2026', '02', '26', 'rollout-old.jsonl'), JSON.stringify({ timestamp: '2026-02-26T13:00:00Z', payload: { cwd: '/srv/cedar' } }) + '\n', ago(6.9 * 24 * 3600_000));
+    write(path.join(codex, 'sessions', '2026', '02', '25', 'rollout-gone.jsonl'), JSON.stringify({ timestamp: '2026-02-25T13:00:00Z', payload: { cwd: '/srv/cedar' } }) + '\n', ago(6.9 * 24 * 3600_000));
 
     const src = new SessionSource({ claudeDir: claude, codexDir: codex, codeRoot: '/home/o/code' });
     const got = src.read(now).sort((a, b) => a.id.localeCompare(b.id));
     expect(got.map((s) => [s.kind, s.id, s.project, s.title, s.state, s.subagents])).toEqual([
       ['claude', 'abc', 'acorn', 'My title', 'working', 1],
       ['claude', 'idle', 'birch', 'Idle one', 'idle', 0],
+      ['claude', 'lastweek', 'acorn', 'Six days ago', 'ended', 0],
       ['codex', 'rollout-1', 'cedar', 'Codex session', 'ended', 0],
+      // Codex: today's folder and the 7 days before, not the 8th.
+      ['codex', 'rollout-old', 'cedar', 'Codex session', 'ended', 0],
     ]);
-    // the timestamp older than 24 h is dropped from the bars
+    // the timestamp older than 7 days is dropped from the bars
     expect(got[0].segments).toEqual([{ start: '2026-03-05T11:58:00.000Z', end: '2026-03-05T11:59:30.000Z' }]);
   });
 

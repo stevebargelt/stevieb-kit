@@ -35,6 +35,9 @@ const DAY = 24 * 3600_000;
 const REPO_RECHECK_MS = 15 * 60_000;
 const ACTIVE_DAYS = 60;
 const MAX_RUN_PAGES = 5;
+/** The backfill reads the runs of the last `BACKFILL_DAYS`, up to this many pages of 100 per repository. */
+export const MAX_BACKFILL_PAGES = 20;
+export const BACKFILL_DAYS = 7;
 /** Closed pull requests are read 50 a page, newest updated first, until a page reaches back `SPARK_DAYS`. */
 const CLOSED_PER_PAGE = 50;
 const MAX_CLOSED_PAGES = 4;
@@ -187,6 +190,42 @@ export class GitHubSource {
    * by `readPipeline`. */
   get mergedAt(): string[] {
     return [...this.merges.values()].flat();
+  }
+
+  /** The completed agent runs of the last 7 days in every repository, and their jobs: what the history store
+   * is filled from when pulse starts. Reads up to `MAX_BACKFILL_PAGES` pages of runs per repository, and the
+   * jobs of each completed Agent run. The client forgets these answers at its next sweep. */
+  async backfill(now: Date): Promise<{ runs: AgentRun[]; jobs: Record<string, GhJob> }> {
+    const floor = new Date(now.getTime() - BACKFILL_DAYS * DAY).toISOString().slice(0, 10);
+    const since = now.getTime() - BACKFILL_DAYS * DAY;
+    const out: AgentRun[] = [];
+    const jobsOf: Record<string, GhJob> = {};
+    for (const repo of await this.listRepos(now)) {
+      const runs: GhRun[] = [];
+      for (let page = 1; page <= MAX_BACKFILL_PAGES; page++) {
+        const res = await this.gh.get<{ workflow_runs: GhRun[] }>(
+          `/repos/${repo}/actions/runs?status=completed&created=%3E%3D${floor}&per_page=100&page=${page}`,
+        );
+        const got = res.body?.workflow_runs ?? [];
+        runs.push(...got);
+        if (got.length < 100) break;
+      }
+      for (const run of runs.filter((r) => r.status === 'completed' && isAgentWorkflowRun(r))) {
+        const jobs = this.doneJobs.get(run.id) ?? (await this.gh.get<{ jobs: GhJob[] }>(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)).body?.jobs ?? [];
+        for (const a of toAgentRuns(repo, run, jobs)) {
+          if (a.state !== 'done' || a.end === null || Date.parse(a.end) < since) continue;
+          out.push(a);
+          const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
+          if (job) jobsOf[a.id] = job;
+        }
+      }
+    }
+    return { runs: out, jobs: jobsOf };
+  }
+
+  /** An agent run's job, as the last read found it, or undefined. */
+  job(runId: string): GhJob | undefined {
+    return this.jobOf.get(runId);
   }
 
   /** An agent run's job steps, as the last read found them. */

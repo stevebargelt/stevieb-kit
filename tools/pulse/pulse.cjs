@@ -27,7 +27,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 // main.ts
 var import_node_child_process = require("node:child_process");
 var import_node_os = __toESM(require("node:os"), 1);
-var import_node_path2 = __toESM(require("node:path"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
 
 // pipeline.ts
 var MIN = 6e4;
@@ -249,6 +249,8 @@ var DAY = 24 * 36e5;
 var REPO_RECHECK_MS = 15 * 6e4;
 var ACTIVE_DAYS = 60;
 var MAX_RUN_PAGES = 5;
+var MAX_BACKFILL_PAGES = 20;
+var BACKFILL_DAYS = 7;
 var CLOSED_PER_PAGE = 50;
 var MAX_CLOSED_PAGES = 4;
 var GitHubClient = class {
@@ -263,8 +265,8 @@ var GitHubClient = class {
   used = /* @__PURE__ */ new Set();
   /** `x-ratelimit-remaining` from the latest response, or null before the first. */
   rateRemaining = null;
-  async get(path3) {
-    const url = path3.startsWith("http") ? path3 : API + path3;
+  async get(path4) {
+    const url = path4.startsWith("http") ? path4 : API + path4;
     const headers = {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${this.token}`,
@@ -279,7 +281,7 @@ var GitHubClient = class {
     if (left !== null) this.rateRemaining = Number(left);
     if (res.status === 304 && hit) return { status: 200, body: hit.body };
     if (res.status === 404) return { status: 404, body: null };
-    if (!res.ok) throw new Error(`GitHub ${res.status} for ${path3.replace(/\?.*/, "")}`);
+    if (!res.ok) throw new Error(`GitHub ${res.status} for ${path4.replace(/\?.*/, "")}`);
     const body = await res.json();
     const etag = res.headers.get("etag");
     if (etag) this.cache.set(url, { etag, body });
@@ -376,6 +378,40 @@ var GitHubSource = class {
    * by `readPipeline`. */
   get mergedAt() {
     return [...this.merges.values()].flat();
+  }
+  /** The completed agent runs of the last 7 days in every repository, and their jobs: what the history store
+   * is filled from when pulse starts. Reads up to `MAX_BACKFILL_PAGES` pages of runs per repository, and the
+   * jobs of each completed Agent run. The client forgets these answers at its next sweep. */
+  async backfill(now2) {
+    const floor = new Date(now2.getTime() - BACKFILL_DAYS * DAY).toISOString().slice(0, 10);
+    const since = now2.getTime() - BACKFILL_DAYS * DAY;
+    const out = [];
+    const jobsOf = {};
+    for (const repo of await this.listRepos(now2)) {
+      const runs = [];
+      for (let page = 1; page <= MAX_BACKFILL_PAGES; page++) {
+        const res = await this.gh.get(
+          `/repos/${repo}/actions/runs?status=completed&created=%3E%3D${floor}&per_page=100&page=${page}`
+        );
+        const got = res.body?.workflow_runs ?? [];
+        runs.push(...got);
+        if (got.length < 100) break;
+      }
+      for (const run of runs.filter((r) => r.status === "completed" && isAgentWorkflowRun(r))) {
+        const jobs = this.doneJobs.get(run.id) ?? (await this.gh.get(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`)).body?.jobs ?? [];
+        for (const a of toAgentRuns(repo, run, jobs)) {
+          if (a.state !== "done" || a.end === null || Date.parse(a.end) < since) continue;
+          out.push(a);
+          const job = jobs.find((j) => a.id === `${repo}#job${j.id}`);
+          if (job) jobsOf[a.id] = job;
+        }
+      }
+    }
+    return { runs: out, jobs: jobsOf };
+  }
+  /** An agent run's job, as the last read found it, or undefined. */
+  job(runId) {
+    return this.jobOf.get(runId);
   }
   /** An agent run's job steps, as the last read found them. */
   steps(runId, now2) {
@@ -474,6 +510,68 @@ var GitHubSource = class {
   }
 };
 
+// history.ts
+var import_node_fs = __toESM(require("node:fs"), 1);
+var import_node_path = __toESM(require("node:path"), 1);
+var KEEP_MS = 8 * 24 * 36e5;
+function emptyHistory() {
+  return { runs: [], jobs: {} };
+}
+function pruneHistory(h, now2) {
+  const since = now2.getTime() - KEEP_MS;
+  const runs = h.runs.filter((r) => r.end !== null && Date.parse(r.end) >= since);
+  const jobs = {};
+  for (const r of runs) if (h.jobs[r.id]) jobs[r.id] = h.jobs[r.id];
+  return { runs, jobs };
+}
+function mergeHistory(h, runs, jobs, now2) {
+  const byId = new Map(h.runs.map((r) => [r.id, r]));
+  const merged = { ...h.jobs };
+  for (const r of runs) {
+    if (r.state !== "done" || r.end === null) continue;
+    byId.set(r.id, r);
+    if (jobs[r.id]) merged[r.id] = jobs[r.id];
+  }
+  const sorted = [...byId.values()].sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.id.localeCompare(b.id));
+  return pruneHistory({ runs: sorted, jobs: merged }, now2);
+}
+function parseHistory(text) {
+  try {
+    const h = JSON.parse(text);
+    if (!h || !Array.isArray(h.runs) || typeof h.jobs !== "object" || h.jobs === null || Array.isArray(h.jobs)) return emptyHistory();
+    const runs = h.runs.filter(
+      (r) => !!r && typeof r === "object" && r.kind === "run" && typeof r.id === "string" && typeof r.project === "string" && typeof r.start === "string" && typeof r.end === "string"
+    );
+    return { runs, jobs: h.jobs };
+  } catch {
+    return emptyHistory();
+  }
+}
+function historyPath(platform, home2, env2) {
+  if (platform === "darwin") return import_node_path.default.join(home2, "Library", "Caches", "pulse", "history.json");
+  return import_node_path.default.join(env2.XDG_CACHE_HOME || import_node_path.default.join(home2, ".cache"), "pulse", "history.json");
+}
+var HistoryFile = class {
+  constructor(file) {
+    this.file = file;
+  }
+  file;
+  load() {
+    try {
+      return parseHistory(import_node_fs.default.readFileSync(this.file, "utf8"));
+    } catch {
+      return emptyHistory();
+    }
+  }
+  /** Writes a temporary file and renames it over the store, so a crash mid-write never leaves half a file. */
+  save(h) {
+    import_node_fs.default.mkdirSync(import_node_path.default.dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.tmp`;
+    import_node_fs.default.writeFileSync(tmp, JSON.stringify(h));
+    import_node_fs.default.renameSync(tmp, this.file);
+  }
+};
+
 // detail.ts
 var ISSUE_RUNS = 5;
 function itemOfRun(items, run) {
@@ -511,12 +609,13 @@ function buildLanes(runs, sessions, now2) {
   const byProject = /* @__PURE__ */ new Map();
   const add = (p, b) => byProject.set(p, [...byProject.get(p) ?? [], b]);
   for (const r of runs) {
-    add(r.project, { kind: "run", label: r.job, title: r.title, state: r.state, failed: r.conclusion === "failure" || r.conclusion === "timed_out", start: r.start, end: r.end });
+    add(r.project, { id: r.id, kind: "run", label: r.job, title: r.title, state: r.state, failed: r.conclusion === "failure" || r.conclusion === "timed_out", start: r.start, end: r.end });
   }
   for (const s of sessions) {
     for (const [i, seg] of s.segments.entries()) {
       const last = i === s.segments.length - 1;
       add(s.project, {
+        id: s.id,
         kind: s.kind,
         label: s.kind === "codex" ? "Codex session" : "Claude session",
         title: s.title,
@@ -542,6 +641,7 @@ function makeState(parts, now2) {
 var GITHUB_EVERY_MS = 3e4;
 var SESSIONS_EVERY_MS = 1e4;
 var PIPELINE_EVERY_MS = 6e4;
+var HISTORY_DAYS = 7;
 var Pulse = class {
   constructor(sources2) {
     this.sources = sources2;
@@ -557,6 +657,8 @@ var Pulse = class {
   sessionsRead = false;
   lastGithub = -Infinity;
   githubBusy = false;
+  history = null;
+  backfilled = false;
   /** Reads what is due at `now`. The sessions are read on every tick, even while a slow GitHub read is still
    * going: that read is not started again until it finishes. */
   async tick(now2) {
@@ -567,6 +669,13 @@ var Pulse = class {
       this.errors.set("sessions", e instanceof Error ? e.message : String(e));
     }
     this.sessionsRead = true;
+    if (!this.history) {
+      try {
+        this.history = this.sources.history?.load() ?? emptyHistory();
+      } catch {
+        this.history = emptyHistory();
+      }
+    }
     const gh = this.sources.github;
     if (!gh) {
       this.githubRead = true;
@@ -578,6 +687,22 @@ var Pulse = class {
     try {
       this.runs = await gh.source.read(now2);
       this.errors.delete("github");
+      if (!this.backfilled) {
+        this.backfilled = true;
+        try {
+          const back = await gh.source.backfill(now2);
+          this.remember(back.runs, back.jobs, now2);
+          this.errors.delete("history");
+        } catch (e) {
+          this.errors.set("history", e instanceof Error ? e.message : String(e));
+        }
+      }
+      const jobs = {};
+      for (const r of this.runs) {
+        const j = gh.source.job(r.id);
+        if (j && r.state === "done") jobs[r.id] = j;
+      }
+      this.remember(this.runs, jobs, now2);
       if (now2.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
         this.lastPipeline = now2.getTime();
         try {
@@ -594,12 +719,36 @@ var Pulse = class {
     }
     this.githubRead = true;
   }
+  /** Merges completed runs into the history store and writes it when it gained or lost a run. */
+  remember(runs, jobs, now2) {
+    const before = this.history ?? emptyHistory();
+    const after = mergeHistory(before, runs, jobs, now2);
+    this.history = after;
+    const changed = after.runs.length !== before.runs.length || after.runs.some((r, i) => r.id !== before.runs[i].id || r.end !== before.runs[i].end);
+    if (!changed || !this.sources.history) return;
+    try {
+      this.sources.history.save(after);
+      this.errors.delete("history store");
+    } catch (e) {
+      this.errors.set("history store", e instanceof Error ? e.message : String(e));
+    }
+  }
+  /** The live runs, and the stored runs of the last 7 days the live read no longer has. */
+  allRuns(now2) {
+    const since = now2.getTime() - HISTORY_DAYS * 24 * 36e5;
+    const live = new Set(this.runs.map((r) => r.id));
+    const old = (this.history?.runs ?? []).filter((r) => !live.has(r.id) && r.end !== null && Date.parse(r.end) >= since);
+    return [...old, ...this.runs];
+  }
   /** The drawer's detail for an id in the current reading, or null when it is not in it. */
   detail(id, now2) {
     const gh = this.sources.github?.source;
     return itemDetail(this.state(now2), id, {
       checkRuns: (itemId) => gh?.checkRuns(itemId, now2) ?? [],
-      steps: (runId) => gh?.steps(runId, now2) ?? [],
+      steps: (runId) => {
+        const job = gh?.job(runId) ?? this.history?.jobs[runId];
+        return (job?.steps ?? []).map((s) => toStep(s, now2.getTime()));
+      },
       session: (sid) => this.sources.sessions.detail(sid)
     });
   }
@@ -612,7 +761,7 @@ var Pulse = class {
         repoCount: gh?.source.repoCount ?? 0,
         rateRemaining: gh?.client.rateRemaining ?? null,
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
-        runs: this.runs,
+        runs: this.allRuns(now2),
         sessions: this.sessions,
         items: this.items,
         merged7d: mergedPerDay(gh?.source.mergedAt ?? [], now2)
@@ -623,11 +772,11 @@ var Pulse = class {
 };
 
 // sessions.ts
-var import_node_fs2 = __toESM(require("node:fs"), 1);
-var import_node_path = __toESM(require("node:path"), 1);
+var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_path2 = __toESM(require("node:path"), 1);
 
 // transcripts.ts
-var import_node_fs = __toESM(require("node:fs"), 1);
+var import_node_fs2 = __toESM(require("node:fs"), 1);
 var FIRST_READ_MAX = 16 * 1024 * 1024;
 var TOOL_ARG_MAX = 120;
 var TEXT_MAX = 300;
@@ -736,14 +885,14 @@ function scanUsage(line, facts) {
   }
 }
 function latestActivity(file, maxBytes = ACTIVITY_BYTES, count = ACTIVITY_ENTRIES) {
-  const size = import_node_fs.default.statSync(file).size;
+  const size = import_node_fs2.default.statSync(file).size;
   const from = Math.max(0, size - maxBytes - 1);
   const buf = Buffer.alloc(size - from);
-  const fd = import_node_fs.default.openSync(file, "r");
+  const fd = import_node_fs2.default.openSync(file, "r");
   try {
-    import_node_fs.default.readSync(fd, buf, 0, buf.length, from);
+    import_node_fs2.default.readSync(fd, buf, 0, buf.length, from);
   } finally {
-    import_node_fs.default.closeSync(fd);
+    import_node_fs2.default.closeSync(fd);
   }
   const lines = buf.toString("utf8").split("\n");
   if (from > 0) lines.shift();
@@ -783,8 +932,8 @@ function scanLines(lines, facts) {
 }
 var TranscriptTail = class {
   /** @param firstReadMax how far from the end a first read starts; FIRST_READ_MAX unless a test needs less. */
-  constructor(path3, firstReadMax = FIRST_READ_MAX) {
-    this.path = path3;
+  constructor(path4, firstReadMax = FIRST_READ_MAX) {
+    this.path = path4;
     this.firstReadMax = firstReadMax;
   }
   path;
@@ -796,7 +945,7 @@ var TranscriptTail = class {
   facts = emptyFacts();
   /** Reads what was appended and returns the complete lines it held. */
   read() {
-    const size = import_node_fs.default.statSync(this.path).size;
+    const size = import_node_fs2.default.statSync(this.path).size;
     let dropFirst = false;
     if (this.offset < 0 || size < this.offset) {
       if (this.offset >= 0) this.reset();
@@ -804,12 +953,12 @@ var TranscriptTail = class {
       dropFirst = this.offset > 0;
     }
     if (size === this.offset) return [];
-    const fd = import_node_fs.default.openSync(this.path, "r");
+    const fd = import_node_fs2.default.openSync(this.path, "r");
     const buf = Buffer.alloc(size - this.offset);
     try {
-      import_node_fs.default.readSync(fd, buf, 0, buf.length, this.offset);
+      import_node_fs2.default.readSync(fd, buf, 0, buf.length, this.offset);
     } finally {
-      import_node_fs.default.closeSync(fd);
+      import_node_fs2.default.closeSync(fd);
     }
     this.offset = size;
     const all = Buffer.concat([this.rest, buf]);
@@ -833,6 +982,7 @@ var WORKING_MS = 9e4;
 var IDLE_MS = 30 * 6e4;
 var GAP_MS = 10 * 6e4;
 var MIN_BAR_MS = 6e4;
+var SESSION_DAYS = 7;
 function sessionState(lastWriteMs, nowMs) {
   const age = nowMs - lastWriteMs;
   if (age <= WORKING_MS) return "working";
@@ -863,18 +1013,18 @@ function projectFromCwd(cwd, codeRoot) {
     if (rel[0] === "worktrees" && rel[1]) return rel[1];
     if (rel[0]) return rel[0];
   }
-  return import_node_path.default.basename(cwd) || cwd;
+  return import_node_path2.default.basename(cwd) || cwd;
 }
 function mtime(p) {
   try {
-    return import_node_fs2.default.statSync(p).mtimeMs;
+    return import_node_fs3.default.statSync(p).mtimeMs;
   } catch {
     return -Infinity;
   }
 }
 function list(dir) {
   try {
-    return import_node_fs2.default.readdirSync(dir).map((f) => import_node_path.default.join(dir, f));
+    return import_node_fs3.default.readdirSync(dir).map((f) => import_node_path2.default.join(dir, f));
   } catch {
     return [];
   }
@@ -889,20 +1039,20 @@ var SessionSource = class {
   paths;
   tails = /* @__PURE__ */ new Map();
   files(nowMs) {
-    const since = nowMs - DAY2;
+    const since = nowMs - SESSION_DAYS * DAY2;
     const out = [];
-    for (const proj of list(import_node_path.default.join(this.paths.claudeDir, "projects"))) {
+    for (const proj of list(import_node_path2.default.join(this.paths.claudeDir, "projects"))) {
       for (const f of list(proj)) if (f.endsWith(".jsonl") && mtime(f) >= since) out.push({ file: f, kind: "claude" });
     }
-    for (let back = 0; back <= 2; back++) {
-      const day = import_node_path.default.join(this.paths.codexDir, "sessions", ...ymd(new Date(nowMs - back * DAY2)));
+    for (let back = 0; back <= SESSION_DAYS; back++) {
+      const day = import_node_path2.default.join(this.paths.codexDir, "sessions", ...ymd(new Date(nowMs - back * DAY2)));
       for (const f of list(day)) if (f.endsWith(".jsonl") && mtime(f) >= since) out.push({ file: f, kind: "codex" });
     }
     return out;
   }
   read(now2) {
     const nowMs = now2.getTime();
-    const since = nowMs - DAY2;
+    const since = nowMs - SESSION_DAYS * DAY2;
     const seen = /* @__PURE__ */ new Set();
     const out = [];
     for (const { file, kind } of this.files(nowMs)) {
@@ -913,8 +1063,8 @@ var SessionSource = class {
       const f = tail.facts;
       f.timestamps = f.timestamps.filter((t) => t >= since);
       const last = mtime(file);
-      const id = import_node_path.default.basename(file, ".jsonl");
-      const subDir = import_node_path.default.join(import_node_path.default.dirname(file), id, "subagents");
+      const id = import_node_path2.default.basename(file, ".jsonl");
+      const subDir = import_node_path2.default.join(import_node_path2.default.dirname(file), id, "subagents");
       const subagents = kind === "claude" ? list(subDir).filter((s) => s.endsWith(".jsonl") && nowMs - mtime(s) <= WORKING_MS).length : 0;
       out.push({
         kind,
@@ -936,13 +1086,13 @@ var SessionSource = class {
   /** The usage summed while reading and the transcript's latest activity, for a session the last `read` found. */
   detail(id) {
     for (const [file, tail] of this.tails) {
-      if (import_node_path.default.basename(file, ".jsonl") !== id) continue;
+      if (import_node_path2.default.basename(file, ".jsonl") !== id) continue;
       let activity = [];
       try {
         activity = latestActivity(file);
       } catch {
       }
-      return { transcript: import_node_path.default.basename(file), usage: tail.facts.usage, activity };
+      return { transcript: import_node_path2.default.basename(file), usage: tail.facts.usage, activity };
     }
     return null;
   }
@@ -994,6 +1144,28 @@ function sampleState(now2, seed = 4313) {
     { kind: "run", id: "sample#w2", project: "cedar-api", job: "review", repo: "example/cedar-api", title: "Paginate the audit log", state: "working", conclusion: null, start: iso(nowMs - 3 * min), end: null, url: "https://github.com/example/cedar-api/actions", pr: 61, step: "Gate: pull request ready for review" },
     { kind: "run", id: "sample#q1", project: "birch-app", repo: "example/birch-app", job: "build", title: "Dark mode for settings", state: "waiting", conclusion: null, start: iso(nowMs - 292 * min), end: null, url: "https://github.com/example/birch-app/actions", pr: null, step: null }
   );
+  const rh = rng(seed + 1);
+  const older = [];
+  for (let i = 0; i < 90; i++) {
+    const project = PROJECTS[Math.floor(rh() * PROJECTS.length)];
+    const start = nowMs - Math.floor(24 * 60 + 60 + rh() * 6 * 24 * 60) * min;
+    const end = start + Math.floor(4 + rh() * 40) * min;
+    older.push({
+      kind: "run",
+      id: `sample#h${i}`,
+      project,
+      repo: `example/${project}`,
+      job: JOBS[Math.floor(rh() * JOBS.length)],
+      title: TITLES[Math.floor(rh() * TITLES.length)],
+      state: "done",
+      conclusion: rh() < 0.12 ? "failure" : "success",
+      start: iso(start),
+      end: iso(end),
+      url: `https://github.com/example/${project}/actions`,
+      pr: null,
+      step: null
+    });
+  }
   const session = (kind, id, project, title, lastAgo, subagents, spans, tx) => {
     const ts = [];
     for (const [a, b] of spans) for (let t = a; t >= b; t -= 2) ts.push(nowMs - t * min);
@@ -1006,11 +1178,13 @@ function sampleState(now2, seed = 4313) {
     session("claude", "s1", "acorn", "Plan the reports export", 1, 2, [[600, 540], [90, 1]], TX.s1),
     session("claude", "s2", "driftwood", "Grill the sync design", 7, 0, [[180, 120], [40, 7]], TX.s2),
     session("codex", "s3", "cedar-api", "Codex session", 0, 0, [[25, 0]], TX.s3),
-    session("claude", "s4", "birch-app", "Triage the backlog", 400, 0, [[700, 400]], TX.s4)
+    session("claude", "s4", "birch-app", "Triage the backlog", 400, 0, [[700, 400]], TX.s4),
+    session("claude", "s5", "driftwood", "Refactor the sync queue", 3 * 1440, 0, [[4 * 1440 + 200, 4 * 1440], [3 * 1440 + 90, 3 * 1440]], []),
+    session("codex", "s6", "acorn", "Codex session", 5 * 1440, 0, [[5 * 1440 + 120, 5 * 1440]], [])
   ];
   const items = sampleItems(now2, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === "merged").length];
-  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs, sessions, items, merged7d }, now2);
+  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
 }
 var say = (who, text) => ({ who, text });
 var TX = {
@@ -1144,7 +1318,7 @@ function sampleItems(now2, runs) {
 var import_node_http = __toESM(require("node:http"), 1);
 
 // page.ts
-function renderBody(state, nowMs) {
+function renderBody(state, nowMs, view) {
   const C = { run: "#338ced", claude: "#e76624", codex: "#00a888", critical: "#dc3c3d", ink: "#efefef", ink2: "#9c9c9c", surface: "#191919" };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const dur2 = (ms) => {
@@ -1161,9 +1335,9 @@ function renderBody(state, nowMs) {
   const sessWorking = state.sessions.filter((s) => s.state === "working");
   const sessIdle = state.sessions.filter((s) => s.state === "idle");
   const subs = state.sessions.reduce((n, s) => n + s.subagents, 0);
-  const finished = state.runs.filter((r) => r.state === "done").length;
   const items = state.items;
   const from = nowMs - 24 * 36e5;
+  const finished = state.runs.filter((r) => r.state === "done" && r.end !== null && Date.parse(r.end) >= from).length;
   const itemOf = (r) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
   const stuck = items.filter((i) => i.stuck).sort((a, b) => a.stuck.sev === b.stuck.sev ? Date.parse(a.since) - Date.parse(b.since) : a.stuck.sev === "high" ? -1 : 1);
   const high = stuck.filter((i) => i.stuck.sev === "high").length;
@@ -1242,24 +1416,59 @@ in stage ${age}`) + (i.stuck ? `
     return `<div class="card ${esc(c.state)}" style="border-left-color:${C[c.kind]}" data-open="${esc(c.id)}"><span class="project">${esc(c.project)}</span><span class="job">${esc(c.job)}</span><span class="state${late ? " late" : ""}">${esc(c.state)} ${esc(dur2(ago(c.start)))}</span><span class="title">${esc(c.title)}</span>` + (c.line ? `<span class="rightnow">${esc(c.line)}</span>` : "") + `</div>`;
   };
   const now2 = `<section id="now"><h2>Now <small>${runsWaiting.length} agent runs waiting \xB7 ${sessIdle.length} sessions idle (waiting on you)</small></h2>` + (cards.length ? `<div class="cards">${cards.map(card).join("")}</div>` : '<p class="quiet">Nothing working or waiting.</p>') + `</section>`;
-  const W = 1e3;
-  const LABEL = 140;
-  const ROW = 14;
-  const GAP = 10;
-  const x = (t) => LABEL + (Math.max(t, from) - from) / (nowMs - from) * (W - LABEL);
-  let y = 22;
-  let svg = "";
-  const grid = new Date(from);
-  grid.setMinutes(0, 0, 0);
-  while (grid.getTime() < from || grid.getHours() % 3) grid.setHours(grid.getHours() + 1);
-  for (; grid.getTime() < nowMs; grid.setHours(grid.getHours() + 3)) {
-    const t = grid.getTime();
-    svg += `<line x1="${x(t)}" x2="${x(t)}" y1="14" y2="100%" stroke="#2a2a2a"/>`;
-    if (nowMs - t > 18e5) svg += `<text x="${x(t) + 2}" y="10" fill="${C.ink2}" font-size="10">${esc(hhmm(t))}</text>`;
+  const ZOOMS = { "1h": 36e5, "6h": 6 * 36e5, "24h": 24 * 36e5, "7d": 7 * 24 * 36e5 };
+  const zoom = view && ZOOMS[view.zoom] ? view.zoom : "24h";
+  const KINDS = [["run", "Agent runs"], ["claude", "Claude"], ["codex", "Codex"]];
+  const kindsOff = (view?.kindsOff ?? []).filter((k) => KINDS.some(([kk]) => kk === k));
+  const kindsOn = KINDS.filter(([k]) => !kindsOff.includes(k)).map(([k]) => k);
+  const shownKinds = kindsOn.length ? kindsOn : KINDS.map(([k]) => k);
+  const allProjects = [...new Set(state.lanes.map((l) => l.project))].sort();
+  const projOn = allProjects.filter((p) => !(view?.projectsOff ?? []).includes(p));
+  const shownProjects = projOn.length ? projOn : allProjects;
+  const tFrom = nowMs - ZOOMS[zoom];
+  const W = 1400;
+  const LABEL = 170;
+  const ROW = 18;
+  const BAR = 14;
+  const x = (t) => LABEL + (Math.min(Math.max(t, tFrom), nowMs) - tFrom) / (nowMs - tFrom) * (W - LABEL);
+  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const at = (t) => zoom === "7d" ? `${DAYS[new Date(t).getDay()]} ${new Date(t).getDate()} ${hhmm(t)}` : hhmm(t);
+  const lanes = state.lanes.filter((l) => shownProjects.includes(l.project)).map((l) => {
+    const inView = l.bars.filter((b) => shownKinds.includes(b.kind) && (b.end ? Date.parse(b.end) : nowMs) > tFrom && Date.parse(b.start) < nowMs).sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+    const rowEnds = [];
+    const bars = inView.map((b) => {
+      const s = Math.max(Date.parse(b.start), tFrom);
+      const e = b.end ? Date.parse(b.end) : nowMs;
+      let row = rowEnds.findIndex((end) => end <= s);
+      if (row < 0) row = rowEnds.push(e) - 1;
+      else rowEnds[row] = e;
+      return { ...b, row };
+    });
+    const worked = inView.filter((b) => b.state !== "waiting").reduce((n, b) => n + Math.max(0, Math.min(b.end ? Date.parse(b.end) : nowMs, nowMs) - Math.max(Date.parse(b.start), tFrom)), 0);
+    const runs = new Set(inView.filter((b) => b.kind === "run").map((b) => b.id)).size;
+    const sessions = new Set(inView.filter((b) => b.kind !== "run").map((b) => b.id)).size;
+    return { project: l.project, rows: Math.max(1, rowEnds.length), bars, worked, runs, sessions };
+  }).filter((l) => l.bars.length).sort((a, b) => b.worked - a.worked || a.project.localeCompare(b.project));
+  const ticks = [];
+  const tk = new Date(tFrom);
+  tk.setSeconds(0, 0);
+  if (zoom === "7d") tk.setHours(0, 0, 0, 0);
+  else if (zoom === "1h") tk.setMinutes(Math.floor(tk.getMinutes() / 10) * 10);
+  else tk.setMinutes(0);
+  const step = () => zoom === "7d" ? tk.setDate(tk.getDate() + 1) : zoom === "1h" ? tk.setMinutes(tk.getMinutes() + 10) : tk.setHours(tk.getHours() + (zoom === "24h" ? 3 : 1));
+  if (zoom === "24h") while (tk.getHours() % 3) tk.setHours(tk.getHours() + 1);
+  for (; tk.getTime() < nowMs; step()) {
+    const t = tk.getTime();
+    if (t < tFrom) continue;
+    ticks.push({ t, label: zoom === "7d" ? `${DAYS[tk.getDay()]} ${tk.getDate()}` : hhmm(t) });
   }
-  for (const lane of state.lanes) {
-    const height = Math.max(1, lane.rows) * ROW;
-    svg += `<text class="lane-label" x="0" y="${y + 11}" fill="${C.ink}" font-size="12">${esc(lane.project)}</text>`;
+  const TOP = 22;
+  let y = TOP;
+  let svg = "";
+  for (const [i, lane] of lanes.entries()) {
+    const height = lane.rows * ROW;
+    if (i % 2) svg += `<rect class="band" x="0" y="${y - 3}" width="${W}" height="${height + 6}" fill="#ffffff" opacity="0.03"/>`;
+    svg += `<text class="lane-label" data-solo="${esc(lane.project)}" x="0" y="${y + 12}" fill="${C.ink}" font-size="12" font-weight="600">${esc(lane.project)}</text><text class="lane-count" x="0" y="${y + 26}" fill="${C.ink2}" font-size="10">${lane.runs} runs \xB7 ${lane.sessions} sessions</text>`;
     for (const b of lane.bars) {
       const s = Date.parse(b.start);
       const e = b.end ? Date.parse(b.end) : nowMs;
@@ -1267,16 +1476,27 @@ in stage ${age}`) + (i.stuck ? `
       const w = Math.max(2, x(e) - x1);
       const tip = `${lane.project} \xB7 ${b.label}
 ${b.title}
-${hhmm(s)}\u2013${b.end ? hhmm(e) : "now"} (${dur2(e - s)})
-${b.state}` + (b.failed ? "\n\u2715 failed" : "");
-      const stroke = b.failed ? ` stroke="${C.critical}" stroke-width="2"` : b.state === "working" ? ` stroke="${C.ink}" stroke-width="1"` : "";
-      const op = b.state === "waiting" ? ' opacity="0.35"' : "";
-      svg += `<rect class="bar ${esc(b.kind)}${b.failed ? " failed" : ""}" x="${x1.toFixed(1)}" y="${y + b.row * ROW + 1}" width="${w.toFixed(1)}" height="${ROW - 3}" rx="2" fill="${C[b.kind]}"${op}${stroke}><title>${esc(tip)}</title></rect>`;
+${at(s)}\u2013${b.end ? at(e) : "now"}
+${dur2(e - s)}
+${b.state}` + (b.failed ? "\n\u2715 failed" : "") + "\nclick for details";
+      const fill = C[b.kind];
+      const look = b.failed ? ` stroke="${C.critical}" stroke-width="2"` : b.state === "waiting" ? ` fill-opacity="0.3" stroke="${fill}" stroke-dasharray="3 2"` : b.state === "working" ? ` stroke="${C.ink}" stroke-width="1"` : "";
+      const by = y + b.row * ROW + 2;
+      svg += `<rect class="bar ${esc(b.kind)}${b.failed ? " failed" : ""}" data-open="${esc(b.id)}" data-tip="${esc(tip)}" x="${x1.toFixed(1)}" y="${by}" width="${w.toFixed(1)}" height="${BAR}" rx="2" fill="${fill}"${look}/>`;
+      if (b.failed && w >= 10) svg += `<text class="x" x="${(x1 + w / 2).toFixed(1)}" y="${by + 11}" text-anchor="middle" fill="${C.ink}" font-size="10" pointer-events="none">\u2715</text>`;
     }
-    y += height + GAP;
+    y += Math.max(height, 30) + 6;
   }
-  svg += `<line x1="${W}" x2="${W}" y1="14" y2="${y}" stroke="${C.ink}" stroke-dasharray="4 3"/><text x="${W - 24}" y="10" fill="${C.ink}" font-size="10">now</text>`;
-  const chart = `<section id="day"><h2>Last 24 hours, by project</h2>` + (state.lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last 24 hours">${svg}</svg>` : '<p class="quiet">No activity in the last 24 hours.</p>') + `<ul class="legend"><li><i style="background:${C.run}"></i>Agent run</li><li><i style="background:${C.claude}"></i>Claude session</li><li><i style="background:${C.codex}"></i>Codex session</li></ul></section>`;
+  let grid = "";
+  for (const { t, label } of ticks) {
+    grid += `<line x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="14" y2="${y}" stroke="#2a2a2a"/>`;
+    if (W - x(t) >= 46) grid += `<text class="tick" x="${(x(t) + 2).toFixed(1)}" y="10" fill="${C.ink2}" font-size="10">${esc(label)}</text>`;
+  }
+  svg = grid + svg + `<line x1="${W}" x2="${W}" y1="14" y2="${y}" stroke="${C.ink}" stroke-dasharray="4 3"/><text class="now" x="${W}" y="10" text-anchor="end" fill="${C.ink}" font-size="10">now</text>`;
+  const on = (b) => b ? " on" : "";
+  const controls = `<div class="controls"><span class="seg">` + Object.keys(ZOOMS).map((z) => `<button type="button" class="btn${on(z === zoom)}" data-zoom="${z}">${z}</button>`).join("") + `</span><span class="chips">` + KINDS.map(([k, name]) => `<button type="button" class="btn fchip${on(shownKinds.includes(k))}" data-kind="${k}"><i style="background:${C[k]}"></i>${name}</button>`).join("") + `</span><span class="chips">` + allProjects.map((p) => `<button type="button" class="btn fchip${on(shownProjects.includes(p))}" data-proj="${esc(p)}">${esc(p)}</button>`).join("") + `</span><ul class="legend"><li><i class="sw working"></i>working</li><li><i class="sw waiting"></i>waiting</li><li><i class="sw failed"></i>failed</li></ul></div>`;
+  const span = zoom === "7d" ? "7 days" : zoom === "1h" ? "hour" : zoom.replace("h", " hours");
+  const chart = `<section id="day"><h2>Timeline</h2>${controls}` + (lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last ${span}">${svg}</svg>` : `<p class="quiet">No activity in the last ${span}.</p>`) + `</section>`;
   return header + hero + needs + pipeline + now2 + chart;
 }
 function wire(win) {
@@ -1305,6 +1525,42 @@ function wire(win) {
     tip.style.top = `${Math.min(e.clientY + 14, win.innerHeight - r.height - 8)}px`;
   });
 }
+function nextView(view, control, projects) {
+  const v = { zoom: view?.zoom ?? "24h", kindsOff: [...view?.kindsOff ?? []], projectsOff: [...view?.projectsOff ?? []] };
+  const toggle = (off, all, k) => {
+    if (off.includes(k)) return off.filter((o) => o !== k);
+    return all.filter((a) => a !== k && !off.includes(a)).length ? [...off, k] : off;
+  };
+  if (control.zoom && ["1h", "6h", "24h", "7d"].includes(control.zoom)) v.zoom = control.zoom;
+  if (control.kind) v.kindsOff = toggle(v.kindsOff, ["run", "claude", "codex"], control.kind);
+  if (control.proj) v.projectsOff = toggle(v.projectsOff, projects, control.proj);
+  if (control.solo) {
+    const alone = projects.filter((p) => !v.projectsOff.includes(p));
+    v.projectsOff = alone.length === 1 && alone[0] === control.solo ? [] : projects.filter((p) => p !== control.solo);
+  }
+  return v;
+}
+function wireTimeline(win, next, projects, repaint) {
+  const KEY = "pulse.timeline";
+  const read = () => {
+    try {
+      return JSON.parse(win.localStorage.getItem(KEY) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  win.document.addEventListener("click", (e) => {
+    const t = e.target;
+    const el = t?.closest?.("[data-zoom],[data-kind],[data-proj],[data-solo]");
+    if (!el) return;
+    try {
+      win.localStorage.setItem(KEY, JSON.stringify(next(read(), { ...el.dataset }, projects())));
+    } catch {
+    }
+    repaint();
+  });
+  return read;
+}
 function renderDrawer(id, d, nowMs) {
   const C = { run: "#338ced", claude: "#e76624", codex: "#00a888" };
   const esc = (s2) => String(s2).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -1315,7 +1571,7 @@ function renderDrawer(id, d, nowMs) {
   const secs = (ms) => ms === null ? "" : ms < 6e4 ? `${Math.round(ms / 1e3)}s` : dur2(ms);
   const hhmm = (iso) => new Date(iso).toTimeString().slice(0, 5);
   const k = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
-  const gh = (repo, path3) => `https://github.com/${repo}/${path3}`;
+  const gh = (repo, path4) => `https://github.com/${repo}/${path4}`;
   const ext = (href, label2) => `<a class="btn" target="_blank" rel="noopener" href="${esc(href)}">${esc(label2)} \u2197</a>`;
   const close = `<button type="button" class="btn close" data-close>Esc \u2715</button>`;
   const head = (kind, color, title) => `${close}<div class="kind"><i style="background:${color}"></i>${esc(kind)}</div><h3>${esc(title)}</h3>`;
@@ -1457,7 +1713,11 @@ h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font
 .chip span{color:#9c9c9c}.chip.stuck{border-color:#dc3c3d;box-shadow:inset 3px 0 0 #dc3c3d}.chip.warn{border-color:#e0a526}
 .chip.live{box-shadow:inset 3px 0 0 #338ced}.chip.stuck.live{box-shadow:inset 3px 0 0 #dc3c3d,inset 6px 0 0 #338ced}.chip.blocked{border-style:dashed}.chip.done{opacity:.55}
 #tip{position:fixed;z-index:9;pointer-events:none;white-space:pre-line;background:#000;border:1px solid #3a3a3a;border-radius:6px;padding:6px 8px;font-size:12px;max-width:320px}
-.legend{list-style:none;display:flex;gap:12px;margin:8px 0 0;padding:0;color:#9c9c9c}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:8px}.controls .seg,.controls .chips{display:flex;gap:4px;flex-wrap:wrap}
+.controls .btn{color:#6b6b6b}.controls .btn.on{color:#efefef;border-color:#6b6b6b}.fchip i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}.fchip:not(.on) i{opacity:.3}
+.legend{list-style:none;display:flex;gap:12px;margin:0 0 0 auto;padding:0;color:#9c9c9c;font-size:12px}.legend i{display:inline-block;width:12px;height:9px;margin-right:5px;border-radius:2px}
+.sw.working{border:1px solid #efefef;background:#555}.sw.waiting{border:1px dashed #9c9c9c;background:#5554}.sw.failed{border:2px solid #dc3c3d;background:#555}
+.lane-label{cursor:pointer}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
 .card{display:flex;flex-direction:column;background:#222;border:1px solid #333;border-left:4px solid;border-radius:6px;padding:8px;color:#efefef;text-decoration:none}
 .card.waiting{border-style:dashed}.card.idle{opacity:.6}.card .job,.card .state{color:#9c9c9c}.card .state.late{color:#dc3c3d}.card .project{font-weight:600}
@@ -1498,7 +1758,9 @@ const renderBody = ${renderBody.toString()};
 (${wire.toString()})(window);
 const refreshDrawer = (${wireDrawer.toString()})(window, ${renderDrawer.toString()}, () => Date.now());
 let state = ${json};
-const paint = () => { document.getElementById('root').innerHTML = renderBody(state, Date.now()); };
+const paint = () => { document.getElementById('root').innerHTML = renderBody(state, Date.now(), view()); };
+const view = (${wireTimeline.toString()})(window, ${nextView.toString()}, () => [...new Set(state.lanes.map((l) => l.project))], paint);
+paint();
 setInterval(async () => { try { state = await (await fetch('/api/state')).json(); } catch {} paint(); await refreshDrawer(); }, 10000);
 </script></body></html>`;
 }
@@ -1545,20 +1807,21 @@ var args = process.argv.slice(2);
 var env = process.env;
 var home = import_node_os.default.homedir();
 var now = () => /* @__PURE__ */ new Date();
-function sources() {
+function sources(withHistory = false) {
   const sessions = new SessionSource({
-    claudeDir: env.CLAUDE_CONFIG_DIR || import_node_path2.default.join(home, ".claude"),
-    codexDir: import_node_path2.default.join(home, ".codex"),
-    codeRoot: env.PULSE_CODE_ROOT || import_node_path2.default.join(home, "code")
+    claudeDir: env.CLAUDE_CONFIG_DIR || import_node_path3.default.join(home, ".claude"),
+    codexDir: import_node_path3.default.join(home, ".codex"),
+    codeRoot: env.PULSE_CODE_ROOT || import_node_path3.default.join(home, "code")
   });
   let token = "";
   try {
     token = (0, import_node_child_process.execFileSync)("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
   }
-  if (!token) return { github: null, githubError: "no GitHub token: run `gh auth login`", sessions };
+  const history = withHistory ? new HistoryFile(historyPath(process.platform, home, env)) : null;
+  if (!token) return { github: null, githubError: "no GitHub token: run `gh auth login`", sessions, history };
   const client = new GitHubClient((url, init) => fetch(url, init), token);
-  return { github: { client, source: new GitHubSource(client) }, githubError: null, sessions };
+  return { github: { client, source: new GitHubSource(client) }, githubError: null, sessions, history };
 }
 async function main() {
   const sample = args.includes("--sample");
@@ -1576,7 +1839,7 @@ async function main() {
   if (sample) {
     await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
-    const pulse = new Pulse(sources());
+    const pulse = new Pulse(sources(true));
     const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);

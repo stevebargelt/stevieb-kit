@@ -18,7 +18,7 @@ export interface Usage {
 }
 
 export interface TranscriptFacts {
-  /** Every `"timestamp"` seen, as epoch ms (the caller drops those older than 24 h). */
+  /** Every `"timestamp"` seen, as epoch ms (the caller drops those older than 7 days). */
   timestamps: number[];
   cwd: string | null;
   customTitle: string | null;

@@ -4,7 +4,8 @@
 import { itemDetail, type ItemDetail } from './detail.js';
 import type { GitHubClient, GitHubSource } from './github.js';
 import { mergedPerDay, type PipelineItem } from './pipeline.js';
-import type { AgentRun } from './runs.js';
+import { emptyHistory, mergeHistory, type History } from './history.js';
+import { toStep, type AgentRun, type GhJob } from './runs.js';
 import type { Session, SessionSource } from './sessions.js';
 import { makeState, type PulseState } from './state.js';
 
@@ -17,7 +18,12 @@ export interface Sources {
   github: { source: GitHubSource; client: GitHubClient } | null;
   githubError: string | null;
   sessions: SessionSource;
+  /** The history store on disk, or null to keep none (tests, `--json`). */
+  history?: { load(): History; save(h: History): void } | null;
 }
+
+/** The timeline shows this far back. */
+export const HISTORY_DAYS = 7;
 
 export class Pulse {
   private runs: AgentRun[] = [];
@@ -29,6 +35,8 @@ export class Pulse {
   private sessionsRead = false;
   private lastGithub = -Infinity;
   private githubBusy = false;
+  private history: History | null = null;
+  private backfilled = false;
 
   constructor(private readonly sources: Sources) {
     if (sources.githubError) this.errors.set('github', sources.githubError);
@@ -44,6 +52,14 @@ export class Pulse {
       this.errors.set('sessions', e instanceof Error ? e.message : String(e));
     }
     this.sessionsRead = true;
+    // The store is read before anything is fetched, so a restart shows its 7 days at once.
+    if (!this.history) {
+      try {
+        this.history = this.sources.history?.load() ?? emptyHistory();
+      } catch {
+        this.history = emptyHistory();
+      }
+    }
     const gh = this.sources.github;
     if (!gh) {
       this.githubRead = true;
@@ -55,6 +71,23 @@ export class Pulse {
     try {
       this.runs = await gh.source.read(now);
       this.errors.delete('github');
+      // Once per start: the completed runs of the last 7 days. It fails on its own line and is not retried.
+      if (!this.backfilled) {
+        this.backfilled = true;
+        try {
+          const back = await gh.source.backfill(now);
+          this.remember(back.runs, back.jobs, now);
+          this.errors.delete('history');
+        } catch (e) {
+          this.errors.set('history', e instanceof Error ? e.message : String(e));
+        }
+      }
+      const jobs: Record<string, GhJob> = {};
+      for (const r of this.runs) {
+        const j = gh.source.job(r.id);
+        if (j && r.state === 'done') jobs[r.id] = j;
+      }
+      this.remember(this.runs, jobs, now);
       // The pipeline every 60 s, after the runs it reads the agent's checks from. It fails on its own line.
       if (now.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
         this.lastPipeline = now.getTime();
@@ -73,12 +106,38 @@ export class Pulse {
     this.githubRead = true;
   }
 
+  /** Merges completed runs into the history store and writes it when it gained or lost a run. */
+  private remember(runs: AgentRun[], jobs: Record<string, GhJob>, now: Date): void {
+    const before = this.history ?? emptyHistory();
+    const after = mergeHistory(before, runs, jobs, now);
+    this.history = after;
+    const changed = after.runs.length !== before.runs.length || after.runs.some((r, i) => r.id !== before.runs[i].id || r.end !== before.runs[i].end);
+    if (!changed || !this.sources.history) return;
+    try {
+      this.sources.history.save(after);
+      this.errors.delete('history store');
+    } catch (e) {
+      this.errors.set('history store', e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** The live runs, and the stored runs of the last 7 days the live read no longer has. */
+  private allRuns(now: Date): AgentRun[] {
+    const since = now.getTime() - HISTORY_DAYS * 24 * 3600_000;
+    const live = new Set(this.runs.map((r) => r.id));
+    const old = (this.history?.runs ?? []).filter((r) => !live.has(r.id) && r.end !== null && Date.parse(r.end) >= since);
+    return [...old, ...this.runs];
+  }
+
   /** The drawer's detail for an id in the current reading, or null when it is not in it. */
   detail(id: string, now: Date): ItemDetail | null {
     const gh = this.sources.github?.source;
     return itemDetail(this.state(now), id, {
       checkRuns: (itemId) => gh?.checkRuns(itemId, now) ?? [],
-      steps: (runId) => gh?.steps(runId, now) ?? [],
+      steps: (runId) => {
+        const job = gh?.job(runId) ?? this.history?.jobs[runId];
+        return (job?.steps ?? []).map((s) => toStep(s, now.getTime()));
+      },
       session: (sid) => this.sources.sessions.detail(sid),
     });
   }
@@ -92,7 +151,7 @@ export class Pulse {
         repoCount: gh?.source.repoCount ?? 0,
         rateRemaining: gh?.client.rateRemaining ?? null,
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
-        runs: this.runs,
+        runs: this.allRuns(now),
         sessions: this.sessions,
         items: this.items,
         merged7d: mergedPerDay(gh?.source.mergedAt ?? [], now),

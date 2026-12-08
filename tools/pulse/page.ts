@@ -4,8 +4,17 @@
 import type { ItemDetail } from './detail.js';
 import type { PulseState } from './state.js';
 
+/** The timeline's zoom and filters, as the page keeps them in localStorage under `pulse.timeline`. */
+export interface TimelineView {
+  zoom: '1h' | '6h' | '24h' | '7d';
+  /** Kinds turned off: `run`, `claude`, `codex`. */
+  kindsOff: string[];
+  /** Projects turned off. A new project shows until it is turned off. */
+  projectsOff: string[];
+}
+
 /** The HTML inside <main> for a reading. Must not reference anything outside its own body. */
-export function renderBody(state: PulseState, nowMs: number): string {
+export function renderBody(state: PulseState, nowMs: number, view?: TimelineView | null): string {
   const C = { run: '#338ced', claude: '#e76624', codex: '#00a888', critical: '#dc3c3d', ink: '#efefef', ink2: '#9c9c9c', surface: '#191919' };
   const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const dur = (ms: number) => {
@@ -27,9 +36,10 @@ export function renderBody(state: PulseState, nowMs: number): string {
   const sessWorking = state.sessions.filter((s) => s.state === 'working');
   const sessIdle = state.sessions.filter((s) => s.state === 'idle');
   const subs = state.sessions.reduce((n, s) => n + s.subagents, 0);
-  const finished = state.runs.filter((r) => r.state === 'done').length;
   const items = state.items;
   const from = nowMs - 24 * 3600_000;
+  // state.runs reaches back 7 days for the timeline; the hero counts the last 24 hours.
+  const finished = state.runs.filter((r) => r.state === 'done' && r.end !== null && Date.parse(r.end) >= from).length;
   // The item an agent run is on: the pull request it runs on, else (a run on no PR) the issue whose title it carries.
   const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.pr === r.pr : i.title === r.title));
 
@@ -166,45 +176,115 @@ export function renderBody(state: PulseState, nowMs: number): string {
     (cards.length ? `<div class="cards">${cards.map(card).join('')}</div>` : '<p class="quiet">Nothing working or waiting.</p>') +
     `</section>`;
 
-  const W = 1000;
-  const LABEL = 140;
-  const ROW = 14;
-  const GAP = 10;
-  const x = (t: number) => LABEL + ((Math.max(t, from) - from) / (nowMs - from)) * (W - LABEL);
-  let y = 22;
-  let svg = '';
-  // Gridlines on the clock's 3-hour marks (00:00, 03:00, …, local time), so their labels stay put between refreshes.
-  const grid = new Date(from);
-  grid.setMinutes(0, 0, 0);
-  while (grid.getTime() < from || grid.getHours() % 3) grid.setHours(grid.getHours() + 1);
-  for (; grid.getTime() < nowMs; grid.setHours(grid.getHours() + 3)) {
-    const t = grid.getTime();
-    svg += `<line x1="${x(t)}" x2="${x(t)}" y1="14" y2="100%" stroke="#2a2a2a"/>`;
-    if (nowMs - t > 1800_000) svg += `<text x="${x(t) + 2}" y="10" fill="${C.ink2}" font-size="10">${esc(hhmm(t))}</text>`;
+  // Timeline: zoom, kinds and projects come from the view the page keeps in localStorage. Bars are packed
+  // into rows here, within the visible window, so a lane is as tall as what it shows.
+  const ZOOMS: Record<string, number> = { '1h': 3600_000, '6h': 6 * 3600_000, '24h': 24 * 3600_000, '7d': 7 * 24 * 3600_000 };
+  const zoom = view && ZOOMS[view.zoom] ? view.zoom : '24h';
+  const KINDS: [string, string][] = [['run', 'Agent runs'], ['claude', 'Claude'], ['codex', 'Codex']];
+  const kindsOff = (view?.kindsOff ?? []).filter((k) => KINDS.some(([kk]) => kk === k));
+  const kindsOn = KINDS.filter(([k]) => !kindsOff.includes(k)).map(([k]) => k);
+  const shownKinds = kindsOn.length ? kindsOn : KINDS.map(([k]) => k);
+  const allProjects = [...new Set(state.lanes.map((l) => l.project))].sort();
+  const projOn = allProjects.filter((p) => !(view?.projectsOff ?? []).includes(p));
+  const shownProjects = projOn.length ? projOn : allProjects;
+  const tFrom = nowMs - ZOOMS[zoom];
+  const W = 1400;
+  const LABEL = 170;
+  const ROW = 18;
+  const BAR = 14;
+  const x = (t: number) => LABEL + ((Math.min(Math.max(t, tFrom), nowMs) - tFrom) / (nowMs - tFrom)) * (W - LABEL);
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const at = (t: number) => (zoom === '7d' ? `${DAYS[new Date(t).getDay()]} ${new Date(t).getDate()} ${hhmm(t)}` : hhmm(t));
+  const lanes = state.lanes
+    .filter((l) => shownProjects.includes(l.project))
+    .map((l) => {
+      const inView = l.bars
+        .filter((b) => shownKinds.includes(b.kind) && (b.end ? Date.parse(b.end) : nowMs) > tFrom && Date.parse(b.start) < nowMs)
+        .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+      const rowEnds: number[] = [];
+      const bars = inView.map((b) => {
+        const s = Math.max(Date.parse(b.start), tFrom);
+        const e = b.end ? Date.parse(b.end) : nowMs;
+        let row = rowEnds.findIndex((end) => end <= s);
+        if (row < 0) row = rowEnds.push(e) - 1;
+        else rowEnds[row] = e;
+        return { ...b, row };
+      });
+      const worked = inView.filter((b) => b.state !== 'waiting').reduce((n, b) => n + Math.max(0, Math.min(b.end ? Date.parse(b.end) : nowMs, nowMs) - Math.max(Date.parse(b.start), tFrom)), 0);
+      const runs = new Set(inView.filter((b) => b.kind === 'run').map((b) => b.id)).size;
+      const sessions = new Set(inView.filter((b) => b.kind !== 'run').map((b) => b.id)).size;
+      return { project: l.project, rows: Math.max(1, rowEnds.length), bars, worked, runs, sessions };
+    })
+    .filter((l) => l.bars.length)
+    .sort((a, b) => b.worked - a.worked || a.project.localeCompare(b.project));
+
+  // Ticks: 1h every 10 min, 6h hourly, 24h on the clock's 3-hour marks, 7d at midnights. Local time, so they stay put between refreshes.
+  const ticks: { t: number; label: string }[] = [];
+  const tk = new Date(tFrom);
+  tk.setSeconds(0, 0);
+  if (zoom === '7d') tk.setHours(0, 0, 0, 0);
+  else if (zoom === '1h') tk.setMinutes(Math.floor(tk.getMinutes() / 10) * 10);
+  else tk.setMinutes(0);
+  const step = () => (zoom === '7d' ? tk.setDate(tk.getDate() + 1) : zoom === '1h' ? tk.setMinutes(tk.getMinutes() + 10) : tk.setHours(tk.getHours() + (zoom === '24h' ? 3 : 1)));
+  if (zoom === '24h') while (tk.getHours() % 3) tk.setHours(tk.getHours() + 1);
+  for (; tk.getTime() < nowMs; step()) {
+    const t = tk.getTime();
+    if (t < tFrom) continue;
+    ticks.push({ t, label: zoom === '7d' ? `${DAYS[tk.getDay()]} ${tk.getDate()}` : hhmm(t) });
   }
-  for (const lane of state.lanes) {
-    const height = Math.max(1, lane.rows) * ROW;
-    svg += `<text class="lane-label" x="0" y="${y + 11}" fill="${C.ink}" font-size="12">${esc(lane.project)}</text>`;
+  const TOP = 22;
+  let y = TOP;
+  let svg = '';
+  for (const [i, lane] of lanes.entries()) {
+    const height = lane.rows * ROW;
+    if (i % 2) svg += `<rect class="band" x="0" y="${y - 3}" width="${W}" height="${height + 6}" fill="#ffffff" opacity="0.03"/>`;
+    svg +=
+      `<text class="lane-label" data-solo="${esc(lane.project)}" x="0" y="${y + 12}" fill="${C.ink}" font-size="12" font-weight="600">${esc(lane.project)}</text>` +
+      `<text class="lane-count" x="0" y="${y + 26}" fill="${C.ink2}" font-size="10">${lane.runs} runs · ${lane.sessions} sessions</text>`;
     for (const b of lane.bars) {
       const s = Date.parse(b.start);
       const e = b.end ? Date.parse(b.end) : nowMs;
       const x1 = x(s);
       const w = Math.max(2, x(e) - x1);
       const tip =
-        `${lane.project} · ${b.label}\n${b.title}\n${hhmm(s)}–${b.end ? hhmm(e) : 'now'} (${dur(e - s)})\n${b.state}` +
-        (b.failed ? '\n✕ failed' : '');
-      const stroke = b.failed ? ` stroke="${C.critical}" stroke-width="2"` : b.state === 'working' ? ` stroke="${C.ink}" stroke-width="1"` : '';
-      const op = b.state === 'waiting' ? ' opacity="0.35"' : '';
-      svg += `<rect class="bar ${esc(b.kind)}${b.failed ? ' failed' : ''}" x="${x1.toFixed(1)}" y="${y + b.row * ROW + 1}" width="${w.toFixed(1)}" height="${ROW - 3}" rx="2" fill="${(C as Record<string, string>)[b.kind]}"${op}${stroke}><title>${esc(tip)}</title></rect>`;
+        `${lane.project} · ${b.label}\n${b.title}\n${at(s)}–${b.end ? at(e) : 'now'}\n${dur(e - s)}\n${b.state}` + (b.failed ? '\n✕ failed' : '') + '\nclick for details';
+      const fill = (C as Record<string, string>)[b.kind];
+      const look = b.failed
+        ? ` stroke="${C.critical}" stroke-width="2"`
+        : b.state === 'waiting'
+          ? ` fill-opacity="0.3" stroke="${fill}" stroke-dasharray="3 2"`
+          : b.state === 'working'
+            ? ` stroke="${C.ink}" stroke-width="1"`
+            : '';
+      const by = y + b.row * ROW + 2;
+      svg += `<rect class="bar ${esc(b.kind)}${b.failed ? ' failed' : ''}" data-open="${esc(b.id)}" data-tip="${esc(tip)}" x="${x1.toFixed(1)}" y="${by}" width="${w.toFixed(1)}" height="${BAR}" rx="2" fill="${fill}"${look}/>`;
+      if (b.failed && w >= 10) svg += `<text class="x" x="${(x1 + w / 2).toFixed(1)}" y="${by + 11}" text-anchor="middle" fill="${C.ink}" font-size="10" pointer-events="none">✕</text>`;
     }
-    y += height + GAP;
+    y += Math.max(height, 30) + 6;
   }
-  svg += `<line x1="${W}" x2="${W}" y1="14" y2="${y}" stroke="${C.ink}" stroke-dasharray="4 3"/><text x="${W - 24}" y="10" fill="${C.ink}" font-size="10">now</text>`;
+  let grid = '';
+  for (const { t, label } of ticks) {
+    grid += `<line x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="14" y2="${y}" stroke="#2a2a2a"/>`;
+    // The now label is right-aligned at the now line: a tick label within 46 units of it would overlap it.
+    if (W - x(t) >= 46) grid += `<text class="tick" x="${(x(t) + 2).toFixed(1)}" y="10" fill="${C.ink2}" font-size="10">${esc(label)}</text>`;
+  }
+  svg = grid + svg + `<line x1="${W}" x2="${W}" y1="14" y2="${y}" stroke="${C.ink}" stroke-dasharray="4 3"/><text class="now" x="${W}" y="10" text-anchor="end" fill="${C.ink}" font-size="10">now</text>`;
+  const on = (b: boolean) => (b ? ' on' : '');
+  const controls =
+    `<div class="controls"><span class="seg">` +
+    Object.keys(ZOOMS).map((z) => `<button type="button" class="btn${on(z === zoom)}" data-zoom="${z}">${z}</button>`).join('') +
+    `</span><span class="chips">` +
+    KINDS.map(([k, name]) => `<button type="button" class="btn fchip${on(shownKinds.includes(k))}" data-kind="${k}"><i style="background:${(C as Record<string, string>)[k]}"></i>${name}</button>`).join('') +
+    `</span><span class="chips">` +
+    allProjects.map((p) => `<button type="button" class="btn fchip${on(shownProjects.includes(p))}" data-proj="${esc(p)}">${esc(p)}</button>`).join('') +
+    `</span><ul class="legend"><li><i class="sw working"></i>working</li><li><i class="sw waiting"></i>waiting</li><li><i class="sw failed"></i>failed</li></ul></div>`;
+  const span = zoom === '7d' ? '7 days' : zoom === '1h' ? 'hour' : zoom.replace('h', ' hours');
   const chart =
-    `<section id="day"><h2>Last 24 hours, by project</h2>` +
-    (state.lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last 24 hours">${svg}</svg>` : '<p class="quiet">No activity in the last 24 hours.</p>') +
-    `<ul class="legend"><li><i style="background:${C.run}"></i>Agent run</li><li><i style="background:${C.claude}"></i>Claude session</li>` +
-    `<li><i style="background:${C.codex}"></i>Codex session</li></ul></section>`;
+    `<section id="day"><h2>Timeline</h2>${controls}` +
+    (lanes.length
+      ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last ${span}">${svg}</svg>`
+      : `<p class="quiet">No activity in the last ${span}.</p>`) +
+    `</section>`;
   return header + hero + needs + pipeline + now + chart;
 }
 
@@ -236,6 +316,51 @@ export function wire(win: Window): void {
     tip.style.left = `${Math.min(e.clientX + 14, win.innerWidth - r.width - 8)}px`;
     tip.style.top = `${Math.min(e.clientY + 14, win.innerHeight - r.height - 8)}px`;
   });
+}
+
+/** The timeline view after a click on a control: `zoom` picks the zoom; `kind` and `proj` toggle a kind or a
+ * project, but never the last one on; `solo` (a lane label) shows that project alone, or all again when it
+ * already is alone. `projects` is every project the timeline has. Self-contained: the page ships its source. */
+export function nextView(view: TimelineView | null, control: { zoom?: string; kind?: string; proj?: string; solo?: string }, projects: string[]): TimelineView {
+  const v: TimelineView = { zoom: view?.zoom ?? '24h', kindsOff: [...(view?.kindsOff ?? [])], projectsOff: [...(view?.projectsOff ?? [])] };
+  const toggle = (off: string[], all: string[], k: string) => {
+    if (off.includes(k)) return off.filter((o) => o !== k);
+    return all.filter((a) => a !== k && !off.includes(a)).length ? [...off, k] : off;
+  };
+  if (control.zoom && ['1h', '6h', '24h', '7d'].includes(control.zoom)) v.zoom = control.zoom as TimelineView['zoom'];
+  if (control.kind) v.kindsOff = toggle(v.kindsOff, ['run', 'claude', 'codex'], control.kind);
+  if (control.proj) v.projectsOff = toggle(v.projectsOff, projects, control.proj);
+  if (control.solo) {
+    const alone = projects.filter((p) => !v.projectsOff.includes(p));
+    v.projectsOff = alone.length === 1 && alone[0] === control.solo ? [] : projects.filter((p) => p !== control.solo);
+  }
+  return v;
+}
+
+/** The timeline's controls: a click on a zoom button, a kind or project chip, or a lane label updates the
+ * view in localStorage (`pulse.timeline`) and repaints, so the choice survives the 10 s refresh and a reload.
+ * Self-contained: the page ships its source, and `next` is nextView. */
+export function wireTimeline(win: Window, next: typeof nextView, projects: () => string[], repaint: () => void): () => TimelineView | null {
+  const KEY = 'pulse.timeline';
+  const read = (): TimelineView | null => {
+    try {
+      return JSON.parse(win.localStorage.getItem(KEY) ?? 'null');
+    } catch {
+      return null;
+    }
+  };
+  win.document.addEventListener('click', (e) => {
+    const t = e.target as Element | null;
+    const el = t?.closest?.('[data-zoom],[data-kind],[data-proj],[data-solo]') as HTMLElement | null;
+    if (!el) return;
+    try {
+      win.localStorage.setItem(KEY, JSON.stringify(next(read(), { ...el.dataset }, projects())));
+    } catch {
+      // storage is off: the view lasts until the next refresh
+    }
+    repaint();
+  });
+  return read;
 }
 
 /** The drawer's HTML for an id: its detail, or "Not in the current reading" when the server has none (null).
@@ -446,7 +571,11 @@ h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font
 .chip span{color:#9c9c9c}.chip.stuck{border-color:#dc3c3d;box-shadow:inset 3px 0 0 #dc3c3d}.chip.warn{border-color:#e0a526}
 .chip.live{box-shadow:inset 3px 0 0 #338ced}.chip.stuck.live{box-shadow:inset 3px 0 0 #dc3c3d,inset 6px 0 0 #338ced}.chip.blocked{border-style:dashed}.chip.done{opacity:.55}
 #tip{position:fixed;z-index:9;pointer-events:none;white-space:pre-line;background:#000;border:1px solid #3a3a3a;border-radius:6px;padding:6px 8px;font-size:12px;max-width:320px}
-.legend{list-style:none;display:flex;gap:12px;margin:8px 0 0;padding:0;color:#9c9c9c}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:8px}.controls .seg,.controls .chips{display:flex;gap:4px;flex-wrap:wrap}
+.controls .btn{color:#6b6b6b}.controls .btn.on{color:#efefef;border-color:#6b6b6b}.fchip i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}.fchip:not(.on) i{opacity:.3}
+.legend{list-style:none;display:flex;gap:12px;margin:0 0 0 auto;padding:0;color:#9c9c9c;font-size:12px}.legend i{display:inline-block;width:12px;height:9px;margin-right:5px;border-radius:2px}
+.sw.working{border:1px solid #efefef;background:#555}.sw.waiting{border:1px dashed #9c9c9c;background:#5554}.sw.failed{border:2px solid #dc3c3d;background:#555}
+.lane-label{cursor:pointer}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
 .card{display:flex;flex-direction:column;background:#222;border:1px solid #333;border-left:4px solid;border-radius:6px;padding:8px;color:#efefef;text-decoration:none}
 .card.waiting{border-style:dashed}.card.idle{opacity:.6}.card .job,.card .state{color:#9c9c9c}.card .state.late{color:#dc3c3d}.card .project{font-weight:600}
@@ -489,7 +618,9 @@ const renderBody = ${renderBody.toString()};
 (${wire.toString()})(window);
 const refreshDrawer = (${wireDrawer.toString()})(window, ${renderDrawer.toString()}, () => Date.now());
 let state = ${json};
-const paint = () => { document.getElementById('root').innerHTML = renderBody(state, Date.now()); };
+const paint = () => { document.getElementById('root').innerHTML = renderBody(state, Date.now(), view()); };
+const view = (${wireTimeline.toString()})(window, ${nextView.toString()}, () => [...new Set(state.lanes.map((l) => l.project))], paint);
+paint();
 setInterval(async () => { try { state = await (await fetch('/api/state')).json(); } catch {} paint(); await refreshDrawer(); }, 10000);
 </script></body></html>`;
 }

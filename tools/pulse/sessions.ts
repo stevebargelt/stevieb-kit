@@ -10,6 +10,8 @@ export const WORKING_MS = 90_000;
 export const IDLE_MS = 30 * 60_000;
 export const GAP_MS = 10 * 60_000;
 export const MIN_BAR_MS = 60_000;
+/** Sessions are read back this far: the timeline's 7 days. */
+export const SESSION_DAYS = 7;
 
 export type SessionState = 'working' | 'idle' | 'ended';
 
@@ -120,12 +122,13 @@ export class SessionSource {
   constructor(private readonly paths: SessionPaths) {}
 
   private files(nowMs: number): { file: string; kind: 'claude' | 'codex' }[] {
-    const since = nowMs - DAY;
+    const since = nowMs - SESSION_DAYS * DAY;
     const out: { file: string; kind: 'claude' | 'codex' }[] = [];
     for (const proj of list(path.join(this.paths.claudeDir, 'projects'))) {
       for (const f of list(proj)) if (f.endsWith('.jsonl') && mtime(f) >= since) out.push({ file: f, kind: 'claude' });
     }
-    for (let back = 0; back <= 2; back++) {
+    // Codex files a transcript under the day it started: today and the 7 days before.
+    for (let back = 0; back <= SESSION_DAYS; back++) {
       const day = path.join(this.paths.codexDir, 'sessions', ...ymd(new Date(nowMs - back * DAY)));
       for (const f of list(day)) if (f.endsWith('.jsonl') && mtime(f) >= since) out.push({ file: f, kind: 'codex' });
     }
@@ -134,7 +137,7 @@ export class SessionSource {
 
   read(now: Date): Session[] {
     const nowMs = now.getTime();
-    const since = nowMs - DAY;
+    const since = nowMs - SESSION_DAYS * DAY;
     const seen = new Set<string>();
     const out: Session[] = [];
     for (const { file, kind } of this.files(nowMs)) {

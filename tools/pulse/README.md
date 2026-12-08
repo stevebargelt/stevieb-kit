@@ -2,9 +2,10 @@
 
 A local dashboard that answers **"is agent work moving?"** for one home. It shows every agent run (this
 Kit's GitHub Actions runner) across the owner's repositories and every Claude Code or Codex session on this
-machine, now and over the last 24 hours. Served on `http://127.0.0.1:4313` (bound to 127.0.0.1 only, and answering only requests addressed to
+machine, now and over the last 7 days. Served on `http://127.0.0.1:4313` (bound to 127.0.0.1 only, and answering only requests addressed to
 `127.0.0.1` or `localhost`, so another web page cannot read it by DNS rebinding).
-Read-only: it never writes to GitHub or to a transcript.
+Read-only: it never writes to GitHub or to a transcript. The one file it writes is its own
+[history store](#the-history-store).
 
 It runs from the committed bundle `tools/pulse/pulse.cjs` with plain `node` (Node 20 or newer; no install):
 
@@ -34,6 +35,10 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 - Every 30 s per repository: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
+- Once per start, a **backfill**: the completed workflow runs created since the UTC date of 7 days ago (up to
+  20 pages of 100 per repository) and the jobs of each completed `Agent…` run. What it finds, and every
+  agent run that completes while pulse runs, goes into the [history store](#the-history-store). A backfill
+  that fails says so on a `history:` line and is not tried again until the next start.
 - An **agent run** is a job, not skipped, with a step whose name contains `claude-code-action`, or a queued
   job with no steps yet named like a Claude job in `runners/github-actions/templates/agent-runner/` (a
   matrix job's values after the name, as in `resolve (123)`, are ignored).
@@ -69,7 +74,8 @@ for over 90 min with no agent run working on it, held for the owner, or parked. 
 **This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
 
 - Claude Code: `$CLAUDE_CONFIG_DIR/projects/*/*.jsonl`, else `~/.claude/projects/*/*.jsonl`. Codex:
-  `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl` for today and the two days before. Files changed in the last 24 h.
+  `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl` for today and the 7 days before. Files changed in the last 7 days.
+  The first read of a file starts at most 16 MB from its end.
 - **working**: written in the last 90 s; **idle** (waiting on you): in the last 30 minutes; else ended.
   Claude subagents working now: `<session>/subagents/*.jsonl` written in the last 90 s.
 - While reading, each session keeps its usage, its latest tool call and its latest assistant text (for
@@ -80,9 +86,27 @@ for over 90 min with no agent run working on it, held for the owner, or parked. 
 
 A source that fails shows one line in the header; the other still shows.
 
+## The history store
+
+Completed agent runs and their jobs (the drawer's steps), so the timeline shows 7 days at once after a restart.
+`pulse` (the dashboard) reads it before it fetches anything, merges the backfill and each 30 s read into it,
+and writes it whenever it gains or drops a run. `--json` and `--sample` neither read nor write it.
+
+- Where: `~/Library/Caches/pulse/history.json` on macOS; elsewhere `$XDG_CACHE_HOME/pulse/history.json`,
+  else `~/.cache/pulse/history.json`.
+- Runs that ended more than 8 days ago are dropped. It is a cache: a missing, corrupt or foreign file is
+  read as empty and rebuilt by the next write (written to `history.json.tmp`, then renamed over it).
+- To clear it, stop pulse, delete the file and start pulse again; the backfill refills the last 7 days:
+
+  ```bash
+  tools/pulse/uninstall-login-agent && rm -f ~/Library/Caches/pulse/history.json && tools/pulse/install-login-agent
+  ```
+
 ## `pulse --json`
 
-`/api/state` serves the same reading, and the page re-renders from it every 10 s. The drawer's detail is
+`/api/state` serves the same reading, and the page re-renders from it every 10 s. `runs`, `sessions`
+and `lanes` reach back 7 days: with `--sample` (7 days of seeded history, 119 agent runs and 6 sessions)
+`/api/state` is about 72 KB. The drawer's detail is
 not in it: see [The drawer](#the-drawer). `state.test.ts` checks
 that these keys are exactly the ones a reading has.
 
@@ -139,10 +163,11 @@ that these keys are exactly the ones a reading has.
     "stuck": { "sev": "high", "why": "Green for 2h 10m; waiting on nothing but the agent-review label", "fix": "gh pr edit 52 --repo owner/acorn --add-label agent-review" } // or null
   }],
   "merged7d": [3, 5, 2, 6, 4, 7, 5],        // issues closed by a merged PR per 24 h over 7 days, oldest first; last is the 24 h up to now
-  "lanes": [{                               // the 24-hour chart: one lane per project, busiest first
+  "lanes": [{                               // the timeline's 7 days: one lane per project, busiest first
     "project": "acorn",
     "rows": 2,
     "bars": [{
+      "id": "example/acorn#job123",         // the agent run's or session's id: a click opens its drawer
       "kind": "run",                        // run | claude | codex
       "label": "build",
       "title": "Add CSV export",
@@ -179,13 +204,25 @@ Top to bottom:
   agent run's step in progress, "Queued: no runner has picked it up" for a waiting one, a working
   session's latest tool call, or "Waiting on you: …" and the first 80 chars of an idle session's last
   assistant text.
-- **Last 24 hours, by project**: an SVG lane per project, busiest first by time worked, not time waiting;
-  gridlines on the clock's 3-hour marks; failed or timed-out runs are outlined red and say "✕ failed" in
-  the tooltip; the legend under it.
+- **Timeline**, full width. One row of controls above the chart: **zoom** `1h` · `6h` · `24h` · `7d`
+  (default `24h`); **kind** chips `Agent runs` · `Claude` · `Codex`, each with its colour, so they are the
+  legend; a **project** chip per project; and on the right the legend for working (outlined), waiting
+  (faint, dashed outline) and failed (red outline). A chip click toggles it, but the last kind or project
+  on stays on; a click on a lane's name shows that project alone, and a second click shows all again. The
+  zoom and filters are kept in `localStorage` (`pulse.timeline`), so they survive the 10 s refresh and a
+  reload.
+  The chart is an SVG 1400 units wide: a lane per project with activity in the window, ordered by time
+  worked there (not time waiting), its name over "N runs · N sessions" in the window, every other lane on
+  a faint band. Bars are 14 units tall on 18-unit rows, packed into rows within the window. Ticks: every
+  10 min at `1h`, hourly at `6h`, on the clock's 3-hour marks at `24h`, at midnights (`Mon 8`) at `7d`; "now"
+  is right-aligned at the now line, and a tick label within 46 units of it is dropped. A failed or timed-out
+  run is outlined red, with a `✕` inside when the bar is at least 10 units wide. Hovering a bar shows the
+  shared tooltip (project · job, title, `HH:MM–HH:MM`, dated at `7d`, duration, state, `✕ failed`, "click
+  for details"); clicking it opens its drawer.
 
 ### The drawer
 
-Clicking a Needs-you row, a chip or a Now card opens a **drawer** on the right (`min(560px, 100vw)` wide,
+Clicking a Needs-you row, a chip, a Now card or a timeline bar opens a **drawer** on the right (`min(560px, 100vw)` wide,
 over a dimmed page) with its detail. It is routed by `location.hash = <id>`, so a reload or a shared link
 reopens it; Back, Esc, the close button or a click on the dim background closes it (a close replaces the
 history entry, so Back does not reopen it). Each 10 s refresh fetches it again and keeps its scroll. An id
