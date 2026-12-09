@@ -383,6 +383,9 @@ mkdir -p "$WT/.github/agent-runner"
 cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+# What an agent run calls after merging the default branch into a pull request, so it gets
+# the review GitHub skipped while it conflicted (agent.yml, agent-update-branch.yml).
+install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The newer agent workflows join the agent entries already there: tag pins like the
 # others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).

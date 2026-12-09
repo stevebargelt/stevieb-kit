@@ -7,7 +7,13 @@ name: Agent update branch
 #
 # A pull request that had already passed review goes back through it: the agent turns
 # auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
-# before anything merges. "Run workflow" with a pull request number does one by hand.
+# before anything merges. A draft gets agent-review too, unless an agent-review run for it
+# is queued or in progress (.github/agent-runner/request-review.sh): GitHub runs no
+# pull_request workflow while a pull request conflicts, so a draft opened then, or one whose
+# review gave up on the conflict, would otherwise wait for the owner (riffbook #47, #49).
+# "Run workflow" with a pull request number does one by hand; agent-review starts one that
+# way when its review ends a draft on a conflict. A run for a pull request that already
+# contains the default branch (another run fixed it first) starts no agent.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   push:
@@ -100,12 +106,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       PR: ${{ matrix.pr }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - id: pr
         run: |
           set -euo pipefail
-          gh pr view "$PR" --repo "$REPO" --json headRefName,isDraft,state \
-            --jq '"branch=\(.headRefName)\ndraft=\(.isDraft)\nstate=\(.state)"' >> "$GITHUB_OUTPUT"
+          view=$(gh pr view "$PR" --repo "$REPO" --json headRefName,headRefOid,isDraft,state)
+          jq -r '"branch=\(.headRefName)\ndraft=\(.isDraft)\nstate=\(.state)"' <<<"$view" >> "$GITHUB_OUTPUT"
+          # How far the branch is behind the default branch: 0 means another run already merged it.
+          behind=$(gh api "repos/$REPO/compare/$DEFAULT_BRANCH...$(jq -r .headRefOid <<<"$view")" --jq .behind_by)
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          echo "#$PR is $behind commits behind $DEFAULT_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@v5
         with:
@@ -118,6 +129,7 @@ jobs:
         run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
 
       - id: claude
+        if: steps.pr.outputs.behind != '0'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -139,7 +151,7 @@ jobs:
                pull request adds (`gh pr view ${{ matrix.pr }}` says what that is). Never drop either side's change.
             3. Run the checks AGENTS.md lists for CI and fix what fails. Commit the merge and push.
             4. Comment on the pull request: which files conflicted and how you resolved each.
-            5. ${{ steps.pr.outputs.draft == 'false' && format('It had already passed review, so send it back: run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `gh pr edit {0} --add-label agent-review`.', matrix.pr) || 'It is still a draft; the review that is due will see the merge.' }}
+            5. ${{ steps.pr.outputs.draft == 'false' && format('It had already passed review, so send it back: run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `.github/agent-runner/request-review.sh {0}`.', matrix.pr) || format('It is a draft: run `.github/agent-runner/request-review.sh {0}`. It adds agent-review unless a review of it is already queued or in progress; GitHub runs no review while a pull request conflicts, so one may never have started.', matrix.pr) }}
 
             If you cannot resolve it with the checks passing, push nothing and comment on the pull request with
             what conflicts and why.

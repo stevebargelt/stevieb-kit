@@ -2,7 +2,9 @@ name: Agent
 
 # Runs Claude Code on an issue labelled ready-for-agent, once nothing blocks it.
 # The run ends in a draft pull request, which agent-review.yml reviews next, or,
-# when the agent can't finish, in a comment and the ready-for-human label.
+# when the agent can't finish, in a comment and the ready-for-human label. GitHub runs no
+# review for a draft opened while it conflicts, so an agent that then merges the default
+# branch into its draft runs .github/agent-runner/request-review.sh to start one (riffbook #47).
 #
 # - Adding ready-for-agent starts a run, but only when every issue blocking it is
 #   closed as completed: GitHub's blocked-by links, plus any "Blocked by: #n" line
@@ -228,7 +230,11 @@ jobs:
                on waiting) before you decide anything. A pull request that finishes only
                part of the issue says `Part of #<n>`, never puts close, fix or resolve before an issue number, and
                ends its body with a `## Left for the next run` list of what remains; comment the same list on the
-               issue. When it merges, the agent starts on the issue again from that list:
+               issue. When it merges, the agent starts on the issue again from that list. If you merge
+               `${{ github.event.repository.default_branch }}` into your branch after the draft exists (to fix a
+               conflict), push, then run `.github/agent-runner/request-review.sh <the pull request's number>`:
+               GitHub starts no review while a pull request conflicts, and the script starts one unless one is
+               already queued or in progress:
 
                Closes #${{ needs.gate.outputs.issue }}
 

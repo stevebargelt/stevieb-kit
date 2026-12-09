@@ -12,7 +12,10 @@ name: Agent review
 # "Checks after merge" items do not hold; after the merge they join the one "Owner checks"
 # issue (agent-checks.yml), where an agent proves the [dev] ones.
 #
-# Adding the agent-review label to any pull request runs it again.
+# Adding the agent-review label to any pull request runs it again. A review that ends with
+# the pull request still a draft while it conflicts with the base branch (it moved under the
+# review) starts agent-update-branch for it, which resolves the conflict and asks for the
+# review again (riffbook #49), instead of asking the owner to add the label.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 # pull_request, not pull_request_target: the action swaps the run's OIDC token for the
 # Claude GitHub App's token, and that swap rejects pull_request_target ("Invalid OIDC
@@ -28,7 +31,8 @@ permissions:
   pull-requests: write
   issues: write
   id-token: write
-  actions: read
+  # write: a review that ends on a conflict dispatches agent-update-branch (Check the result).
+  actions: write
 
 jobs:
   # Picks the review's runner before it starts.
@@ -225,6 +229,7 @@ jobs:
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           draft=$(gh pr view "$PR" --repo "$REPO" --json isDraft --jq .isDraft)
@@ -233,8 +238,22 @@ jobs:
           if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
             said=$(jq -r '[.[] | select(.type == "result")] | last | .result // "(no final message)"' "$EXECUTION_FILE" | head -c 3000)
           fi
+          # GitHub computes mergeability lazily after a push; ask until it answers.
+          for _ in $(seq 1 12); do
+            m=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable)
+            [[ "$m" != UNKNOWN ]] && break; sleep 10
+          done
+          next="Add the \`agent-review\` label to run it again."
+          # The base branch moved under the review: agent-update-branch (dispatched with this run's
+          # token, which may start workflow_dispatch) resolves it and asks for the review again.
+          # It waits for this run's lock on the pull request.
+          if [[ "$m" == CONFLICTING ]]; then
+            gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR"
+            next="It conflicts with \`$BASE\`, so agent-update-branch is resolving that and will ask for the review again."
+            echo "#$PR conflicts: dispatched agent-update-branch" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           {
-            echo "The review run ended with this pull request still a draft: $RUN_URL. Add the \`agent-review\` label to run it again."
+            echo "The review run ended with this pull request still a draft: $RUN_URL. $next"
             echo; echo "**The reviewer's last message:**"; echo
             while IFS= read -r line; do echo "> $line"; done <<<"$said"
           } > "$RUNNER_TEMP/review.md"
