@@ -223,6 +223,42 @@ GH
     grep -q '#33 has 4 partial pull requests merged: leaving it for the owner' "$T/summary.md" && r=0 || r=1
     restart_case "4 merged: the step summary still says so"
   fi
+
+  # The owner's way on from the cap: ready-for-agent again. The gate, as rendered, starts the
+  # agent and takes needs-owner off, so the issue no longer reads as waiting on the owner.
+  awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /^  gate:$/ {job = 1; next}
+       job && /^  [A-Za-z0-9_-]+:$/ {exit} job && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/node.txt" > "$T/gate.sh"
+  cat > "$T/restart-bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+q=""; prev=""
+for a in "$@"; do [[ "$prev" == --jq ]] && q="$a"; prev="$a"; done
+case "$1 $2" in
+  "api "*/dependencies/*) ;;
+  "api "*) jq -r "$q" <<<"$ISSUE_JSON" ;;
+  "pr list") jq -r "$q" <<<'[]' ;;
+esac
+GH
+  gate_run() { # labels as a JSON array; sets $log and $rc
+    : > "$T/gh.log"
+    PATH="$T/restart-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_STEP_SUMMARY="$T/summary.md" GITHUB_OUTPUT="$T/output" \
+      ISSUE_JSON="{\"state\":\"open\",\"title\":\"t\",\"body\":\"\",\"labels\":$1}" \
+      REPO=o/app ISSUE=33 MACOS_RUNNER='' MACOS_PATHS='' MACOS_WORDS='x' RUN_URL=https://run \
+      bash "$T/gate.sh" > "$T/restart.out" 2>&1
+    rc=$?; log="$(cat "$T/gh.log")"
+  }
+  if ! grep -q 'add-label agent-working' "$T/gate.sh"; then
+    echo "FAIL  restart: could not find agent.yml's gate job in test/golden/node.txt"; FAILED=1
+  else
+    gate_run '[{"name":"ready-for-agent"},{"name":"needs-owner"}]'
+    [[ $rc -eq 0 && "$log" == *"issue edit 33 --repo o/app --add-label agent-working"* \
+       && "$log" == *"issue edit 33 --repo o/app --remove-label needs-owner"* ]] && r=0 || r=1
+    restart_case "ready-for-agent added again past the cap: the agent starts and needs-owner comes off"
+    gate_run '[{"name":"ready-for-agent"}]'
+    [[ $rc -eq 0 && "$log" == *"--add-label agent-working"* && "$log" != *"needs-owner"* ]] && r=0 || r=1
+    restart_case "an issue without needs-owner: the gate starts the agent and touches no other label"
+  fi
 fi
 
 exit $FAILED

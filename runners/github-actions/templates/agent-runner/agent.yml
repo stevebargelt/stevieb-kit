@@ -188,6 +188,11 @@ jobs:
           # Visible while the agent works: the label (in lists, searches, and on hover in a
           # parent's sub-issue list) and a comment linking the live run.
           gh issue edit "$ISSUE" --repo "$REPO" --add-label agent-working >/dev/null
+          # The owner answered an issue the restart job left at the partial-PR cap by adding
+          # ready-for-agent again: it no longer waits on them.
+          if [[ "$labels" == *",needs-owner,"* ]]; then
+            gh issue edit "$ISSUE" --repo "$REPO" --remove-label needs-owner >/dev/null
+          fi
           gh issue comment "$ISSUE" --repo "$REPO" --body "Agent started: $RUN_URL" >/dev/null
 
   implement:
