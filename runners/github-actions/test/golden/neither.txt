@@ -5,7 +5,7 @@ name: Agent
 # The run ends in a draft pull request, which agent-review.yml reviews next, or,
 # when the agent can't finish, in a comment and the ready-for-human label. GitHub runs no
 # review for a draft opened while it conflicts, so an agent that then merges the default
-# branch into its draft runs .github/agent-runner/request-review.sh to start one (riffbook #47).
+# branch into its draft runs .github/agent-runner/request-review.sh to start one.
 #
 # - Adding ready-for-agent starts a run, but only when every issue blocking it is
 #   closed as completed: GitHub's blocked-by links, plus any "Blocked by: #n" line
@@ -231,11 +231,11 @@ jobs:
                on waiting) before you decide anything. A pull request that finishes only
                part of the issue says `Part of #<n>`, never puts close, fix or resolve before an issue number, and
                ends its body with a `## Left for the next run` list of what remains; comment the same list on the
-               issue. When it merges, the agent starts on the issue again from that list. If you merge
-               `${{ github.event.repository.default_branch }}` into your branch after the draft exists (to fix a
-               conflict), push, then run `.github/agent-runner/request-review.sh <the pull request's number>`:
+               issue. When it merges, the agent starts on the issue again from that list. (If you merge
+               `${{ github.event.repository.default_branch }}` into your branch after the draft exists, to fix a
+               conflict, push, then run `.github/agent-runner/request-review.sh <the pull request's number>`.
                GitHub starts no review while a pull request conflicts, and the script starts one unless one is
-               already queued or in progress:
+               already queued or in progress.) The body's layout:
 
                Closes #${{ needs.gate.outputs.issue }}
 
@@ -402,7 +402,7 @@ name: Agent review
 # Adding the agent-review label to any pull request runs it again. A review that ends with
 # the pull request still a draft while it conflicts with the base branch (it moved under the
 # review) starts agent-update-branch for it, which resolves the conflict and asks for the
-# review again (riffbook #49), instead of asking the owner to add the label.
+# review again, instead of asking the owner to add the label.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 # pull_request, not pull_request_target: the action swaps the run's OIDC token for the
 # Claude GitHub App's token, and that swap rejects pull_request_target ("Invalid OIDC
@@ -757,10 +757,11 @@ name: Agent update branch
 # before anything merges. A draft gets agent-review too, unless an agent-review run for it
 # is queued or in progress (.github/agent-runner/request-review.sh): GitHub runs no
 # pull_request workflow while a pull request conflicts, so a draft opened then, or one whose
-# review gave up on the conflict, would otherwise wait for the owner (riffbook #47, #49).
+# review gave up on the conflict, would otherwise wait for the owner.
 # "Run workflow" with a pull request number does one by hand; agent-review starts one that
 # way when its review ends a draft on a conflict. A run for a pull request that already
-# contains the default branch (another run fixed it first) starts no agent.
+# contains the default branch (another run fixed it first) merges nothing but still asks for
+# the review: its own queued job may have cancelled the review job waiting on the lock.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   push:
@@ -853,17 +854,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       PR: ${{ matrix.pr }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - id: pr
         run: |
           set -euo pipefail
-          view=$(gh pr view "$PR" --repo "$REPO" --json headRefName,headRefOid,isDraft,state)
-          jq -r '"branch=\(.headRefName)\ndraft=\(.isDraft)\nstate=\(.state)"' <<<"$view" >> "$GITHUB_OUTPUT"
-          # How far the branch is behind the default branch: 0 means another run already merged it.
-          behind=$(gh api "repos/$REPO/compare/$DEFAULT_BRANCH...$(jq -r .headRefOid <<<"$view")" --jq .behind_by)
-          echo "behind=$behind" >> "$GITHUB_OUTPUT"
-          echo "#$PR is $behind commits behind $DEFAULT_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh pr view "$PR" --repo "$REPO" --json headRefName,isDraft,state \
+            --jq '"branch=\(.headRefName)\ndraft=\(.isDraft)\nstate=\(.state)"' >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v5
         with:
@@ -875,7 +871,6 @@ jobs:
         run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
 
       - id: claude
-        if: steps.pr.outputs.behind != '0'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -894,6 +889,7 @@ jobs:
             `${{ github.event.repository.default_branch }}`. This checkout is its branch. Read AGENTS.md first.
 
             1. `git fetch origin` and merge `origin/${{ github.event.repository.default_branch }}` into this branch.
+               If it is already up to date (another run merged it first), go straight to step 5.
             2. Resolve every conflict so both sides keep working: what the default branch gained, and what this
                pull request adds (`gh pr view ${{ matrix.pr }}` says what that is). Never drop either side's change.
             3. Run the checks AGENTS.md lists for CI and fix what fails. Commit the merge and push.

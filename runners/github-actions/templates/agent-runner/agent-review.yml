@@ -15,7 +15,7 @@ name: Agent review
 # Adding the agent-review label to any pull request runs it again. A review that ends with
 # the pull request still a draft while it conflicts with the base branch (it moved under the
 # review) starts agent-update-branch for it, which resolves the conflict and asks for the
-# review again (riffbook #49), instead of asking the owner to add the label.
+# review again, instead of asking the owner to add the label.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 # pull_request, not pull_request_target: the action swaps the run's OIDC token for the
 # Claude GitHub App's token, and that swap rejects pull_request_target ("Invalid OIDC

@@ -59,9 +59,15 @@ run "$draft" "$(runs '{"id":11,"status":"in_progress","head_branch":"agent/7-thi
 if [[ $code -eq 0 && -z "$edits" && "$out" == *"already"* ]]; then pass "$case"
 else fail "$case" "exit $code: $out / edits: $edits"; fi
 
-case="a review run is queued (waiting on the pull request's lock): adds nothing"
-jobs 12 ''
-run "$draft" "$(runs '{"id":12,"status":"pending","head_branch":"agent/7-thing"}')"
+case="a review job waits on the pull request's lock (pick passed, review queued): adds nothing"
+jobs 12 '{"name":"pick","status":"completed","conclusion":"success"},{"name":"review","status":"queued","conclusion":null}'
+run "$draft" "$(runs '{"id":12,"status":"in_progress","head_branch":"agent/7-thing"}')"
+if [[ $code -eq 0 && -z "$edits" ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="a run just queued, listing no jobs yet: adds nothing"
+jobs 16 ''
+run "$draft" "$(runs '{"id":16,"status":"queued","head_branch":"agent/7-thing"}')"
 if [[ $code -eq 0 && -z "$edits" ]]; then pass "$case"
 else fail "$case" "exit $code: $out / edits: $edits"; fi
 
@@ -106,9 +112,14 @@ step5=$(grep -E '^ +5\. ' "$TEMPLATES/agent-update-branch.yml")
 if [[ "$step5" == *"request-review.sh {0}"*"request-review.sh {0}"* && "$step5" != *"review that is due will see"* ]]; then pass "$case"
 else fail "$case" "step 5: $step5"; fi
 
+case="a run for a pull request already up to date still asks for the review (no step skips the agent)"
+if grep -q 'already up to date (another run merged it first), go straight to step 5' "$TEMPLATES/agent-update-branch.yml" \
+  && ! awk '/- id: claude/{getline; print}' "$TEMPLATES/agent-update-branch.yml" | grep -q 'if:'; then pass "$case"
+else fail "$case" "agent-update-branch.yml skips the agent, or its step 1 does not send an up-to-date branch to step 5"; fi
+
 case="the builder asks for a review after merging the default branch into its draft"
-if grep -q 'request-review.sh' "$TEMPLATES/agent.yml"; then pass "$case"
-else fail "$case" "agent.yml's prompt does not name request-review.sh"; fi
+if grep -q 'push, then run `.github/agent-runner/request-review.sh' "$TEMPLATES/agent.yml"; then pass "$case"
+else fail "$case" "agent.yml's prompt does not tell the builder to run request-review.sh after the merge"; fi
 
 case="a review that ends a draft on a conflict starts agent-update-branch, and is allowed to"
 check=$(sed -n '/name: Check the result/,/^      - name: Enforce/p' "$TEMPLATES/agent-review.yml")

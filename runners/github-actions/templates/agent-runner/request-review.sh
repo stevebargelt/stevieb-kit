@@ -28,8 +28,9 @@ branch=$(jq -r .headRefName <<<"$view")
 if [[ "$state" != OPEN ]]; then echo "#$pr is $state: no review requested"; exit 0; fi
 
 # A run whose pick job was skipped was started by some other label and reviews nothing.
-# A run that lists no jobs yet counts as due once it still lists none after a short wait:
-# a run that has not started is what a pull request's lock holds back.
+# A run whose pick passed is due, whether its review job runs or waits on the pull request's
+# lock (agent-pr-N, held at job level). A run that lists no jobs yet (just queued) counts as
+# due once it still lists none after a short wait.
 runs=$(gh api "repos/$repo/actions/workflows/agent-review.yml/runs?branch=$branch&per_page=30" \
   | jq -r --arg b "$branch" '.workflow_runs[] | select(.head_branch == $b and .status != "completed") | .id')
 for id in $runs; do
