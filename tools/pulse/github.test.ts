@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createdFloor, GitHubClient, GitHubSource, type Fetch } from './github.js';
+import { createdFloor, GitHubClient, GitHubSource, mapLimit, type Fetch } from './github.js';
 
 type Reply = { status: number; body?: unknown; etag?: string };
 
@@ -379,5 +379,142 @@ describe('GitHubSource pipeline', () => {
     expect(again.length).toBeGreaterThan(10);
     expect(again.filter((c) => !c.headers['If-None-Match']).map((c) => c.url)).toEqual([]);
     expect(second.map((i) => [i.issue, i.stage])).toEqual(first.map((i) => [i.issue, i.stage]));
+  });
+});
+
+describe('GitHubSource in parallel (#81)', () => {
+  const now = new Date('2026-03-05T12:00:00Z');
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const issue = (number: number) => ({ number, title: `Issue ${number}`, body: '', state: 'open', labels: [{ name: 'ready-for-agent' }], created_at: at(600) });
+  /** Eight repositories with the runner, each with an agent run and eight queued issues. */
+  const routes = () => {
+    const r: Record<string, Reply> = {
+      '/user/repos': { status: 200, body: names.map((n) => ({ full_name: `owner/${n}`, archived: false, pushed_at: at(60) })) },
+    };
+    for (const n of names) {
+      r[`/repos/owner/${n}/contents/.github/workflows/agent.yml`] = { status: 200, body: {} };
+      r[`/repos/owner/${n}/actions/runs`] = { status: 200, body: { workflow_runs: [{ id: 1, name: 'Agent', display_title: n, status: 'in_progress', conclusion: null, created_at: at(3), html_url: '' }] } };
+      r[`/repos/owner/${n}/actions/runs/1/jobs`] = { status: 200, body: { jobs: [] } };
+      r[`/repos/owner/${n}/issues?state=open&labels=ready-for-agent&per_page=100`] = { status: 200, body: Array.from({ length: 8 }, (_, i) => issue(i + 1)) };
+      r[`/repos/owner/${n}/pulls?state=open&per_page=100`] = { status: 200, body: [] };
+      r[`/repos/owner/${n}/pulls?state=closed&sort=updated&direction=desc&per_page=50`] = { status: 200, body: [] };
+      for (let i = 1; i <= 8; i++) r[`/repos/owner/${n}/issues/${i}/events`] = { status: 200, body: [] };
+    }
+    return r;
+  };
+  /** A stub GitHub that counts the requests in flight. Each answer waits 1 to 5 turns of the event loop, so answers
+   * come back out of the order they were asked in, and results kept in the order they arrive would fail the order checks. */
+  const counting = (inner: Fetch) => {
+    const seen = { now: 0, max: 0, repos: new Set<string>(), maxRepos: 0 };
+    const inRepo = new Map<string, number>();
+    let asked = 0;
+    const fetchFn: Fetch = async (url, init) => {
+      const turns = 5 - (asked++ % 5);
+      const repo = /\/repos\/owner\/(\w+)\//.exec(url)?.[1];
+      seen.now++;
+      seen.max = Math.max(seen.max, seen.now);
+      if (repo) {
+        inRepo.set(repo, (inRepo.get(repo) ?? 0) + 1);
+        seen.maxRepos = Math.max(seen.maxRepos, [...inRepo.values()].filter((v) => v > 0).length);
+      }
+      for (let t = 0; t < turns; t++) await new Promise((r) => setImmediate(r));
+      if (repo) inRepo.set(repo, inRepo.get(repo)! - 1);
+      seen.now--;
+      return inner(url, init);
+    };
+    return { fetchFn, seen };
+  };
+
+  it('reads the repositories’ runs 4 at a time, never more, keeping their order', async () => {
+    const { fetchFn: inner } = fakeGitHub(routes());
+    const { fetchFn, seen } = counting(inner);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    seen.max = 0;
+    const runs = await src.read(now);
+    expect(src.repoCount).toBe(8);
+    expect(runs.map((r) => r.title)).toEqual(names);
+    expect(seen.max).toBe(4);
+    expect(seen.maxRepos).toBe(4);
+  });
+
+  it('reads the pipeline 4 repositories at a time, and 4 items at a time in each, keeping their order', async () => {
+    const { fetchFn: inner } = fakeGitHub(routes());
+    const { fetchFn, seen } = counting(inner);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    seen.max = 0;
+    seen.maxRepos = 0;
+    const items = await src.readPipeline(now);
+    expect(items.map((i) => i.id)).toEqual(names.flatMap((n) => Array.from({ length: 8 }, (_, i) => `owner/${n}#${i + 1}`)));
+    expect(seen.maxRepos).toBe(4);
+    expect(seen.max).toBeGreaterThan(4);
+    expect(seen.max).toBeLessThanOrEqual(16);
+  });
+
+  it('fails the read when one repository fails, as it did when they were read one at a time', async () => {
+    const r = routes();
+    r['/repos/owner/c/actions/runs'] = { status: 502 };
+    const { fetchFn } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await expect(src.read(now)).rejects.toThrow('GitHub 502 for /repos/owner/c/actions/runs');
+  });
+});
+
+describe('mapLimit', () => {
+  const turns = async (n: number) => {
+    for (let t = 0; t < n; t++) await new Promise((r) => setImmediate(r));
+  };
+
+  it('keeps the results in the order of the inputs, whatever order they finish in', async () => {
+    const xs = [5, 1, 4, 2, 3, 1, 5];
+    expect(await mapLimit(xs, 3, async (x) => (await turns(x), x * 10))).toEqual(xs.map((x) => x * 10));
+  });
+
+  it('starts no call after one rejects, and rejects with that error once the started ones settle', async () => {
+    const started: number[] = [];
+    const settled: number[] = [];
+    const run = mapLimit([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 2, async (x) => {
+      started.push(x);
+      await turns(x === 1 ? 1 : 3);
+      settled.push(x);
+      if (x === 1) throw new Error('boom 1');
+      return x;
+    });
+    await expect(run).rejects.toThrow('boom 1');
+    // 0 and 1 start; 1 fails first, so only 0, still in flight, finishes, and nothing else starts.
+    expect(started).toEqual([0, 1]);
+    expect(settled).toEqual([1, 0]);
+  });
+});
+
+describe('GitHubSource pipeline with closed issues (#81)', () => {
+  const now = new Date('2026-03-05T12:00:00Z');
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const closed = (number: number) => ({ number, title: `Issue ${number}`, body: '', state: 'closed', state_reason: 'completed', labels: [{ name: 'ready-for-agent' }], created_at: at(6000) });
+  const merged = (number: number, body: string) => ({ number, title: `PR ${number}`, body, state: 'closed', draft: false, labels: [], created_at: at(300), updated_at: at(120), merged_at: at(120), auto_merge: null, head: { sha: `sha${number}` } });
+  const routes = (): Record<string, Reply> => ({
+    '/user/repos': { status: 200, body: [{ full_name: 'owner/acorn', archived: false, pushed_at: at(60) }] },
+    '/repos/owner/acorn/contents/.github/workflows/agent.yml': { status: 200, body: {} },
+    '/repos/owner/acorn/actions/runs': { status: 200, body: { workflow_runs: [] } },
+    // GitHub can still list an issue under a label query while its close settles.
+    '/repos/owner/acorn/issues?state=open&labels=ready-for-agent&per_page=100': { status: 200, body: [closed(39)] },
+    '/repos/owner/acorn/pulls?state=open&per_page=100': { status: 200, body: [] },
+    '/repos/owner/acorn/pulls?state=closed&sort=updated&direction=desc&per_page=50': { status: 200, body: [merged(60, 'Part of #29'), merged(61, 'Closes #30')] },
+    '/repos/owner/acorn/issues/29': { status: 200, body: closed(29) },
+    '/repos/owner/acorn/issues/30': { status: 200, body: closed(30) },
+    ...Object.fromEntries([29, 30, 39, 60, 61].map((n) => [`/repos/owner/acorn/issues/${n}/events`, { status: 200, body: [{ event: 'unlabeled', created_at: at(3000), label: { name: 'agent-working' } }] }])),
+  });
+
+  it('keeps a closed issue only as merged by a PR that closes it; one with a Part of PR, or none, is dropped', async () => {
+    const { fetchFn, calls } = fakeGitHub(routes());
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.read(now);
+    const items = await src.readPipeline(now);
+    expect(items.map((i) => [i.issue, i.stage, i.stuck])).toEqual([[30, 'merged', null]]);
+    // The dropped ones cost no more requests: no events, checks or blockers are asked for them.
+    const asked = calls.map((c) => new URL(c.url).pathname);
+    expect(asked).toContain('/repos/owner/acorn/issues/30/events');
+    for (const n of [29, 39]) expect(asked).not.toContain(`/repos/owner/acorn/issues/${n}/events`);
   });
 });
