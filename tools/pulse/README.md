@@ -17,7 +17,8 @@ tools/pulse/pulse --sample --json    # the same day as JSON
 ```
 
 Started at login on macOS by a launchd agent that keeps it running and logs to
-`~/Library/Logs/pulse/pulse.log`. It records the `node` and `PATH` of the shell you install it from, so run
+`~/Library/Logs/pulse/pulse.log`, where each start logs, once, how long its first reading took (sessions,
+agent runs and pipeline). It records the `node` and `PATH` of the shell you install it from, so run
 it again after changing either:
 
 ```bash
@@ -32,7 +33,7 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 
 - Repositories: your own (`/user/repos?affiliation=owner`), not archived, pushed in the last 60 days, with
   `.github/workflows/agent.yml`. Rechecked every 15 minutes.
-- Every 30 s per repository: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
+- Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
 - Each completed agent run's **usage**, once: its job's annotations
@@ -55,8 +56,8 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   In progress is **working**, completed is **done**, queued is **waiting**. A run that is not completed and
   has no job started is one **waiting** item, timed from when the run was created.
 
-**The pipeline** (`pipeline.ts` decides, `github.ts` reads), every 60 s per repository, each request with
-`If-None-Match`: open issues labelled `ready-for-agent`, `agent-working` or `ready-for-human`; open pull
+**The pipeline** (`pipeline.ts` decides, `github.ts` reads), every 60 s per repository, 4 repositories at a
+time and 4 items at a time in each, each request with `If-None-Match`: open issues labelled `ready-for-agent`, `agent-working` or `ready-for-human`; open pull
 requests and the last 50 closed (merged in the last 24 h), with 50 more a page, up to 200, until they reach
 back 7 days (for the merged-per-day sparkline); each open pull request's check runs, leaving out
 those of an `Agent…` workflow run (the agent's own review is not a check), kept for the drawer; each issue's and pull request's
@@ -65,7 +66,9 @@ as the runner's gate reads them). A pull request belongs to the issue its body `
 `Resolves`, or is `Part of` (a pull request that does only part of an issue; the runner starts the issue
 again when it merges). An issue can have several: its merged partial ones and an open one. The stage below
 reads the open one; only a merged pull request that closes the issue makes it `merged`, and only those count
-in the sparkline. Each **pipeline item** gets a stage, first match wins:
+in the sparkline. A closed issue (read because a pull request names it, or still listed under a label while its
+close settles) is only ever `merged`: any other closed issue, one with only `Part of` pull requests or closed
+without one, is not an item, whatever labels it kept. Each **pipeline item** gets a stage, first match wins:
 
 | Stage | When | Since |
 |---|---|---|
@@ -98,7 +101,9 @@ run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 
 - Project from the session's `cwd`: `<code root>/worktrees/<app>/…` or `<code root>/<app>/…` gives `<app>`,
   else the folder name. The code root is `~/code`; `PULSE_CODE_ROOT` overrides.
 
-A source that fails shows one line in the header; the other still shows.
+A source that fails shows one line in the header; the other still shows. The page shows once the sessions and
+the agent runs are read; the pipeline, which on a cold start takes hundreds of requests, fills in after, and
+until then Needs you and Pipeline say "Reading the pipeline…" and the verdict is "–", never "All moving".
 
 ## The history store
 
@@ -130,7 +135,8 @@ that these keys are exactly the ones a reading has.
 {
   "updatedAt": "2026-01-02T12:00:00.000Z", // when this reading was made
   "sample": false,                          // true for --sample
-  "ready": true,                            // false until the first reading is in
+  "ready": true,                            // false until the first reading of the sessions and agent runs is in
+  "pipelineReady": true,                    // false until the first pipeline read is in (items is empty until then)
   "repoCount": 3,                           // repositories with the agent runner
   "rateRemaining": 4987,                    // GitHub's x-ratelimit-remaining, or null
   "errors": ["github: GitHub 502 for /user/repos"], // one line per failing source
@@ -204,7 +210,7 @@ Top to bottom:
 
 - **Header**: repos, last update, GitHub API calls left, any source error.
 - **Hero**: the verdict first, **N stuck** in red ("N blocked on nothing but a nudge · N need your
-  decision", the `high` and `med` counts) or **All moving** in green; then **working now** (agent runs and
+  decision", the `high` and `med` counts) or **All moving** in green (**–** while the pipeline is still being read); then **working now** (agent runs and
   sessions, with subagents), **issues in flight** (items not merged: queued, in PR), **merged in 24 h**
   with a sparkline of `merged7d` (today the bright bar), and **runner time in 24 h** (hours agent runs
   worked inside the window; agent runs finished and waiting under it, then **$N agent spend**: the sum of

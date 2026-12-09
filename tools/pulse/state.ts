@@ -9,8 +9,11 @@ export interface PulseState {
   updatedAt: string;
   /** True for `pulse --sample`: made-up data. */
   sample: boolean;
-  /** False until the first reading is in. */
+  /** False until the first reading of this machine's sessions and the agent runs is in. */
   ready: boolean;
+  /** False until the first pipeline read is in (it comes after `ready`): until then `items` is empty and the page
+   * says "Reading the pipeline…" instead of "All moving". */
+  pipelineReady: boolean;
   /** Repositories with the agent runner that were read. */
   repoCount: number;
   /** GitHub's `x-ratelimit-remaining`, or null when unknown. */

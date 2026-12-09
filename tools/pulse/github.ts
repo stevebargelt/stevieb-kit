@@ -44,6 +44,25 @@ export const BACKFILL_DAYS = 7;
 /** Closed pull requests are read 50 a page, newest updated first, until a page reaches back `SPARK_DAYS`. */
 const CLOSED_PER_PAGE = 50;
 const MAX_CLOSED_PAGES = 4;
+/** At most this many repositories are read at a time, and within each, at most this many pipeline items. */
+export const PARALLEL = 4;
+
+/** `fn` over `xs`, at most `limit` at a time, its results in the order of `xs`. The first rejection rejects the
+ * whole, after the calls already started have settled. */
+export async function mapLimit<T, R>(xs: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(xs.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < xs.length) {
+      const i = next++;
+      out[i] = await fn(xs[i]);
+    }
+  };
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, xs.length) }, worker));
+  const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  return out;
+}
 
 export type Fetch = (url: string, init: { headers: Record<string, string> }) => Promise<Response>;
 
@@ -158,11 +177,8 @@ export class GitHubSource {
     const res = await this.gh.get<GhRepo[]>('/user/repos?affiliation=owner&sort=pushed&per_page=100');
     const since = now.getTime() - ACTIVE_DAYS * DAY;
     const active = (res.body ?? []).filter((r) => !r.archived && r.pushed_at && Date.parse(r.pushed_at) >= since);
-    const found: string[] = [];
-    for (const r of active) {
-      const wf = await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`);
-      if (wf.status !== 404) found.push(r.full_name);
-    }
+    const has = await mapLimit(active, PARALLEL, async (r) => (await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`)).status !== 404);
+    const found = active.filter((_, i) => has[i]).map((r) => r.full_name);
     this.repos = found;
     this.reposCheckedAt = now.getTime();
     return found;
@@ -213,7 +229,7 @@ export class GitHubSource {
   async readPipeline(now: Date): Promise<PipelineItem[]> {
     const out: PipelineItem[] = [];
     const checksOf = new Map<string, GhCheckRun[]>();
-    for (const repo of this.repos) out.push(...(await this.readRepoPipeline(repo, now, checksOf)));
+    for (const items of await mapLimit(this.repos, PARALLEL, (repo) => this.readRepoPipeline(repo, now, checksOf))) out.push(...items);
     this.checksOf = checksOf;
     for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
@@ -346,15 +362,16 @@ export class GitHubSource {
     for (const p of [...merged, ...open]) {
       for (const n of new Set([...linkedIssues(p.body), ...partOfIssues(p.body)])) pullsOf.set(n, [...(pullsOf.get(n) ?? []), p]);
     }
-    for (const n of pullsOf.keys()) {
-      if (issues.has(n)) continue;
-      const i = await this.issue(repo, n);
+    const missing = [...pullsOf.keys()].filter((n) => !issues.has(n));
+    const found = await mapLimit(missing, PARALLEL, (n) => this.issue(repo, n));
+    missing.forEach((n, k) => {
+      const i = found[k];
       if (i && !i.pull_request) issues.set(n, i);
-    }
+    });
     const agent = this.agentChecks.get(repo) ?? { suites: new Set<number>(), jobs: new Set<number>(), live: [] };
     const isAgent = (r: GhCheckRun) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
-    const out: PipelineItem[] = [];
-    for (const issue of [...issues.values()].sort((a, b) => a.number - b.number)) {
+    const sorted = [...issues.values()].sort((a, b) => a.number - b.number);
+    const items = await mapLimit(sorted, PARALLEL, async (issue) => {
       const pulls = pullsOf.get(issue.number) ?? [];
       const { pr } = pickPulls(issue.number, pulls, now);
       const issueEvents = (await this.gh.get<GhEvent[]>(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)).body ?? [];
@@ -366,10 +383,9 @@ export class GitHubSource {
         checksOf.set(`${repo}#${issue.number}`, (res.body?.check_runs ?? []).filter((r) => !isAgent(r)));
       }
       const blockedBy = await this.blockers(repo, issue);
-      const item = toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
-      if (item) out.push(item);
-    }
-    return out;
+      return toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
+    });
+    return items.filter((i): i is PipelineItem => i !== null);
   }
 
   async read(now: Date): Promise<AgentRun[]> {
@@ -378,7 +394,7 @@ export class GitHubSource {
     const all: AgentRun[] = [];
     const seen = new Set<number>();
     const jobOf = new Map<string, GhJob>();
-    for (const repo of repos) all.push(...(await this.readRepo(repo, now, seen, jobOf)));
+    for (const runs of await mapLimit(repos, PARALLEL, (repo) => this.readRepo(repo, now, seen, jobOf))) all.push(...runs);
     this.jobOf = jobOf;
     // A run that left the 24-hour window is never asked for again: forget its jobs.
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);

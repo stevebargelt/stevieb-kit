@@ -4,6 +4,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GitHubClient, GitHubSource } from './github.js';
 import type { History } from './history.js';
+import { renderBody } from './page.js';
+import type { PipelineItem } from './pipeline.js';
 import { Pulse } from './pulse.js';
 import type { AgentRun, GhJob } from './runs.js';
 import { SessionSource } from './sessions.js';
@@ -74,7 +76,7 @@ describe('Pulse', () => {
     }, 't');
     const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
     await p.tick(now);
-    expect(p.state(now)).toMatchObject({ ready: true, items: [], errors: ['pipeline: GitHub 502 for /repos/o/acorn/issues'] });
+    expect(p.state(now)).toMatchObject({ ready: true, pipelineReady: true, items: [], errors: ['pipeline: GitHub 502 for /repos/o/acorn/issues'] });
     expect(p.state(now).runs).toHaveLength(1);
     const pipelineReads = () => urls.filter((u) => u.includes('/issues?')).length;
     await p.tick(new Date(now.getTime() + 30_000));
@@ -86,7 +88,7 @@ describe('Pulse', () => {
   it('without a gh token says so and reads only the sessions', async () => {
     const p = new Pulse({ github: null, githubError: 'no GitHub token: run `gh auth login`', sessions });
     await p.tick(now);
-    expect(p.state(now)).toMatchObject({ ready: true, repoCount: 0, rateRemaining: null, errors: ['github: no GitHub token: run `gh auth login`'] });
+    expect(p.state(now)).toMatchObject({ ready: true, pipelineReady: true, repoCount: 0, rateRemaining: null, errors: ['github: no GitHub token: run `gh auth login`'] });
   });
 });
 
@@ -98,10 +100,10 @@ describe('Pulse with the history store', () => {
     end: endAgo === null ? null : new Date(now.getTime() - endAgo).toISOString(), url: '', pr: null, step: null, usage: null,
   });
   const job = (id: number): GhJob => ({ id, name: 'implement', status: 'completed', conclusion: 'success', started_at: null, completed_at: null, html_url: null, steps: [{ name: 'Checkout', status: 'completed', conclusion: 'success' }] });
-  /** A GitHub source that answers from lists, counting what it was asked; `read` waits on `gate` and
-   * `backfill` on `backGate` when given them. */
-  const fakeSource = (live: AgentRun[], back: { runs: AgentRun[]; jobs: Record<string, GhJob>; failed?: string[] }, gate?: Promise<void>, backGate?: Promise<void>) => {
-    const asked = { read: 0, backfill: 0 };
+  /** A GitHub source that answers from lists, counting what it was asked; `read` waits on `gate`, `backfill` on
+   * `backGate` and `readPipeline` on `pipeGate` when given them. */
+  const fakeSource = (live: AgentRun[], back: { runs: AgentRun[]; jobs: Record<string, GhJob>; failed?: string[] }, gate?: Promise<void>, backGate?: Promise<void>, pipeGate?: Promise<void>) => {
+    const asked = { read: 0, backfill: 0, pipeline: 0 };
     const known: AgentRun[] = [];
     const source = {
       known,
@@ -110,18 +112,40 @@ describe('Pulse with the history store', () => {
       mergedAt: [],
       read: async () => (asked.read++, await gate, live),
       backfill: async () => (asked.backfill++, await backGate, { failed: [], ...back }),
-      readPipeline: async () => [],
+      readPipeline: async () => (asked.pipeline++, await pipeGate, [item]),
       job: (id: string) => (id === 'live-done' ? job(7) : undefined),
       steps: () => [],
       checkRuns: () => [],
     };
     return { asked, known, github: { source: source as unknown as GitHubSource, client: { rateRemaining: 1 } as unknown as GitHubClient } };
   };
+  const item = { id: 'o/acorn#39', project: 'acorn', repo: 'o/acorn', issue: 39, title: 'x', pr: null, prs: [], stage: 'queued', since: now.toISOString(), blockedBy: [], checks: null, failing: [], events: [], stuck: null } as PipelineItem;
   const memoryStore = (start: History) => {
     const saved: History[] = [];
     let loads = 0;
     return { saved, loads: () => loads, store: { load: () => (loads++, start), save: (h: History) => void saved.push(h) } };
   };
+
+  it('is ready with the runs and sessions before the pipeline read finishes, and signals the first read once it has (#81)', async () => {
+    let open = () => {};
+    const f = fakeSource([run('live', null)], { runs: [], jobs: {} }, undefined, undefined, new Promise<void>((r) => (open = r)));
+    const p = new Pulse({ github: f.github, githubError: null, sessions, history: null });
+    let firstRead = false;
+    void p.firstRead.then(() => (firstRead = true));
+    const first = p.tick(now);
+    for (let i = 0; i < 10 && f.asked.pipeline === 0; i++) await Promise.resolve();
+    expect(f.asked.pipeline).toBe(1);
+    expect(p.state(now)).toMatchObject({ ready: true, pipelineReady: false, items: [] });
+    expect(p.state(now).runs.map((r) => r.id)).toEqual(['live']);
+    expect(renderBody(p.state(now), now.getTime())).toContain('<section id="needs"><h2>Needs you</h2><p class="quiet">Reading the pipeline…</p></section>');
+    await Promise.resolve();
+    expect(firstRead).toBe(false);
+    open();
+    await first;
+    expect(firstRead).toBe(true);
+    expect(p.state(now)).toMatchObject({ ready: true, pipelineReady: true, items: [{ id: 'o/acorn#39' }] });
+    expect(renderBody(p.state(now), now.getTime())).not.toContain('Reading the pipeline…');
+  });
 
   it('backfills once per start, merges it with the live runs into the store, and shows 7 days', async () => {
     const f = fakeSource([run('live-done', H), run('live', null)], { runs: [run('day3', 3 * 24 * H), run('day9', 9 * 24 * H)], jobs: { day3: job(3) } });
@@ -130,7 +154,7 @@ describe('Pulse with the history store', () => {
     await p.tick(now);
     await p.tick(new Date(now.getTime() + 30_000));
     await p.tick(new Date(now.getTime() + 60_000));
-    expect(f.asked).toEqual({ read: 3, backfill: 1 });
+    expect(f.asked).toEqual({ read: 3, backfill: 1, pipeline: 2 });
     expect(m.loads()).toBe(1);
     const last = m.saved[m.saved.length - 1];
     expect(last.runs.map((r) => r.id)).toEqual(['day3', 'live-done']);

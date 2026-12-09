@@ -1,5 +1,6 @@
 // One home's reading: GitHub runs every 30 s, the pipeline every 60 s, this machine's sessions every 10 s. Each source fails on its own:
-// its error is shown in one line and the other source still shows.
+// its error is shown in one line and the other source still shows. The page is ready once the sessions and the agent runs are
+// read; the pipeline, the slowest read, fills in after.
 
 import { itemDetail, type ItemDetail } from './detail.js';
 import type { GitHubClient, GitHubSource } from './github.js';
@@ -32,7 +33,11 @@ export class Pulse {
   private lastPipeline = -Infinity;
   private errors = new Map<string, string>();
   private githubRead = false;
+  private pipelineRead = false;
   private sessionsRead = false;
+  private firstPipeline!: () => void;
+  /** Settles once, when the first pipeline read has finished (or failed): `main.ts` logs how long the first reading took. */
+  readonly firstRead = new Promise<void>((resolve) => (this.firstPipeline = resolve));
   private lastGithub = -Infinity;
   private githubBusy = false;
   private history: History | null = null;
@@ -65,22 +70,32 @@ export class Pulse {
     const gh = this.sources.github;
     if (!gh) {
       this.githubRead = true;
+      this.pipelineRead = true;
+      this.firstPipeline();
       return;
     }
     if (this.githubBusy || now.getTime() - this.lastGithub < GITHUB_EVERY_MS) return;
     this.lastGithub = now.getTime();
     this.githubBusy = true;
+    let runsRead = false;
     try {
       this.runs = await gh.source.read(now);
       this.errors.delete('github');
+      runsRead = true;
       const jobs: Record<string, GhJob> = {};
       for (const r of this.runs) {
         const j = gh.source.job(r.id);
         if (j && r.state === 'done') jobs[r.id] = j;
       }
       this.remember(this.runs, jobs, now);
-      // The pipeline every 60 s, after the runs it reads the agent's checks from. It fails on its own line.
-      if (now.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
+    } catch (e) {
+      this.errors.set('github', e instanceof Error ? e.message : String(e));
+    }
+    // The page shows from here; the pipeline fills in after.
+    this.githubRead = true;
+    // The pipeline every 60 s, after the runs it reads the agent's checks from. It fails on its own line.
+    try {
+      if (runsRead && now.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
         this.lastPipeline = now.getTime();
         try {
           this.items = await gh.source.readPipeline(now);
@@ -88,13 +103,12 @@ export class Pulse {
         } catch (e) {
           this.errors.set('pipeline', e instanceof Error ? e.message : String(e));
         }
+        this.pipelineRead = true;
+        this.firstPipeline();
       }
-    } catch (e) {
-      this.errors.set('github', e instanceof Error ? e.message : String(e));
     } finally {
       this.githubBusy = false;
     }
-    this.githubRead = true;
     // Once per start, after the first read is on the page: the completed runs of the last 7 days. It can take
     // hundreds of requests, so the page shows the store and the live read meanwhile. A repository it could not
     // read fails on its own line, the others are kept, and it is not retried.
@@ -159,6 +173,7 @@ export class Pulse {
       {
         sample: false,
         ready: this.githubRead && this.sessionsRead,
+        pipelineReady: this.pipelineRead,
         repoCount: gh?.source.repoCount ?? 0,
         rateRemaining: gh?.client.rateRemaining ?? null,
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
