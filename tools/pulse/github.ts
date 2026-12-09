@@ -48,19 +48,23 @@ const MAX_CLOSED_PAGES = 4;
 export const PARALLEL = 4;
 
 /** `fn` over `xs`, at most `limit` at a time, its results in the order of `xs`. The first rejection rejects the
- * whole, after the calls already started have settled. */
+ * whole: no call starts after it, and it rejects once the calls already started have settled. */
 export async function mapLimit<T, R>(xs: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(xs.length);
   let next = 0;
+  let failed: { reason: unknown } | null = null;
   const worker = async () => {
-    while (next < xs.length) {
+    while (!failed && next < xs.length) {
       const i = next++;
-      out[i] = await fn(xs[i]);
+      try {
+        out[i] = await fn(xs[i]);
+      } catch (e) {
+        failed ??= { reason: e };
+      }
     }
   };
-  const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, xs.length) }, worker));
-  const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-  if (failed) throw failed.reason;
+  await Promise.all(Array.from({ length: Math.min(limit, xs.length) }, worker));
+  if (failed) throw (failed as { reason: unknown }).reason;
   return out;
 }
 
@@ -370,7 +374,11 @@ export class GitHubSource {
     });
     const agent = this.agentChecks.get(repo) ?? { suites: new Set<number>(), jobs: new Set<number>(), live: [] };
     const isAgent = (r: GhCheckRun) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
-    const sorted = [...issues.values()].sort((a, b) => a.number - b.number);
+    // A closed issue is only ever `merged` (see `toItem`): one that no pull request merged in the last 24 hours closes
+    // is left out before its events, checks and blockers are asked for.
+    const sorted = [...issues.values()]
+      .filter((i) => i.state !== 'closed' || pickPulls(i.number, pullsOf.get(i.number) ?? [], now).closing)
+      .sort((a, b) => a.number - b.number);
     const items = await mapLimit(sorted, PARALLEL, async (issue) => {
       const pulls = pullsOf.get(issue.number) ?? [];
       const { pr } = pickPulls(issue.number, pulls, now);

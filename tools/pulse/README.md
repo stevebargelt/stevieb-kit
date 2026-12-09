@@ -103,7 +103,9 @@ run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 
 
 A source that fails shows one line in the header; the other still shows. The page shows once the sessions and
 the agent runs are read; the pipeline, which on a cold start takes hundreds of requests, fills in after, and
-until then Needs you and Pipeline say "Reading the pipeline…" and the verdict is "–", never "All moving".
+until then Needs you and Pipeline say "Reading the pipeline…" and the verdict is "–", never "All moving". The
+pipeline is read only after the agent runs were read without an error, so while GitHub fails from the start the
+page keeps "Reading the pipeline…" beside the `github:` error line, and the first reading is logged once it succeeds.
 
 ## The history store
 

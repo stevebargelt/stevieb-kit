@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createdFloor, GitHubClient, GitHubSource, type Fetch } from './github.js';
+import { createdFloor, GitHubClient, GitHubSource, mapLimit, type Fetch } from './github.js';
 
 type Reply = { status: number; body?: unknown; etag?: string };
 
@@ -403,11 +403,14 @@ describe('GitHubSource in parallel (#81)', () => {
     }
     return r;
   };
-  /** A stub GitHub that counts the requests in flight: each answer waits a turn of the event loop. */
+  /** A stub GitHub that counts the requests in flight. Each answer waits 1 to 5 turns of the event loop, so answers
+   * come back out of the order they were asked in, and results kept in the order they arrive would fail the order checks. */
   const counting = (inner: Fetch) => {
     const seen = { now: 0, max: 0, repos: new Set<string>(), maxRepos: 0 };
     const inRepo = new Map<string, number>();
+    let asked = 0;
     const fetchFn: Fetch = async (url, init) => {
+      const turns = 5 - (asked++ % 5);
       const repo = /\/repos\/owner\/(\w+)\//.exec(url)?.[1];
       seen.now++;
       seen.max = Math.max(seen.max, seen.now);
@@ -415,7 +418,7 @@ describe('GitHubSource in parallel (#81)', () => {
         inRepo.set(repo, (inRepo.get(repo) ?? 0) + 1);
         seen.maxRepos = Math.max(seen.maxRepos, [...inRepo.values()].filter((v) => v > 0).length);
       }
-      await new Promise((r) => setImmediate(r));
+      for (let t = 0; t < turns; t++) await new Promise((r) => setImmediate(r));
       if (repo) inRepo.set(repo, inRepo.get(repo)! - 1);
       seen.now--;
       return inner(url, init);
@@ -458,6 +461,33 @@ describe('GitHubSource in parallel (#81)', () => {
   });
 });
 
+describe('mapLimit', () => {
+  const turns = async (n: number) => {
+    for (let t = 0; t < n; t++) await new Promise((r) => setImmediate(r));
+  };
+
+  it('keeps the results in the order of the inputs, whatever order they finish in', async () => {
+    const xs = [5, 1, 4, 2, 3, 1, 5];
+    expect(await mapLimit(xs, 3, async (x) => (await turns(x), x * 10))).toEqual(xs.map((x) => x * 10));
+  });
+
+  it('starts no call after one rejects, and rejects with that error once the started ones settle', async () => {
+    const started: number[] = [];
+    const settled: number[] = [];
+    const run = mapLimit([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 2, async (x) => {
+      started.push(x);
+      await turns(x === 1 ? 1 : 3);
+      settled.push(x);
+      if (x === 1) throw new Error('boom 1');
+      return x;
+    });
+    await expect(run).rejects.toThrow('boom 1');
+    // 0 and 1 start; 1 fails first, so only 0, still in flight, finishes, and nothing else starts.
+    expect(started).toEqual([0, 1]);
+    expect(settled).toEqual([1, 0]);
+  });
+});
+
 describe('GitHubSource pipeline with closed issues (#81)', () => {
   const now = new Date('2026-03-05T12:00:00Z');
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
@@ -477,10 +507,14 @@ describe('GitHubSource pipeline with closed issues (#81)', () => {
   });
 
   it('keeps a closed issue only as merged by a PR that closes it; one with a Part of PR, or none, is dropped', async () => {
-    const { fetchFn } = fakeGitHub(routes());
+    const { fetchFn, calls } = fakeGitHub(routes());
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
     await src.read(now);
     const items = await src.readPipeline(now);
     expect(items.map((i) => [i.issue, i.stage, i.stuck])).toEqual([[30, 'merged', null]]);
+    // The dropped ones cost no more requests: no events, checks or blockers are asked for them.
+    const asked = calls.map((c) => new URL(c.url).pathname);
+    expect(asked).toContain('/repos/owner/acorn/issues/30/events');
+    for (const n of [29, 39]) expect(asked).not.toContain(`/repos/owner/acorn/issues/${n}/events`);
   });
 });

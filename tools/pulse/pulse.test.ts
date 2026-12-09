@@ -147,6 +147,32 @@ describe('Pulse with the history store', () => {
     expect(renderBody(p.state(now), now.getTime())).not.toContain('Reading the pipeline…');
   });
 
+  it('while the agent runs cannot be read, keeps "Reading the pipeline…" beside the error, and reads the pipeline once they can (#81)', async () => {
+    const f = fakeSource([run('live', null)], { runs: [], jobs: {} });
+    let down = true;
+    const read = f.github.source.read.bind(f.github.source);
+    (f.github.source as unknown as { read: GitHubSource['read'] }).read = async (at) => {
+      if (down) throw new Error('GitHub 502 for /user/repos');
+      return read(at);
+    };
+    const p = new Pulse({ github: f.github, githubError: null, sessions, history: null });
+    let firstRead = false;
+    void p.firstRead.then(() => (firstRead = true));
+    await p.tick(now);
+    await Promise.resolve();
+    expect(p.state(now)).toMatchObject({ ready: true, pipelineReady: false, items: [], errors: ['github: GitHub 502 for /user/repos'] });
+    expect(f.asked.pipeline).toBe(0);
+    expect(firstRead).toBe(false);
+    const html = renderBody(p.state(now), now.getTime());
+    expect(html).toContain('<div class="verdict"><b>–</b><span>Reading the pipeline…</span></div>');
+    expect(html).not.toContain('All moving');
+    down = false;
+    const later = new Date(now.getTime() + 30_000);
+    await p.tick(later);
+    expect(firstRead).toBe(true);
+    expect(p.state(later)).toMatchObject({ ready: true, pipelineReady: true, items: [{ id: 'o/acorn#39' }], errors: [] });
+  });
+
   it('backfills once per start, merges it with the live runs into the store, and shows 7 days', async () => {
     const f = fakeSource([run('live-done', H), run('live', null)], { runs: [run('day3', 3 * 24 * H), run('day9', 9 * 24 * H)], jobs: { day3: job(3) } });
     const m = memoryStore({ runs: [], jobs: {} });

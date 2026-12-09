@@ -36,7 +36,9 @@ export class Pulse {
   private pipelineRead = false;
   private sessionsRead = false;
   private firstPipeline!: () => void;
-  /** Settles once, when the first pipeline read has finished (or failed): `main.ts` logs how long the first reading took. */
+  /** Settles once, when the first pipeline read has finished (or failed): `main.ts` logs how long the first reading took.
+   * The pipeline is not read while the agent runs cannot be, so while GitHub fails from the start this stays pending,
+   * and the page shows the `github:` error with "Reading the pipeline…", never "All moving". */
   readonly firstRead = new Promise<void>((resolve) => (this.firstPipeline = resolve));
   private lastGithub = -Infinity;
   private githubBusy = false;

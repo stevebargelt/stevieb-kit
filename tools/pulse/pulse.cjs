@@ -376,14 +376,18 @@ var PARALLEL = 4;
 async function mapLimit(xs, limit, fn) {
   const out = new Array(xs.length);
   let next = 0;
+  let failed = null;
   const worker = async () => {
-    while (next < xs.length) {
+    while (!failed && next < xs.length) {
       const i = next++;
-      out[i] = await fn(xs[i]);
+      try {
+        out[i] = await fn(xs[i]);
+      } catch (e) {
+        failed ??= { reason: e };
+      }
     }
   };
-  const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, xs.length) }, worker));
-  const failed = settled.find((r) => r.status === "rejected");
+  await Promise.all(Array.from({ length: Math.min(limit, xs.length) }, worker));
   if (failed) throw failed.reason;
   return out;
 }
@@ -658,7 +662,7 @@ var GitHubSource = class {
     });
     const agent = this.agentChecks.get(repo) ?? { suites: /* @__PURE__ */ new Set(), jobs: /* @__PURE__ */ new Set(), live: [] };
     const isAgent = (r) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
-    const sorted = [...issues.values()].sort((a, b) => a.number - b.number);
+    const sorted = [...issues.values()].filter((i) => i.state !== "closed" || pickPulls(i.number, pullsOf.get(i.number) ?? [], now2).closing).sort((a, b) => a.number - b.number);
     const items = await mapLimit(sorted, PARALLEL, async (issue) => {
       const pulls = pullsOf.get(issue.number) ?? [];
       const { pr } = pickPulls(issue.number, pulls, now2);
@@ -775,7 +779,9 @@ var Pulse = class {
   pipelineRead = false;
   sessionsRead = false;
   firstPipeline;
-  /** Settles once, when the first pipeline read has finished (or failed): `main.ts` logs how long the first reading took. */
+  /** Settles once, when the first pipeline read has finished (or failed): `main.ts` logs how long the first reading took.
+   * The pipeline is not read while the agent runs cannot be, so while GitHub fails from the start this stays pending,
+   * and the page shows the `github:` error with "Reading the pipeline…", never "All moving". */
   firstRead = new Promise((resolve) => this.firstPipeline = resolve);
   lastGithub = -Infinity;
   githubBusy = false;

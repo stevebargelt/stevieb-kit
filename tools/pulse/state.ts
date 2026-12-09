@@ -11,8 +11,8 @@ export interface PulseState {
   sample: boolean;
   /** False until the first reading of this machine's sessions and the agent runs is in. */
   ready: boolean;
-  /** False until the first pipeline read is in (it comes after `ready`): until then `items` is empty and the page
-   * says "Reading the pipeline…" instead of "All moving". */
+  /** False until the first pipeline read is in (it comes after `ready`, and only once the agent runs were read without
+   * an error): until then `items` is empty and the page says "Reading the pipeline…" instead of "All moving". */
   pipelineReady: boolean;
   /** Repositories with the agent runner that were read. */
   repoCount: number;
