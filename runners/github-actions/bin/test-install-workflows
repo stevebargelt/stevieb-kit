@@ -214,7 +214,7 @@ elif grep -q 'issue create' "$T/gh.log"; then no "filed a second issue"
 else ok; fi
 
 CASE="a stale copy left on main files its own issue when the open one names another copy"
-world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_pr; : > "$T/gh.log"; OPEN_ISSUE=12 OPEN_TITLE='Write the stale staged workflows again: `b.yml`' install
+world; change main $WF/ci.yml 'v2\n' "ci v2"; merge_pr; : > "$T/gh.log"; OPEN_ISSUE=12 OPEN_TITLE='Write the stale staged copies again: `b.yml`' install
 [[ $RC -eq 1 ]] && grep -q 'gh issue create' "$T/gh.log" && ok || no "exit $RC, or no issue filed"
 
 CASE="installs nothing when the merged pull request cannot be looked up"
@@ -237,7 +237,7 @@ world; change main $WF/b.yml 'b1\n' "b"; merge_main; change feat $ST/b.yml 'b1\n
 change main $WF/b.yml 'b2\n' "b v2"; merge_pr; before=$(tip main); install
 if (( RC != 1 )); then no "exit $RC, wanted 1"
 elif [[ "$(tip main)" != "$before" ]]; then no "it installed"
-elif ! grep -q 'issue create.*--title Write the stale staged workflows again: `b.yml` --body' "$T/gh.log"; then no "the issue does not name b.yml alone"
+elif ! grep -q 'issue create.*--title Write the stale staged copies again: `b.yml` --body' "$T/gh.log"; then no "the issue does not name b.yml alone"
 else ok; fi
 
 CASE="makes the move again when main moves between its fetch and its push"
@@ -260,6 +260,59 @@ CASE="gives up when the push is refused every time"
 world; merge_pr; printf '#!/bin/sh\n[ "$1" = refs/heads/main ] && exit 1\nexit 0\n' > "$ORIGIN/hooks/update"; chmod +x "$ORIGIN/hooks/update"
 before=$(tip main); install
 [[ $RC -eq 1 && "$(tip main)" == "$before" ]] && grep -q 'refused three times' "$T/step.log" && ok || no "exit $RC"
+
+# --- Staged skills: the whole folder of .claude/skills/<name>/, staged at .github/staged-skills/<name>/ ---
+
+SK=.claude/skills/verify-app; SST=.github/staged-skills/verify-app
+# main also holds the app's verify skill (SKILL.md and a features file); feat stages a corrected
+# copy of it that rewrites SKILL.md, adds a reference and drops the features file.
+skill_world() {
+  world
+  change main $SK/SKILL.md 'skill v1\n' "verify skill"; change main $SK/features.md 'old map\n' "verify map"
+  merge_main; dev git checkout -q feat; dev git rm -q -r $ST; dev git commit -q -m "stage nothing"; dev git push -q origin feat
+  change feat $SST/SKILL.md 'skill v1\nfixed\n' "stage verify-app"; change feat $SST/references/launch.md 'launch\n' "stage verify-app ref"
+}
+skill_installed() {
+  [[ $RC -eq 0 ]] || { no "exit $RC, wanted 0"; return; }
+  [[ "$(on main $SK/SKILL.md)" == $'skill v1\nfixed' ]] || { no "SKILL.md on main is: $(on main $SK/SKILL.md | tr '\n' '|')"; return; }
+  [[ "$(on main $SK/references/launch.md)" == launch ]] || { no "the new reference was not installed"; return; }
+  [[ -z "$(on main $SK/features.md)" ]] || { no "a file the staged copy dropped is still installed"; return; }
+  [[ -z "$(git -C "$ORIGIN" ls-tree -r --name-only main -- .github/staged-skills)" ]] || { no "staged files left on main"; return; }
+  grep -q '^list=verify-app$' "$T/out" || { no "list output: $(cat "$T/out")"; return; }
+  ok
+}
+
+CASE="a merge installs a staged skill as the whole folder"
+skill_world; merge_pr; install; skill_installed
+
+CASE="a merge commit installs a staged skill too"
+skill_world; merge_pr merge; install; skill_installed
+
+CASE="refuses, and files an issue, when the skill changed on main after its copy was written"
+skill_world; change main $SK/SKILL.md 'skill v2\n' "skill v2"; merge_pr; before=$(tip main); install
+if (( RC != 1 )); then no "exit $RC, wanted 1"
+elif [[ "$(tip main)" != "$before" ]]; then no "main moved: something was installed"
+elif ! grep -q 'issue create.*--title Write the stale staged copies again: `verify-app`' "$T/gh.log"; then no "no issue naming verify-app"
+else ok; fi
+
+CASE="installs a staged workflow and a staged skill in one commit"
+skill_world; change feat $ST/ci.yml 'v1\nfeature\n' "stage ci.yml again"; merge_pr; install
+[[ $RC -eq 0 && "$(on main $WF/ci.yml)" == $'v1\nfeature' && "$(on main $SK/SKILL.md)" == $'skill v1\nfixed' ]] \
+  && grep -q '^list=ci.yml, verify-app$' "$T/out" && ok || no "exit $RC, $(cat "$T/out")"
+
+CASE="the check passes a current staged skill"
+skill_world; check; [[ $RC -eq 0 && ! -s "$T/comments" ]] && ok || no "exit $RC"
+
+CASE="the check fails a staged skill whose skill changed on main, and asks @claude once"
+skill_world; change main $SK/features.md 'new map\n' "map moved"; check
+if (( RC != 1 )); then no "exit $RC, wanted 1"
+elif ! grep -q 'verify-app` changed on `main`' "$T/comments"; then no "the request does not name verify-app"
+elif [[ $(grep -c '@claude Merge' "$T/comments") -ne 1 ]]; then no "$(grep -c '@claude Merge' "$T/comments") requests"
+else ok; fi
+
+CASE="the check passes once the skill is written again from main's copy"
+merge_main; change feat $SST/SKILL.md 'skill v1\nfixed again\n' "restage verify-app"; check
+[[ $RC -eq 0 ]] && ok || no "exit $RC, wanted 0"
 
 # --- The stale check, on the pull request ---
 
@@ -307,6 +360,11 @@ reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comme
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
   PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="agent-review does not hold a pull request that stages a skill"
+reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
+  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 exit $FAILED

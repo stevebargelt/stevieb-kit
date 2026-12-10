@@ -1,0 +1,162 @@
+name: Agent verify upkeep
+
+# Each week, an agent keeps the app's verify skill (.claude/skills/verify-<app>/) true to the app,
+# with pstack's maintain-verification-skill: it reads every feature from source, drives every
+# feature live, and opens at most one draft pull request of the corrections it proved. An agent
+# may not write under .claude/, so the corrected skill is staged whole at
+# .github/staged-skills/verify-<app>/, and merging the pull request installs it
+# (agent-install-workflows.yml). That pull request goes through agent-review like any other; a
+# staged skill is not a held path. An app bug found on the way becomes a ready-for-agent issue,
+# never a map edit that matches the bug.
+#
+#   plan: skips, saying why in the run summary, when the repository has no verify skill, or when
+#     nothing a user touches changed since the last upkeep (the newest commit on main touching
+#     .claude/skills/verify-*) and no pull request merged since then has an Evidence line
+#     `verify: map drift, <feature>` (agent.yml's verify step writes it). "Changed" means a commit
+#     since then outside .claude/, .github/, docs/ and tests. It also picks the runner: MACOS_RUNNER
+#     when the skill has iOS features and MACOS_RUNNER is set, else Linux.
+#   upkeep: the agent run.
+#
+# "Run workflow", or `gh workflow run agent-verify-upkeep.yml`, runs it now; the plan still skips
+# when there is nothing to check.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+on:
+  schedule:
+    - cron: '0 9 * * 0'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  plan:
+    if: vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      runner: ${{ steps.plan.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # Whole history: the last upkeep and what changed since are read from it.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          # Empty: the upkeep always runs on Linux (the Kit's docs/adr/0002).
+          MACOS_RUNNER: '@@MACOS_RUNNER@@'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          say() { echo "$1" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
+          skip() { say "Upkeep skipped: $1"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
+          skills=(.claude/skills/verify-*/SKILL.md)
+          (( ${#skills[@]} )) || skip "this repository has no verify skill (.claude/skills/verify-*/SKILL.md)."
+
+          # The last upkeep: the newest commit touching a verify skill (its install, or the
+          # commit that wrote it).
+          last=$(git log -1 --format=%H -- ':(glob).claude/skills/verify-*/**')
+          since=$(git log -1 --format=%cI "$last")
+          # What a user touches: every path but the agent's and the docs', and tests.
+          changed=$(git log --format='%h %s' "$last..HEAD" -- . \
+            ':(exclude).claude' ':(exclude).github' ':(exclude)docs' \
+            ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/__tests__/**' \
+            ':(exclude,glob)**/e2e/**' ':(exclude,glob)**/*Tests/**' ':(exclude,glob)**/*UITests/**' \
+            ':(exclude,glob)**/*.test.*' ':(exclude,glob)**/*.spec.*' ':(exclude,glob)**/*_test.*')
+          # A failed lookup fails the plan: skipping on a guess would leave known drift unfixed.
+          if ! drift=$(gh pr list --repo "$REPO" --state merged --base "$BRANCH" --limit 200 \
+              --search "merged:>=$since" --json number,body \
+              --jq '.[] | select((.body // "") | test("verify: map drift, ")) | "#\(.number)"'); then
+            echo "::error::could not list the pull requests merged since the last upkeep ($since)"; exit 1
+          fi
+          drift=$(paste -sd' ' - <<<"$drift" | sed 's/^ *//')
+          if [[ -z "$changed" && -z "$drift" ]]; then
+            skip "nothing a user touches changed since the last upkeep (${last:0:7}, $since), and no pull request merged since then found map drift."
+          fi
+          [[ -z "$changed" ]] || say "Changed since the last upkeep (${last:0:7}): $(wc -l <<<"$changed" | tr -d ' ') commits outside .claude/, .github/, docs/ and tests."
+          [[ -z "$drift" ]] || say "Map drift found by: $drift"
+
+          # iOS features: the skill names the iOS app or its tools.
+          runner=ubuntu-latest
+          if grep -rqiE '\biOS\b|\bsimctl\b|\bxcodebuild\b|\bXCUITest\b' .claude/skills/verify-*/ && [[ -n "$MACOS_RUNNER" ]]; then
+            runner=$MACOS_RUNNER
+          fi
+          say "Runner: $runner"
+          { echo "run=true"; echo "runner=$runner"; } >> "$GITHUB_OUTPUT"
+
+  upkeep:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ${{ needs.plan.outputs.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    concurrency:
+      group: agent-verify-upkeep
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+@@SETUP@@
+      # The agent's GitHub token is minted when the action starts; the rules tell it this time.
+      - id: start
+        run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
+
+      - id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: |
+            https://github.com/anthropics/claude-plugins-official.git
+            https://github.com/cursor/plugins.git
+          plugins: |
+            mattpocock-skills@claude-plugins-official
+            pstack@cursor-plugins
+          settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
+          claude_args: |
+            --model opus
+            --permission-mode acceptEdits
+            --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,WebSearch,Bash"
+@@APPEND@@          prompt: |
+            You are the weekly verify upkeep of ${{ github.repository }}. No one is here to answer questions: make
+            the call. Run /pstack:maintain-verification-skill on the verify skill under .claude/skills/verify-*/.
+            Set the app up as the skill's Launch and Doctor sections say (on Linux, Playwright's Chromium for a web
+            app and `xvfb-run` for an Electron app; for the dev API, this run's own agent identity). Never run `az`
+            itself, `terraform apply` or `supabase`, and never deploy.
+
+            - You may not write under .claude/. Write the corrected skill to .github/staged-skills/<the skill's
+              folder name>/: a full copy of the skill's folder with your edits made to it, never a partial one.
+              Merging the pull request installs it in place of .claude/skills/<that name>/.
+            - Never change the app's code. When a feature does not do what the map says because the app is wrong,
+              not the map, file a `ready-for-agent` issue for the bug (`gh issue create --label ready-for-agent`)
+              with what you drove and what you saw, and leave that feature's map entry as it is.
+            - When you proved corrections: commit on a new branch `verify/upkeep-<date>` following AGENTS.md's
+              conventions (`test(verify): <what drifted>`), push, and open at most one pull request:
+              `gh pr create --draft --base ${{ github.event.repository.default_branch }} --title "<the commit subject>" --body-file <file>`.
+              The body starts with "## 🙋 Owner: do this before merging" and the line "Nothing, merges itself when
+              green.", then "## Summary" (what drifted, feature by feature), "## Evidence" (for each feature, what
+              you drove and what you saw, proving the correction), "## Merge Danger" (`**Door:** two-way`), and the
+              bug issues you filed.
+            - When nothing drifted: open nothing; the run summary is the record.
+
+            Write the outcome and one line per feature to "$GITHUB_STEP_SUMMARY" (a file path in the
+            environment), and say the same in your reply.
+
+@@TRANSCRIPT ${{ github.run_number }}-verify-upkeep@@
