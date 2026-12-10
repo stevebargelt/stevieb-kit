@@ -488,12 +488,17 @@ if (( HAS_VERIFY )); then
   echo "verification skill: on $BASE"
 else
   echo "$VERIFY_WARNING"
-  open_verify="$(gh issue list --repo "$REPO" --state open --search "\"$VERIFY_TITLE\" in:title" --json number,title \
-    --jq ".[] | select(.title == \"$VERIFY_TITLE\") | .number" 2>/dev/null | head -1 || true)"
-  if [[ -n "$open_verify" ]]; then
-    echo "issue \"$VERIFY_TITLE\": open as #$open_verify"
+  # A lookup that fails files nothing: an empty answer from a failed call is not "no open issue",
+  # and filing on it would make a duplicate.
+  if ! open_verify="$(gh issue list --repo "$REPO" --state open --search "\"$VERIFY_TITLE\" in:title" --json number,title \
+    --jq ".[] | select(.title == \"$VERIFY_TITLE\") | .number" 2>/dev/null)"; then
+    echo "issue \"$VERIFY_TITLE\": not created, could not list the open issues (gh issue list failed)"
+  elif [[ -n "$open_verify" ]]; then
+    echo "issue \"$VERIFY_TITLE\": open as #${open_verify%%$'\n'*}"
+  elif created="$(gh issue create --repo "$REPO" --title "$VERIFY_TITLE" --label ready-for-human --body "$VERIFY_BODY" 2>&1)"; then
+    echo "issue \"$VERIFY_TITLE\": $(grep -E 'github.com/.*/issues/' <<<"$created" || echo "$created")"
   else
-    echo "issue \"$VERIFY_TITLE\": $(gh issue create --repo "$REPO" --title "$VERIFY_TITLE" --label ready-for-human --body "$VERIFY_BODY" 2>&1 | grep -E 'github.com/.*/issues/' || echo 'not created')"
+    echo "issue \"$VERIFY_TITLE\": not created: ${created//$'\n'/ }"
   fi
 fi
 

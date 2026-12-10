@@ -69,7 +69,7 @@ VERIFY_TITLE='issue: would file "Create the verification skill" (ready-for-human
 if (( ! UPDATE )); then
   for g in "$GOLDEN"/*.txt; do
     app="$(basename "$g" .txt)"
-    if [[ -d "$FIXTURES/$app/dot-claude/skills/verify-$app" ]]; then
+    if compgen -G "$FIXTURES/$app/dot-claude/skills/verify-*/SKILL.md" >/dev/null; then
       if grep -qE '^(warning: no verification skill|issue: )' "$g"; then
         echo "FAIL  $app: has a verification skill but the dry run warns about it"; FAILED=1
       else
@@ -102,37 +102,54 @@ fi
 
 # The real install, against a gh stand-in that answers every call and logs it: without a
 # verification skill it files the ready-for-human issue once, and not while an open one with
-# that title exists; with one it files nothing.
+# that title exists; with one it files nothing. Like the real gh, `issue list` answers with the
+# matching issues as JSON and applies the caller's --jq filter (with jq). Its search matches
+# words, not the exact title, so the answer always holds an open issue whose title only starts
+# with "Create the verification skill": the installer must pick out the exact title itself.
+# GH_FAIL=list or GH_FAIL=create makes that call fail, as gh does, with a message on stderr.
 mkdir -p "$T/bin-real"
 cat > "$T/bin-real/gh" <<'GH'
 #!/bin/sh
 printf '%s\n' "gh $*" >> "$GH_LOG"
 case "$1 $2" in
   "repo view") echo PRIVATE ;;
-  "issue list") [ -n "${OPEN_VERIFY:-}" ] && echo "$OPEN_VERIFY" ;;
-  "issue create") echo "https://github.com/example/app/issues/7" ;;
+  "issue list")
+    [ "${GH_FAIL:-}" = list ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    filter=.
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter="$2"; shift; done
+    json='{"number": 3, "title": "Create the verification skill for the iOS app"}'
+    [ -n "${OPEN_VERIFY:-}" ] && json="$json, {\"number\": $OPEN_VERIFY, \"title\": \"Create the verification skill\"}"
+    echo "[$json]" | jq -r "$filter" ;;
+  "issue create")
+    [ "${GH_FAIL:-}" = create ] && { echo "could not add label: 'ready-for-human' not found" >&2; exit 1; }
+    echo "https://github.com/example/app/issues/7" ;;
   "variable get") exit 1 ;;
 esac
 exit 0
 GH
 chmod +x "$T/bin-real/gh"
-real_case() { # name, app, open issue number or "", wanted: files | skips
-  local log="$T/gh-$2-${3:-none}.log" out
+real_case() { # name, app, open issue number or "", failing call or "", wanted: files | skips, line the install prints
+  local log="$T/gh-$2-${3:-none}-${4:-none}.log" out
   : > "$log"
-  out="$(HOME="$T/home" GH_LOG="$log" OPEN_VERIFY="$3" PATH="$T/bin-real:$PATH" AGENT_CLONE_ROOT="$T/code" \
+  out="$(HOME="$T/home" GH_LOG="$log" OPEN_VERIFY="$3" GH_FAIL="$4" PATH="$T/bin-real:$PATH" AGENT_CLONE_ROOT="$T/code" \
     "$RUNNER_DIR/bin/install-agent-action" "$2" </dev/null 2>&1)" || { echo "FAIL  verify issue: $1: the install failed"; sed 's/^/        /' <<<"$out"; FAILED=1; return; }
   local created; created="$(grep -c '^gh issue create .*--title Create the verification skill --label ready-for-human' "$log")"
-  if [[ "$4" == files && "$created" == 1 ]] || [[ "$4" == skips && "$created" == 0 ]]; then
-    echo "ok    verify issue: $1"
-  else
+  if ! { [[ "$5" == files && "$created" == 1 ]] || [[ "$5" == skips && "$created" == 0 ]]; }; then
     echo "FAIL  verify issue: $1: issue create called $created times"; sed 's/^/        /' <<<"$out"; FAILED=1
+  elif ! grep -qxF "$6" <<<"$out"; then
+    echo "FAIL  verify issue: $1: the install does not print: $6"; sed 's/^/        /' <<<"$out"; FAILED=1
+  else
+    echo "ok    verify issue: $1"
   fi
 }
 if (( ! UPDATE )); then
   mkdir -p "$T/home"
-  real_case "no skill and no open issue files it" neither "" files
-  real_case "no skill but an open issue files nothing" neither 12 skips
-  real_case "a skill files nothing" node "" skips
+  V='issue "Create the verification skill"'
+  real_case "no skill and no open issue files it" neither "" "" files "$V: https://github.com/example/app/issues/7"
+  real_case "no skill but an open issue files nothing" neither 12 "" skips "$V: open as #12"
+  real_case "a skill files nothing" node "" "" skips "verification skill: on origin/main"
+  real_case "a failed lookup files nothing" neither "" list skips "$V: not created, could not list the open issues (gh issue list failed)"
+  real_case "a failed create says why and carries on" neither "" create files "$V: not created: could not add label: 'ready-for-human' not found"
 fi
 
 # An app with the Azure reader variable needs the home's azread: with AGENT_HELPERS unset the
