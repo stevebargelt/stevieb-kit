@@ -28,8 +28,9 @@ cat > "$T/bin/gh" <<'GH'
 printf '%s\n' "gh $*" >> "$GH_LOG"
 [[ -n "${GH_FAILS:-}" ]] && exit 1
 if [[ "$1 $2" == "pr list" ]]; then
-  jqf=""; while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; shift; done
-  jq -r "$jqf" <<<"${PRS:-[]}"
+  jqf=""; state=""
+  while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; [[ "$1" == --state ]] && state="$2"; shift; done
+  if [[ "$state" == open ]]; then jq -r "$jqf" <<<"${OPEN_PRS:-[]}"; else jq -r "$jqf" <<<"${PRS:-[]}"; fi
 fi
 GH
 chmod +x "$T/bin/gh"
@@ -55,7 +56,7 @@ commit() { # <path> — a commit after the last upkeep
 plan() {
   : > "$T/out"; : > "$T/summary"
   ( cd "$R" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" \
-      REPO=o/r BRANCH=main MACOS_RUNNER="${MACOS_RUNNER-}" PRS="${PRS:-[]}" GH_FAILS="${GH_FAILS:-}" \
+      REPO=o/r BRANCH=main MACOS_RUNNER="${MACOS_RUNNER-}" PRS="${PRS:-[]}" OPEN_PRS="${OPEN_PRS:-[]}" GH_FAILS="${GH_FAILS:-}" \
       bash "$T/plan.sh" ) > "$T/step.log" 2>&1
   RC=$?
 }
@@ -97,7 +98,15 @@ CASE="a pull request merged since without map drift: skips"
 world; PRS='[{"number":5,"body":"## Evidence\n- verify: proved, sign-in"},{"number":6,"body":null}]' plan
 skips "nothing a user touches changed"
 
+CASE="the last upkeep's pull request is still open: skips, and names it"
+world; commit src/app.ts
+OPEN_PRS='[{"number":3,"headRefName":"feature/x"},{"number":9,"headRefName":"verify/upkeep-2026-12-06"}]' plan
+skips 'still open (#9)'
+
 # --- When it runs ---
+
+CASE="an open pull request from another branch does not hold it: runs"
+world; commit src/app.ts; OPEN_PRS='[{"number":3,"headRefName":"feature/x"}]' plan; runs ubuntu-latest
 
 CASE="a change to the app since the last upkeep: runs, on Linux"
 world; commit src/app.ts; plan; runs ubuntu-latest
@@ -142,7 +151,8 @@ wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); c = y["jobs"]["upkeep"]["st
   puts "marketplaces: #{c["plugin_marketplaces"]}" unless c["plugin_marketplaces"].split == %w[https://github.com/anthropics/claude-plugins-official.git https://github.com/cursor/plugins.git]
   puts "plugins: #{c["plugins"]}" unless c["plugins"].split == %w[mattpocock-skills@claude-plugins-official pstack@cursor-plugins]
   puts "model: #{c["claude_args"]}" unless c["claude_args"] =~ /--model opus\b/
-  %w[/pstack:maintain-verification-skill .github/staged-skills/ ready-for-agent --draft].each { |w| puts "prompt lacks #{w}" unless c["prompt"].include?(w) }' \
+  ["/pstack:maintain-verification-skill", ".github/staged-skills/", "ready-for-agent", "--draft",
+   "VERIFY_TOKEN_COMMAND is not set", "`not run, no verify identity`"].each { |w| puts "prompt lacks #{w}" unless c["prompt"].include?(w) }' \
   "$T/workflow.yml" 2>&1)
 [[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$(paste -sd, - <<<"$wrong")"; }
 

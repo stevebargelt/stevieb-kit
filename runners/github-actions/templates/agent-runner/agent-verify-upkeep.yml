@@ -9,7 +9,8 @@ name: Agent verify upkeep
 # staged skill is not a held path. An app bug found on the way becomes a ready-for-agent issue,
 # never a map edit that matches the bug.
 #
-#   plan: skips, saying why in the run summary, when the repository has no verify skill, or when
+#   plan: skips, saying why in the run summary, when the repository has no verify skill, when the
+#     last upkeep's pull request (a verify/upkeep-* branch) is still open, or when
 #     nothing a user touches changed since the last upkeep (the newest commit on main touching
 #     .claude/skills/verify-*) and no pull request merged since then has an Evidence line
 #     `verify: map drift, <feature>` (agent.yml's verify step writes it). "Changed" means a commit
@@ -61,6 +62,15 @@ jobs:
 
           skills=(.claude/skills/verify-*/SKILL.md)
           (( ${#skills[@]} )) || skip "this repository has no verify skill (.claude/skills/verify-*/SKILL.md)."
+
+          # One upkeep pull request at a time: a second would stage the same skill, and whichever
+          # merged first would leave the other stale.
+          if ! open=$(gh pr list --repo "$REPO" --state open --limit 200 --json number,headRefName \
+              --jq '.[] | select(.headRefName | startswith("verify/upkeep-")) | "#\(.number)"'); then
+            echo "::error::could not list the open pull requests"; exit 1
+          fi
+          open=$(paste -sd' ' - <<<"$open" | sed 's/^ *//')
+          [[ -z "$open" ]] || skip "the last upkeep's pull request is still open ($open)."
 
           # The last upkeep: the newest commit touching a verify skill (its install, or the
           # commit that wrote it).
@@ -140,6 +150,10 @@ jobs:
             Set the app up as the skill's Launch and Doctor sections say (on Linux, Playwright's Chromium for a web
             app and `xvfb-run` for an Electron app; for the dev API, this run's own agent identity). Never run `az`
             itself, `terraform apply` or `supabase`, and never deploy.
+
+            - When VERIFY_TOKEN_COMMAND is not set, this run has no verify identity: drive only the journeys the
+              skill can drive without one, change no map entry you could not drive, and list each of the rest as
+              `not run, no verify identity` in the pull request's Evidence and in the run summary.
 
             - You may not write under .claude/. Write the corrected skill to .github/staged-skills/<the skill's
               folder name>/: a full copy of the skill's folder with your edits made to it, never a partial one.
