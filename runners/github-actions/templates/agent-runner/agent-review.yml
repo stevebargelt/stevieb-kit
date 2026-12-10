@@ -128,7 +128,7 @@ jobs:
             (( fixed <= REVIEW_FIX_LINES )) || echo "the review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
           fi
           EOF
-          # Whether the review used the code-review skill: a review this run posted (a bot's, since
+          # Whether the review used the code-review skill: a review this run posted (claude[bot]'s, since
           # REVIEW_SINCE) has both of its sections, a "Standards" heading and a "Spec" heading. Half
           # the reviews skipped the skill, every one that missed something among them (R16:
           # meatgeekv2 #720, #731, #743). A run without one is not a review: auto-merge off,
@@ -136,8 +136,10 @@ jobs:
           # Prints the reason, or nothing when the skill was used.
           cat > "$RUNNER_TEMP/review-skill.sh" <<'EOF'
           set -euo pipefail
-          if reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate) && counts=$(jq -rs --arg since "$REVIEW_SINCE" '
-              [.[][] | select(.submitted_at >= $since and .user.type == "Bot") | .body // "" | split("\n")]
+          if [[ -z "${REVIEW_SINCE:-}" ]]; then
+            posted=0 sections=0 reason="the review never started"
+          elif reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate) && counts=$(jq -rs --arg since "$REVIEW_SINCE" '
+              [.[][] | select(.submitted_at >= $since and .user.login == "claude[bot]") | .body // "" | split("\n")]
               | "\(length) \(map(select(any(.[]; test("^#+ *Standards\\b")) and any(.[]; test("^#+ *Spec\\b")))) | length)"' <<<"$reviews"); then
             read -r posted sections <<<"$counts"
             reason="no Standards/Spec sections"
@@ -282,11 +284,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0
-          # A review that skipped the code-review skill is already held, with its own comment.
-          if [[ -s "$RUNNER_TEMP/skill-skipped" ]]; then
-            echo "Auto-merge after review: held, the review skipped the code-review skill" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
-          fi
-          reason=$(bash "$RUNNER_TEMP/hold.sh")
+          # A review that skipped the code-review skill holds it, and has its own comment already.
+          skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
+          if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)"; else reason=$(bash "$RUNNER_TEMP/hold.sh"); fi
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
           auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
           echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -303,6 +303,7 @@ jobs:
             printf '%s\n' "$fixed" > "$RUNNER_TEMP/body.md"
             gh pr edit "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/body.md"
           fi
+          [[ -z "$skipped" ]] || exit 0
           {
             echo "## 🙋 Needs the owner before merging"; echo
             echo "Why: $reason.$note"
