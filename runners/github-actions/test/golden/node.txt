@@ -37,7 +37,9 @@ permissions:
   issues: write
   id-token: write
   # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+  # `gh pr checks` reads check runs and commit statuses, so it needs both.
   checks: read
+  statuses: read
 
 # One run per issue; a second start while one is going waits, then re-checks.
 concurrency:
@@ -422,7 +424,9 @@ permissions:
   id-token: write
   actions: read
   # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+  # `gh pr checks` reads check runs and commit statuses, so it needs both.
   checks: read
+  statuses: read
 
 jobs:
   # Picks the review's runner before it starts.
@@ -770,7 +774,9 @@ permissions:
   # write: a push run dispatches one run per conflicting pull request (see find).
   actions: write
   # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+  # `gh pr checks` reads check runs and commit statuses, so it needs both.
   checks: read
+  statuses: read
 
 jobs:
   find:
@@ -1002,7 +1008,9 @@ permissions:
   id-token: write
   actions: read
   # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+  # `gh pr checks` reads check runs and commit statuses, so it needs both.
   checks: read
+  statuses: read
 
 jobs:
   respond:
@@ -1954,7 +1962,9 @@ jobs:
       id-token: write
       actions: read
       # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+      # `gh pr checks` reads check runs and commit statuses, so it needs both.
       checks: read
+      statuses: read
     concurrency:
       group: agent-docs
       cancel-in-progress: false

@@ -26,7 +26,9 @@ permissions:
   # write: a push run dispatches one run per conflicting pull request (see find).
   actions: write
   # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+  # `gh pr checks` reads check runs and commit statuses, so it needs both.
   checks: read
+  statuses: read
 
 jobs:
   find:

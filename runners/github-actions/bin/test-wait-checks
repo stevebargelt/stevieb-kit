@@ -100,11 +100,12 @@ code=$?
 if [[ $code -eq 2 && "$out" == *"pending: check"* && "$out" != *"CANNOT READ"* ]]; then pass "$case"
 else fail "$case" "exit $code: $out"; fi
 
-case="every workflow whose agent opens or reviews pull requests gives it CHECKS_TOKEN with checks: read"
+case="every workflow whose agent opens or reviews pull requests gives it CHECKS_TOKEN with checks and statuses read"
 missing=""
 for wf in agent agent-review agent-mention agent-update-branch agent-docs; do
   f="$HOME_REPO/templates/agent-runner/$wf.yml"
   grep -q '^ *checks: read$' "$f" || missing="$missing $wf.yml(checks: read)"
+  grep -q '^ *statuses: read$' "$f" || missing="$missing $wf.yml(statuses: read)"
   grep -A2 'uses: anthropics/claude-code-action' "$f" | grep -q 'CHECKS_TOKEN: \${{ github.token }}' \
     || missing="$missing $wf.yml(CHECKS_TOKEN)"
 done

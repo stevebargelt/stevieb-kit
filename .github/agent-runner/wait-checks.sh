@@ -9,7 +9,7 @@
 #
 # Reads with CHECKS_TOKEN when it is set: the workflow's own token, given `checks: read`.
 # On a private repository the Claude App's token (GH_TOKEN in an agent run) gets HTTP 403
-# on check runs, and every poll read as "not started" until the limit (librofm-sync #6).
+# on check runs, and every poll read as "not started" until the limit.
 #
 # Which checks: each --check, else WAIT_CHECKS (space-separated), else the base branch's
 # required status checks, else `check`. Many apps require one aggregate job (`check`) that
