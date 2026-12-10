@@ -221,6 +221,26 @@ jobs:
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
                or `supabase`, and never deploy: a step that needs the owner's account or device is left undone
                and listed in the pull request.
+@@VERIFY{@@
+               Then prove it in the real app, not only by its tests, with the repository's verify skill
+               @@VERIFY_SKILLS@@.
+               Load it with the Skill tool, or read its SKILL.md when the Skill tool does not list it. Before you open the pull request, drive every behaviour the issue adds or fixes that a
+               User would notice, following the skill's feature map, and only the features the diff touches.
+               First install what the skill's Launch section says this runner needs, and only that (such as
+               `npx playwright install --with-deps chromium`, or `xvfb-run` for Electron). Follow its Doctor,
+               Cleanup and isolation rules, and never drive the owner's own instance. Keep the whole verify step
+               under about 10 minutes. Copy the evidence it captures (screenshots, logs) into
+               `${{ runner.temp }}/agent-evidence/`: the workflow uploads that folder as the artifact
+               `agent-evidence-${{ needs.gate.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, which anyone who can read
+               the repository can download, so nothing secret goes in it. In the pull request's Evidence, one
+               line per behaviour: `verify:` what was driven; what the resulting state showed, as text inline (an
+               accessibility-tree excerpt, an API response or a log line); and which screenshots in that
+               artifact show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+               When the skill cannot run here, the line still appears, as `verify: not run, <reason>`, and the
+               behaviour also gets a "Checks after merge" item. Reasons include a credential this run lacks, a
+               journey that needs a device, and an iOS journey on Linux, which says
+               `verify: not run, iOS needs the macOS runner` (iOS journeys run only on the macOS runner).
+@@VERIFY}@@
             3. Commit on your branch following AGENTS.md's commit conventions, referencing `#${{ needs.gate.outputs.issue }}`.
             4. Push, then `gh pr create --draft --base ${{ github.event.repository.default_branch }} --fill-first` with a
                body laid out like this. A separate review agent reviews the draft next, so an open draft with its
@@ -263,6 +283,18 @@ jobs:
             under "🙋 Owner" and comment on the issue. With no pull request at all (you stopped before any work
             worth pushing), comment on the issue with what you tried and where it stuck, and run
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
+@@VERIFY{@@
+
+      # What the verify skill captured in the real app (screenshots, logs), which the pull
+      # request's Evidence names.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-evidence-${{ needs.gate.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/agent-evidence/
+          retention-days: 30
+          if-no-files-found: ignore
+@@VERIFY}@@
 
       # The prompt tells the agent to open a pull request or park the issue. This makes
       # sure one of the two happened, so a run never ends silently.

@@ -175,6 +175,10 @@ jobs:
                (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
                registration or setting) with no test that reads the registration.
+@@VERIFY{@@
+               The repository's verify skill, @@VERIFY_SKILLS@@, drives the real app.
+               A behaviour a User would notice that the skill's feature map covers, with no `verify:` line in the Evidence, is a finding.
+@@VERIFY}@@
 @@MUTATION@@            2. Post the findings as one review with inline comments: write the review as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
@@ -185,6 +189,20 @@ jobs:
                for an optional workflow such as an iOS build, and never after the pull request merged. When you pushed
                nothing, the author's checks stand; don't run the repository's full pre-push check again. Reply to each inline comment with what you
                changed, or why it needs no change. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.
+@@VERIFY{@@
+               Then, on the final head (after your own fixes), run the verify skill's journeys again for the
+               features the diff touches: load it with the Skill tool, or read its SKILL.md when the Skill tool does
+               not list it. Install what its Launch section says this runner needs, and only that; follow its
+               Doctor, Cleanup and isolation rules; never drive the owner's own instance; keep it under about
+               10 minutes. A journey that passed for the author and fails for you is a finding: fix it as above.
+               Copy the evidence into `${{ runner.temp }}/agent-evidence/` (uploaded as the artifact
+               `agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, readable by anyone who can read the
+               repository, so nothing secret), and replace the Evidence's `verify:` lines with yours: what was
+               driven, what the resulting state showed as text inline, and which screenshots in that artifact
+               show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). A journey
+               that cannot run here keeps a `verify: not run, <reason>` line and a "Checks after merge" item, such
+               as `verify: not run, iOS needs the macOS runner` for an iOS journey on Linux.
+@@VERIFY}@@
             4. Sort the pull request body's sections, and fix them if the author misfiled anything:
                - "## Summary", "## Evidence", "## Merge Danger", after the owner section, written as the `pr` skill
                  says (load it). Check them against the diff: the picture matches the change, the evidence is real
@@ -271,5 +289,17 @@ jobs:
             if grep -qE '\w' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
           } > "$RUNNER_TEMP/hold.md"
           gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/hold.md"
+@@VERIFY{@@
+
+      # What the verify skill captured in the real app on the final head, which the pull
+      # request's Evidence names.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/agent-evidence/
+          retention-days: 30
+          if-no-files-found: ignore
+@@VERIFY}@@
 
 @@TRANSCRIPT ${{ github.event.pull_request.number }}-review@@

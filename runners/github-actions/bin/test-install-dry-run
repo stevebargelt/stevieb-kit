@@ -80,6 +80,36 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# The verify step (agent.yml and agent-review.yml): an app with a verify skill on main
+# (.claude/skills/verify-*/SKILL.md) gets prompts that name it and an upload of its evidence; an
+# app without one gets neither, so its prompts are what they were before the verify step.
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    skills="$(cd "$FIXTURES/$app" 2>/dev/null && ls -d .claude/skills/verify-*/SKILL.md 2>/dev/null || true)"
+    if grep -qE '@@VERIFY' "$g"; then
+      echo "FAIL  $app: a @@VERIFY marker was left in the rendered workflows"; FAILED=1; continue
+    fi
+    if [[ -z "$skills" ]]; then
+      if grep -qE 'verify skill|agent-evidence' "$g"; then
+        echo "FAIL  $app: has no verify skill, but its workflows have the verify step"; FAILED=1
+      else
+        echo "ok    $app: no verify skill, no verify step"
+      fi
+      continue
+    fi
+    bad=""
+    for wf in agent.yml agent-review.yml; do
+      body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
+      for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
+      grep -qE '^          name: agent-evidence-' <<<"$body" || bad+=" $wf uploads no agent-evidence artifact;"
+      grep -qF 'verify: not run, iOS needs the macOS runner' <<<"$body" || bad+=" $wf lacks the iOS not-run line;"
+    done
+    if [[ -n "$bad" ]]; then echo "FAIL  $app: verify step:$bad"; FAILED=1
+    else echo "ok    $app: verify step names $(paste -sd' ' - <<<"$skills")"; fi
+  done
+fi
+
 # Models are named by alias only (opus, sonnet, haiku): each machine maps an alias in its own
 # settings, and on Amazon Bedrock a full Anthropic model ID does not resolve. The templates,
 # the baseline, the Kit's skills and the golden files carry no full model ID; each one found is
