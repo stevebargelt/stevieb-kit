@@ -5,7 +5,9 @@
 #
 # Nothing leaves this machine: `gh` is a stand-in. Its `api` call (the base branch's required
 # status checks) prints $PROTECTION and exits $PROTECTION_EXIT, the way the real `gh api` prints
-# an error body to stdout and ignores --jq when the call fails. `pr checks` prints $CHECKS.
+# an error body to stdout and ignores --jq when the call fails. `pr checks` prints $CHECKS,
+# $CHECKS_STDERR to stderr, and exits $CHECKS_EXIT; with $CHECKS_FOR_TOKEN set it fails with a 403
+# unless GH_TOKEN is that token, the way a private repository refuses the Claude App's token.
 # Each case runs with --limit-minutes 0: a script that waits on the wrong checks times out on
 # its first poll (exit 2) instead of passing.
 
@@ -21,7 +23,13 @@ cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$1 $2" in
   "pr view") echo main ;;
-  "pr checks") printf '%s\n' "${CHECKS:-[]}" ;;
+  "pr checks")
+    # With CHECKS_FOR_TOKEN set, only that token can read the checks: any other gets a 403.
+    if [[ -n "${CHECKS_FOR_TOKEN:-}" && "${GH_TOKEN:-}" != "$CHECKS_FOR_TOKEN" ]]; then
+      echo "HTTP 403: Resource not accessible by integration (https://api.github.com/graphql)" >&2; exit 1
+    fi
+    printf '%s\n' "${CHECKS:-[]}"; [[ -n "${CHECKS_STDERR:-}" ]] && echo "$CHECKS_STDERR" >&2
+    exit "${CHECKS_EXIT:-0}" ;;
   "api "*) printf '%s\n' "${PROTECTION:-}"; exit "${PROTECTION_EXIT:-0}" ;;
 esac
 exit 0
@@ -66,6 +74,42 @@ case="a failing required check exits 1"
 run "" 1 '[{"name":"check","bucket":"fail","link":"https://example.invalid/2"}]'
 if [[ $code -eq 1 && "$out" == *"FAILED: check"* ]]; then pass "$case"
 else fail "$case" "exit $code: $out"; fi
+
+case="a checks read denied with 403 exits 2 at once, not at the limit"
+out=$(CHECKS_FOR_TOKEN=workflow-token GH_TOKEN=app-token timeout 20 "$SCRIPT" 7 --limit-minutes 45 2>&1)
+code=$?
+if [[ $code -eq 2 && "$out" == *"CANNOT READ the checks of #7"* && "$out" == *"403"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="a passing check read through CHECKS_TOKEN exits 0 (the App token alone gets 403)"
+out=$(CHECKS_FOR_TOKEN=workflow-token GH_TOKEN=app-token CHECKS_TOKEN=workflow-token CHECKS="$check_pass" \
+  timeout 20 "$SCRIPT" 7 --limit-minutes 0 2>&1)
+code=$?
+if [[ $code -eq 0 && "$out" == *"PASSED:check"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="no checks reported yet is waited on as missing, not an error"
+out=$(CHECKS="" CHECKS_EXIT=1 CHECKS_STDERR="no checks reported on the 'fix' branch" timeout 20 "$SCRIPT" 7 --limit-minutes 0 2>&1)
+code=$?
+if [[ $code -eq 2 && "$out" == *"missing: check"* && "$out" == *"TIMED OUT"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="a pending check (gh exits 8 with the list) is waited on, not an error"
+out=$(CHECKS='[{"name":"check","bucket":"pending","link":"l"}]' CHECKS_EXIT=8 timeout 20 "$SCRIPT" 7 --limit-minutes 0 2>&1)
+code=$?
+if [[ $code -eq 2 && "$out" == *"pending: check"* && "$out" != *"CANNOT READ"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out"; fi
+
+case="every workflow whose agent opens or reviews pull requests gives it CHECKS_TOKEN with checks: read"
+missing=""
+for wf in agent agent-review agent-mention agent-update-branch agent-docs; do
+  f="$HOME_REPO/templates/agent-runner/$wf.yml"
+  grep -q '^ *checks: read$' "$f" || missing="$missing $wf.yml(checks: read)"
+  grep -A2 'uses: anthropics/claude-code-action' "$f" | grep -q 'CHECKS_TOKEN: \${{ github.token }}' \
+    || missing="$missing $wf.yml(CHECKS_TOKEN)"
+done
+if [[ -z "$missing" ]]; then pass "$case"
+else fail "$case" "missing:$missing"; fi
 
 case="the installed copy matches the template"
 if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/wait-checks.sh"; then pass "$case"
