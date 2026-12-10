@@ -2,7 +2,8 @@
 # test-install-workflows — runs the steps of templates/agent-runner/agent-install-workflows.yml
 # against scratch repositories: the install on a push to main ("move") and the pull request's
 # stale check ("check"). Then it shows agent-review.yml's hold rules hold a pull request that
-# stages a workflow from auto-merge.
+# stages a workflow from auto-merge, and that its code-review skill check holds a review run
+# whose reviews lack the skill's Standards and Spec sections, with a comment.
 #
 #   test-install-workflows        prints one line per case; exits 1 if any case fails
 #
@@ -26,6 +27,10 @@ ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
 awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
   "$HOME_REPO/templates/agent-runner/agent-review.yml" > "$T/hold.sh"
 [[ -s "$T/hold.sh" ]] || { echo "FAIL  could not find the hold rules in agent-review.yml"; exit 1; }
+# Its code-review skill check, the step's second heredoc.
+awk '/cat > "\$RUNNER_TEMP\/review-skill.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
+  "$HOME_REPO/templates/agent-runner/agent-review.yml" > "$T/review-skill.sh"
+[[ -s "$T/review-skill.sh" ]] || { echo "FAIL  could not find the code-review skill check in agent-review.yml"; exit 1; }
 
 # The gh stand-in: logs every call. `pr comment` also keeps the comment, which `pr view` prints;
 # `api` (a commit's pull requests) prints $PULLS, or fails when $API_FAILS is set; `issue list`
@@ -308,5 +313,59 @@ CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
   PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+# --- The code-review skill check: a run whose reviews lack Standards and Spec is held ---
+
+# skill <reviews json>: runs the check as the review run's "Check the result" step does, with
+# the run started at 2026-12-10T10:00:00Z. Sets $reason; the log, comments and summary are fresh.
+skill() {
+  : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped"
+  reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
+    GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r REVIEW_SINCE=2026-12-10T10:00:00Z PULLS="$1" \
+    bash "$T/review-skill.sh" 2>>"$T/step.log")
+}
+bot='"user": {"login": "claude[bot]", "type": "Bot"}'
+both="### Standards\\n\\nNo findings.\\n\\n### Spec\\n\\n- The issue asks for a test; there is none."
+held() {
+  [[ "$reason" == *"skipped the code-review skill"* && -s "$T/skill-skipped" ]] \
+    && grep -q -- '--disable-auto' "$T/gh.log" && grep -q -- '--add-label needs-owner' "$T/gh.log" \
+    && grep -qF 'The review skipped the code-review skill (no Standards/Spec sections). Add `agent-review` to run it again.' "$T/comments" \
+    && grep -q '^Code-review skill: skipped' "$T/summary"
+}
+
+CASE="agent-review counts a review with Standards and Spec sections: no hold, no comment"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
+[[ -z "$reason" && ! -e "$T/skill-skipped" && ! -s "$T/comments" ]] && ! grep -qE 'needs-owner|disable-auto' "$T/gh.log" \
+  && grep -q '^Code-review skill: used (1 of 1 ' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/summary")"
+
+CASE="agent-review holds a run whose review has no Standards/Spec sections, and comments"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"Looks good: one finding inline.\"}]"
+held && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/comments" "$T/summary")"
+
+CASE="agent-review holds a run that posted no review at all"
+skill "[]"
+held && grep -q '(0 reviews this run posted' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+
+CASE="agent-review holds a run with only Standards, not Spec"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"### Standards\\n\\nNo findings.\"}]"
+held && ok || no "reason: '$reason'"
+
+CASE="agent-review does not count an earlier run's review with both sections"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T09:00:00Z\", \"body\": \"$both\"}, {$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"LGTM\"}]"
+held && ok || no "reason: '$reason'"
+
+CASE="agent-review does not count a person's review with both sections"
+skill "[{\"user\": {\"login\": \"someone\", \"type\": \"User\"}, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
+held && ok || no "reason: '$reason'"
+
+CASE="agent-review reads every page of reviews (gh api --paginate prints one array per page)"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T10:10:00Z\", \"body\": \"first pass\"}][{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
+[[ -z "$reason" ]] && grep -q '^Code-review skill: used (1 of 2 ' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+
+CASE="agent-review holds when the reviews cannot be read"
+: > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped"
+reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" API_FAILS=1 \
+  GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r REVIEW_SINCE=2026-12-10T10:00:00Z bash "$T/review-skill.sh" 2>>"$T/step.log")
+[[ "$reason" == *"its reviews could not be read"* ]] && grep -q -- '--add-label needs-owner' "$T/gh.log" && ok || no "reason: '$reason'"
 
 exit $FAILED

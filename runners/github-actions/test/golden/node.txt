@@ -396,7 +396,8 @@ name: Agent review
 # needs-owner label and a comment repeating the owner's steps: steps in the body's
 # "🙋 Owner: do this before merging" section (what merging needs first), a change
 # under a held path (workflows, infrastructure, migrations), or "Door: one-way" in its
-# Merge Danger (a change a revert does not undo).
+# Merge Danger (a change a revert does not undo). Also held, with its own comment: a run
+# that posted no review with the code-review skill's "Standards" and "Spec" sections.
 # "Checks after merge" items do not hold; after the merge they join the one "Owner checks"
 # issue (agent-checks.yml), where an agent proves the [dev] ones.
 #
@@ -515,6 +516,33 @@ jobs:
             (( fixed <= REVIEW_FIX_LINES )) || echo "the review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
           fi
           EOF
+          # Whether the review used the code-review skill: a review this run posted (a bot's, since
+          # REVIEW_SINCE) has both of its sections, a "Standards" heading and a "Spec" heading. Half
+          # the reviews skipped the skill, every one that missed something among them (R16:
+          # meatgeekv2 #720, #731, #743). A run without one is not a review: auto-merge off,
+          # needs-owner, a comment. The job summary says which, for bin/agent-logs and retros.
+          # Prints the reason, or nothing when the skill was used.
+          cat > "$RUNNER_TEMP/review-skill.sh" <<'EOF'
+          set -euo pipefail
+          if reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate) && counts=$(jq -rs --arg since "$REVIEW_SINCE" '
+              [.[][] | select(.submitted_at >= $since and .user.type == "Bot") | .body // "" | split("\n")]
+              | "\(length) \(map(select(any(.[]; test("^#+ *Standards\\b")) and any(.[]; test("^#+ *Spec\\b")))) | length)"' <<<"$reviews"); then
+            read -r posted sections <<<"$counts"
+            reason="no Standards/Spec sections"
+          else
+            posted=0 sections=0 reason="its reviews could not be read"
+          fi
+          if (( sections > 0 )); then
+            echo "Code-review skill: used ($sections of $posted reviews this run posted have Standards and Spec)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Code-review skill: skipped ($posted reviews this run posted, $reason)" >> "$GITHUB_STEP_SUMMARY"
+          echo "$reason" > "$RUNNER_TEMP/skill-skipped"
+          gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true
+          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null
+          gh pr comment "$PR" --repo "$REPO" --body "The review skipped the code-review skill ($reason). Add \`agent-review\` to run it again." >/dev/null
+          echo "the review skipped the code-review skill ($reason)"
+          EOF
 
       - id: hold
         run: |
@@ -526,6 +554,8 @@ jobs:
           # Where the review starts: the hold rules count the review's own commits after it.
           reason=$(bash "$RUNNER_TEMP/hold.sh")
           echo "REVIEW_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # The reviews this run posts are the ones submitted after now.
+          echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           echo "Auto-merge before review: ${reason:-allowed}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-node@v5
@@ -570,10 +600,12 @@ jobs:
                (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
                registration or setting) with no test that reads the registration.
-            2. Post the findings as one review with inline comments: write the review as JSON
+            2. Post the review, always, even with no findings, as one review with inline comments: write it as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
-               Post nothing if there are no findings.
+               Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
+               each saying `No findings.` when it has none. The workflow checks for both headings: a run whose reviews
+               lack them does not count as a review, and the pull request waits for the owner.
             3. Fix every real finding on this branch. Run the checks AGENTS.md lists for CI; they must pass.
                Commit following AGENTS.md's conventions and push. Wait for checks only with
                `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}` (see the rules on waiting): never
@@ -622,6 +654,8 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
+          # A run whose reviews lack the code-review skill's sections is held for the owner.
+          [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" != OPEN ]] || bash "$RUNNER_TEMP/review-skill.sh"
           draft=$(gh pr view "$PR" --repo "$REPO" --json isDraft --jq .isDraft)
           if [[ "$draft" == false ]]; then echo "#$PR is ready for review" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           said="(no transcript)"
@@ -643,6 +677,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0
+          # A review that skipped the code-review skill is already held, with its own comment.
+          if [[ -s "$RUNNER_TEMP/skill-skipped" ]]; then
+            echo "Auto-merge after review: held, the review skipped the code-review skill" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
           reason=$(bash "$RUNNER_TEMP/hold.sh")
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
           auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
