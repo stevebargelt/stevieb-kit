@@ -218,7 +218,7 @@ var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
 
 // runs.ts
-var AGENT_JOB_NAMES = ["docs", "fail", "implement", "prove", "resolve", "respond", "review"];
+var AGENT_JOB_NAMES = ["docs", "fail", "implement", "prove", "resolve", "respond", "review", "upkeep"];
 var CLAUDE_STEP = "claude-code-action";
 var JOB_LABELS = {
   Agent: "build",
