@@ -514,7 +514,9 @@ jobs:
           set -euo pipefail
           gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
+          # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
+          # issue still has that issue as its spec, and its verify evidence is named for it.
+          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part of) #[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
           echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
           # Where the review starts: the hold rules count the review's own commits after it.
           reason=$(bash "$RUNNER_TEMP/hold.sh")

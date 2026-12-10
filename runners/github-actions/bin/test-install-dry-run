@@ -105,6 +105,13 @@ if (( ! UPDATE )); then
       grep -qE '^          name: agent-evidence-' <<<"$body" || bad+=" $wf uploads no agent-evidence artifact;"
       grep -qF 'verify: not run, iOS needs the macOS runner' <<<"$body" || bad+=" $wf lacks the iOS not-run line;"
     done
+    # The reviewer's evidence is named for the issue the hold step reads from the body, which
+    # for a pull request that finishes part of an issue says "Part of #<n>", not "Closes".
+    line="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g" | grep -m1 -E '^ +issue=\$\(grep ')"
+    for b in 'Part of #85' 'Closes #85'; do
+      got="$(body="$b"; eval "${line#"${line%%[! ]*}"}"; echo "${issue:-none}")"
+      [[ "$got" == 85 ]] || bad+=" agent-review.yml reads issue '$got' from '$b', not 85;"
+    done
     if [[ -n "$bad" ]]; then echo "FAIL  $app: verify step:$bad"; FAILED=1
     else echo "ok    $app: verify step names $(paste -sd' ' - <<<"$skills")"; fi
   done
