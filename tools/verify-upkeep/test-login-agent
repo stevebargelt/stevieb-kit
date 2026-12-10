@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# test-login-agent: install-login-agent --print writes a plist that runs this Kit's verify-upkeep weekly,
+# Sunday 03:00, only on AC power, with the node, claude and PATH of the installing shell, logging to
+# ~/Library/Logs/verify-upkeep/. Run by CI.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/cbin"
+printf '#!/bin/sh\n' > "$T/bin/node"; printf '#!/bin/sh\n' > "$T/cbin/claude"; chmod +x "$T/bin/node" "$T/cbin/claude"
+out="$(HOME="$T/home" PATH="$T/bin:$T/cbin:/usr/bin:/bin" "$HERE/install-login-agent" --print)"
+fail=0
+expect() { if grep -qF -- "$1" <<<"$out"; then echo "ok    $2"; else echo "FAIL  $2 (missing: $1)"; fail=1; fi; }
+expect "<string>$HERE/verify-upkeep</string>" "runs this Kit's verify-upkeep"
+expect "<string>--if-on-ac-power</string>" "only on AC power"
+expect "<key>PATH</key><string>$T/bin:$T/cbin:$T/bin:$T/cbin:/usr/bin:/bin</string>" "records node's and claude's directories and the installing shell's PATH"
+expect "<key>VERIFY_UPKEEP_CLAUDE</key><string>$T/cbin/claude</string>" "records the claude found on the installing shell's PATH"
+expect "<key>Weekday</key><integer>0</integer>" "on Sunday"
+expect "<key>Hour</key><integer>3</integer>" "at 03"
+expect "<key>Minute</key><integer>0</integer>" "at :00"
+expect "<key>RunAtLoad</key><false/>" "not at login"
+expect "<string>$T/home/Library/Logs/verify-upkeep/verify-upkeep.log</string>" "logs to ~/Library/Logs/verify-upkeep/verify-upkeep.log"
+if grep -q KeepAlive <<<"$out"; then echo "FAIL  must not keep a weekly job alive"; fail=1; else echo "ok    not kept alive"; fi
+[[ ! -e "$T/home/Library" ]] && echo "ok    --print installs nothing" || { echo "FAIL  --print wrote under ~/Library"; fail=1; }
+if command -v plutil >/dev/null; then plutil -lint - <<<"$out" >/dev/null && echo "ok    plutil accepts it"; fi
+exit "$fail"

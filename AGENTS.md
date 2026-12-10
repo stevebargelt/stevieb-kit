@@ -13,6 +13,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | `skills/<name>/scripts/` | A skill's scripts and their tests (`test-<name>`), run by CI. Not a root `bin/`: a plugin's `bin/` ships as commands |
 | `tools/model-verify/` | The Bedrock model verifier and alias sync (TypeScript, tests, `build-bundle`). The `pin-bedrock-models` skill runs its committed bundle |
 | `tools/pulse/` | The local dashboard of agent runs and sessions, now and over 24 hours (TypeScript, tests, `build-bundle`, launchd installer). Runs from its committed bundle `pulse.cjs` |
+| `tools/verify-upkeep/` | The weekly upkeep of each app's verification skill on the owner's Mac: runs `/pstack:maintain-verification-skill` where the app changed or a run reported map drift (shell, tests, launchd installer) |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
 | `docs/adr/` | The Kit's decisions |
 

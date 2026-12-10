@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# uninstall-login-agent: stops verify-upkeep's macOS launchd agent and removes its plist. Leaves the logs.
+set -euo pipefail
+LABEL=kit.verify-upkeep
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+[[ "$(uname -s)" == Darwin ]] || { echo "uninstall-login-agent: launchd is macOS only" >&2; exit 1; }
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+rm -f "$PLIST"
+echo "removed $PLIST (logs kept in $HOME/Library/Logs/verify-upkeep)"

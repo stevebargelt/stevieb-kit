@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# verify-upkeep: runs pstack's /maintain-verification-skill on each app whose verification skill may be
+# stale, one repository at a time, each in a fresh worktree of origin/main. See tools/verify-upkeep/README.md.
+#
+#   verify-upkeep                   run every repository that needs it
+#   verify-upkeep --dry-run         say what would run and why; run nothing
+#   verify-upkeep --only <app>      only the repository <code root>/<app>
+#   verify-upkeep --if-on-ac-power  do nothing unless the Mac is on AC power (the launchd agent passes it)
+#
+# A repository is one under $VERIFY_UPKEEP_CODE_ROOT (default ~/code) with .claude/skills/verify-*/SKILL.md.
+# It runs when origin/main has commits outside .claude/, docs/ and tests since the last upkeep (the newest
+# commit on origin/main touching .claude/skills/verify-*), or when a pull request merged since then says
+# "map drift". Each run logs to ~/Library/Logs/verify-upkeep/<app>.log. Exits 1 if any run failed.
+
+set -euo pipefail
+
+CODE_ROOT="${VERIFY_UPKEEP_CODE_ROOT:-$HOME/code}"
+LOGS="$HOME/Library/Logs/verify-upkeep"
+CLAUDE="${VERIFY_UPKEEP_CLAUDE:-claude}"
+PROMPT="Run /pstack:maintain-verification-skill. Open at most one pull request; when it is green, add the agent-review label."
+SKILLS=':(glob).claude/skills/verify-*/**'
+# What a user does not touch: changes only here do not make the verification skill stale.
+NOT_USER_FACING=(
+  ':(exclude).claude' ':(exclude)docs'
+  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/__tests__/**'
+  ':(exclude,glob)**/*Tests/**' ':(exclude,glob)**/e2e/**'
+  ':(exclude,glob)**/*.test.*' ':(exclude,glob)**/*.spec.*' ':(exclude,glob)**/*_test.*'
+)
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+
+DRY=0 ONLY="" AC=0
+while (( $# )); do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --only) [[ -n "${2:-}" ]] || { echo "verify-upkeep: --only needs an app name" >&2; exit 2; }; ONLY="$2"; shift ;;
+    --if-on-ac-power) AC=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "verify-upkeep: unknown argument $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if (( AC )) && ! pmset -g ps 2>/dev/null | grep -q "AC Power"; then
+  echo "verify-upkeep: not on AC power; skipping this week's pass"; exit 0
+fi
+
+# One pass at a time: the iOS simulator and the app instances must not run twice at once.
+mkdir -p "$LOGS"
+LOCK="$LOGS/.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  pid="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    echo "verify-upkeep: already running (pid $pid); not starting a second pass" >&2; exit 3
+  fi
+  rm -rf "$LOCK"; mkdir "$LOCK"   # left by a pass that died
+fi
+echo $$ > "$LOCK/pid"
+WT=""
+cleanup() {
+  if [[ -n "$WT" ]]; then git -C "$REPO" worktree remove --force "$WT/app" 2>/dev/null || true; rm -rf "$WT"; fi
+  rm -rf "$LOCK"
+}
+trap cleanup EXIT
+
+# decide <repo>: prints "run <why>" or "skip <why>".
+decide() {
+  local repo="$1" last since changed drift
+  last="$(git -C "$repo" log -1 --format=%H origin/main -- "$SKILLS")"
+  [[ -n "$last" ]] || { echo "run no verification skill on origin/main has had an upkeep yet"; return; }
+  changed="$(git -C "$repo" rev-list --count "$last..origin/main" -- . "${NOT_USER_FACING[@]}")"
+  if (( changed > 0 )); then echo "run $changed commit(s) outside .claude/, docs/ and tests since the last upkeep ${last:0:7}"; return; fi
+  since="$(TZ=UTC git -C "$repo" log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$last")"
+  if ! drift="$(cd "$repo" && gh pr list --state merged --limit 100 --search "\"map drift\" merged:>$since" --json number --jq '.[].number')"; then
+    echo "skip no user-facing change since the last upkeep ${last:0:7}, and gh could not search for map drift"; return
+  fi
+  if [[ -n "$drift" ]]; then echo "run map drift reported in PR $(tr '\n' ' ' <<<"$drift" | sed 's/ *$//;s/ /, /g;s/\([0-9][0-9]*\)/#\1/g') since the last upkeep ${last:0:7}"; return; fi
+  echo "skip no change outside .claude/, docs/ and tests, and no map drift, since the last upkeep ${last:0:7}"
+}
+
+shopt -s nullglob
+FAILED=0 FOUND=0
+for REPO in "$CODE_ROOT"/*/; do
+  REPO="${REPO%/}"; APP="$(basename "$REPO")"
+  [[ -z "$ONLY" || "$APP" == "$ONLY" ]] || continue
+  skills=("$REPO"/.claude/skills/verify-*/SKILL.md)
+  (( ${#skills[@]} )) && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || continue
+  FOUND=1
+  if ! git -C "$REPO" fetch --quiet origin 2>/dev/null || ! git -C "$REPO" rev-parse --verify --quiet origin/main >/dev/null; then
+    echo "skip $APP: could not fetch origin/main"; continue
+  fi
+  read -r verb why <<<"$(decide "$REPO")"
+  if [[ "$verb" == skip ]]; then echo "skip $APP: $why"; continue; fi
+  if (( DRY )); then echo "would run $APP: $why"; continue; fi
+
+  echo "run $APP: $why (log: $LOGS/$APP.log)"
+  WT="$(mktemp -d "${TMPDIR:-/tmp}/verify-upkeep.XXXXXX")"
+  echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) $APP: $why" >> "$LOGS/$APP.log"
+  status=0
+  if git -C "$REPO" worktree add --detach "$WT/app" origin/main >> "$LOGS/$APP.log" 2>&1; then
+    (cd "$WT/app" && "$CLAUDE" -p "$PROMPT" --permission-mode acceptEdits) >> "$LOGS/$APP.log" 2>&1 || status=$?
+  else
+    status=$?
+  fi
+  git -C "$REPO" worktree remove --force "$WT/app" >> "$LOGS/$APP.log" 2>&1 || true
+  rm -rf "$WT"; WT=""
+  echo "=== exit $status" >> "$LOGS/$APP.log"
+  if (( status )); then echo "FAILED $APP: claude exited $status; see $LOGS/$APP.log"; FAILED=1; fi
+done
+if [[ -n "$ONLY" ]] && (( ! FOUND )); then echo "verify-upkeep: no repository $CODE_ROOT/$ONLY with a verification skill" >&2; exit 2; fi
+exit "$FAILED"
