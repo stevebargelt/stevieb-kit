@@ -246,6 +246,9 @@ jobs:
                behaviour also gets a "Checks after merge" item. Reasons include a credential this run lacks, a
                journey that needs a device, and an iOS journey on Linux, which says
                `verify: not run, iOS needs the macOS runner` (iOS journeys run only on the macOS runner).
+               On macOS (this run is on ${{ runner.os }}), run the iOS journeys for the screens the diff changes on a
+               simulator, and write each as `verify: iOS <screen>: passed, <what it showed>`. The reviewer runs
+               them again on the final head; without a passing `verify: iOS` line, an iOS change waits for the owner.
             3. Commit on your branch following AGENTS.md's commit conventions, referencing `#${{ needs.gate.outputs.issue }}`.
             4. Push, then `gh pr create --draft --base ${{ github.event.repository.default_branch }} --fill-first` with a
                body laid out like this. A separate review agent reviews the draft next, so an open draft with its
@@ -500,6 +503,8 @@ jobs:
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
       # Changes under these paths always wait for the owner.
       HOLD_PATHS: '^\.github/workflows/|^\.github/staged-workflows/'
+      # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
+      MACOS_PATHS: ''
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       # The review's own code changes above this many lines wait for the owner.
       REVIEW_FIX_LINES: 40
@@ -530,8 +535,16 @@ jobs:
           [[ "$AUTOMERGE" == true ]] || { echo "this repository has not opted in to auto-merge"; exit 0; }
           ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
-          held=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' | grep -E "$HOLD_PATHS" | head -5 || true)
+          files=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' || true)
+          held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
+          # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
+          # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
+          # which the macOS reviewer writes. `verify: not run` is not one.
+          if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . \
+            && ! { grep -iE '^[-*>[:space:]]*`?verify:\**[[:space:]]*iOS([^A-Za-z]|$)' <<<"$body" | grep -viE 'not run|fail' | grep -qiE 'passed'; }; then
+            echo "iOS change not verified on a simulator"; exit 0
+          fi
           # The reviewer's own fixes get no second review, so a large one waits for the owner
           # (meatgeekv2 #739 changed retry semantics; #758's fix hung the iOS UI test).
           # Counts lines the review run's non-merge commits changed outside tests and docs.
@@ -622,6 +635,13 @@ jobs:
                show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). A journey
                that cannot run here keeps a `verify: not run, <reason>` line and a "Checks after merge" item, such
                as `verify: not run, iOS needs the macOS runner` for an iOS journey on Linux.
+               iOS is required, not best-effort. This review runs on macOS (it is on ${{ runner.os }}) exactly when
+               the diff changes iOS source, and then you must run the skill's iOS journeys for every screen the
+               diff changes, on a simulator, driving dev as the agent's test user when VERIFY_TOKEN_COMMAND and
+               AGENT_VERIFY_KIT_DIR are set (the rules say how). Write each as `verify: iOS <screen>: passed, <what
+               it showed>`, or `verify: iOS <screen>: failed, <what it showed>` (a finding: fix it and run it again).
+               A pull request that changes iOS source with no passing `verify: iOS` line is held for the owner
+               ("iOS change not verified on a simulator"); `verify: not run` does not count.
             4. Sort the pull request body's sections, and fix them if the author misfiled anything:
                - "## Summary", "## Evidence", "## Merge Danger", after the owner section, written as the `pr` skill
                  says (load it). Check them against the diff: the picture matches the change, the evidence is real

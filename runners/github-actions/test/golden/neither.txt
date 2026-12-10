@@ -222,6 +222,9 @@ jobs:
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
                or `supabase`, and never deploy: a step that needs the owner's account or device is left undone
                and listed in the pull request.
+               This repository has no verify skill (.claude/skills/verify-*/SKILL.md), so the pull request's
+               Evidence says so in one line, `verify: no verify skill in this repository`, and proves each
+               behaviour as above.
             3. Commit on your branch following AGENTS.md's commit conventions, referencing `#${{ needs.gate.outputs.issue }}`.
             4. Push, then `gh pr create --draft --base ${{ github.event.repository.default_branch }} --fill-first` with a
                body laid out like this. A separate review agent reviews the draft next, so an open draft with its
@@ -466,6 +469,8 @@ jobs:
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
       # Changes under these paths always wait for the owner.
       HOLD_PATHS: '^\.github/workflows/|^\.github/staged-workflows/'
+      # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
+      MACOS_PATHS: ''
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       # The review's own code changes above this many lines wait for the owner.
       REVIEW_FIX_LINES: 40
@@ -496,8 +501,16 @@ jobs:
           [[ "$AUTOMERGE" == true ]] || { echo "this repository has not opted in to auto-merge"; exit 0; }
           ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
-          held=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' | grep -E "$HOLD_PATHS" | head -5 || true)
+          files=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' || true)
+          held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
+          # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
+          # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
+          # which the macOS reviewer writes. `verify: not run` is not one.
+          if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . \
+            && ! { grep -iE '^[-*>[:space:]]*`?verify:\**[[:space:]]*iOS([^A-Za-z]|$)' <<<"$body" | grep -viE 'not run|fail' | grep -qiE 'passed'; }; then
+            echo "iOS change not verified on a simulator"; exit 0
+          fi
           # The reviewer's own fixes get no second review, so a large one waits for the owner
           # (meatgeekv2 #739 changed retry semantics; #758's fix hung the iOS UI test).
           # Counts lines the review run's non-merge commits changed outside tests and docs.
@@ -558,6 +571,8 @@ jobs:
                (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
                registration or setting) with no test that reads the registration.
+               This repository has no verify skill (.claude/skills/verify-*/SKILL.md): the Evidence says so in
+               one line, `verify: no verify skill in this repository`. Add it when the author left it out.
             2. Post the findings as one review with inline comments: write the review as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.

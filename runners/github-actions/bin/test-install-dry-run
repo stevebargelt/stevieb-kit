@@ -82,7 +82,9 @@ fi
 
 # The verify step (agent.yml and agent-review.yml): an app with a verify skill on main
 # (.claude/skills/verify-*/SKILL.md) gets prompts that name it and an upload of its evidence; an
-# app without one gets neither, so its prompts are what they were before the verify step.
+# app without one gets neither, only the one Evidence line `verify: no verify skill in this
+# repository` in both prompts. Every app's review holds an unverified iOS change (its review job
+# has MACOS_PATHS and its hold rules the iOS hold; bin/test-install-workflows runs them).
 if (( ! UPDATE )); then
   for g in "$GOLDEN"/*.txt; do
     app="$(basename "$g" .txt)"
@@ -90,15 +92,25 @@ if (( ! UPDATE )); then
     if grep -qE '@@VERIFY' "$g"; then
       echo "FAIL  $app: a @@VERIFY marker was left in the rendered workflows"; FAILED=1; continue
     fi
+    review="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g")"
+    if ! grep -qE "^      MACOS_PATHS: '" <<<"$(awk '/^  review:$/ {on=1} on' <<<"$review")" \
+       || ! grep -qF 'echo "iOS change not verified on a simulator"' <<<"$review"; then
+      echo "FAIL  $app: agent-review.yml's hold rules do not hold an unverified iOS change"; FAILED=1
+    fi
     if [[ -z "$skills" ]]; then
-      if grep -qE 'verify skill|agent-evidence' "$g"; then
-        echo "FAIL  $app: has no verify skill, but its workflows have the verify step"; FAILED=1
-      else
-        echo "ok    $app: no verify skill, no verify step"
-      fi
+      bad=""
+      grep -qE 'agent-evidence|feature map|verify: iOS <screen>: passed, <what' "$g" && bad+=" its workflows have the verify step;"
+      for wf in agent.yml agent-review.yml; do
+        grep -qF '`verify: no verify skill in this repository`' <<<"$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")" \
+          || bad+=" $wf lacks the no-verify-skill line;"
+      done
+      if [[ -n "$bad" ]]; then echo "FAIL  $app: no verify skill:$bad"; FAILED=1
+      else echo "ok    $app: no verify skill, one Evidence line says so"; fi
       continue
     fi
     bad=""
+    grep -qF 'no verify skill in this repository' "$g" && bad+=" it says it has no verify skill;"
+    grep -qF 'verify: iOS <screen>: passed' <<<"$review" || bad+=" agent-review.yml does not make the iOS journeys required;"
     for wf in agent.yml agent-review.yml; do
       body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
       for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
