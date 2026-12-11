@@ -193,7 +193,7 @@ GH
     PATH="$T/restart-bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENT="$T/comment.md" GITHUB_STEP_SUMMARY="$T/summary.md" \
       ISSUE_JSON='{"state":"open","labels":[{"name":"ready-for-agent"}]}' MERGED_JSON="$1" \
       REPO=o/app PR=59 DEFAULT_BRANCH=main \
-      BODY=$'Part of #33\r\n\r\n## Summary\r\nthe board\r\n\r\n## Left for the next run\r\n- realtime sync\r\n- offline mode\r\n' \
+      BODY=$'Part of #33\r\n\r\n## Summary\r\nthe board\r\n\r\n## Left for the next run\r\n- realtime sync\r\n- offline mode\r\n\r\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\r\n' \
       bash "$T/restart.sh" > "$T/restart.out" 2>&1
     rc=$?; log="$(cat "$T/gh.log")"; comment="$(cat "$T/comment.md")"
   }
@@ -217,7 +217,7 @@ GH
     restart_case "4 merged: needs-owner on, ready-for-agent off, a comment, no run"
     [[ "$comment" == *"4 partial pull requests have merged for it (#55, #57, #58, #59)"* \
        && "$comment" == *$'Left for the next run, from #59:\n\n- realtime sync\n- offline mode\n'* \
-       && "$comment" != *"## Summary"* && "$comment" != *$'\r'* \
+       && "$comment" != *"## Summary"* && "$comment" != *"Generated with"* && "$comment" != *$'\r'* \
        && "$comment" == *"Add \`ready-for-agent\` again"* && "$comment" == *"Split what is left into new issues"* ]] && r=0 || r=1
     restart_case "4 merged: the comment lists the pull requests, the last one's Left for the next run and both ways on"
     grep -q '#33 has 4 partial pull requests merged: leaving it for the owner' "$T/summary.md" && r=0 || r=1

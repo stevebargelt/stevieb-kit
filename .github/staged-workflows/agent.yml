@@ -101,7 +101,8 @@ jobs:
               # At the cap the issue goes to the owner where they look: a comment and needs-owner,
               # and off ready-for-agent, so re-adding that label runs the agent once more.
               echo "#$n has $parts partial pull requests merged: leaving it for the owner" | tee -a "$GITHUB_STEP_SUMMARY"
-              left=$(tr -d '\r' <<<"$BODY" | awk '/^##[[:space:]]+Left for the next run/ {on = 1; next} on && /^#{1,2}[[:space:]]/ {exit} on')
+              # The list ends at the next heading or at the body's closing "🤖 Generated with" line.
+              left=$(tr -d '\r' <<<"$BODY" | awk '/^##[[:space:]]+Left for the next run/ {on = 1; next} on && (/^#{1,2}[[:space:]]/ || index($0, "🤖") == 1) {exit} on')
               [[ -n "${left//[[:space:]]/}" ]] || left="#$PR has no Left for the next run list."
               {
                 printf 'The agent stopped restarting on this issue: %s partial pull requests have merged for it (%s), more than the 3 it restarts on by itself.\n\n' \
