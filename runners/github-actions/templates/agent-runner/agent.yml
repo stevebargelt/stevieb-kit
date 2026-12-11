@@ -271,8 +271,10 @@ jobs:
             worth pushing), comment on the issue with what you tried and where it stuck, and run
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
 
+@@AGENT_RAN ''@@
       # The prompt tells the agent to open a pull request or park the issue. This makes
-      # sure one of the two happened, so a run never ends silently.
+      # sure one of the two happened, so a run never ends silently. A run in which Claude did
+      # not run or did not finish (step ran) fails, whatever it finds.
       - name: Check the result
         if: always()
         env:
@@ -281,16 +283,31 @@ jobs:
           ISSUE: ${{ needs.gate.outputs.issue }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          CAUSE: ${{ steps.ran.outputs.cause }}
+          WHY: ${{ steps.ran.outputs.why }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           gh issue edit "$ISSUE" --repo "$REPO" --remove-label agent-working >/dev/null || true
+          # Claude did not run or did not finish: the run ends red. Its copy of this workflow
+          # differing from the default branch's (main changed it as the run started) is fixed by a
+          # run from the default branch's copy (Kit #103).
+          status=0
+          if [[ "${CAUSE:-}" != ran ]]; then
+            status=1; why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
+            echo "::error title=Claude did not run::$why"
+            if [[ "${CAUSE:-}" == behind ]] && gh workflow run agent.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f issue="$ISSUE"; then
+              gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not run: $why ($RUN_URL) Started it again from \`$DEFAULT_BRANCH\`'s copy."
+              exit 1
+            fi
+          fi
           # Closed already: its pull request merged during the run (auto-merge after a fast review).
           state=$(gh api "repos/$REPO/issues/$ISSUE" --jq .state)
-          if [[ "$state" == closed ]]; then echo "#$ISSUE: closed during the run" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ "$state" == closed ]]; then echo "#$ISSUE: closed during the run" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           # Not --search: the search index lags the pull request the agent just opened.
           pr=$(gh pr list --repo "$REPO" --state open --limit 200 --json url,body \
             --jq "[.[] | select(.body // \"\" | test(\"(?i)\\\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #$ISSUE\\\\b\"))][0].url // empty")
-          if [[ -n "$pr" ]]; then echo "#$ISSUE: $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ -n "$pr" ]]; then echo "#$ISSUE: $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           # A pull request that does only part of the issue says "Part of #N" (AGENTS.md), so it is
           # a pull request too, not a run that ended without one. It counts open, or merged since this
           # run started: a partial pull request can auto-merge before this step runs, leaving the
@@ -299,9 +316,9 @@ jobs:
           pr=$(gh pr list --repo "$REPO" --state all --limit 200 --json url,body,state,mergedAt \
             --jq "[.[] | select(.state == \"OPEN\" or (.state == \"MERGED\" and .mergedAt >= \"$started\"))
                    | select(.body // \"\" | test(\"(?i)\\\\bpart of #$ISSUE\\\\b\"))][0].url // empty")
-          if [[ -n "$pr" ]]; then echo "#$ISSUE: part of it in $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ -n "$pr" ]]; then echo "#$ISSUE: part of it in $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           labels=$(gh api "repos/$REPO/issues/$ISSUE" --jq '[.labels[].name] | join(",")')
-          if [[ ",$labels," != *",ready-for-agent,"* ]]; then echo "#$ISSUE: parked by the agent" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ ",$labels," != *",ready-for-agent,"* ]]; then echo "#$ISSUE: parked by the agent" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           # What the agent last said, and what it was stopped from running, from its transcript.
           said="(no transcript)"; denied=""
           if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
@@ -311,11 +328,13 @@ jobs:
           fi
           {
             echo "The agent run ended without a pull request: $RUN_URL. Moved to ready-for-human."
+            if (( status )); then echo; echo "Claude did not run or did not finish: $why"; fi
             echo; echo "**Its last message:**"; echo; echo "$said" | sed 's/^/> /'
             if [[ -n "$denied" ]]; then echo; echo "**Tool calls it was not allowed to make:**"; echo "$denied"; fi
           } > "$RUNNER_TEMP/parked.md"
           gh issue comment "$ISSUE" --repo "$REPO" --body-file "$RUNNER_TEMP/parked.md"
           gh issue edit "$ISSUE" --repo "$REPO" --remove-label ready-for-agent --add-label ready-for-human
           echo "#$ISSUE: no pull request; moved to ready-for-human" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
 @@TRANSCRIPT ${{ needs.gate.outputs.issue }}-agent@@

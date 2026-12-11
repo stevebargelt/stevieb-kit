@@ -17,8 +17,10 @@ name: Agent review
 # pull_request, not pull_request_target: the action swaps the run's OIDC token for the
 # Claude GitHub App's token, and that swap rejects pull_request_target ("Invalid OIDC
 # token"). The App token is what lets this run's pushes and its auto-merge start CI and
-# the deploy. Cost: a pull request runs this file from its merge ref, so an older pull
-# request needs its branch updated before a re-run picks up a template change.
+# the deploy. Cost: a pull request runs this file from its merge ref, and the action refuses
+# to run a copy that differs from the default branch's. So when this workflow changes on the
+# default branch, an older pull request's review fails, comments, and has agent-update-branch
+# merge the default branch in and add agent-review, which reviews it again.
 on:
   pull_request:
     types: [opened, labeled]
@@ -28,7 +30,8 @@ permissions:
   pull-requests: write
   issues: write
   id-token: write
-  actions: read
+  # write: a review that skipped because its branch is behind starts agent-update-branch.
+  actions: write
 
 jobs:
   # Picks the review's runner before it starts.
@@ -226,9 +229,56 @@ jobs:
             If it is still not clean after two rounds of fixes, leave the pull request as a draft and comment
             on it with what is left and why.
 
+@@AGENT_RAN ${{ github.event.pull_request.number }}@@
+      # Nothing was reviewed: the run fails, so the pull request never looks reviewed, and says on
+      # it why and what happens next. A branch made before a runner update changed this workflow on
+      # the default branch runs the older copy, which the action refuses (Kit #103): agent-update-branch
+      # merges the default branch in and adds agent-review, which runs this again from the new copy.
+      # Once per head commit: the same head skipping again means the update did not land.
+      - name: Fail when Claude did not review
+        if: always() && steps.ran.outputs.cause != 'ran'
+        env:
+          CAUSE: ${{ steps.ran.outputs.cause }}
+          WHY: ${{ steps.ran.outputs.why }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
+        run: |
+          set -euo pipefail
+          why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
+          marker="<!-- agent-review-skipped $HEAD_SHA -->"
+          {
+            echo "$marker"
+            echo "## Not reviewed"; echo
+            echo "This review run reviewed nothing: $why ($RUN_URL)"; echo
+            case "$CAUSE" in
+              behind)
+                tried=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[].body' | grep -cF "$marker" || true)
+                mergeable=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable || echo UNKNOWN)
+                if (( tried > 0 )); then
+                  echo "Its branch was already sent for an update at this commit, and the review skipped again. Merge \`$DEFAULT_BRANCH\` into this branch yourself (\`gh pr update-branch $PR\`), then add the \`agent-review\` label."
+                elif gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR" -f review=true; then
+                  echo "An agent is merging \`$DEFAULT_BRANCH\` into this branch ($UPDATE_URL), and then adds the \`agent-review\` label to review it again. Nothing to do unless that run comments here that it could not."
+                  if [[ "$mergeable" == CONFLICTING ]]; then
+                    echo; echo "This branch conflicts with \`$DEFAULT_BRANCH\`, so the agent has to resolve the conflicts first. If it cannot, it says so here: then resolve them yourself and add the \`agent-review\` label."
+                  fi
+                else
+                  echo "The branch update could not be started. Merge \`$DEFAULT_BRANCH\` into this branch (\`gh pr update-branch $PR\`, or resolve its conflicts), then add the \`agent-review\` label."
+                fi ;;
+              changes-workflow)
+                echo "Stage the workflow change as the whole file under \`.github/staged-workflows/\` instead (the merge installs it), then add the \`agent-review\` label." ;;
+              *)
+                echo "Add the \`agent-review\` label to run it again. If it ends the same way, read the run's log." ;;
+            esac
+          } > "$RUNNER_TEMP/not-reviewed.md"
+          gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/not-reviewed.md"
+          echo "::error title=Not reviewed::$why"
+          exit 1
+
       # A run must leave the pull request ready for review, or a comment saying why not.
       - name: Check the result
-        if: always()
+        if: always() && steps.ran.outputs.cause == 'ran'
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
@@ -251,7 +301,7 @@ jobs:
       # applies: turn auto-merge off if the agent turned it on, and hand a ready pull request
       # to the owner with a comment that repeats the owner's steps, so the notification has them.
       - name: Enforce the holds
-        if: always()
+        if: always() && steps.ran.outputs.cause == 'ran'
         run: |
           set -euo pipefail
           [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0

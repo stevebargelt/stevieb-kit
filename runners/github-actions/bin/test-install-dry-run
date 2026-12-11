@@ -237,4 +237,10 @@ run: pnpm install --frozen-lockfile" \
     'package.json={"name": "pnpm-app", "private": true}' "pnpm-lock.yaml=lockfileVersion: '9.0'"
 fi
 
+# A run whose action skipped without running Claude (workflow validation) ends red and says so,
+# from the steps rendered into the golden files (bin/test-agent-ran, Kit #103).
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-agent-ran" || FAILED=1
+fi
+
 exit $FAILED

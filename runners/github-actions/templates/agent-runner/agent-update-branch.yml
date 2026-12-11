@@ -8,6 +8,10 @@ name: Agent update branch
 # A pull request that had already passed review goes back through it: the agent turns
 # auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
 # before anything merges. "Run workflow" with a pull request number does one by hand.
+#
+# agent-review.yml also starts one, with review=true, when a review skipped because the pull
+# request's branch predates a change to the agent workflows on the default branch: the agent
+# merges the default branch in, even without a conflict, and adds agent-review to review it again.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   push:
@@ -17,6 +21,10 @@ on:
       pr:
         description: Pull request number
         required: true
+      review:
+        description: Add agent-review once the merge is pushed (its review skipped because the branch was behind)
+        required: false
+        default: 'false'
 
 permissions:
   contents: write
@@ -131,15 +139,15 @@ jobs:
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,Bash"
 @@APPEND@@
           prompt: |
-            Pull request #${{ matrix.pr }} in ${{ github.repository }} no longer merges cleanly with
-            `${{ github.event.repository.default_branch }}`. This checkout is its branch. Read AGENTS.md first.
+            Pull request #${{ matrix.pr }} in ${{ github.repository }} ${{ github.event.inputs.review == 'true' && 'needs' || 'no longer merges cleanly with' }}
+            `${{ github.event.repository.default_branch }}`${{ github.event.inputs.review == 'true' && ' merged in: its review skipped because the agent workflows changed there after its branch was made' || '' }}. This checkout is its branch. Read AGENTS.md first.
 
             1. `git fetch origin` and merge `origin/${{ github.event.repository.default_branch }}` into this branch.
             2. Resolve every conflict so both sides keep working: what the default branch gained, and what this
                pull request adds (`gh pr view ${{ matrix.pr }}` says what that is). Never drop either side's change.
             3. Run the checks AGENTS.md lists for CI and fix what fails. Commit the merge and push.
             4. Comment on the pull request: which files conflicted and how you resolved each.
-            5. ${{ steps.pr.outputs.draft == 'false' && format('It had already passed review, so send it back: run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `gh pr edit {0} --add-label agent-review`.', matrix.pr) || 'It is still a draft; the review that is due will see the merge.' }}
+            5. ${{ github.event.inputs.review == 'true' && format('Its review is due again. Only once the merge is pushed, run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `gh pr edit {0} --add-label agent-review`.', matrix.pr) || steps.pr.outputs.draft == 'false' && format('It had already passed review, so send it back: run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `gh pr edit {0} --add-label agent-review`.', matrix.pr) || 'It is still a draft; the review that is due will see the merge.' }}
 
             If you cannot resolve it with the checks passing, push nothing and comment on the pull request with
             what conflicts and why.

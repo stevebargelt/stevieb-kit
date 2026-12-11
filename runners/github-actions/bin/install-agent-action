@@ -359,6 +359,33 @@ TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; 
           if-no-files-found: ignore
 '
 
+# Did Claude run? templates/agent-runner/agent-ran.sh, inlined as the step with id `ran` right
+# after the action: claude-code-action ends green without running Claude when the run's copy of the
+# workflow differs from the default branch's, and the steps after it read `cause` and `why` to fail
+# the job instead of passing as if it had run (Kit #103). Inlined, not read from the checkout: the
+# branch a stale run checks out may predate the script. "@@AGENT_RAN <pr>@@" in a template becomes
+# this step, <pr> being the expression for the pull request's number ('' when there is none).
+ran_body="$(sed -e '1{/^#!/d;}' -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-ran.sh")"
+AGENT_RAN='      # Did Claude run? The action passes without running it when this run'"'"'s copy of the workflow
+      # differs from the default branch'"'"'s (workflow validation). The Kit'"'"'s agent-ran.sh, inlined.
+      - name: Check that Claude ran
+        id: ran
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR: @PR@
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          bash -s > "$RUNNER_TEMP/ran.txt" <<'"'"'SH'"'"'
+'"$ran_body"'
+          SH
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
+          sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
+
+'
+
 # The dev-check run (agent-checks.yml) follows the app's dev deploy when it has one: the first
 # workflow whose name says deploy and dev. Otherwise it runs daily only.
 DEPLOY_TRIGGER=""
@@ -369,10 +396,11 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 "
 
 render() { # template -> stdout
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" \
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
   MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
+              s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
               s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
 }
 
