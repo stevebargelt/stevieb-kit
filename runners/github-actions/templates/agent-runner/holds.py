@@ -14,7 +14,7 @@ must wait for the owner, or nothing when none applies:
         identity and the like), or a root whose plan could not run (<root>.failed in <dir>; a
         resource with prevent_destroy fails the plan, so it holds too);
       - checks loosened: a test file deleted, a test removed or skipped, a coverage, mutation or
-        other threshold lowered, an assertion removed from a verify skill's journeys, or the
+        other threshold lowered or removed, an assertion removed from a verify skill's journeys, or the
         review's own rules changed (this file, the review workflow, the coding standards).
 
   holds.py fix-lines <from> <to>
@@ -116,6 +116,12 @@ SKIP = re.compile(
     r"@pytest\.mark\.skip|@unittest\.skip|\bXCTSkip\w*\s*\(|@Disabled\b|#\[ignore\]|\btest\.fixme\b")
 THRESHOLD = re.compile(r"(threshold|coverage|fail[_-]under|break|minimum|min_?\w*|high|low|lines|branches|functions|statements|mutation\w*|score)", re.I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A setting whose whole value is a number (`lines: 90,`, `"break": 80`, `fail_under = 85`), and
+# the keys that name a threshold: the whole key, so "highlight.js" is not "high".
+KEY_NUMBER = re.compile(r"""^\s*["']?([\w.-]+)["']?\s*[:=]\s*["']?\d+(?:\.\d+)?["']?\s*,?\s*$""")
+THRESHOLD_KEY = re.compile(
+    r"\w*threshold\w*|\w*coverage\w*|fail[_-]under|break|high|low|lines|branches|functions|statements|"
+    r"min\w*|mutation\w*|\w*score", re.I)
 VERIFY_SKILL = re.compile(r"(^|/)skills/verify[^/]*/")
 ASSERTION = re.compile(r"\b(expect|assert\w*|toHave\w*|toBe\w*|toContain|toEqual|must|should|passes if|PASS)\b", re.I)
 REVIEW_RULES = re.compile(
@@ -127,13 +133,32 @@ def numbers(line):
     return [float(n) for n in NUMBER.findall(line)]
 
 
+def threshold_setting(line):
+    """The key of a `key: number` or `key = number` line whose key names a threshold, or None."""
+    m = KEY_NUMBER.match(line)
+    return m.group(1).lower() if m and THRESHOLD_KEY.fullmatch(m.group(1)) else None
+
+
 def thresholds_lowered(f):
-    """Pairs each removed line with an added line that reads the same but for its numbers."""
+    """Pairs each removed line with an added line that reads the same but for its numbers, or
+    else, for a threshold setting (`lines: 90,`), with an added setting of the same key however
+    it is written. A threshold setting removed with none added in its place is a threshold
+    removed."""
     added = {NUMBER.sub("#", a).strip(): a for a in f["added"]}
+    settings = {}
+    for a in f["added"]:
+        key = threshold_setting(a)
+        if key:
+            settings.setdefault(key, a)
     for r in f["removed"]:
         if not THRESHOLD.search(r):
             continue
         a = added.get(NUMBER.sub("#", r).strip())
+        key = threshold_setting(r)
+        if a is None and key:
+            a = settings.get(key)
+            if a is None:
+                return f"it removes a threshold ({f['path']}: {r.strip()[:60]})"
         if a is None:
             continue
         if any(new < old for old, new in zip(numbers(r), numbers(a))):
