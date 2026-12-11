@@ -2,9 +2,10 @@ diff --git a/package.json b/package.json
 index 1111111..2222222 100644
 --- a/package.json
 +++ b/package.json
-@@ -3,6 +3,5 @@
+@@ -3,7 +3,5 @@
    "dependencies": {
 -    "highlight.js": "11",
+-    "minimist": "1",
      "react": "19"
    },
 -  "low": "x",
@@ -22,3 +23,12 @@ index 3333333..4444444 100644
        },
      },
    },
+diff --git a/k8s/hpa.yaml b/k8s/hpa.yaml
+index 5555555..6666666 100644
+--- a/k8s/hpa.yaml
++++ b/k8s/hpa.yaml
+@@ -5,4 +5,3 @@ spec:
+   scaleTargetRef:
+     name: web
+-  minReplicas: 2
+   maxReplicas: 4

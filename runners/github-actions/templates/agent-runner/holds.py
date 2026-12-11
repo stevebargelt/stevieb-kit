@@ -116,12 +116,14 @@ SKIP = re.compile(
     r"@pytest\.mark\.skip|@unittest\.skip|\bXCTSkip\w*\s*\(|@Disabled\b|#\[ignore\]|\btest\.fixme\b")
 THRESHOLD = re.compile(r"(threshold|coverage|fail[_-]under|break|minimum|min_?\w*|high|low|lines|branches|functions|statements|mutation\w*|score)", re.I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
-# A setting whose whole value is a number (`lines: 90,`, `"break": 80`, `fail_under = 85`), and
-# the keys that name a threshold: the whole key, so "highlight.js" is not "high".
-KEY_NUMBER = re.compile(r"""^\s*["']?([\w.-]+)["']?\s*[:=]\s*["']?\d+(?:\.\d+)?["']?\s*,?\s*$""")
+# A setting whose whole value is a number (`lines: 90,`, `"break": 80`, `fail_under = 85`,
+# `threshold: 1%  # drop`), and the keys that name a threshold: the whole key, so "highlight.js"
+# is not "high", and "minimist" or "minReplicas" is not a minimum.
+KEY_NUMBER = re.compile(
+    r"""^\s*["']?([\w.-]+)["']?\s*[:=]\s*["']?\d+(?:\.\d+)?%?["']?\s*,?\s*(?:(?://|#).*)?$""")
 THRESHOLD_KEY = re.compile(
     r"\w*threshold\w*|\w*coverage\w*|fail[_-]under|break|high|low|lines|branches|functions|statements|"
-    r"min\w*|mutation\w*|\w*score", re.I)
+    r"minimum\w*|min[_-]?(?:lines|branches|functions|statements|score|percent)\w*|mutation\w*|\w*score", re.I)
 VERIFY_SKILL = re.compile(r"(^|/)skills/verify[^/]*/")
 ASSERTION = re.compile(r"\b(expect|assert\w*|toHave\w*|toBe\w*|toContain|toEqual|must|should|passes if|PASS)\b", re.I)
 REVIEW_RULES = re.compile(

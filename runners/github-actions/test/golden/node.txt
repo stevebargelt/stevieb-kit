@@ -526,9 +526,10 @@ jobs:
           case "$1" in
             use)
               git fetch -q origin "$BASE"
-              git diff --name-only --no-renames "origin/$BASE...HEAD" | grep -E '(^|/)(AGENTS|CLAUDE)\.md$' > "$list" || true
+              # NUL-delimited: a quoted path ("caf\303\251/CLAUDE.md") would slip past the match.
+              git diff -z --name-only --no-renames "origin/$BASE...HEAD" | grep -zE '(^|/)(AGENTS|CLAUDE)\.md$' > "$list" || true
               mkdir -p "$(dirname "$exclude")"
-              while IFS= read -r f; do
+              while IFS= read -r -d '' f; do
                 if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
                   git update-index --skip-worktree -- "$f"
                 else
@@ -544,7 +545,7 @@ jobs:
               ;;
             restore)
               [[ -f "$list" ]] || exit 0
-              while IFS= read -r f; do
+              while IFS= read -r -d '' f; do
                 git update-index --no-skip-worktree -- "$f" 2>/dev/null || true
                 git checkout -q HEAD -- "$f" 2>/dev/null || rm -f "$f"
                 if [[ -f "$exclude" ]]; then
