@@ -8,7 +8,8 @@
 # A template change that is meant shows up as a golden file change in the same pull request:
 # run it with --update and read the diff. Nothing leaves this machine: each fixture becomes a
 # clone of a bare repository in a temp directory, and `gh` is a stand-in that says every
-# repository is private and has no variables.
+# repository is private and has no variables. A last case makes the stand-in say public, open to
+# anyone, and checks that the dry run prints the lockdown's calls (bin/repo-lockdown).
 
 set -uo pipefail
 
@@ -24,6 +25,7 @@ cat > "$T/bin/gh" <<'GH'
 #!/bin/sh
 case "$1 $2" in
   "repo view") echo PRIVATE ;;
+  "api graphql") echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   *) exit 1 ;;
 esac
 GH
@@ -33,13 +35,16 @@ export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name test
 git config --global user.email test@example.invalid
 git config --global init.defaultBranch main
+# Each fixture's origin reads as github.com/owner/<app>, so the installer sees the repository owner/<app>,
+# and is the bare repository under origins/.
+git config --global url."$T/origins/".insteadOf https://github.com/owner/
 
 FAILED=0
 for dir in "$FIXTURES"/*/; do
   app="$(basename "$dir")"
   origin="$T/origins/$app.git"
   git init -q --bare "$origin"
-  git clone -q "$origin" "$T/code/$app" 2>/dev/null
+  git clone -q "https://github.com/owner/$app.git" "$T/code/$app" 2>/dev/null
   cp -R "$dir/." "$T/code/$app/"
   ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) || { echo "FAIL  $app: could not build the fixture"; FAILED=1; continue; }
 
@@ -77,6 +82,40 @@ if (( ! UPDATE )); then
     echo "ok    azure: refuses without AGENT_HELPERS"
   else
     echo "FAIL  azure: failed for another reason"; sed 's/^/        /' "$T/azure.err"; FAILED=1
+  fi
+fi
+
+# A public repository: the dry run prints the calls that make it collaborators-only, and makes none
+# (the stand-in fails any call but the two reads).
+mkdir -p "$T/public-bin"
+cat > "$T/public-bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2" in
+  "repo view") echo PUBLIC ;;
+  "api graphql") case "$4" in query=mutation*) exit 1 ;; esac
+                 echo '{"data":{"repository":{"id":"R_1","visibility":"PUBLIC","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/public-bin/gh"
+if (( ! UPDATE )); then
+  want="lockdown: would run: gh api graphql -f query=mutation{updateRepository(input:{repositoryId:\"R_1\",issueCreationPolicy:COLLABORATORS_ONLY,pullRequestCreationPolicy:COLLABORATORS_ONLY}){repository{id}}}
+lockdown: would run: gh api -X PUT repos/owner/neither/interaction-limits -f limit=collaborators_only -f expiry=six_months"
+  if ! PATH="$T/public-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run > "$T/public.txt" 2> "$T/public.err"; then
+    echo "FAIL  public: the dry run failed"; sed 's/^/        /' "$T/public.err"; FAILED=1
+  elif [[ "$(grep '^lockdown:' "$T/public.txt")" == "$want" ]]; then
+    echo "ok    public: the dry run prints the lockdown's calls"
+  else
+    echo "FAIL  public: the dry run's lockdown lines"; diff <(echo "$want") <(grep '^lockdown:' "$T/public.txt") | sed 's/^/        /'; FAILED=1
+  fi
+  # The real run cannot run here (it pushes, opens a pull request, sets secrets), so read its wiring: step 4d
+  # runs repo-lockdown for real, and the installer's last line exits 1 when it failed.
+  installer="$RUNNER_DIR/bin/install-agent-action"
+  if grep -qxF '"$RUNNER_DIR/bin/repo-lockdown" "$REPO" || LOCKDOWN=1' "$installer" \
+     && [[ "$(grep -v '^[[:space:]]*$' "$installer" | tail -1)" == 'exit $LOCKDOWN' ]]; then
+    echo "ok    public: the real run locks the repository down and exits 1 when that failed"
+  else
+    echo "FAIL  public: install-agent-action no longer runs repo-lockdown for real, or no longer exits with its result"; FAILED=1
   fi
 fi
 
@@ -207,7 +246,7 @@ if (( ! UPDATE )); then
   pm_case() { # app, wanted steps (one per line), then the files as name=content
     local app="$1" want="$2" got f; shift 2
     git init -q --bare "$T/origins/$app.git"
-    git clone -q "$T/origins/$app.git" "$T/code/$app" 2>/dev/null
+    git clone -q "https://github.com/owner/$app.git" "$T/code/$app" 2>/dev/null
     for f in "$@"; do printf '%s\n' "${f#*=}" > "$T/code/$app/${f%%=*}"; done
     ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) \
       || { echo "FAIL  $app: could not build the fixture"; FAILED=1; return; }

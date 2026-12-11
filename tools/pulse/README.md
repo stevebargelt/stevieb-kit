@@ -36,6 +36,13 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 - Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
+- Each public repository's **interaction limit** (`/repos/{repo}/interaction-limits`), every 15 minutes: the
+  Kit's `runners/github-actions/bin/repo-lockdown` sets it to collaborators only for 6 months, GitHub's longest,
+  and a workflow cannot renew it. From 30 days before it lapses, or when it is gone, the page and `--json` show
+  one `lockdown:` line in `errors` with the command that renews it: per repository, or one line for an
+  account-wide limit (origin `user`) naming the repositories it covers; an organization-wide one (origin
+  `organization`) gets the `orgs/{org}/interaction-limits` command. A repository the account cannot read
+  it for (a 404) is left out.
 - Each completed agent run's **usage**, once: its job's annotations
   (`/repos/{repo}/check-runs/{job id}/annotations`), where the runner's "Report the usage" step leaves one
   titled `agent-usage` whose message is `{"turns":41,"costUsd":1.23,"input":812345,"output":20311,"durationMs":604000}`

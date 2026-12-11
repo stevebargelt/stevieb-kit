@@ -37,8 +37,13 @@
 #   4c. on a public repository, deletes the Actions policy an older version created for
 #      agent-install-workflows.yml: it allows that workflow only its old triggers, so it would
 #      block the install on push.
+#   4d. makes a public repository collaborators-only (bin/repo-lockdown): issue and pull request
+#      creation, and a six-month interaction limit that also stops comments, then reads all three
+#      back. Agents read issues and comments, and in a public repository anyone can write them. The
+#      dry run prints the calls it would make. A private repository needs none of it.
 #   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
 #      what lets the agent's pull requests start CI. The script cannot check it.
+# It exits 1 when the lockdown did not take (4d), after the other steps.
 #
 # Running it again on an app that is up to date changes nothing.
 
@@ -65,7 +70,8 @@ DRY=0
 CLONE="$CLONE_ROOT/$APP"
 [[ -d "$CLONE/.git" ]] || { echo "no clone at $CLONE; clone it from its pointer in AGENTS.md first" >&2; exit 1; }
 
-REPO="$(git -C "$CLONE" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')"
+# The URL as configured, before any url.<base>.insteadOf rewrite.
+REPO="$(git -C "$CLONE" config --get remote.origin.url | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')"
 git -C "$CLONE" fetch -q origin
 BASE="origin/$(git -C "$CLONE" remote show origin | sed -n 's/.*HEAD branch: //p')"
 FILES="$(git -C "$CLONE" ls-tree -r --name-only "$BASE")"
@@ -380,6 +386,7 @@ AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mentio
 
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
+  "$RUNNER_DIR/bin/repo-lockdown" "$REPO" --dry-run
   for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
   exit 0
 fi
@@ -533,6 +540,11 @@ if [[ "$VISIBILITY" == PUBLIC ]]; then
   fi
 fi
 
+# --- 4d. collaborators only ------------------------------------------------------
+LOCKDOWN=0
+"$RUNNER_DIR/bin/repo-lockdown" "$REPO" || LOCKDOWN=1
+
 # --- 5. app ----------------------------------------------------------------------
 echo "app: make sure the Claude GitHub App can reach $REPO: https://github.com/apps/claude"
 for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
+exit $LOCKDOWN

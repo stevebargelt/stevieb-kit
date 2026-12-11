@@ -72,6 +72,7 @@ describe('Pulse', () => {
       if (p.endsWith('/agent.yml')) return json({});
       if (p.endsWith('/actions/runs')) return json({ workflow_runs: [{ id: 1, name: 'Agent', display_title: 'x', status: 'in_progress', conclusion: null, created_at: now.toISOString(), html_url: '' }] });
       if (p.endsWith('/jobs')) return json({ jobs: [] });
+      if (p.endsWith('/interaction-limits')) return json({ limit: 'collaborators_only', origin: 'repository', expires_at: '2026-06-01T00:00:00Z' });
       return new Response(null, { status: 502 });
     }, 't');
     const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
@@ -83,6 +84,23 @@ describe('Pulse', () => {
     expect(pipelineReads()).toBe(1);
     await p.tick(new Date(now.getTime() + 60_000));
     expect(pipelineReads()).toBe(2);
+  });
+
+  it('warns in one line when a public repository’s interaction limit lapses within 30 days, with the command that renews it', async () => {
+    const client = new GitHubClient(async (url) => {
+      const p = new URL(url).pathname;
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (p === '/user/repos') return json([{ full_name: 'o/acorn', archived: false, private: false, pushed_at: now.toISOString() }]);
+      if (p.endsWith('/agent.yml')) return json({});
+      if (p.endsWith('/actions/runs')) return json({ workflow_runs: [] });
+      if (p.endsWith('/interaction-limits')) return json({ limit: 'collaborators_only', origin: 'repository', expires_at: '2026-01-22T12:00:00Z' });
+      return json([]);
+    }, 't');
+    const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
+    await p.tick(now);
+    expect(p.state(now).errors).toEqual([
+      "lockdown: o/acorn's interaction limit lapses in 20 days, on 2026-01-22. Renew it: gh api -X PUT repos/o/acorn/interaction-limits -f limit=collaborators_only -f expiry=six_months",
+    ]);
   });
 
   it('without a gh token says so and reads only the sessions', async () => {
@@ -113,6 +131,7 @@ describe('Pulse with the history store', () => {
       read: async () => (asked.read++, await gate, live),
       backfill: async () => (asked.backfill++, await backGate, { failed: [], ...back }),
       readPipeline: async () => (asked.pipeline++, await pipeGate, [item]),
+      readLimits: async () => [],
       job: (id: string) => (id === 'live-done' ? job(7) : undefined),
       steps: () => [],
       checkRuns: () => [],

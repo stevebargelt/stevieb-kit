@@ -441,7 +441,11 @@ var GitHubSource = class {
   }
   gh;
   repos = [];
+  /** The ones of `repos` that are public: only those need an interaction limit. */
+  publicRepos = [];
   reposCheckedAt = -Infinity;
+  limits = [];
+  limitsReadAt = -Infinity;
   doneJobs = /* @__PURE__ */ new Map();
   agentChecks = /* @__PURE__ */ new Map();
   merges = /* @__PURE__ */ new Map();
@@ -486,8 +490,19 @@ var GitHubSource = class {
     const has2 = await mapLimit(active, PARALLEL, async (r) => (await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`)).status !== 404);
     const found = active.filter((_, i) => has2[i]).map((r) => r.full_name);
     this.repos = found;
+    this.publicRepos = active.filter((r, i) => has2[i] && !r.private).map((r) => r.full_name);
     this.reposCheckedAt = now2.getTime();
     return found;
+  }
+  /** Each public agent-runner repository's interaction limit, read every 15 minutes (it changes in days). A
+   * repository whose limit cannot be read (404: the account is not an admin of it) is left out. */
+  async readLimits(now2) {
+    await this.listRepos(now2);
+    if (now2.getTime() - this.limitsReadAt < REPO_RECHECK_MS) return this.limits;
+    const got = await mapLimit(this.publicRepos, PARALLEL, async (repo) => ({ repo, res: await this.gh.get(`/repos/${repo}/interaction-limits`) }));
+    this.limits = got.filter((g) => g.res.status !== 404).map((g) => ({ repo: g.repo, limit: g.res.body ?? {} }));
+    this.limitsReadAt = now2.getTime();
+    return this.limits;
   }
   async readRepo(repo, now2, seen, jobOf) {
     const floor = createdFloor(now2);
@@ -712,6 +727,44 @@ function itemDetail(state, id, src) {
   return null;
 }
 
+// lockdown.ts
+var WARN_DAYS = 30;
+var DAY2 = 24 * 36e5;
+var RENEW_USER = "gh api -X PUT user/interaction-limits -f limit=collaborators_only -f expiry=six_months";
+var renewRepo = (repo) => `gh api -X PUT repos/${repo}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
+var renewOrg = (repo) => `gh api -X PUT orgs/${repo.split("/")[0]}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
+function lockdownWarnings(limits, now2) {
+  const out = [];
+  const account = /* @__PURE__ */ new Map();
+  for (const { repo, limit } of limits) {
+    if (!limit.limit || !limit.expires_at) {
+      out.push(`${repo} has no interaction limit, so anyone can comment on its issues: ${renewRepo(repo)}`);
+      continue;
+    }
+    const left = Date.parse(limit.expires_at) - now2.getTime();
+    if (left >= WARN_DAYS * DAY2) continue;
+    if (limit.origin === "user") {
+      account.set(limit.expires_at, [...account.get(limit.expires_at) ?? [], repo]);
+      continue;
+    }
+    if (limit.origin === "organization") {
+      out.push(`${repo.split("/")[0]}'s organization-wide interaction limit (${repo}) ${lapses(limit.expires_at, left)}. Renew it: ${renewOrg(repo)}`);
+      continue;
+    }
+    out.push(`${repo}'s interaction limit ${lapses(limit.expires_at, left)}. Renew it: ${renewRepo(repo)}`);
+  }
+  for (const [at, repos] of account) {
+    out.push(`your account's interaction limit (${repos.join(", ")}) ${lapses(at, Date.parse(at) - now2.getTime())}. Renew it: ${RENEW_USER}`);
+  }
+  return out;
+}
+function lapses(at, leftMs) {
+  const day = at.slice(0, 10);
+  if (leftMs <= 0) return `lapsed on ${day}`;
+  const days = Math.ceil(leftMs / DAY2);
+  return `lapses in ${days} day${days === 1 ? "" : "s"}, on ${day}`;
+}
+
 // state.ts
 function packRows(bars, nowMs) {
   const sorted = [...bars].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
@@ -828,6 +881,15 @@ var Pulse = class {
       this.remember(this.runs, jobs, now2);
     } catch (e) {
       this.errors.set("github", e instanceof Error ? e.message : String(e));
+    }
+    if (runsRead) {
+      try {
+        const warnings = lockdownWarnings(await gh.source.readLimits(now2), now2);
+        if (warnings.length) this.errors.set("lockdown", warnings.join(" \xB7 "));
+        else this.errors.delete("lockdown");
+      } catch (e) {
+        this.errors.set("lockdown", e instanceof Error ? e.message : String(e));
+      }
     }
     this.githubRead = true;
     try {
@@ -1119,7 +1181,7 @@ var TranscriptTail = class {
 };
 
 // sessions.ts
-var DAY2 = 24 * 36e5;
+var DAY3 = 24 * 36e5;
 var WORKING_MS = 9e4;
 var IDLE_MS = 30 * 6e4;
 var GAP_MS = 10 * 6e4;
@@ -1181,20 +1243,20 @@ var SessionSource = class {
   paths;
   tails = /* @__PURE__ */ new Map();
   files(nowMs) {
-    const since = nowMs - SESSION_DAYS * DAY2;
+    const since = nowMs - SESSION_DAYS * DAY3;
     const out = [];
     for (const proj of list(import_node_path2.default.join(this.paths.claudeDir, "projects"))) {
       for (const f of list(proj)) if (f.endsWith(".jsonl") && mtime(f) >= since) out.push({ file: f, kind: "claude" });
     }
     for (let back = 0; back <= SESSION_DAYS; back++) {
-      const day = import_node_path2.default.join(this.paths.codexDir, "sessions", ...ymd(new Date(nowMs - back * DAY2)));
+      const day = import_node_path2.default.join(this.paths.codexDir, "sessions", ...ymd(new Date(nowMs - back * DAY3)));
       for (const f of list(day)) if (f.endsWith(".jsonl") && mtime(f) >= since) out.push({ file: f, kind: "codex" });
     }
     return out;
   }
   read(now2) {
     const nowMs = now2.getTime();
-    const since = nowMs - SESSION_DAYS * DAY2;
+    const since = nowMs - SESSION_DAYS * DAY3;
     const seen = /* @__PURE__ */ new Set();
     const out = [];
     for (const { file, kind } of this.files(nowMs)) {

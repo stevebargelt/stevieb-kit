@@ -6,6 +6,7 @@ import { itemDetail, type ItemDetail } from './detail.js';
 import type { GitHubClient, GitHubSource } from './github.js';
 import { mergedPerDay, type PipelineItem } from './pipeline.js';
 import { emptyHistory, mergeHistory, type History } from './history.js';
+import { lockdownWarnings } from './lockdown.js';
 import { toStep, type AgentRun, type GhJob } from './runs.js';
 import type { Session, SessionSource } from './sessions.js';
 import { makeState, type PulseState } from './state.js';
@@ -92,6 +93,16 @@ export class Pulse {
       this.remember(this.runs, jobs, now);
     } catch (e) {
       this.errors.set('github', e instanceof Error ? e.message : String(e));
+    }
+    // The interaction limit that keeps strangers out of each public repository: a line when it lapses within 30 days.
+    if (runsRead) {
+      try {
+        const warnings = lockdownWarnings(await gh.source.readLimits(now), now);
+        if (warnings.length) this.errors.set('lockdown', warnings.join(' · '));
+        else this.errors.delete('lockdown');
+      } catch (e) {
+        this.errors.set('lockdown', e instanceof Error ? e.message : String(e));
+      }
     }
     // The page shows from here; the pipeline fills in after.
     this.githubRead = true;
