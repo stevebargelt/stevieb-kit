@@ -301,12 +301,12 @@ HOLD_PATHS=$(ruby -e 'puts File.read(ARGV[0])[/^HOLD=\x27([^\x27]*)\x27/, 1]' "$
 CASE="agent-review holds a pull request that stages a workflow from auto-merge"
 : > "$T/step.log"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
 [[ "$reason" == "it changes $ST/ci.yml" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 exit $FAILED

@@ -218,7 +218,7 @@ var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
 
 // runs.ts
-var AGENT_JOB_NAMES = ["docs", "fail", "implement", "prove", "resolve", "respond", "review"];
+var AGENT_JOB_NAMES = ["docs", "doctor", "fail", "implement", "prove", "resolve", "respond", "review"];
 var CLAUDE_STEP = "claude-code-action";
 var JOB_LABELS = {
   Agent: "build",
@@ -226,6 +226,7 @@ var JOB_LABELS = {
   "Agent mention": "@claude reply",
   "Agent checks": "dev checks",
   "Agent docs pass": "docs pass",
+  "Agent verify doctor": "verify doctor",
   "Agent architecture review": "architecture",
   "Agent update branch": "branch update"
 };
@@ -442,6 +443,7 @@ var GitHubSource = class {
   gh;
   repos = [];
   reposCheckedAt = -Infinity;
+  rules = /* @__PURE__ */ new Map();
   doneJobs = /* @__PURE__ */ new Map();
   agentChecks = /* @__PURE__ */ new Map();
   merges = /* @__PURE__ */ new Map();
@@ -454,6 +456,10 @@ var GitHubSource = class {
   usageOf = /* @__PURE__ */ new Map();
   get repoCount() {
     return this.repos.length;
+  }
+  /** Each repository's auto-merge rule, from the latest repository check. */
+  get repoRules() {
+    return this.repos.map((repo) => ({ repo, rule: this.rules.get(repo) ?? "old" }));
   }
   /** Takes the usage of done runs that already carry it (the history store's), so their annotations are not
    * read again. A run without a `usage` key (stored before pulse read usage) is read once more. */
@@ -484,7 +490,18 @@ var GitHubSource = class {
     const since = now2.getTime() - ACTIVE_DAYS * DAY;
     const active = (res.body ?? []).filter((r) => !r.archived && r.pushed_at && Date.parse(r.pushed_at) >= since);
     const has2 = await mapLimit(active, PARALLEL, async (r) => (await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`)).status !== 404);
-    const found = active.filter((_, i) => has2[i]).map((r) => r.full_name);
+    const kept = active.filter((_, i) => has2[i]);
+    const found = kept.map((r) => r.full_name);
+    const passed = await mapLimit(kept, PARALLEL, async (r) => {
+      const branch = encodeURIComponent(r.default_branch ?? "main");
+      try {
+        const res2 = await this.gh.get(`/repos/${r.full_name}/actions/workflows/agent-verify-doctor.yml/runs?branch=${branch}&status=success&per_page=1`);
+        return (res2.body?.total_count ?? 0) > 0;
+      } catch {
+        return void 0;
+      }
+    });
+    this.rules = new Map(found.map((repo, i) => [repo, passed[i] === void 0 ? this.rules.get(repo) ?? "old" : passed[i] ? "verification" : "old"]));
     this.repos = found;
     this.reposCheckedAt = now2.getTime();
     return found;
@@ -901,6 +918,7 @@ var Pulse = class {
         ready: this.githubRead && this.sessionsRead,
         pipelineReady: this.pipelineRead,
         repoCount: gh?.source.repoCount ?? 0,
+        repos: gh?.source.repoRules ?? [],
         rateRemaining: gh?.client.rateRemaining ?? null,
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
         runs: this.allRuns(now2),
@@ -1334,7 +1352,8 @@ function sampleState(now2, seed = 4313) {
   ];
   const items = sampleItems(now2, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === "merged").length];
-  return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
+  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? "old" : "verification" }));
+  return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, repos, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
 }
 var say = (who, text) => ({ who, text });
 var TX = {
@@ -1665,7 +1684,9 @@ ${b.state}` + (b.failed ? "\n\u2715 failed" : "") + "\nclick for details";
   const controls = `<div class="controls"><span class="seg">` + Object.keys(ZOOMS).map((z) => `<button type="button" class="btn${on(z === zoom)}" data-zoom="${z}">${z}</button>`).join("") + `</span><span class="chips">` + KINDS.map(([k, name]) => `<button type="button" class="btn fchip${on(shownKinds.includes(k))}" data-kind="${k}"><i style="background:${C[k]}"></i>${name}</button>`).join("") + `</span><span class="chips">` + allProjects.map((p) => `<button type="button" class="btn fchip${on(shownProjects.includes(p))}" data-proj="${esc(p)}">${esc(p)}</button>`).join("") + `</span><ul class="legend"><li><i class="sw working"></i>working</li><li><i class="sw waiting"></i>waiting</li><li><i class="sw failed"></i>failed</li></ul></div>`;
   const span = zoom === "7d" ? "7 days" : zoom === "1h" ? "hour" : zoom.replace("h", " hours");
   const chart = `<section id="day"><h2>Timeline</h2>${controls}` + (lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last ${span}">${svg}</svg>` : `<p class="quiet">No activity in the last ${span}.</p>`) + `</section>`;
-  return header + hero + needs + pipeline + now2 + chart;
+  const repos = state.repos;
+  const repoRows = repos.length ? `<section id="repos"><h2>Repositories <small>what lets agent-review turn on auto-merge</small></h2><ul>` + repos.map((r) => `<li data-rule="${esc(r.rule)}"><b>${esc(r.repo)}</b> ` + (r.rule === "verification" ? "follows Verification setup (its verify skill\u2019s Doctor)" : "old rule (AGENT_AUTOMERGE)") + `</li>`).join("") + `</ul></section>` : "";
+  return header + hero + needs + pipeline + now2 + chart + repoRows;
 }
 function wire(win) {
   const doc = win.document;

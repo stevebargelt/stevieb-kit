@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# test-agent-settings — runs templates/agent-runner/agent-settings.py against fixture repository
+# descriptions (test/settings/*.json, the shape `--have` reads) and test/settings/ci.yml.
+#
+#   test-agent-settings        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: every case reads a fixture, and the drift case runs with --dry-run.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$RUNNER_DIR/templates/agent-runner/agent-settings.py"
+F="$RUNNER_DIR/test/settings"
+
+fails=0
+ok() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; sed 's/^/        /' <<<"$2"; fails=$((fails + 1)); }
+check() { python3 -I "$SCRIPT" check --repo o/app --ci "$F/ci.yml" --dry-run "$@" 2>&1; }
+
+# The CI's job becomes the required check.
+out=$(python3 -I "$SCRIPT" want --repo o/app --ci "$F/ci.yml")
+if [[ "$(jq -c .required_checks <<<"$out")" == '["check"]' && "$(jq .allow_auto_merge <<<"$out")" == true ]]; then
+  ok "want: the CI job is the required check, and auto-merge is allowed"
+else fail "want: wrong settings" "$out"; fi
+
+out=$(check --have "$F/in-step.json")
+if grep -qx "settings: no drift" <<<"$out" && ! grep -q "would file" <<<"$out" && grep -q "would close" <<<"$out"; then
+  ok "a repository in step: no drift, no issue, and an open drift issue closes"
+else fail "a repository in step" "$out"; fi
+
+out=$(check --have "$F/auto-merge-off.json")
+if grep -q 'would file or update the issue "Agent runner settings drifted" (ready-for-human)' <<<"$out" \
+  && grep -q -- "- auto-merge is not allowed" <<<"$out" \
+  && grep -q "gh api -X PATCH repos/o/app -F allow_auto_merge=true" <<<"$out" \
+  && [[ "$(grep -c '^- ' <<<"$out")" == 1 ]]; then
+  ok "one drifted setting: files the issue in dry run, listing it and the command that fixes it"
+else fail "one drifted setting" "$out"; fi
+
+# Settings the token cannot read are notes, not drift.
+jq '.repo |= del(.allow_auto_merge) | .branch = null' "$F/in-step.json" > "${TMPDIR:-/tmp}/unreadable.$$.json"
+out=$(check --have "${TMPDIR:-/tmp}/unreadable.$$.json"); rm -f "${TMPDIR:-/tmp}/unreadable.$$.json"
+if grep -qx "settings: no drift" <<<"$out" && grep -q "could not be read" <<<"$out" && ! grep -q "would close" <<<"$out"; then
+  ok "an unreadable setting is a note, not drift, and leaves an open drift issue open"
+else fail "an unreadable setting" "$out"; fi
+
+# A verify identity wants its tenant and scope beside it.
+jq '.variables = {"AZURE_AGENT_VERIFY_CLIENT_ID": "x"}' "$F/in-step.json" > "${TMPDIR:-/tmp}/verify.$$.json"
+out=$(check --have "${TMPDIR:-/tmp}/verify.$$.json"); rm -f "${TMPDIR:-/tmp}/verify.$$.json"
+if grep -q "gh variable set AZURE_AGENT_VERIFY_TENANT_ID --repo o/app" <<<"$out" && grep -q "AZURE_AGENT_VERIFY_SCOPE" <<<"$out"; then
+  ok "verify variables: a client ID without its tenant and scope is drift"
+else fail "verify variables" "$out"; fi
+
+# The installed copy is the template (install-agent-action copies it).
+if cmp -s "$RUNNER_DIR/../../.github/agent-runner/agent-settings.py" "$SCRIPT"; then ok "the Kit's installed copy matches the template"
+else fail "the Kit's .github/agent-runner/agent-settings.py is missing or differs from the template" ""; fi
+
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }

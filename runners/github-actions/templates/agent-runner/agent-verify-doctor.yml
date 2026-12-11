@@ -1,0 +1,79 @@
+name: Agent verify doctor
+
+# Runs the app's Verification setup check in the runner: an agent follows the Doctor section of
+# the app's verify skill (.claude/skills/verify-*/SKILL.md) on main and reports pass or fail. The
+# job passes only when the Doctor passed. agent-review reads this workflow's runs on main
+# (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE decides
+# auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
+# run passed and is no older than the last change to the skill.
+# Runs when the skill changes on main (a deleted skill fails, so the rule holds) and by hand
+# ("Run workflow"). Without a verify skill it never runs on its own, so it never counts as a pass.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+on:
+  push:
+    branches: [main]
+    paths: ['.claude/skills/verify-*/**']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  doctor:
+    if: vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    concurrency:
+      group: agent-verify-doctor
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - id: skill
+        run: |
+          skill=$(find .claude/skills -mindepth 2 -maxdepth 2 -path '*/verify-*/SKILL.md' 2>/dev/null | sort | head -1)
+          [[ -n "$skill" ]] || { echo "Doctor: FAIL: no verify skill (.claude/skills/verify-*/SKILL.md)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "path=$skill" >> "$GITHUB_OUTPUT"
+
+@@SETUP@@
+      - id: start
+        if: steps.skill.outputs.path != ''
+        run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
+
+      - id: claude
+        if: steps.skill.outputs.path != ''
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
+          plugins: mattpocock-skills@claude-plugins-official
+          settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
+          claude_args: |
+            --model sonnet
+            --allowedTools "Read,Glob,Grep,Skill,TodoWrite,Bash"
+@@APPEND@@          prompt: |
+            You are checking the Verification setup of ${{ github.repository }} in the agent runner. Read
+            ${{ steps.skill.outputs.path }} and run its Doctor section exactly as written: nothing else in the
+            skill, no journey, no change to the repository, and never the owner's own instance. Never run `az`
+            itself, `terraform apply` or `supabase`, and never deploy.
+
+            Then write one line to the file "$RUNNER_TEMP/doctor.txt" (a path in the environment): `PASS` when
+            every Doctor check passed, or `FAIL: <each check that failed, and what it needs>`. Write the same
+            line, with one line per check, to "$GITHUB_STEP_SUMMARY", and say it in your reply.
+
+      # The job's conclusion is the Doctor's: agent-review reads it.
+      - name: The Doctor's result
+        if: always() && steps.skill.outputs.path != ''
+        run: |
+          set -euo pipefail
+          result=$(head -1 "$RUNNER_TEMP/doctor.txt" 2>/dev/null || echo "FAIL: the agent wrote no result")
+          echo "Doctor: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == PASS ]]
+
+@@TRANSCRIPT ${{ github.run_number }}-verify-doctor@@

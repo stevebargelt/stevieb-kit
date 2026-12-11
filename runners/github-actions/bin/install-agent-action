@@ -11,7 +11,9 @@
 #      agent resolves conflicts in the agent's open PRs), agent-mention.yml (an @claude comment starts a
 #      run) and agent-install-workflows.yml (merging a pull request moves the workflows an agent
 #      staged under .github/staged-workflows/ into place on main; a stale staged copy fails the
-#      pull request's check) from
+#      pull request's check) and agent-verify-doctor.yml (an agent runs the app's verify skill's
+#      Doctor in the runner; agent-review's auto-merge rule, .github/agent-runner/automerge-rule.sh,
+#      follows its result once it has passed) from
 #      templates/agent-runner/,
 #      with toolchain setup steps for what it finds on the app's main: Node (package.json;
 #      version from .nvmrc, .node-version or CI's NODE_VERSION) and Go (go.mod). An app with
@@ -25,8 +27,10 @@
 #      docs/agents/coding-standards.md, which the agent and the reviewer read.
 #   2. commits them in a worktree under <clone root>/worktrees/<app>/ci-agent-runner and opens a
 #      pull request. The owner merges it; GitHub runs issue workflows only from main.
-#   3. creates the ready-for-agent, ready-for-human, agent-working, agent-review, needs-owner
-#      and checks-by-hand labels if missing.
+#   3. sets the repository settings the runner needs, from templates/agent-runner/agent-settings.py:
+#      its labels, auto-merge allowed, the default branch protected and requiring the jobs of
+#      main's ci.yml, and names any verify variable that is missing (the weekly
+#      agent-settings-check.yml compares the same settings and files an issue on drift).
 #   4. sets the AGENT_LOG_KEY variable to the public half of ~/.config/home/agent-logs.key
 #      (age): every run's transcript is encrypted to it and saved as an artifact, which
 #      bin/agent-logs reads. Then it checks the CLAUDE_CODE_OAUTH_TOKEN secret. When it is missing and this is a
@@ -376,10 +380,18 @@ render() { # template -> stdout
               s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
 }
 
-AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
+AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml)
+
+# The repository settings the runner needs (templates/agent-runner/agent-settings.py, which the
+# weekly agent-settings-check.yml compares with the repository): auto-merge allowed, the default
+# branch protected and requiring the jobs of main's ci.yml, the labels, and the verify variables.
+CI_FILE="$(mktemp)"; trap 'rm -f "$CI_FILE"' EXIT
+printf '%s\n' "$CI" > "$CI_FILE"
+settings() { python3 -I "$TEMPLATES/agent-settings.py" "$@" --repo "$REPO" --ci "$CI_FILE"; }
 
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
+  echo "===== settings"; settings want
   for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
   exit 0
 fi
@@ -404,8 +416,12 @@ mkdir -p "$WT/docs/agents"
 # The tool that keeps the Owner checks issue (agent-checks.yml).
 mkdir -p "$WT/.github/agent-runner"
 cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
+# The settings the weekly agent-settings-check.yml compares with the repository.
+install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+# Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
+install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The newer agent workflows join the agent entries already there: tag pins like the
 # others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).
@@ -413,7 +429,7 @@ if [[ -f "$WT/.github/zizmor.yml" ]]; then
   python3 - "$WT/.github/zizmor.yml" <<'PY'
 import re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml"],
+want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml"],
         "dangerous-triggers": ["agent-checks.yml"]}
 why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action)."}
 for rule, files in want.items():
@@ -458,6 +474,8 @@ else
 - \`agent-checks.yml\`: keeps the one \`Owner checks\` issue: a merged pull request's checks after merge join it, an agent proves the dev checks after each deploy to dev, and a \`fail <id>: ...\` comment becomes a bug.
 - \`agent-architecture.yml\`: where the variable \`AGENT_ARCHITECTURE_REVIEW\` is \`true\`, each weekday an agent proposes one deepening opportunity as a \`grill-ready\` spec, up to 10 open.
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
+- \`agent-verify-doctor.yml\`: when the app's verify skill (\`.claude/skills/verify-*/\`) changes on main, or by hand, an agent runs its Doctor in the runner. Until a Doctor run passes, the variable \`AGENT_AUTOMERGE\` decides whether agent-review turns on auto-merge; from then on, only a passing Doctor run no older than the skill does.
+- \`agent-settings-check.yml\`: each Monday, compares this repository's settings (auto-merge allowed, branch protection and its required checks, the runner's labels, the verify variables) with what the installer sets, and files or updates one \`ready-for-human\` issue, \`Agent runner settings drifted\`, listing each difference and the command that fixes it.
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
@@ -467,20 +485,8 @@ The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub 
   fi
 fi
 
-# --- 3. labels -----------------------------------------------------------------
-labels="$(gh label list --repo "$REPO" --limit 200 --json name -q '.[].name')"
-for spec in "ready-for-agent|0e8a16|Fully specified, ready for an AFK agent" \
-            "ready-for-human|d93f0b|Requires human implementation" \
-            "agent-working|fbca04|The agent is working on this now" \
-            "agent-review|5319e7|Run the review agent on this pull request" \
-            "needs-owner|b60205|Reviewed by the agent, but merging needs the owner" \
-            "owner-checks|c5def5|The one issue that lists every check after a merge" \
-            "grill-ready|bfd4f2|Discovery written down: grill it with /grill-with-docs before anyone builds it" \
-            "source:architecture-review|5319e7|Proposed by the weekday architecture review (agent-architecture.yml)"; do
-  IFS='|' read -r name color desc <<<"$spec"
-  if grep -qx "$name" <<<"$labels"; then echo "label $name: exists"
-  else gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" >/dev/null && echo "label $name: created"; fi
-done
+# --- 3. settings: labels, auto-merge, branch protection, verify variables ------------
+settings apply
 
 # --- 4. secret -------------------------------------------------------------------
 if gh secret list --repo "$REPO" --json name -q '.[].name' | grep -qx CLAUDE_CODE_OAUTH_TOKEN; then

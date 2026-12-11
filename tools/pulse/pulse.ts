@@ -177,6 +177,7 @@ export class Pulse {
         ready: this.githubRead && this.sessionsRead,
         pipelineReady: this.pipelineRead,
         repoCount: gh?.source.repoCount ?? 0,
+        repos: gh?.source.repoRules ?? [],
         rateRemaining: gh?.client.rateRemaining ?? null,
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
         runs: this.allRuns(now),
