@@ -115,6 +115,9 @@ if (( ! UPDATE )); then
       body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
       for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
       grep -qE '^          name: agent-evidence-' <<<"$body" || bad+=" $wf uploads no agent-evidence artifact;"
+      # The upload reads the folder the prompt tells the agent to copy the evidence into.
+      grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$body" && grep -qxF '          path: ${{ runner.temp }}/agent-evidence/' <<<"$body" \
+        || bad+=" $wf's upload path is not the evidence folder its prompt names;"
       grep -qF 'verify: not run, iOS needs the macOS runner' <<<"$body" || bad+=" $wf lacks the iOS not-run line;"
     done
     # The reviewer's evidence is named for the issue the hold step reads from the body, which

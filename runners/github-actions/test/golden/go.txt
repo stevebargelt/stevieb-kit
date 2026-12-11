@@ -518,9 +518,10 @@ jobs:
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
           # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
           # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
-          # which the macOS reviewer writes. `verify: not run` is not one.
+          # which the macOS reviewer writes. `verify: not run` is not one. The status is the word right
+          # after the screen, so a passing line's evidence may say "failed" ("shows 2 failed attempts").
           if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . \
-            && ! { grep -iE '^[-*>[:space:]]*`?verify:\**[[:space:]]*iOS([^A-Za-z]|$)' <<<"$body" | grep -viE 'not run|fail' | grep -qiE 'passed'; }; then
+            && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$body"; then
             echo "iOS change not verified on a simulator"; exit 0
           fi
           # The reviewer's own fixes get no second review, so a large one waits for the owner

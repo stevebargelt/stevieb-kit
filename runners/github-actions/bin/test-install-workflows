@@ -331,8 +331,24 @@ reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: fail
 [[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
 
 CASE="the iOS hold lets a change with a passing iOS verify line auto-merge"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- **verify:** iOS Home: passed, list shows \"Brisket\" (home.png)")
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- **verify:** iOS Home: passed, list shows \"Item one\" (home.png)")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold reads a passing line in a numbered list"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}1. verify: iOS Home: passed, list shows \"Item one\"")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by not passed"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: not passed, sign-in passed but the list is empty")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold reads a passing line's status, not the word fail in its evidence"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Login: passed, banner shows \"2 failed attempts\" (login.png)")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by a failed line that mentions passed"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: failed, the passed-in id was empty")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
 
 CASE="the iOS hold ignores config under the iOS paths, as pick does"
 reason=$(ios_hold "$IOS_PATHS" $'api-spec/openapi.yaml\nios/App/Info.json' "${EV}- tests pass")
