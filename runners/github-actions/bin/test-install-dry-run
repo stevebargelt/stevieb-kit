@@ -214,4 +214,76 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# setup-node v5 caches with the package manager package.json names unless told not to, and
+# dies when that one is not installed yet (riffbook, pnpm, #98). In each golden file every
+# setup-node step turns package-manager-cache off; in the pnpm app pnpm is set up before
+# setup-node and installs the packages; an app with no package.json sets up no Node at all.
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    steps="$(grep -c 'uses: actions/setup-node@' "$g")"
+    off="$(grep -A3 'uses: actions/setup-node@' "$g" | grep -c 'package-manager-cache: false')"
+    if (( steps != off )); then
+      echo "FAIL  $app: $((steps - off)) of $steps setup-node steps leave package-manager-cache on"; FAILED=1
+    else
+      echo "ok    $app: every setup-node step turns package-manager-cache off ($steps steps)"
+    fi
+  done
+  g="$GOLDEN/pnpm.txt"
+  if [[ ! -f "$g" ]]; then
+    echo "FAIL  pnpm: there is no test/golden/pnpm.txt"; FAILED=1
+  elif bad="$(awk '/^===== / {wf = $2; pnpm = 0} /^  [A-Za-z0-9_-]+:$/ {pnpm = 0}
+                  /uses: pnpm\/action-setup@/ {pnpm = 1}
+                  /uses: actions\/setup-node@/ && !pnpm {print wf}
+                  /- run: (npm|yarn) / {print wf}' "$g" | sort -u)"; [[ -n "$bad" ]]; then
+    echo "FAIL  pnpm: setup-node runs before pnpm is set up, or npm installs, in: $bad"; FAILED=1
+  elif ! grep -q -- '- run: pnpm install --frozen-lockfile' "$g"; then
+    echo "FAIL  pnpm: the packages are not installed with pnpm"; FAILED=1
+  else
+    echo "ok    pnpm: pnpm is set up before setup-node and installs the packages"
+  fi
+  for app in neither go; do
+    if grep -q 'uses: actions/setup-node@' "$GOLDEN/$app.txt"; then
+      echo "FAIL  $app: no package.json, but Node is set up"; FAILED=1
+    else
+      echo "ok    $app: no package.json, no Node set up"
+    fi
+  done
+
+  # Package managers with no golden file: a yarn app, and a pnpm app with a lockfile but no
+  # packageManager (pnpm/action-setup then needs a version, or it fails as #98 did). Each is
+  # rendered here and its agent.yml's package steps compared, in order, with what it needs.
+  pm_case() { # app, wanted steps (one per line), then the files as name=content
+    local app="$1" want="$2" got f; shift 2
+    git init -q --bare "$T/origins/$app.git"
+    git clone -q "$T/origins/$app.git" "$T/code/$app" 2>/dev/null
+    for f in "$@"; do printf '%s\n' "${f#*=}" > "$T/code/$app/${f%%=*}"; done
+    ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) \
+      || { echo "FAIL  $app: could not build the fixture"; FAILED=1; return; }
+    if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" "$app" --dry-run > "$T/$app.txt" 2> "$T/$app.err"; then
+      echo "FAIL  $app: the dry run failed"; sed 's/^/        /' "$T/$app.err"; FAILED=1; return
+    fi
+    got="$(awk '/^===== / {on = ($2 == ".github/workflows/agent.yml")} on' "$T/$app.txt" \
+      | grep -E 'uses: (pnpm/action-setup|actions/setup-node)@|^ +version: |package-manager-cache|^ +cache: |- run: (corepack|npm|pnpm|yarn) ' \
+      | sed -E 's/^ *(- )?//')"
+    if [[ "$got" == "$want" ]]; then
+      echo "ok    $app: package manager set up before it installs"
+    else
+      echo "FAIL  $app: package steps in agent.yml"; diff <(echo "$want") <(echo "$got") | sed 's/^/        /'; FAILED=1
+    fi
+  }
+  pm_case yarn "uses: actions/setup-node@v5
+package-manager-cache: false
+run: corepack enable
+run: yarn install" \
+    'package.json={"name": "yarn-app", "private": true}' 'yarn.lock=# yarn lockfile v1'
+  pm_case pnpm-undeclared "uses: pnpm/action-setup@v4
+version: 10
+uses: actions/setup-node@v5
+package-manager-cache: false
+cache: pnpm
+run: pnpm install --frozen-lockfile" \
+    'package.json={"name": "pnpm-app", "private": true}' "pnpm-lock.yaml=lockfileVersion: '9.0'"
+fi
+
 exit $FAILED
