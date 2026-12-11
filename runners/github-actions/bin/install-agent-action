@@ -153,13 +153,36 @@ if has '^package\.json$'; then
   elif has '^\.node-version$'; then nodever="node-version-file: .node-version"
   elif [[ -n "$(ci_env NODE_VERSION)" ]]; then nodever="node-version: \"$(ci_env NODE_VERSION)\""
   else nodever="node-version: 24"; fi
-  if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
-  else install="npm install"; cache=""; fi
-  SETUP+="      - uses: actions/setup-node@v5
+  # The app's own package manager installs its packages. setup-node v5 caches with the one
+  # package.json's packageManager names unless told not to, and dies when that one is not
+  # installed yet (riffbook, pnpm): package-manager-cache is off, and a cache is named only
+  # once its package manager is set up.
+  declared="$(git -C "$CLONE" show "$BASE:package.json" | sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"([a-z]+)@.*/\1/p' | head -1)"
+  pm="$declared"
+  [[ -z "$pm" ]] && has '^pnpm-lock\.yaml$' && pm=pnpm
+  [[ -z "$pm" ]] && has '^yarn\.lock$' && pm=yarn
+  pmsetup=""; cache=""; enable=""
+  case "$pm" in
+    pnpm)
+      # pnpm/action-setup reads the version from packageManager, and refuses a second one.
+      pmsetup="      - uses: pnpm/action-setup@v4"$'\n'
+      [[ -z "$declared" ]] && pmsetup+="        with:"$'\n'"          version: 10"$'\n'
+      pmsetup+=$'\n'
+      if has '^pnpm-lock\.yaml$'; then install="pnpm install --frozen-lockfile"; cache="          cache: pnpm"$'\n'
+      else install="pnpm install"; fi ;;
+    yarn)
+      enable="      - run: corepack enable"$'\n\n'
+      install="yarn install" ;;
+    *)
+      if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
+      else install="npm install"; fi ;;
+  esac
+  SETUP+="${pmsetup}      - uses: actions/setup-node@v5
         with:
           $nodever
+          package-manager-cache: false
 ${cache}
-      - run: $install
+${enable}      - run: $install
 
 "
 fi

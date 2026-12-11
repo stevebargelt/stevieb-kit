@@ -59,6 +59,9 @@ async function main(): Promise<void> {
     await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
     const pulse = new Pulse(sources(true));
+    // Once per start, into ~/Library/Logs/pulse/pulse.log under the login agent: how long the page took to fill.
+    const started = Date.now();
+    void pulse.firstRead.then(() => console.log(`pulse: first reading (sessions, agent runs and pipeline) in ${((Date.now() - started) / 1000).toFixed(1)} s`));
     const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);

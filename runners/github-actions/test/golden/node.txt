@@ -209,6 +209,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -243,8 +244,10 @@ jobs:
             1. Read the issue with `gh issue view ${{ needs.gate.outputs.issue }} --comments`.
             2. Implement what it asks ("What done looks like", when it has one), test-first where it has
                behaviour to test. Give every behaviour the issue adds or fixes that a User or the owner would
-               notice a named proof: a test, a step in the repository's live or end-to-end proof, or a "Checks
-               after merge" item when only the deployed system can show it. Wiring a unit test cannot see (a
+               notice a named proof: first choice a step in the repository's automated live proof (Playwright
+               against the deployed web app, XCUITest in the simulator, the post-deploy acceptance suite), else
+               a test or a step in its end-to-end proof, or a "Checks after merge" item when only the deployed
+               system can show it. Wiring a unit test cannot see (a
                route, binding, registration or setting) gets a test that reads the registration. The issue's
                Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
                names, when it names one, and review your own diff against docs/agents/coding-standards.md and,
@@ -282,11 +285,16 @@ jobs:
                ## Checks after merge
                Proofs that can only happen after merging. One `- ` item each, starting with where it happens:
                `[dev]` (an agent can show it from dev's logs, metrics, API, web app or CI), `[phone]`, `[browser]`,
-               `[device]` (the hardware), `[account]` (the owner's accounts or portals) or `[judgement]`. Prefer
-               `[dev]` wherever logs, metrics or the API can show it. A `[dev]` item says what to query or call and
-               what passing looks like. Every other item follows the owner-check format in
-               `python3 .github/agent-runner/owner-checks.py --help` (before you start, numbered steps, passes if),
-               with every command and value written in; never just the check's name. "Nothing" if none.
+               `[device]` (the hardware), `[account]` (the owner's accounts or portals) or `[judgement]`. Automate
+               anything a machine can drive: a page, a screen, a dropped or restored connection, the app in the
+               background and back, what the UI shows after a push are a test in the diff or a step in the live
+               proof, and the item is `[dev]`, reading that proof's PASS line. A `[dev]` item says what to query or
+               call and what passing looks like. A non-`[dev]` item is only for what no machine can do (physical
+               hardware, behaviour only a real device shows, the owner's real accounts or portals, taste or
+               judgement); it carries a `**Why not automated:**` line saying what no machine can do here, or it
+               is refused after the merge, and it follows the owner-check format in
+               `python3 .github/agent-runner/owner-checks.py --help` (why not automated, before you start, numbered
+               steps, passes if), with every command and value written in; never just the check's name. "Nothing" if none.
                After the merge they join the repository's Owner checks issue by themselves.
 
             Once the draft exists, it stays open: if the checks are not green by minute 50, list what is left
@@ -553,6 +561,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -591,7 +600,12 @@ jobs:
                would notice, including the issue's Verification section when it has one, and find each one's proof
                (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
-               registration or setting) with no test that reads the registration.
+               registration or setting) with no test that reads the registration. So is a non-`[dev]` "Checks
+               after merge" item whose behaviour a machine could drive (a page, a screen, a dropped or restored
+               connection, the app in the background and back: Playwright, XCUITest or the post-deploy acceptance
+               suite can show it): add the automated step on this branch, or, when that does not fit in this run,
+               file a `ready-for-agent` issue for the automation, link it in Evidence, and remove the owner item
+               (the issue replaces it).
             2. Post the findings as one review with inline comments: write the review as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
@@ -621,7 +635,9 @@ jobs:
                - "## Checks after merge": proofs that can only happen after merging. These do not hold the merge.
                  (An older body's "Check by hand later" becomes this.) Each item is one `- ` line starting with
                  where it happens: `[dev]`, `[phone]`, `[browser]`, `[device]`, `[account]` or `[judgement]`. Retag as
-                 `[dev]` any item an agent could show from dev's logs, metrics, API, web app or CI. Rewrite every
+                 `[dev]` any item an agent could show from dev's logs, metrics, API, web app or CI. A non-`[dev]`
+                 item is only for what no machine can do, and carries a `**Why not automated:**` line saying what
+                 (after the merge, an owner item without it is refused). Rewrite every
                  other item to the owner-check format in `python3 .github/agent-runner/owner-checks.py --help`,
                  looking up in the code and docs each command, value and click path it needs; never a bare name
                  or a pointer to a doc. Drop an item that only repeats what CI already proves. File nothing yourself: after
@@ -873,6 +889,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1033,6 +1050,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1488,6 +1506,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1529,6 +1548,8 @@ jobs:
                  Then `set <id> failed --note "#<bug>"`.
                - Not provable from here (it needs a device, a workflow dispatched, the owner's account, or data that
                  is not there): `move <id> <phone|browser|device|account|judgement> --note "<why, and what you saw>"`.
+                 When a browser or a simulator could show it (Playwright, XCUITest), also file a `ready-for-agent`
+                 issue to add it to the app's automated live proof, and name that issue in the note.
                Post one comment on issue #${{ steps.todo.outputs.issue }} with, for each item you settled, its id, the
                query or command you ran, and the result that decided it. That comment is the evidence.
             2. Owner checks: `list --state open` and `list --state waiting`.
@@ -1652,6 +1673,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1812,6 +1834,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1977,6 +2000,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
