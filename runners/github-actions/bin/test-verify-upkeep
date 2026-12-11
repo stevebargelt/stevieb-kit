@@ -156,6 +156,16 @@ wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); c = y["jobs"]["upkeep"]["st
   "$T/workflow.yml" 2>&1)
 [[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$(paste -sd, - <<<"$wrong")"; }
 
+CASE="one run at a time, plan included, so a second run's plan sees the first's open pull request"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0])
+  puts "workflow concurrency: #{y["concurrency"].inspect}" unless y["concurrency"] == { "group" => "agent-verify-upkeep", "cancel-in-progress" => false }' \
+  "$T/workflow.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$wrong"; }
+
+CASE="install-agent-action lets zizmor pass its unpinned actions in an app that runs zizmor"
+grep -qE '"unpinned-uses": \[[^]]*"agent-verify-upkeep\.yml"' "$RUNNER_DIR/bin/install-agent-action" && ok \
+  || { : > "$T/step.log"; : > "$T/gh.log"; no "agent-verify-upkeep.yml is not in the zizmor unpinned-uses list"; }
+
 CASE="install-agent-action installs it"
 grep -qE '^AGENT_WORKFLOWS=\(.* agent-verify-upkeep\.yml( |\))' "$RUNNER_DIR/bin/install-agent-action" && ok \
   || { : > "$T/step.log"; : > "$T/gh.log"; no "agent-verify-upkeep.yml is not in AGENT_WORKFLOWS"; }

@@ -28,6 +28,12 @@ on:
 
 permissions: {}
 
+# One run at a time, plan included: a run started while another's upkeep is still going waits,
+# then its plan sees that upkeep's open pull request and skips, instead of opening a second.
+concurrency:
+  group: agent-verify-upkeep
+  cancel-in-progress: false
+
 jobs:
   plan:
     if: vars.AGENT_PAUSED != 'true'
@@ -114,9 +120,6 @@ jobs:
       issues: write
       id-token: write
       actions: read
-    concurrency:
-      group: agent-verify-upkeep
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
         with:

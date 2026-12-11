@@ -1204,7 +1204,7 @@ jobs:
             echo "::warning::the WORKFLOW_INSTALL_TOKEN secret is not set, so @claude is not asked"
           elif ! gh pr view "$PR" --repo "$REPO" --json comments --jq '.comments[].body' | grep -qF -- "$MARKER"; then
             gh pr comment "$PR" --repo "$REPO" --body "${MARKER}
-          Stale: ${STALE} changed on \`${BASE_REF}\` after the staged copy was written. The staged copy is the whole file, so installing it would undo that change, and the merge would refuse to install it.
+          Stale: ${STALE} changed on \`${BASE_REF}\` after the staged copy was written. The staged copy is the whole file or skill folder, so installing it would undo that change, and the merge would refuse to install it.
 
           @claude Merge \`${BASE_REF}\` into this branch. Then write each staged copy named above again: start from \`${BASE_REF}\`'s copy of what it replaces (a workflow: the file of the same name in \`.github/workflows/\`; a skill: the folder of the same name in \`.claude/skills/\`) and make this pull request's change to it. Say in your reply what you carried over.
 
@@ -2082,6 +2082,12 @@ on:
 
 permissions: {}
 
+# One run at a time, plan included: a run started while another's upkeep is still going waits,
+# then its plan sees that upkeep's open pull request and skips, instead of opening a second.
+concurrency:
+  group: agent-verify-upkeep
+  cancel-in-progress: false
+
 jobs:
   plan:
     if: vars.AGENT_PAUSED != 'true'
@@ -2168,9 +2174,6 @@ jobs:
       issues: write
       id-token: write
       actions: read
-    concurrency:
-      group: agent-verify-upkeep
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
         with:
