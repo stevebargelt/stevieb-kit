@@ -165,4 +165,41 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# setup-node v5 caches with the package manager package.json names unless told not to, and
+# dies when that one is not installed yet (riffbook, pnpm, #98). In each golden file every
+# setup-node step turns package-manager-cache off; in the pnpm app pnpm is set up before
+# setup-node and installs the packages; an app with no package.json sets up no Node at all.
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    steps="$(grep -c 'uses: actions/setup-node@' "$g")"
+    off="$(grep -A3 'uses: actions/setup-node@' "$g" | grep -c 'package-manager-cache: false')"
+    if (( steps != off )); then
+      echo "FAIL  $app: $((steps - off)) of $steps setup-node steps leave package-manager-cache on"; FAILED=1
+    else
+      echo "ok    $app: every setup-node step turns package-manager-cache off ($steps steps)"
+    fi
+  done
+  g="$GOLDEN/pnpm.txt"
+  if [[ ! -f "$g" ]]; then
+    echo "FAIL  pnpm: there is no test/golden/pnpm.txt"; FAILED=1
+  elif bad="$(awk '/^===== / {wf = $2; pnpm = 0} /^  [A-Za-z0-9_-]+:$/ {pnpm = 0}
+                  /uses: pnpm\/action-setup@/ {pnpm = 1}
+                  /uses: actions\/setup-node@/ && !pnpm {print wf}
+                  /- run: (npm|yarn) / {print wf}' "$g" | sort -u)"; [[ -n "$bad" ]]; then
+    echo "FAIL  pnpm: setup-node runs before pnpm is set up, or npm installs, in: $bad"; FAILED=1
+  elif ! grep -q -- '- run: pnpm install --frozen-lockfile' "$g"; then
+    echo "FAIL  pnpm: the packages are not installed with pnpm"; FAILED=1
+  else
+    echo "ok    pnpm: pnpm is set up before setup-node and installs the packages"
+  fi
+  for app in neither go; do
+    if grep -q 'uses: actions/setup-node@' "$GOLDEN/$app.txt"; then
+      echo "FAIL  $app: no package.json, but Node is set up"; FAILED=1
+    else
+      echo "ok    $app: no package.json, no Node set up"
+    fi
+  done
+fi
+
 exit $FAILED
