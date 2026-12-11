@@ -37,6 +37,11 @@
 #   4c. on a public repository, deletes the Actions policy an older version created for
 #      agent-install-workflows.yml: it allows that workflow only its old triggers, so it would
 #      block the install on push.
+#   4d. an app with vercel.json also gets agent-vercel-preview.yml: a job in the GitHub
+#      environment vercel-preview, which alone holds VERCEL_TOKEN, deploys a preview of each
+#      pull request that changes the web app (vercel.json's folder) and comments its URL; the
+#      agent proves web changes against that URL (the Kit's ADR 0006, rule 1). The script lists
+#      the commands that create the environment, its secret and its variables (a note).
 #   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
 #      what lets the agent's pull requests start CI. The script cannot check it.
 #
@@ -312,6 +317,25 @@ YAML
   RULES+=" You can drive the real app against dev as your own test user: VERIFY_TOKEN_COMMAND (\${{ runner.temp }}/bin/agent-verify-token) prints a fresh API token for it, and AGENT_VERIFY_KIT_DIR (\${{ runner.temp }}/agent-verify/kit) holds its test kit. When the repository has a verify skill under .claude/skills, use it to prove a user-facing change in the real app and put its evidence in the pull request. Never print the token or copy it into a file, log, comment or pull request."
 fi
 
+# A web app on Vercel (vercel.json on main): agent-vercel-preview.yml deploys a preview of each
+# pull request that changes it, in a job that holds the Vercel token, and the agent proves web
+# changes against that preview's URL. The web app is vercel.json's folder.
+VERCEL_JSON="$({ grep -E '(^|/)vercel\.json$' <<<"$FILES" || true; } | { grep -v 'node_modules/' || true; } | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)"
+VERCEL_DIR=""; VERCEL_PATHS=""; VERCEL_NODE=""
+if [[ -n "$VERCEL_JSON" ]]; then
+  VERCEL_DIR="$(dirname "$VERCEL_JSON")"
+  # Only the web app's folder starts a preview; vercel.json at the root means every change does.
+  [[ "$VERCEL_DIR" == . ]] || VERCEL_PATHS="    paths:
+      - '$VERCEL_DIR/**'
+"
+  if [[ "$VERCEL_DIR" != . ]] && grep -qxF "$VERCEL_DIR/.nvmrc" <<<"$FILES"; then VERCEL_NODE="node-version-file: $VERCEL_DIR/.nvmrc"
+  elif has '^\.nvmrc$'; then VERCEL_NODE="node-version-file: .nvmrc"
+  else VERCEL_NODE="node-version: 24"; fi
+  where="the web app"; [[ "$VERCEL_DIR" == . ]] || where="$VERCEL_DIR/"
+  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. After your push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>), read the URL from the comment whose SHA is your head commit, run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix."
+  NOTES+=("Vercel app ($VERCEL_JSON): agent-vercel-preview.yml deploys a preview of each pull request that changes $where. Owner, once: create the GitHub environment vercel-preview with the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID (install-agent-action prints the commands), and point the Vercel project's Preview environment variables at the dev API.")
+fi
+
 APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 "
 
@@ -370,13 +394,14 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 
 render() { # template -> stdout
   DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" \
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
               s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
 }
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
+[[ -z "$VERCEL_JSON" ]] || AGENT_WORKFLOWS+=(agent-vercel-preview.yml)
 
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
@@ -461,6 +486,7 @@ else
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
+    [[ -z "$VERCEL_JSON" ]] || body+=$'\n\n'"- \`agent-vercel-preview.yml\`: a pull request that changes the web app gets a Vercel preview, deployed by a job in the \`vercel-preview\` environment, which alone holds the Vercel token. The job comments the preview's URL on the pull request, and the agent proves web changes against it. Needs that environment's secret and variables: see the note below."
     for n in "${NOTES[@]+"${NOTES[@]}"}"; do body+=$'\n\n'"Note: $n"; done
     echo "workflows: $(gh pr create --repo "$REPO" --base "${BASE#origin/}" --head "$BRANCH" \
       --title "ci: run Claude Code on ready-for-agent issues and @claude comments" --body "$body" 2>&1 | grep -E 'github.com/.*/pull/' || echo 'PR not created')"
@@ -530,6 +556,23 @@ if [[ "$VISIBILITY" == PUBLIC ]]; then
     echo "policy pull_request_target: deleted, so agent-install-workflows.yml runs on push and pull_request"
   else
     echo "policy pull_request_target: could not be deleted, so it blocks agent-install-workflows.yml. Delete \"$POLICY\": https://github.com/$REPO/settings/actions/rules/$policy_id"
+  fi
+fi
+
+# --- 4d. Vercel preview environment -------------------------------------------------
+# The token stays with the owner: the script only says what to set, in the one environment
+# agent-vercel-preview.yml's deploy job names.
+if [[ -n "$VERCEL_JSON" ]]; then
+  if gh api "repos/$REPO/environments/vercel-preview" >/dev/null 2>&1 \
+     && gh secret list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -qx VERCEL_TOKEN; then
+    echo "environment vercel-preview: set"
+  else
+    echo "environment vercel-preview: missing, so pull requests get no Vercel preview. Run, with the IDs from .vercel/project.json after 'vercel link' in $VERCEL_DIR:"
+    echo "  gh api -X PUT repos/$REPO/environments/vercel-preview"
+    echo "  gh secret set VERCEL_TOKEN --env vercel-preview --repo $REPO"
+    echo "  gh variable set VERCEL_ORG_ID --env vercel-preview --repo $REPO --body <orgId>"
+    echo "  gh variable set VERCEL_PROJECT_ID --env vercel-preview --repo $REPO --body <projectId>"
+    echo "  and in Vercel, point the project's Preview environment variables at the dev API."
   fi
 fi
 
