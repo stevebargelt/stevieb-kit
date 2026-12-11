@@ -29,6 +29,10 @@ permissions:
   issues: write
   id-token: write
   actions: read
+  # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+  # `gh pr checks` reads check runs and commit statuses, so it needs both.
+  checks: read
+  statuses: read
 
 jobs:
   # Picks the review's runner before it starts.
@@ -148,6 +152,8 @@ jobs:
       # Every Bash command is allowed: the runner is thrown away after the run.
       - id: claude
         uses: anthropics/claude-code-action@v1
+        env:
+          CHECKS_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The pull request was opened by claude[bot]; labels may come from github-actions.
