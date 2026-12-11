@@ -40,13 +40,13 @@ test.beforeAll(async () => {
   pulse = await startPulse();
 });
 test.afterAll(() => {
-  pulse.child.kill();
+  pulse?.child.kill();
 });
 
 /** Opens the page with the page's own clock paused, so its 10 s repaint and the Copy button's 1 s reset never race a check. */
-async function open(page: Page): Promise<void> {
+async function open(page: Page, url = pulse.url): Promise<void> {
   await page.clock.install();
-  await page.goto(pulse.url);
+  await page.goto(url);
   await page.clock.pauseAt(Date.now() + 1000);
 }
 
@@ -82,16 +82,20 @@ test('63.1: sections in order, Copy copies the row command, a chip tooltip says 
 
   const chip = page.locator('#pipeline .chip:not(.done)').first();
   const issue = (await chip.locator('b').innerText()).trim();
+  const id = await chip.getAttribute('data-open');
+  const state = (await (await page.request.get(`${pulse.url}api/state`)).json()) as { items: { id: string; title: string }[] };
+  const title = state.items.find((i) => i.id === id)?.title;
+  expect(title).toBeTruthy();
   await chip.hover();
   const tip = page.locator('#tip');
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveText(new RegExp(`^${issue} \\S.*`));
+  await expect(tip).toContainText(`${issue} ${title}`);
   await expect(tip).toContainText('in stage ');
-  ok(`63.1 a Pipeline chip's tooltip shows ${issue} and its title, and in stage …`);
+  ok(`63.1 a Pipeline chip's tooltip shows ${issue} ${title}, and in stage …`);
 });
 
 test('64.1: the drawer opens from a row, Esc closes it, the hash survives a reload, Back returns, the dim closes', async ({ page }) => {
-  await page.goto(pulse.url);
+  await open(page);
   await page.locator('#needs .row[data-open="example/acorn#39"] .why').click();
   const d = drawer(page);
   await expect(d).toHaveClass(/open/);
@@ -134,7 +138,7 @@ test('64.1: the drawer opens from a row, Esc closes it, the hash survives a relo
 });
 
 test('65.1 / 66.2: 7d zoom shows days and older bars and survives a reload; a run shows Usage; the hero shows agent spend', async ({ page }) => {
-  await page.goto(pulse.url);
+  await open(page);
   await expect(page.locator('#hero .spend')).toHaveText(/^\$\d+\.\d\d agent spend/);
   ok(`66.2 the hero shows ${await page.locator('#hero .spend').innerText()}`);
 
@@ -172,7 +176,7 @@ test('65.1 / 66.2: 7d zoom shows days and older bars and survives a reload; a ru
 });
 
 test('75.1: an issue whose Part of PR is in agent review sits in Review with no Queued Needs-you row', async ({ page }) => {
-  await page.goto(pulse.url);
+  await open(page);
   // acorn #33: partial PR #43 merged, PR #46 in agent review.
   const review = page.locator('xpath=//section[@id="pipeline"]//div[@class="rowh" and text()="acorn"]/following-sibling::div[4]');
   await expect(page.locator('#pipeline .colh').nth(4)).toContainText('Review');
@@ -185,7 +189,7 @@ test('75.1: an issue whose Part of PR is in agent review sits in Review with no 
 test('81.1: before the first pipeline read finishes, the page already shows Now and Reading the pipeline…', async ({ page }) => {
   const slow = await startPulse({ PULSE_SAMPLE_PIPELINE_DELAY_MS: '600000' });
   try {
-    await page.goto(slow.url);
+    await open(page, slow.url);
     await expect(page.locator('#now h2')).toContainText('Now');
     await expect(page.locator('#now .card').first()).toBeVisible();
     await expect(page.locator('#hero .verdict')).toContainText('Reading the pipeline…');
