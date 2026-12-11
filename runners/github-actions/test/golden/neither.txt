@@ -2023,3 +2023,12 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 note: No Node or Go found: the workflows set up no toolchain.
+warning: no verification skill (.claude/skills/verify-*/SKILL.md) on origin/main. Make one with /create-verification-skill in a session in the app, and prove it end to end before merging it.
+issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:
+  | This repository has no verification skill (`.claude/skills/verify-<app>/SKILL.md`).
+  |
+  | - **Why:** the agent runner proves a user-facing change in the real app with it, and puts that evidence in its pull request (stevebargelt/stevieb-kit#85). A runner agent cannot write under `.claude/`, so it cannot make one itself: this is owner-session work.
+  | - **How:** run `/create-verification-skill` (pstack) in a Claude Code session in this repository.
+  | - **Before merging:** prove the new skill end to end, as the skill's own step 4 says: run it against the real app and see it pass.
+  |
+  | Close this issue when the skill is on `main`.

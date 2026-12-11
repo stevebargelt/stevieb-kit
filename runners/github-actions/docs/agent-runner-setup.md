@@ -69,7 +69,7 @@ Toolchain setup comes from what the app's `main` has: Node (`.nvmrc`, `.node-ver
 
 The script does the steps marked (script). The owner does the others.
 
-1. (script) `bin/install-agent-action <app> --dry-run` prints the workflows. Read them. `<app>` is a clone under `AGENT_CLONE_ROOT` (default `~/code`). An app with the Azure variables also needs `AGENT_HELPERS` set to the folder holding the home's `azread` and `agent-verify-token`.
+1. (script) `bin/install-agent-action <app> --dry-run` prints the workflows, and the verification skill issue it would file (step 9). Read them. `<app>` is a clone under `AGENT_CLONE_ROOT` (default `~/code`). An app with the Azure variables also needs `AGENT_HELPERS` set to the folder holding the home's `azread` and `agent-verify-token`.
 2. (script) `bin/install-agent-action <app>` opens the PR, creates the labels (`ready-for-agent`, `ready-for-human`, `agent-working`, `agent-review`, `needs-owner`, `checks-by-hand`), and checks both secrets. With `WORKFLOW_INSTALL_TOKEN` in the environment it sets that secret itself.
 3. **Token secret** (owner). Every app uses the same token, made once with `claude setup-token` and kept in the password manager. Paste it at `https://github.com/stevebargelt/<app>/settings/secrets/actions`, as `CLAUDE_CODE_OAUTH_TOKEN`, or with `gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo stevebargelt/<app>` and paste at the prompt.
    - Not from a Claude Code session: `pbpaste` there reads an empty clipboard, and an empty secret fails every run at once ("CLAUDE_CODE_OAUTH_TOKEN … is required").
@@ -95,8 +95,9 @@ The script does the steps marked (script). The owner does the others.
    ```
    When the file has no `permissions` key yet, add one at the top level instead: `"permissions": { "allow": ["Bash(gh issue edit *)", "Bash(gh pr edit *)"] }`. Check that the file is still valid JSON with `python3 -m json.tool ~/.claude/settings.json`: it prints the file back, with no error.
    Then a Claude Code session can add `ready-for-agent` to an issue and `agent-review` to a PR. The owner adds them by hand: a session that tries to grant itself permissions is refused, and that refusal is correct.
-9. Merge the PR once CI is green. GitHub runs issue-triggered workflows only from the default branch.
-10. Nothing starts on merge. Issues already labelled stay put until someone starts them: `gh workflow run agent.yml --repo stevebargelt/<app> -f issue=<n>`.
+9. **Verification skill** (owner, in a Claude Code session in the app). Run pstack's `/create-verification-skill`, prove the new skill end to end (its own step 4), and commit it as `.claude/skills/verify-<app>/SKILL.md`. Runner agents drive the real app with it to prove a user-facing change ([#85](https://github.com/stevebargelt/stevieb-kit/issues/85)), and cannot write under `.claude/`, so only an owner session can make it. Until it is on `main`, step 2 warns and files a `ready-for-human` issue titled `Create the verification skill` (once: not while one is open), which pulse shows under Needs you. Close that issue when the skill is merged.
+10. Merge the PR once CI is green. GitHub runs issue-triggered workflows only from the default branch.
+11. Nothing starts on merge. Issues already labelled stay put until someone starts them: `gh workflow run agent.yml --repo stevebargelt/<app> -f issue=<n>`.
 
 Changing the template later: edit `templates/agent-runner/`, then rerun the script for each app. On an app that is already up to date it changes nothing.
 

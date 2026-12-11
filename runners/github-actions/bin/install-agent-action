@@ -2,7 +2,8 @@
 # install-agent-action — set an app up for the agent runner (the Kit's docs/adr/0001).
 #
 #   install-agent-action <app>             e.g. install-agent-action pixtron
-#   install-agent-action <app> --dry-run   print the workflows it would write; change nothing
+#   install-agent-action <app> --dry-run   print the workflows it would write, and the
+#                                          verification skill issue it would file; change nothing
 #
 # <app> is the directory under the clone root: AGENT_CLONE_ROOT, default ~/code. The script:
 #   1. writes .github/workflows/agent.yml (a ready-for-agent label starts a run; it ends in
@@ -27,6 +28,9 @@
 #      pull request. The owner merges it; GitHub runs issue workflows only from main.
 #   3. creates the ready-for-agent, ready-for-human, agent-working, agent-review, needs-owner
 #      and checks-by-hand labels if missing.
+#   3b. warns when main has no verification skill (.claude/skills/verify-*/SKILL.md), and files a
+#      ready-for-human issue titled "Create the verification skill" unless an open one has that
+#      title. With --dry-run it only prints the warning and the issue.
 #   4. sets the AGENT_LOG_KEY variable to the public half of ~/.config/home/agent-logs.key
 #      (age): every run's transcript is encrypted to it and saved as an artifact, which
 #      bin/agent-logs reads. Then it checks the CLAUDE_CODE_OAUTH_TOKEN secret. When it is missing and this is a
@@ -378,9 +382,29 @@ render() { # template -> stdout
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
 
+# The app's verification skill (pstack's /create-verification-skill), read from main. A runner
+# agent cannot write under .claude/, so it cannot make one: until the owner does, an open
+# ready-for-human issue with this exact title tracks it. setup-kit files the same issue.
+VERIFY_TITLE="Create the verification skill"
+VERIFY_BODY="This repository has no verification skill (\`.claude/skills/verify-<app>/SKILL.md\`).
+
+- **Why:** the agent runner proves a user-facing change in the real app with it, and puts that evidence in its pull request (stevebargelt/stevieb-kit#85). A runner agent cannot write under \`.claude/\`, so it cannot make one itself: this is owner-session work.
+- **How:** run \`/create-verification-skill\` (pstack) in a Claude Code session in this repository.
+- **Before merging:** prove the new skill end to end, as the skill's own step 4 says: run it against the real app and see it pass.
+
+Close this issue when the skill is on \`main\`."
+HAS_VERIFY=0
+grep -Eq '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" && HAS_VERIFY=1
+VERIFY_WARNING="warning: no verification skill (.claude/skills/verify-*/SKILL.md) on $BASE. Make one with /create-verification-skill in a session in the app, and prove it end to end before merging it."
+
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
   for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
+  if (( ! HAS_VERIFY )); then
+    echo "$VERIFY_WARNING"
+    echo "issue: would file \"$VERIFY_TITLE\" (ready-for-human) unless an open one has that title:"
+    sed 's/^/  | /; s/ $//' <<<"$VERIFY_BODY"
+  fi
   exit 0
 fi
 
@@ -481,6 +505,25 @@ for spec in "ready-for-agent|0e8a16|Fully specified, ready for an AFK agent" \
   if grep -qx "$name" <<<"$labels"; then echo "label $name: exists"
   else gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" >/dev/null && echo "label $name: created"; fi
 done
+
+# --- 3b. verification skill --------------------------------------------------------
+if (( HAS_VERIFY )); then
+  echo "verification skill: on $BASE"
+else
+  echo "$VERIFY_WARNING"
+  # A lookup that fails files nothing: an empty answer from a failed call is not "no open issue",
+  # and filing on it would make a duplicate.
+  if ! open_verify="$(gh issue list --repo "$REPO" --state open --search "\"$VERIFY_TITLE\" in:title" --json number,title \
+    --jq ".[] | select(.title == \"$VERIFY_TITLE\") | .number" 2>/dev/null)"; then
+    echo "issue \"$VERIFY_TITLE\": not created, could not list the open issues (gh issue list failed)"
+  elif [[ -n "$open_verify" ]]; then
+    echo "issue \"$VERIFY_TITLE\": open as #${open_verify%%$'\n'*}"
+  elif created="$(gh issue create --repo "$REPO" --title "$VERIFY_TITLE" --label ready-for-human --body "$VERIFY_BODY" 2>&1)"; then
+    echo "issue \"$VERIFY_TITLE\": $(grep -E 'github.com/.*/issues/' <<<"$created" || echo "$created")"
+  else
+    echo "issue \"$VERIFY_TITLE\": not created: ${created//$'\n'/ }"
+  fi
+fi
 
 # --- 4. secret -------------------------------------------------------------------
 if gh secret list --repo "$REPO" --json name -q '.[].name' | grep -qx CLAUDE_CODE_OAUTH_TOKEN; then

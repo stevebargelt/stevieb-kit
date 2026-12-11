@@ -8,7 +8,8 @@
 # A template change that is meant shows up as a golden file change in the same pull request:
 # run it with --update and read the diff. Nothing leaves this machine: each fixture becomes a
 # clone of a bare repository in a temp directory, and `gh` is a stand-in that says every
-# repository is private and has no variables.
+# repository is private and has no variables. It also runs the real install against a gh
+# stand-in that logs its calls, to show when the verification skill issue is filed.
 
 set -uo pipefail
 
@@ -41,6 +42,8 @@ for dir in "$FIXTURES"/*/; do
   git init -q --bare "$origin"
   git clone -q "$origin" "$T/code/$app" 2>/dev/null
   cp -R "$dir/." "$T/code/$app/"
+  # A fixture keeps its .claude/ as dot-claude/: agents cannot write under .claude/ in the Kit.
+  [[ -d "$T/code/$app/dot-claude" ]] && mv "$T/code/$app/dot-claude" "$T/code/$app/.claude"
   ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) || { echo "FAIL  $app: could not build the fixture"; FAILED=1; continue; }
 
   if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" "$app" --dry-run > "$T/$app.txt" 2> "$T/$app.err"; then
@@ -57,6 +60,97 @@ for dir in "$FIXTURES"/*/; do
     sed 's/^/        /' "$T/$app.diff"; FAILED=1
   fi
 done
+
+# The verification skill: the node fixture has .claude/skills/verify-node/SKILL.md, the others
+# have none. A dry run without one prints the warning and the issue it would file, and only
+# prints it: the gh stand-in fails every call but `repo view`, so a dry run that tried to file
+# the issue would have failed above.
+VERIFY_TITLE='issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:'
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    if compgen -G "$FIXTURES/$app/dot-claude/skills/verify-*/SKILL.md" >/dev/null; then
+      if grep -qE '^(warning: no verification skill|issue: )' "$g"; then
+        echo "FAIL  $app: has a verification skill but the dry run warns about it"; FAILED=1
+      else
+        echo "ok    $app: has a verification skill, no warning"
+      fi
+    elif grep -q '^warning: no verification skill .*/create-verification-skill' "$g" && grep -qxF "$VERIFY_TITLE" "$g" \
+         && grep -q '^  | .*/create-verification-skill' "$g" && grep -q '^  | .*#85' "$g"; then
+      echo "ok    $app: no verification skill, so it warns and prints the issue"
+    else
+      echo "FAIL  $app: no verification skill, but the dry run does not warn and print the issue"; FAILED=1
+    fi
+  done
+fi
+
+# setup-kit's step 4 files the same issue on "later": the same title, so this installer finds it,
+# and the same body as the one the dry run prints.
+if (( ! UPDATE )); then
+  SETUP_KIT="$(cd "$RUNNER_DIR/../.." && pwd)/skills/setup-kit/SKILL.md"
+  awk '/^  gh issue create --title "Create the verification skill" --label ready-for-human --body/ {on = 1; next}
+       on && /^  EOF$/ {exit} on {sub(/^  /, ""); print}' "$SETUP_KIT" > "$T/setup-kit-body.txt"
+  sed -n 's/^  | \{0,1\}//p' "$GOLDEN/neither.txt" > "$T/installer-body.txt"
+  if [[ ! -s "$T/setup-kit-body.txt" ]]; then
+    echo "FAIL  setup-kit: step 4 does not file \"Create the verification skill\" labelled ready-for-human"; FAILED=1
+  elif diff -u "$T/installer-body.txt" "$T/setup-kit-body.txt" > "$T/body.diff"; then
+    echo "ok    setup-kit: files the installer's verification skill issue on \"later\""
+  else
+    echo "FAIL  setup-kit: its verification skill issue body differs from the installer's"; sed 's/^/        /' "$T/body.diff"; FAILED=1
+  fi
+fi
+
+# The real install, against a gh stand-in that answers every call and logs it: without a
+# verification skill it files the ready-for-human issue once, and not while an open one with
+# that title exists; with one it files nothing. Like the real gh, `issue list` answers with the
+# matching issues as JSON and applies the caller's --jq filter (with jq). Its search matches
+# words, not the exact title, so the answer always holds an open issue whose title only starts
+# with "Create the verification skill": the installer must pick out the exact title itself.
+# GH_FAIL=list or GH_FAIL=create makes that call fail, as gh does, with a message on stderr.
+mkdir -p "$T/bin-real"
+cat > "$T/bin-real/gh" <<'GH'
+#!/bin/sh
+printf '%s\n' "gh $*" >> "$GH_LOG"
+case "$1 $2" in
+  "repo view") echo PRIVATE ;;
+  "issue list")
+    [ "${GH_FAIL:-}" = list ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    filter=.
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter="$2"; shift; done
+    json='{"number": 3, "title": "Create the verification skill for the iOS app"}'
+    [ -n "${OPEN_VERIFY:-}" ] && json="$json, {\"number\": $OPEN_VERIFY, \"title\": \"Create the verification skill\"}"
+    echo "[$json]" | jq -r "$filter" ;;
+  "issue create")
+    [ "${GH_FAIL:-}" = create ] && { echo "could not add label: 'ready-for-human' not found" >&2; exit 1; }
+    echo "https://github.com/example/app/issues/7" ;;
+  "variable get") exit 1 ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin-real/gh"
+real_case() { # name, app, open issue number or "", failing call or "", wanted: files | skips, line the install prints
+  local log="$T/gh-$2-${3:-none}-${4:-none}.log" out
+  : > "$log"
+  out="$(HOME="$T/home" GH_LOG="$log" OPEN_VERIFY="$3" GH_FAIL="$4" PATH="$T/bin-real:$PATH" AGENT_CLONE_ROOT="$T/code" \
+    "$RUNNER_DIR/bin/install-agent-action" "$2" </dev/null 2>&1)" || { echo "FAIL  verify issue: $1: the install failed"; sed 's/^/        /' <<<"$out"; FAILED=1; return; }
+  local created; created="$(grep -c '^gh issue create .*--title Create the verification skill --label ready-for-human' "$log")"
+  if ! { [[ "$5" == files && "$created" == 1 ]] || [[ "$5" == skips && "$created" == 0 ]]; }; then
+    echo "FAIL  verify issue: $1: issue create called $created times"; sed 's/^/        /' <<<"$out"; FAILED=1
+  elif ! grep -qxF "$6" <<<"$out"; then
+    echo "FAIL  verify issue: $1: the install does not print: $6"; sed 's/^/        /' <<<"$out"; FAILED=1
+  else
+    echo "ok    verify issue: $1"
+  fi
+}
+if (( ! UPDATE )); then
+  mkdir -p "$T/home"
+  V='issue "Create the verification skill"'
+  real_case "no skill and no open issue files it" neither "" "" files "$V: https://github.com/example/app/issues/7"
+  real_case "no skill but an open issue files nothing" neither 12 "" skips "$V: open as #12"
+  real_case "a skill files nothing" node "" "" skips "verification skill: on origin/main"
+  real_case "a failed lookup files nothing" neither "" list skips "$V: not created, could not list the open issues (gh issue list failed)"
+  real_case "a failed create says why and carries on" neither "" create files "$V: not created: could not add label: 'ready-for-human' not found"
+fi
 
 # An app with the Azure reader variable needs the home's azread: with AGENT_HELPERS unset the
 # dry run refuses up front instead of rendering a workflow without it.

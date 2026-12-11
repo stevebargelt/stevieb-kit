@@ -62,8 +62,34 @@ request and needs the owner's secrets) to the user.
 
 ## 4. Verification skill
 
-Ask: **now** or **later**. Now: run pstack's `create-verification-skill`. Later: say how to
-start it (`/create-verification-skill`) and go on.
+Skip when the repository already has `.claude/skills/verify-*/SKILL.md`. Otherwise ask:
+**now** (recommended) or **later**. The agent runner proves a user-facing change in the real
+app with this skill (stevebargelt/stevieb-kit#85), and a runner agent cannot write under
+`.claude/`, so only an owner session can make it.
+
+- **Now:** run pstack's `/create-verification-skill`, and prove the new skill end to end (its
+  own step 4) before it is committed.
+- **Later:** file an issue in this repository, in the tracker from step 2, so it is not lost.
+  Its title is exactly `Create the verification skill`: `install-agent-action` looks for an
+  open issue with that title and files its own when there is none. With GitHub Issues, first
+  check `gh issue list --state open --search '"Create the verification skill" in:title'`, and
+  when none has that exact title run:
+
+  ```sh
+  gh issue create --title "Create the verification skill" --label ready-for-human --body "$(cat <<'EOF'
+  This repository has no verification skill (`.claude/skills/verify-<app>/SKILL.md`).
+
+  - **Why:** the agent runner proves a user-facing change in the real app with it, and puts that evidence in its pull request (stevebargelt/stevieb-kit#85). A runner agent cannot write under `.claude/`, so it cannot make one itself: this is owner-session work.
+  - **How:** run `/create-verification-skill` (pstack) in a Claude Code session in this repository.
+  - **Before merging:** prove the new skill end to end, as the skill's own step 4 says: run it against the real app and see it pass.
+
+  Close this issue when the skill is on `main`.
+  EOF
+  )"
+  ```
+
+  With local markdown tickets, write the same title and body as a ticket labelled
+  `ready-for-human`, the way `docs/agents/issue-tracker.md` says.
 
 ## 5. Doc map
 
@@ -97,5 +123,5 @@ tool can check belong in that tool instead.
 
 ## 7. Done
 
-List what was written or changed, and what was left for later (verification skill, doc map,
-the runner's real install), with the command for each. Leave committing to the user.
+List what was written or changed, and what was left for later (verification skill, with the
+issue filed for it; doc map; the runner's real install), with the command for each. Leave committing to the user.
