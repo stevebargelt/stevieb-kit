@@ -44,8 +44,8 @@ DESTRUCTIVE_SQL = [
 ]
 
 
-def strip_sql_comment(line):
-    return re.sub(r"--.*$", "", line)
+def strip_sql_comments(sql):
+    return re.sub(r"/\*.*?\*/", " ", re.sub(r"--[^\n]*", "", sql), flags=re.S)
 
 
 def migration_holds(files):
@@ -57,12 +57,14 @@ def migration_holds(files):
         if is_sql and f["removed"] and not f["new"]:
             reasons.append(f"it rewrites a migration already on main ({f['path']})")
             continue
-        for line in f["added"]:
-            code = strip_sql_comment(line)
-            for pattern, what in DESTRUCTIVE_SQL:
-                if pattern.search(code):
-                    reasons.append(f"its migration {what} ({f['path']}: {line.strip()[:80]})")
-                    break
+        # The added SQL as one text, so a statement split over lines is read whole.
+        code = strip_sql_comments("\n".join(f["added"]))
+        for pattern, what in DESTRUCTIVE_SQL:
+            m = pattern.search(code)
+            if m:
+                line = code[code.rfind("\n", 0, m.start()) + 1:].split("\n", 1)[0]
+                reasons.append(f"its migration {what} ({f['path']}: {line.strip()[:80]})")
+                break
     return reasons
 
 
@@ -112,7 +114,7 @@ TEST_DEFINITION = re.compile(
 SKIP = re.compile(
     r"\b(it|test|describe)\.(skip|todo|fixme)\s*\(|\bx(it|describe|test)\s*\(|\bt\.Skip(Now|f)?\s*\(|"
     r"@pytest\.mark\.skip|@unittest\.skip|\bXCTSkip\w*\s*\(|@Disabled\b|#\[ignore\]|\btest\.fixme\b")
-THRESHOLD = re.compile(r"(threshold|coverage|break|minimum|min_?\w*|high|low|lines|branches|functions|statements|mutation\w*|score)", re.I)
+THRESHOLD = re.compile(r"(threshold|coverage|fail[_-]under|break|minimum|min_?\w*|high|low|lines|branches|functions|statements|mutation\w*|score)", re.I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 VERIFY_SKILL = re.compile(r"(^|/)skills/verify[^/]*/")
 ASSERTION = re.compile(r"\b(expect|assert\w*|toHave\w*|toBe\w*|toContain|toEqual|must|should|passes if|PASS)\b", re.I)
@@ -175,14 +177,20 @@ def loosened_holds(files):
 
 def parse_diff(text):
     """Splits a unified diff (git diff, gh pr diff) into one record per file."""
-    files, cur = [], None
+    files, cur, in_hunk = [], None, False
     for line in text.splitlines():
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.*) b/(.*)$", line)
             cur = {"path": m.group(2) if m else line[11:], "added": [], "removed": [], "deleted": False, "new": False}
             files.append(cur)
+            in_hunk = False
         elif cur is None:
             continue
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in ("+", "-"):
+            # Inside a hunk, "--- x" is a removed SQL comment, not a file header.
+            (cur["added"] if line[0] == "+" else cur["removed"]).append(line[1:])
         elif line.startswith("deleted file mode"):
             cur["deleted"] = True
         elif line.startswith("new file mode"):
@@ -190,11 +198,6 @@ def parse_diff(text):
         elif line.startswith("+++ ") or line.startswith("--- "):
             if line.startswith("--- ") and line[4:] == "/dev/null":
                 cur["new"] = True
-            continue
-        elif line.startswith("+"):
-            cur["added"].append(line[1:])
-        elif line.startswith("-"):
-            cur["removed"].append(line[1:])
     return files
 
 
@@ -208,8 +211,8 @@ def check(args):
 
 # --- The review's own fixes ---------------------------------------------------------------
 
-NOT_CODE = re.compile(
-    r"(^|/)(tests?|__tests__|e2e|fixtures|[A-Za-z]*Tests)/|\.(spec|test|testing)\.[a-z]+$|_test\.go$|\.(md|snap)$")
+# Tests (TEST_FILE, the same paths the loosened-check rules read as tests), fixtures and docs.
+NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\.(md|snap)$")
 
 
 def fix_lines(args):

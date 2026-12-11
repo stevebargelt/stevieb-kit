@@ -80,6 +80,13 @@ CASE="a migration that drops a column holds"
 out=$(holds migration-drop-column.diff)
 [[ "$out" == "its migration drops (supabase/migrations/20261211_drop_notes.sql: ALTER TABLE cooks DROP COLUMN notes;)" ]] && ok || no "$out"
 
+CASE="a DROP COLUMN split over lines, after a block comment, holds"
+out=$(holds migration-drop-split.diff); [[ "$out" == its\ migration\ drops\ \(migrations/20261212_split.sql:* ]] && ok || no "$out"
+
+CASE="rewriting a migration on main holds, even when the removed line is a -- comment"
+out=$(holds migration-comment-rewritten.diff)
+[[ "$out" == "it rewrites a migration already on main (supabase/migrations/20261101_init.sql)" ]] && ok || no "$out"
+
 # --- Loosened checks hold ---
 
 CASE="a diff that deletes a test file holds"
@@ -113,6 +120,25 @@ mkdir -p "$T/rt"
 (cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash -e "$T/rules.sh") 2>"$T/rules.log"
 got="$(cat "$T/rt/holds.py" 2>/dev/null)|$(cat "$T/rt/rules/coding-standards.md" 2>/dev/null)|$([[ -e "$T/rt/rules/CODING_STANDARDS.md" ]] && echo branch-copy)"
 [[ -s "$T/rules.sh" && "$got" == "main rules|main standards|" ]] && ok || no "read: '$got' $(cat "$T/rules.log")"
+
+CASE="where the base branch has no holds.py, the branch's copy is not used in its place"
+(cd "$W" && git checkout -q main && git rm -q .github/agent-runner/holds.py && git commit -qm drop && git push -q origin main \
+  && git checkout -q feat)
+rm -rf "$T/rt"; mkdir -p "$T/rt"
+(cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash -e "$T/rules.sh") 2>"$T/rules.log"
+[[ ! -e "$T/rt/holds.py" ]] && ok || no "read: '$(cat "$T/rt/holds.py")'"
+
+CASE="large fixes from a first review that no second review followed hold"
+grep -q 'fix-lines "$REVIEW_START" FETCH_HEAD)' <<<"$(sed -n '/^ *elif \[\[ -n "\${REVIEW_START:-}" \]\]/,/^ *fi$/p' "$REVIEW")" \
+  && grep -q 'and no second review ran' "$REVIEW" && ok || no "hold.sh does not check the first review's fixes when no second review ran"
+
+CASE="Terraform outside every installed root holds, and the plan stays out of the checkout"
+grep -q '\[\[ "$planned" == true \]\] || { d=$(dirname "$tf"); : > "$RUNNER_TEMP/plans/${d//\\//_}.failed"; }' "$REVIEW" \
+  && grep -q -- '-out="$out.tfplan"' "$REVIEW" && grep -q 'TF_DATA_DIR="$RUNNER_TEMP/tf/' "$REVIEW" \
+  && ok || no "hold.sh plans into the checkout, or skips Terraform outside the installed roots"
+
+CASE="the first reviewer leaves auto-merge off when its fixes need a second review"
+grep -q 'holds.py fix-lines ${{ env.REVIEW_START }} FETCH_HEAD' "$REVIEW" && ok || no "the prompt does not count the fixes before auto-merge"
 
 CASE="the reviewer is told to read the coding standards from the base branch's copies"
 grep -q 'Read the standards from `${{ runner.temp }}/rules/`' "$REVIEW" && ok || no "the prompt does not point at runner.temp/rules"
