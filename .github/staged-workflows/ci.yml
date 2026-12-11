@@ -13,6 +13,10 @@ name: CI
 #   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
 #     protection can't be read, still uses the required checks it can read, and its installed
 #     copy matches the template (runners/github-actions/bin/test-wait-checks);
+#   - the runner's owner-checks.py, against a stand-in `gh`, refuses an owner check with no
+#     `Why not automated:` line (adds it failed, says why, prints it), adds one with the line as
+#     before, its --help puts the automate-first rule first, and its installed copy matches the
+#     template (runners/github-actions/bin/test-owner-checks);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);
@@ -59,10 +63,12 @@ jobs:
         run: runners/github-actions/bin/test-install-dry-run
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
-      - name: Verify upkeep plan test
-        run: runners/github-actions/bin/test-verify-upkeep
       - name: wait-checks test
         run: runners/github-actions/bin/test-wait-checks
+      - name: Verify upkeep plan test
+        run: runners/github-actions/bin/test-verify-upkeep
+      - name: owner-checks test
+        run: runners/github-actions/bin/test-owner-checks
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
