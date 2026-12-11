@@ -19,6 +19,7 @@ import {
   type PipelineItem,
 } from './pipeline.js';
 import { KEEP_MS } from './history.js';
+import type { RepoRule } from './state.js';
 import { isAgentWorkflowRun, parseUsage, toAgentRuns, toStep, type AgentRun, type GhAnnotation, type GhJob, type GhRun, type Step, type Usage } from './runs.js';
 
 /** The issue lists the pipeline starts from. `agent-working` too: an issue the runner is building keeps its
@@ -122,6 +123,7 @@ export class GitHubClient {
 interface GhRepo {
   full_name: string;
   archived: boolean;
+  default_branch?: string;
   pushed_at: string | null;
 }
 
@@ -134,6 +136,7 @@ export function createdFloor(now: Date): string {
 export class GitHubSource {
   private repos: string[] = [];
   private reposCheckedAt = -Infinity;
+  private rules = new Map<string, RepoRule['rule']>();
   private doneJobs = new Map<number, GhJob[]>();
   private agentChecks = new Map<string, AgentChecks>();
   private merges = new Map<string, string[]>();
@@ -149,6 +152,11 @@ export class GitHubSource {
 
   get repoCount(): number {
     return this.repos.length;
+  }
+
+  /** Each repository's auto-merge rule, from the latest repository check. */
+  get repoRules(): RepoRule[] {
+    return this.repos.map((repo) => ({ repo, rule: this.rules.get(repo) ?? 'old' }));
   }
 
   /** Takes the usage of done runs that already carry it (the history store's), so their annotations are not
@@ -182,7 +190,19 @@ export class GitHubSource {
     const since = now.getTime() - ACTIVE_DAYS * DAY;
     const active = (res.body ?? []).filter((r) => !r.archived && r.pushed_at && Date.parse(r.pushed_at) >= since);
     const has = await mapLimit(active, PARALLEL, async (r) => (await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`)).status !== 404);
-    const found = active.filter((_, i) => has[i]).map((r) => r.full_name);
+    const kept = active.filter((_, i) => has[i]);
+    const found = kept.map((r) => r.full_name);
+    // The auto-merge rule follows the Verification setup once its Doctor has passed on the default branch.
+    const passed = await mapLimit(kept, PARALLEL, async (r) => {
+      const branch = encodeURIComponent(r.default_branch ?? 'main');
+      try {
+        const res = await this.gh.get<{ total_count?: number }>(`/repos/${r.full_name}/actions/workflows/agent-verify-doctor.yml/runs?branch=${branch}&status=success&per_page=1`);
+        return (res.body?.total_count ?? 0) > 0;
+      } catch {
+        return undefined; // a failed read keeps the rule last read
+      }
+    });
+    this.rules = new Map(found.map((repo, i): [string, RepoRule['rule']] => [repo, passed[i] === undefined ? (this.rules.get(repo) ?? 'old') : passed[i] ? 'verification' : 'old']));
     this.repos = found;
     this.reposCheckedAt = now.getTime();
     return found;

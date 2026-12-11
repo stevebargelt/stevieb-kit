@@ -94,6 +94,18 @@ describe('GitHubSource', () => {
     expect(calls.find((c) => c.url.includes('/actions/runs?'))!.url).toContain('created=%3E%3D2026-03-04');
   });
 
+  it('gives each repository its auto-merge rule: Verification setup once its Doctor passed, else the old rule (#107)', async () => {
+    const r = routes() as Record<string, Reply>;
+    r['/repos/owner/birch/contents/.github/workflows/agent.yml'] = { status: 200, body: {} };
+    r['/repos/owner/acorn/actions/workflows/agent-verify-doctor.yml/runs'] = { status: 200, body: { total_count: 2, workflow_runs: [] } };
+    r['/repos/owner/birch/actions/workflows/agent-verify-doctor.yml/runs'] = { status: 200, body: { total_count: 0, workflow_runs: [] } };
+    const { fetchFn, calls } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.listRepos(now);
+    expect(src.repoRules).toEqual([{ repo: 'owner/acorn', rule: 'verification' }, { repo: 'owner/birch', rule: 'old' }]);
+    expect(calls.find((c) => c.url.includes('/owner/acorn/actions/workflows/agent-verify-doctor.yml/runs'))!.url).toContain('branch=main&status=success');
+  });
+
   it('caches a completed run’s jobs for good and rechecks repos only after 15 minutes', async () => {
     const { fetchFn, calls } = fakeGitHub(routes());
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
