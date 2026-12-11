@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# test-promote — runs templates/agent-runner/promote.py decide on made-up states of main, with a
+# fake clock (--now), and checks the decision: the newest green commit is promoted, a red one
+# freezes promotion, a one-way door waits for the owner, and 4 hours of red opens the revert.
+#
+#   test-promote        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: decide reads only the state it is given.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+# Importing promote.py must leave no __pycache__ beside the template.
+export PYTHONDONTWRITEBYTECODE=1
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$RUNNER_DIR/templates/agent-runner/promote.py"
+fails=0
+
+# check <name> <now> <state JSON> <python expression on d, the decision>
+check() {
+  local out
+  out="$(printf '%s' "$3" | python3 "$SCRIPT" decide --now "$2" 2>&1)"
+  if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if eval(sys.argv[2]) else 1)' "$out" "$4" 2>/dev/null; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1"; echo "        wanted: $4"; echo "        got:    $out"; fails=$((fails + 1))
+  fi
+}
+
+NOW=2026-12-11T12:00:00Z
+# c <sha> <proven|null> [extra JSON fields]: one commit; proven at 10:00
+c() { local p='null' at='null'; [[ "$2" != null ]] && { p="\"$2\""; at='"2026-12-11T10:00:00Z"'; }
+      printf '{"sha":"%s","proven":%s,"proven_at":%s,"pr":%s%s}' "$1" "$p" "$at" "${1//[!0-9]/}" "${3:+,$3}"; }
+
+check "the newest green commit is promoted, not an older green one or a newer unproven one" "$NOW" \
+  "[$(c c4 null),$(c c3 success),$(c c2 success),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "promote" and d["sha"] == "c3" and d["pr"] == 3'
+
+check "nothing newer than prod is proven: nothing to do" "$NOW" \
+  "[$(c c2 null),$(c c1 success '"promoted":true')]" \
+  'd == {"action": "nothing"}'
+
+check "prod already runs the newest green commit: nothing to do" "$NOW" \
+  "[$(c c2 success '"promoted":true'),$(c c1 success)]" \
+  'd == {"action": "nothing"}'
+
+check "a red commit freezes promotion, naming the commits since the last green one" "$NOW" \
+  "[$(c c4 failure),$(c c3 failure),$(c c2 success),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "freeze" and d["offending"] == "c3" and d["last_green"] == "c2" and d["since"] == ["c4", "c3"]'
+
+check "red, then green again: the newest green commit is promoted" "$NOW" \
+  "[$(c c3 success),$(c c2 failure),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "promote" and d["sha"] == "c3"'
+
+check "a one-way door waits for the owner, even behind a newer green commit" "$NOW" \
+  "[$(c c3 success),$(c c2 null '"one_way":true'),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "wait" and d["sha"] == "c2" and d["pr"] == 2'
+
+check "a one-way door the owner approved is promoted" "$NOW" \
+  "[$(c c3 success),$(c c2 null '"one_way":true,"approved":true'),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "promote" and d["sha"] == "c3"'
+
+check "a one-way door not yet proven does not hold an older green commit" "$NOW" \
+  "[$(c c3 null '"one_way":true'),$(c c2 success),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "promote" and d["sha"] == "c2"'
+
+check "red for 3h59m: still frozen, no revert yet" "2026-12-11T13:59:00Z" \
+  "[$(c c2 failure),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "freeze" and d["red_since"] == "2026-12-11T10:00:00Z"'
+
+check "red for 4 hours: open the revert of the offending merge" "2026-12-11T14:00:00Z" \
+  "[$(c c3 failure),$(c c2 failure),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "revert" and d["offending"] == "c2" and d["pr"] == 2'
+
+check "red with no green commit in reach: frozen, with no last green" "$NOW" \
+  "[$(c c2 failure),$(c c1 null '"promoted":true')]" \
+  'd["action"] == "freeze" and d["last_green"] is None'
+
+# fn <name> <python expression on m, promote.py as a module>: proof() and tell_plan(), the
+# dev-proven verdict and what a decision files.
+fn() {
+  if python3 -c 'import importlib.util as u,sys; s=u.spec_from_file_location("m", sys.argv[1]); m=u.module_from_spec(s); s.loader.exec_module(m); sys.exit(0 if eval(sys.argv[2]) else 1)' "$SCRIPT" "$2"; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1"; echo "        wanted: $2"; fails=$((fails + 1))
+  fi
+}
+ITEMS='[{"id":"7.1","kind":"dev","state":"failed","pr":7},{"id":"8.1","kind":"dev","state":"done","pr":8},{"id":"9.1","kind":"phone","state":"failed","pr":9}]'
+
+fn "dev-proven: the suite passed and no [dev] item of the commit's pull requests failed" \
+  "m.proof('success', $ITEMS, {8, 9})[0] == 'success'"
+fn "dev-proven: a failed [dev] item of one of the commit's pull requests fails it, naming the item" \
+  "m.proof('success', $ITEMS, {7, 8}) == ('failure', '[dev] check failed: 7.1')"
+fn "dev-proven: a failed standing suite fails it" \
+  "m.proof('failure', [], {8})[0] == 'failure'"
+fn "dev-proven: an app with no standing suite is proven by its [dev] items" \
+  "m.proof('skipped', $ITEMS, {8})[0] == 'success'"
+
+S=0123456789abcdef0123456789abcdef01234567
+fn "freeze files one ready-for-agent issue naming the commits since the last green one" \
+  "(lambda p: p[0] == 'issue' and p[3] == ['promotion-frozen', 'ready-for-agent'] and '- c9' in p[2] and 'Last green commit: c1' in p[2])(m.tell_plan({'action':'freeze','offending':'$S','pr':4,'since':['c9','$S'],'last_green':'c1'}, [], []))"
+fn "freeze is filed once per offending commit" \
+  "m.tell_plan({'action':'freeze','offending':'$S','since':[]}, ['<!-- promotion-frozen: $S -->'], []) is None"
+fn "wait files one ready-for-human issue that names the commit for the owner's approve" \
+  "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2] and '\`approve\`' in p[2])(m.tell_plan({'action':'wait','sha':'$S','pr':4}, [], []))"
+fn "revert opens one pull request, reviewed like any other" \
+  "(lambda p: p[0] == 'revert' and p[3] == ['agent-review'])(m.tell_plan({'action':'revert','offending':'$S','pr':4}, [], [])) and m.tell_plan({'action':'revert','offending':'$S'}, [], ['promote/revert-${S:0:12}']) is None"
+fn "promote and nothing file nothing" \
+  "m.tell_plan({'action':'promote','sha':'$S'}, [], []) is None and m.tell_plan({'action':'nothing'}, [], []) is None"
+
+if (( fails )); then echo "$fails case(s) failed"; exit 1; fi

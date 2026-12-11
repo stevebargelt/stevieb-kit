@@ -98,6 +98,24 @@ The script does the steps marked (script). The owner does the others.
 9. Merge the PR once CI is green. GitHub runs issue-triggered workflows only from the default branch.
 10. Nothing starts on merge. Issues already labelled stay put until someone starts them: `gh workflow run agent.yml --repo stevebargelt/<app> -f issue=<n>`.
 
+## Promotion: prod receives only commits proven on dev
+
+An app with a deployed environment (a workflow whose name says deploy and dev) also gets `agent-promote.yml` and `.github/agent-runner/promote.py` (ADR 0006, rules 4 and 5). An app without one gets neither.
+
+- **The dev proof record.** After the dev deploy, and after the `Agent checks` run it starts has proved the `[dev]` items, the `prove` job runs the app's standing suite against dev and records the commit status `dev-proven` on the deployed commit: success when the suite passes and no `[dev]` item of a pull request in that commit failed. It runs in the `dev` environment, so the suite can read dev's secrets.
+- **Promotion.** Hourly, and after each proof, `promote.py next` reads main's newest 50 commits and decides. The newest `dev-proven` commit newer than prod is promoted by the `promote` job, the only job with the `prod` environment and its secrets; no agent runs there. It runs the prod environment's `PROMOTE_COMMAND` with `SHA` set, then records `prod-promoted` on that commit, which is how the next decision knows what prod runs.
+- **A one-way door waits.** A commit between prod and the newest proven one whose pull request says `**Door:** \`one-way\`` or carries the `one-way-door` label holds promotion there. One `ready-for-human` issue, labelled `promotion-hold`, asks the owner; their `approve` comment on it records `promotion-approved` on the commit and promotion goes on.
+- **A red dev freezes promotion.** When dev's newest proof failed, prod stays on its last promoted commit, and one `ready-for-agent` issue, labelled `promotion-frozen`, names the failing proof and the commits since the last green one. Still red 4 hours after the first failure, a revert pull request of the offending merge opens (branch `promote/revert-<sha>`, label `agent-review`) and goes through review and CI like any other. Issues and the revert are made with `WORKFLOW_INSTALL_TOKEN`, so they start the agent and CI.
+- `bin/test-promote` covers the decision with a fake clock (newest green promoted, red freezes, one-way waits, 4 hours of red reverts), the `dev-proven` verdict and what each decision files. Kit CI runs it.
+
+How an app plugs in (owner, once per app, after the installer's pull request merges):
+
+1. **The standing suite.** `gh variable set DEV_PROOF_COMMAND --env dev --repo stevebargelt/<app> --body '<command>'`, the command that runs the app's suite against the deployed dev (for example `npx playwright test --project=dev`). The `dev` environment must exist (Settings > Environments). Without it, only the `[dev]` items prove a commit.
+2. **The promote command.** Create the `prod` environment, put prod's deploy secrets in it, and `gh variable set PROMOTE_COMMAND --env prod --repo stevebargelt/<app> --body '<command>'`. The command reuses the build dev ran for `$SHA`; `GH_TOKEN` is set, so it can look up dev's deployment. For Vercel it is `vercel promote <dev's deployment of $SHA> --yes --token "$VERCEL_TOKEN"`, with the deployment's URL looked up the way the app's dev deploy records it (a GitHub deployment for the commit, or `vercel ls`). Turn off any deploy that ships `main` to prod directly, or prod receives unproven commits.
+3. **Check it.** `gh workflow run agent-promote.yml --repo stevebargelt/<app>`; the `decide` job's log prints the decision as JSON (`{"action": "promote", "sha": ...}` once a commit is proven).
+
+Known limit: the `Agent checks` run a deploy starts takes main's newest commit as its own, so a merge that lands during the deploy can be recorded as proven before it reaches dev. It is proven on its own deploy minutes later.
+
 Changing the template later: edit `templates/agent-runner/`, then rerun the script for each app. On an app that is already up to date it changes nothing.
 
 ## Day to day
@@ -112,6 +130,7 @@ Changing the template later: edit `templates/agent-runner/`, then rerun the scri
 | Review a PR again | add the `agent-review` label (it also clears `needs-owner`) |
 | Install a workflow an agent staged | read it in the PR's diff, then merge the PR |
 | See what's waiting on you | the `needs-owner` label on PRs (the comment says why); the pinned `Owner checks` issue for checks after merges; `ready-for-human` issues |
+| Let a one-way door reach prod | comment `approve` on its `promotion-hold` issue |
 | Report a failed check | comment `fail <id>: <what you saw>` on the `Owner checks` issue |
 | Read what an agent did | From home, `/retro on the last 20 agent runs` (or `on MeatGeek #450`). Behind it, `bin/agent-logs --last <n> [app...]` or `bin/agent-logs <app> <issue or PR>` fetches the transcripts into `agent-logs/<app>/<n>/` as JSON and Markdown and writes `agent-logs/index.md` (result, turns, time, cost, failed tool calls per run). Kept 30 days |
 | Stop auto-merge only | `gh variable set AGENT_AUTOMERGE --body false --repo stevebargelt/<app>` |

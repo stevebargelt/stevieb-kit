@@ -237,4 +237,28 @@ run: pnpm install --frozen-lockfile" \
     'package.json={"name": "pnpm-app", "private": true}' "pnpm-lock.yaml=lockfileVersion: '9.0'"
 fi
 
+# Promotion (ADR 0006) is offered to an app with a deployed environment, and only to it: the go
+# fixture has a dev deploy (deploy-dev.yml) and gets agent-promote.yml, whose only job with the
+# prod environment is the one that promotes; the node fixture has none and gets no promotion.
+if (( ! UPDATE )); then
+  g="$GOLDEN/go.txt"
+  prod_jobs="$(awk '/^===== / {wf = $2} wf ~ /agent-promote/ && /^  [a-z]+:$/ {job = $1} wf ~ /agent-promote/ && /environment: prod/ {print job}' "$g")"
+  if ! grep -q '^===== .github/workflows/agent-promote.yml$' "$g"; then
+    echo "FAIL  go: has a dev deploy, but agent-promote.yml is not installed"; FAILED=1
+  elif [[ "$prod_jobs" != "promote:" ]]; then
+    echo "FAIL  go: the prod environment is given to jobs other than promote: $prod_jobs"; FAILED=1
+  elif grep -A40 '^  promote:$' "$g" | sed '/^  [a-z]*:$/q' | grep -q 'claude-code-action'; then
+    echo "FAIL  go: an agent runs in the job with the prod environment's secrets"; FAILED=1
+  else
+    echo "ok    go: a dev deploy gets promotion, and only its promote job has the prod environment"
+  fi
+  for app in node pnpm neither; do
+    if grep -q 'agent-promote' "$GOLDEN/$app.txt"; then
+      echo "FAIL  $app: no dev deploy, but promotion is installed"; FAILED=1
+    else
+      echo "ok    $app: no dev deploy, no promotion"
+    fi
+  done
+fi
+
 exit $FAILED
