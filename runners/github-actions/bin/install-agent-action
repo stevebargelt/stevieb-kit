@@ -9,9 +9,11 @@
 #      a draft PR), agent-review.yml (a fresh agent reviews that draft, marks it ready and,
 #      when allowed, turns on auto-merge), agent-update-branch.yml (after a merge to main, an
 #      agent resolves conflicts in the agent's open PRs), agent-mention.yml (an @claude comment starts a
-#      run) and agent-install-workflows.yml (merging a pull request moves the workflows an agent
-#      staged under .github/staged-workflows/ into place on main; a stale staged copy fails the
-#      pull request's check) from
+#      run), agent-install-workflows.yml (merging a pull request moves the workflows an agent
+#      staged under .github/staged-workflows/, and the skills under .github/staged-skills/, into
+#      place on main; a stale staged copy fails the pull request's check), agent-verify-upkeep.yml
+#      (each Sunday an agent keeps the app's verify skill true to the app, staging its corrections)
+#      and the scheduled agent-checks.yml, agent-architecture.yml and agent-docs.yml from
 #      templates/agent-runner/,
 #      with toolchain setup steps for what it finds on the app's main: Node (package.json;
 #      version from .nvmrc, .node-version or CI's NODE_VERSION) and Go (go.mod). An app with
@@ -376,7 +378,7 @@ render() { # template -> stdout
               s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
 }
 
-AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
+AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-upkeep.yml)
 
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
@@ -413,7 +415,7 @@ if [[ -f "$WT/.github/zizmor.yml" ]]; then
   python3 - "$WT/.github/zizmor.yml" <<'PY'
 import re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml"],
+want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-upkeep.yml"],
         "dangerous-triggers": ["agent-checks.yml"]}
 why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action)."}
 for rule, files in want.items():
@@ -458,7 +460,8 @@ else
 - \`agent-checks.yml\`: keeps the one \`Owner checks\` issue: a merged pull request's checks after merge join it, an agent proves the dev checks after each deploy to dev, and a \`fail <id>: ...\` comment becomes a bug.
 - \`agent-architecture.yml\`: where the variable \`AGENT_ARCHITECTURE_REVIEW\` is \`true\`, each weekday an agent proposes one deepening opportunity as a \`grill-ready\` spec, up to 10 open.
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
-- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
+- \`agent-verify-upkeep.yml\`: where the app has a verify skill (\`.claude/skills/verify-*/\`), each Sunday when the app changed since its last upkeep, or a merged pull request found map drift, an agent runs pstack's \`maintain-verification-skill\` and opens one draft pull request staging the corrections it proved under \`.github/staged-skills/\`.
+- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\` or \`.claude/\`, so it stages a workflow under \`.github/staged-workflows/\` and a skill under \`.github/staged-skills/\`. A pull request staging a workflow is held for the owner; merging moves each staged copy into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
     for n in "${NOTES[@]+"${NOTES[@]}"}"; do body+=$'\n\n'"Note: $n"; done

@@ -22,3 +22,9 @@ A staged copy is a whole file, so a copy written before `main` changed that work
 - The install pushes straight to `main`. `main`'s branch rules must let the owner's token push (an admin with branch protection that does not include administrators, or a ruleset bypass for the owner).
 - A stale copy merged anyway sits on `main`, failing the install on every push, until the agent's fix merges. The issue it files is the one place that says so.
 - An app whose own CI failed a pull request for holding a staged file (meatgeekv2's `staged-workflows` job) replaces that gate with the `stale` check when it takes this version.
+
+## Amendment: staged skills (2026-12-10, Kit #91)
+
+An agent run may not write under `.claude/` either, and `agent-verify-upkeep.yml` must correct the app's verify skill in `.claude/skills/verify-<app>/`. So merging also installs staged skills, through the same workflow, so there is one install path: the run writes the whole corrected skill folder at `.github/staged-skills/<name>/`, and on the push to `main` the `install` job replaces `.claude/skills/<name>/` with it (a file the corrected copy dropped goes too) in the same commit as any staged workflows. The `stale` rule is the same: a staged skill is stale when anything in `.claude/skills/<name>/` changed on `main` after the copy was written.
+
+Unlike a staged workflow, a staged skill is not a held path. The upkeep proves each correction by driving the app, `agent-review` reviews the pull request, and a skill runs with no more than the agent's own permissions, so it may auto-merge like any agent pull request.

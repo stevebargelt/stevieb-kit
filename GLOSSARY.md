@@ -39,3 +39,7 @@ _Avoid_: blocked (an issue waiting on another issue), stalled
 **Doc map**:
 The maintained list of a repository's docs that describe the running system, each paired with the source it must agree with and how to check it.
 _Avoid_: doc index, doc registry
+
+**Staged skill**:
+A whole skill folder an agent run writes at `.github/staged-skills/<name>/` because it may not write under `.claude/`. Merging the pull request installs it in place of `.claude/skills/<name>/`, unless that skill changed on `main` after the copy was written (then it is stale, and never installed). Unlike a staged workflow, it is not held for the owner: the run proved each change by driving the app.
+_Avoid_: skill patch, skill draft
