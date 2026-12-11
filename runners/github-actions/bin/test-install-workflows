@@ -26,6 +26,8 @@ ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
 awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
   "$HOME_REPO/templates/agent-runner/agent-review.yml" > "$T/hold.sh"
 [[ -s "$T/hold.sh" ]] || { echo "FAIL  could not find the hold rules in agent-review.yml"; exit 1; }
+# The rules it runs on the diff, which the workflow reads from the base branch into RUNNER_TEMP.
+cp "$HOME_REPO/templates/agent-runner/holds.py" "$T/holds.py"
 
 # The gh stand-in: logs every call. `pr comment` also keeps the comment, which `pr view` prints;
 # `api` (a commit's pull requests) prints $PULLS, or fails when $API_FAILS is set; `issue list`
