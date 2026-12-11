@@ -71,6 +71,22 @@ describe('pulse', () => {
     }
   });
 
+  it('--sample holds back its pipeline for $PULSE_SAMPLE_PIPELINE_DELAY_MS (the live proof of #81)', async () => {
+    const port = await freePort();
+    const child = spawn(process.execPath, [BUNDLE, '--sample'], { env: env({ PULSE_PORT: String(port), PULSE_SAMPLE_PIPELINE_DELAY_MS: '600000' }) });
+    try {
+      await new Promise<string>((resolve, reject) => {
+        child.stdout.on('data', (d: Buffer) => resolve(d.toString()));
+        child.on('exit', (code) => reject(new Error(`pulse exited ${code}`)));
+      });
+      const state = await (await fetch(`http://127.0.0.1:${port}/api/state`)).json();
+      expect(state).toMatchObject({ sample: true, ready: true, pipelineReady: false, items: [] });
+      expect(state.sessions.length).toBeGreaterThan(0);
+    } finally {
+      child.kill();
+    }
+  });
+
   it('logs, once, how long its first reading took (#81)', async () => {
     const port = await freePort();
     const nowhere = path.join(dir, 'none');

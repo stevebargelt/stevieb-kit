@@ -88,6 +88,12 @@ export function sampleState(now: Date, seed = 4313): PulseState {
   return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now);
 }
 
+/** The sample reading before its first pipeline read is in, as pulse serves it while GitHub's pipeline is still being
+ * read: sessions and agent runs, no items. `pulse --sample` serves it for $PULSE_SAMPLE_PIPELINE_DELAY_MS. */
+export function sampleBeforePipeline(now: Date, seed = 4313): PulseState {
+  return { ...sampleState(now, seed), pipelineReady: false, items: [] };
+}
+
 const say = (who: Entry['who'], text: string): Entry => ({ who, text });
 /** Each sample session's latest activity, as the drawer shows it. */
 const TX: Record<string, Entry[]> = {
