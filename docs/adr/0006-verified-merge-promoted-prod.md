@@ -2,6 +2,8 @@
 
 An app's agents merge their own pull requests to `main` whenever the pull request is **Verified**, and the app has a working **Verification setup**. Prod is kept safe at **Promotion**, not at merge: `main` deploys to dev, and prod receives only a commit whose proofs all passed on dev, as the same build dev ran. Dev may break now and then. Prod never sees it. Until now the safety line sat at merge. A hand-set `AGENT_AUTOMERGE`, plus holds such as "reviewer fixes over 40 lines" and every Terraform or migration change, made the owner the gate for work a machine could prove. And on meatgeek, prod web deployed straight from `main`. Terms: [GLOSSARY.md](../../GLOSSARY.md) (Proof, Verified, Verification setup, Promotion, Hold).
 
+The flow this decision sets. It is not built yet: until it is, the runners work as before.
+
 ```mermaid
 flowchart LR
   subgraph Issue
@@ -38,7 +40,7 @@ flowchart LR
    The reviewer reads its rules from `main`, so a pull request cannot rewrite the rules that review it. Reviewer fixes over 40 lines get a second review instead of a hold. Other Terraform and migration changes go up the ladder like code.
 4. **Proven on dev, then promoted.** `main` deploys to dev automatically. A commit is promotable when, on dev, both pass for that exact commit: the app's standing suite, and the deployed-only proofs of each pull request it carries. Promotion is automatic and reuses the proven build (`vercel promote` for web). It waits for the owner only for a one-way door.
 5. **When a dev proof fails,** promotion freezes and an agent files a `ready-for-agent` fix. If dev is still red after 4 hours, the merge is reverted.
-6. **Apps with no deployed environment** (a desktop or local app) have one gate: Verified before merge.
+6. **Apps with no deployed environment** (a desktop or local app) need only the first step: Verified before merge.
 
 ## Considered Options
 
