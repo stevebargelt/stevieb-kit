@@ -2,20 +2,27 @@
 # proves a web change on the build that would ship (the Kit's ADR 0006, rule 1). Installed only
 # for an app with vercel.json; the web app is that file's folder.
 #
-# The Vercel token never reaches an agent: it is account-wide and could deploy prod. It lives in
-# the GitHub environment `vercel-preview`, which only the deploy job below names, and is given
-# only to the steps that call Vercel (pull, deploy), never in a job's env. The app's own build
-# runs in a step without it. No job here runs Claude.
+# The Vercel token never reaches an agent, nor the pull request's code: it is account-wide and
+# could deploy prod. It lives in the GitHub environment `vercel-preview`, which only the
+# `settings` and `deploy` jobs name; neither checks out or runs the pull request's code, and only
+# their steps that call Vercel (pull, deploy) get the token, never in a job's env. The app's own
+# build runs in the `build` job, on its own runner, with no environment and no secrets: code it
+# runs cannot reach a later step that holds the token (through $GITHUB_ENV, $GITHUB_PATH or a
+# patched CLI), because no later step on that runner holds it. No job here runs Claude.
+#   settings  vercel pull: the project's Preview settings and environment variables, as an artifact
+#   build     vercel build of the head commit with those settings, as an artifact
+#   deploy    vercel deploy --prebuilt of that build; comments its URL
+#   clean     deletes the run's artifacts, which hold the Preview environment variables
 #
-# What leaves the job is the preview's URL, nothing else: the job output `url`, and one comment
-# on the pull request, updated on each push, whose first line is
+# What leaves the run is the preview's URL, nothing else: the deploy job's output `url`, and one
+# comment by github-actions[bot] on the pull request, updated on each push, whose first line is
 #   <!-- vercel-preview sha=<the head commit's full SHA> -->
 # The agent's verify journeys read that comment for their head commit, run against its URL, and
 # record the URL and SHA in the pull request's Evidence.
 #
-# `vercel deploy --prebuilt`, without the prod flag, uploads the build made here, with the Vercel project's
-# Preview settings, which point at the dev API. It works with Git deployments off. Promotion
-# promotes a proven build like this one, not a rebuild.
+# `vercel deploy --prebuilt`, without the prod flag, uploads the build made here, with the Vercel
+# project's Preview settings, which point at the dev API. It works with Git deployments off.
+# Promotion promotes a proven build like this one, not a rebuild.
 #
 # vercel-preview environment (the owner sets it up once, install-agent-action lists the commands):
 #   secret VERCEL_TOKEN       a Vercel token for the team that owns the project
@@ -35,22 +42,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  settings:
     # A fork's pull request gets no secrets, and its code is not deployed with the owner's token.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     environment: vercel-preview
+    permissions: {}
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the Vercel CLI
+        run: npm install --global vercel@latest
+
+      # No checkout: vercel pull reads the project from Vercel by its IDs.
+      - name: Read the project's Preview settings
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$VERCEL_TOKEN" ]] || { echo "::error::the vercel-preview environment has no VERCEL_TOKEN secret"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/settings" && cd "$RUNNER_TEMP/settings"
+          vercel pull --yes --environment=preview --token="$VERCEL_TOKEN"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vercel-settings
+          path: ${{ runner.temp }}/settings/.vercel/
+          include-hidden-files: true
+          retention-days: 1
+
+  # The pull request's code runs here, and only here: no environment, no secrets, a read-only token.
+  build:
+    needs: settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
-      pull-requests: write
-    outputs:
-      url: ${{ steps.deploy.outputs.url }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vercel-settings
+          path: @@VERCEL_DIR@@/.vercel
 
       - uses: actions/setup-node@v5
         with:
@@ -60,18 +104,6 @@ jobs:
       - name: Install the Vercel CLI
         run: npm install --global vercel@latest
 
-      - name: Read the project's Preview settings
-        working-directory: @@VERCEL_DIR@@
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-        run: |
-          set -euo pipefail
-          [[ -n "$VERCEL_TOKEN" ]] || { echo "::error::the vercel-preview environment has no VERCEL_TOKEN secret"; exit 1; }
-          vercel pull --yes --environment=preview --token="$VERCEL_TOKEN"
-
-      # The app's own build, with the Preview settings just pulled and without the token.
       - name: Build
         working-directory: @@VERCEL_DIR@@
         env:
@@ -79,13 +111,51 @@ jobs:
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: vercel build
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vercel-build
+          path: @@VERCEL_DIR@@/.vercel/output/
+          include-hidden-files: true
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: vercel-preview
+    permissions:
+      pull-requests: write
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      # No checkout: the settings job's project files, and the build's output uploaded as it is;
+      # nothing in it runs here.
+      - uses: actions/download-artifact@v4
+        with:
+          name: vercel-settings
+          path: ${{ runner.temp }}/deploy/.vercel
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vercel-build
+          path: ${{ runner.temp }}/deploy/.vercel/output
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the Vercel CLI
+        run: npm install --global vercel@latest
+
       - name: Deploy the preview
         id: deploy
-        working-directory: @@VERCEL_DIR@@
+        working-directory: ${{ runner.temp }}/deploy
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: |
           set -euo pipefail
           url="$(vercel deploy --prebuilt --token="$VERCEL_TOKEN" | tail -1)"
@@ -103,10 +173,32 @@ jobs:
         run: |
           set -euo pipefail
           body="$(printf '<!-- vercel-preview sha=%s -->\nVercel preview of %s: %s' "$SHA" "${SHA:0:7}" "$URL")"
+          # Only this workflow's own comment: one anyone else wrote is never edited or trusted.
           id="$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
-            --jq '.[] | select(.body | startswith("<!-- vercel-preview ")) | .id' | tail -1)"
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- vercel-preview "))) | .id' | tail -1)"
           if [[ -n "$id" ]]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
           else
             gh api "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
           fi
+
+  # The artifacts hold the project's Preview environment variables (a public repository's
+  # artifacts are public): they go as soon as the run ends, however it ended.
+  clean:
+    needs: [settings, build, deploy]
+    if: always() && needs.settings.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the run's artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for id in $(gh api "repos/$REPO/actions/runs/$RUN/artifacts" --jq '.artifacts[].id'); do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id"
+          done

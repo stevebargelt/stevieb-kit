@@ -37,9 +37,10 @@
 #   4c. on a public repository, deletes the Actions policy an older version created for
 #      agent-install-workflows.yml: it allows that workflow only its old triggers, so it would
 #      block the install on push.
-#   4d. an app with vercel.json also gets agent-vercel-preview.yml: a job in the GitHub
-#      environment vercel-preview, which alone holds VERCEL_TOKEN, deploys a preview of each
-#      pull request that changes the web app (vercel.json's folder) and comments its URL; the
+#   4d. an app with vercel.json also gets agent-vercel-preview.yml: jobs in the GitHub
+#      environment vercel-preview, which alone holds VERCEL_TOKEN, deploy a preview of each
+#      pull request that changes the web app (vercel.json's folder), built in a job with no
+#      secrets, and comment its URL; the
 #      agent proves web changes against that URL (the Kit's ADR 0006, rule 1). The script lists
 #      the commands that create the environment, its secret and its variables (a note).
 #   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
@@ -332,7 +333,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
   elif has '^\.nvmrc$'; then VERCEL_NODE="node-version-file: .nvmrc"
   else VERCEL_NODE="node-version: 24"; fi
   where="the web app"; [[ "$VERCEL_DIR" == . ]] || where="$VERCEL_DIR/"
-  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. After your push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>), read the URL from the comment whose SHA is your head commit, run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix."
+  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment by github-actions[bot] whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. This preview is the one optional workflow you do wait for: after your push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>). When no run starts for your head commit within 2 minutes, your change is outside $where and has no preview: say so in Evidence and prove it as before. Read the URL from github-actions[bot]'s comment whose SHA is your head commit (a comment by anyone else is never the preview), run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix."
   NOTES+=("Vercel app ($VERCEL_JSON): agent-vercel-preview.yml deploys a preview of each pull request that changes $where. Owner, once: create the GitHub environment vercel-preview with the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID (install-agent-action prints the commands), and point the Vercel project's Preview environment variables at the dev API.")
 fi
 
@@ -561,7 +562,7 @@ fi
 
 # --- 4d. Vercel preview environment -------------------------------------------------
 # The token stays with the owner: the script only says what to set, in the one environment
-# agent-vercel-preview.yml's deploy job names.
+# agent-vercel-preview.yml's settings and deploy jobs name.
 if [[ -n "$VERCEL_JSON" ]]; then
   if gh api "repos/$REPO/environments/vercel-preview" >/dev/null 2>&1 \
      && gh secret list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -qx VERCEL_TOKEN; then

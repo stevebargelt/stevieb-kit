@@ -167,9 +167,12 @@ fi
 
 # A Vercel app (vercel.json) gets agent-vercel-preview.yml, and no other app does (ADR 0006,
 # rule 1). The Vercel token is account-wide and could deploy prod, so in every golden file
-# secrets.VERCEL_TOKEN appears only in a step's own env, in agent-vercel-preview.yml's deploy
-# job, which names the vercel-preview environment; no job that names that environment runs
-# Claude; and the agent is told to prove web changes against the preview URL for its head SHA.
+# secrets.VERCEL_TOKEN appears only in a step's own env, in agent-vercel-preview.yml's settings
+# and deploy jobs, which name the vercel-preview environment; no job that names that environment
+# runs Claude, checks out the pull request's code or builds it (a build's code could otherwise
+# reach a later step holding the token through $GITHUB_ENV, $GITHUB_PATH or a patched CLI); no
+# workflow hands every secret on; and the agent is told to prove web changes against the preview
+# URL for its head SHA.
 if (( ! UPDATE )); then
   token_leaks() { # golden file -> one line per way the Vercel token could reach an agent
     awk '
@@ -180,15 +183,18 @@ if (( ! UPDATE )); then
       /^        env:$/ {stepenv = 1; next}
       /^        [A-Za-z_-]+:/ {stepenv = 0}
       /^    environment: vercel-preview$/ {envjob[wf " " job] = 1}
-      /uses: anthropics\/claude-code-action/ {claude[wf " " job] = 1}
+      /uses: anthropics\/claude-code-action|claude-code|claude -p/ {claude[wf " " job] = 1}
+      /uses: actions\/checkout|vercel build/ {prcode[wf " " job] = 1}
+      /secrets: inherit|toJSON\(secrets\)|secrets\[/ {print "every secret is handed on: " wf " job " job ": " $0}
       /secrets\.VERCEL_TOKEN/ {
-        if (wf != ".github/workflows/agent-vercel-preview.yml" || job != "deploy" || !stepenv)
-          print "the token is outside a deploy step'"'"'s env: " wf " job " job ": " $0
+        if (wf != ".github/workflows/agent-vercel-preview.yml" || (job != "settings" && job != "deploy") || !stepenv)
+          print "the token is outside a settings or deploy step'"'"'s env: " wf " job " job ": " $0
         tokjob[wf " " job] = 1
       }
       END {
         for (j in tokjob) if (!envjob[j]) print "the token is in a job without environment vercel-preview: " j
         for (j in envjob) if (claude[j]) print "a job in environment vercel-preview runs Claude: " j
+        for (j in envjob) if (prcode[j]) print "a job in environment vercel-preview checks out or builds the pull request: " j
       }' "$1"
   }
   for g in "$GOLDEN"/*.txt; do
@@ -213,8 +219,9 @@ if (( ! UPDATE )); then
       echo "ok    $app: a preview job holds the Vercel token, and the agent gets only its URL"
     fi
   done
-  # The check catches a leak: the token in a Claude step's env, in a job's env, or in a job
-  # without the environment each fail it.
+  # The check catches a leak: the token in a Claude step's env, in a job's env, in a job
+  # without the environment, the build in that environment, every secret handed on, or
+  # Claude in that environment each fail it.
   leak_case() { # name, workflow text
     printf '%s\n' "$2" > "$T/leak.txt"
     if [[ -n "$(token_leaks "$T/leak.txt")" ]]; then echo "ok    token check: catches $1"
@@ -240,6 +247,20 @@ jobs:
       - run: vercel deploy
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "the build in the preview environment" '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    environment: vercel-preview
+    steps:
+      - run: vercel build
+      - run: vercel deploy --prebuilt
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "every secret handed to a reusable workflow" '===== .github/workflows/agent.yml
+jobs:
+  agent:
+    uses: ./.github/workflows/other.yml
+    secrets: inherit'
   leak_case "Claude in the preview environment" '===== .github/workflows/agent-vercel-preview.yml
 jobs:
   deploy:
