@@ -144,11 +144,23 @@ runstep agent-review.yml review "Fail when Claude did not review"
 case="review: a branch that conflicts says so in the comment"
 [[ $code -eq 1 ]] && grep -q 'conflicts with `main`' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
-reset; review_env; export CAUSE=behind WHY="w." COMMENTS=$'old\n<!-- agent-review-skipped abc123 -->\n## Not reviewed'
+reset; review_env; export CAUSE=behind WHY="w."
+runstep agent-review.yml review "Fail when Claude did not review"
+marker=$(grep -o '<!-- agent-review-skipped [^>]*-->' "$GH_LOG")
+reset; review_env; export CAUSE=behind WHY="w." COMMENTS=$'old\n'"$marker"$'\n## Not reviewed'
 runstep agent-review.yml review "Fail when Claude did not review"
 case="review: a second skip at the same head does not dispatch again, and asks the owner"
-[[ $code -eq 1 ]] && ! grep -q 'workflow run' "$GH_LOG" && grep -q 'gh pr update-branch 7' "$GH_LOG" \
-  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+[[ $code -eq 1 && -n "$marker" ]] && ! grep -q 'workflow run' "$GH_LOG" && grep -q 'gh pr update-branch 7' "$GH_LOG" \
+  && pass "$case" || fail "$case" "marker: $marker"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+reset; review_env; export CAUSE=no-result WHY="w."
+runstep agent-review.yml review "Fail when Claude did not review"
+marker=$(grep -o '<!-- agent-review-skipped [^>]*-->' "$GH_LOG")
+reset; review_env; export CAUSE=behind WHY="w." COMMENTS=$'old\n'"$marker"$'\n## Not reviewed'
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: an earlier skip at the same head for another cause still sends the branch for an update"
+[[ $code -eq 1 && -n "$marker" ]] && grep -q '^gh workflow run agent-update-branch.yml' "$GH_LOG" \
+  && pass "$case" || fail "$case" "marker: $marker"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
 
 reset; review_env; export CAUSE=behind WHY="w." DISPATCH_EXIT=1
 runstep agent-review.yml review "Fail when Claude did not review"
@@ -196,6 +208,20 @@ reset; mention_env; export PR="" CAUSE=no-result WHY="w."
 runstep agent-mention.yml respond "Fail when Claude did not run"
 case="mention: on an issue, no result ends red with a comment and no dispatch"
 [[ $code -eq 1 ]] && grep -q 'Ask again' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=behind WHY="w."
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: behind with no pull request named says ask again, and dispatches nothing"
+[[ $code -eq 1 ]] && grep -q 'Ask again' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+# An @claude in a pull request's conversation is an issue_comment, which runs the default
+# branch's copy: only a review's pull request may be named, or a behind run would merge a
+# branch that was never the cause.
+case="mention: only a pull request review names the pull request, not a conversation comment"
+p1=$(step agent-mention.yml respond ran env); p2=$(step agent-mention.yml respond "Fail when Claude did not run" env)
+want="'PR': \"\${{ github.event.pull_request.number || '' }}\""
+[[ "$p1" == *"$want"* && "$p2" == *"$want"* ]] \
+  && pass "$case" || fail "$case" "ran: $p1"$'\n'"fail: $p2"
 
 case="mention: the failure step runs only when Claude did not run"
 f=$(step agent-mention.yml respond "Fail when Claude did not run" if)

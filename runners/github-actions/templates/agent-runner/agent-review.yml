@@ -247,7 +247,8 @@ jobs:
         run: |
           set -euo pipefail
           why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
-          marker="<!-- agent-review-skipped $HEAD_SHA -->"
+          # The cause is in the marker: only an earlier skip for being behind caps the dispatch.
+          marker="<!-- agent-review-skipped ${CAUSE:-unknown} $HEAD_SHA -->"
           {
             echo "$marker"
             echo "## Not reviewed"; echo

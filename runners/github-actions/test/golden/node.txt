@@ -798,7 +798,8 @@ jobs:
         run: |
           set -euo pipefail
           why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
-          marker="<!-- agent-review-skipped $HEAD_SHA -->"
+          # The cause is in the marker: only an earlier skip for being behind caps the dispatch.
+          marker="<!-- agent-review-skipped ${CAUSE:-unknown} $HEAD_SHA -->"
           {
             echo "$marker"
             echo "## Not reviewed"; echo
@@ -1271,7 +1272,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          PR: ${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+          PR: ${{ github.event.pull_request.number || '' }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           bash -s > "$RUNNER_TEMP/ran.txt" <<'SH'
@@ -1330,14 +1331,16 @@ jobs:
       # Claude did not answer: the run fails and says so where it was asked. A review on a pull
       # request whose branch predates a change to this workflow on the default branch runs the
       # older copy, which the action refuses (Kit #103): agent-update-branch merges the default
-      # branch in, and asking again then works.
+      # branch in, and asking again then works. A comment in a pull request's conversation is an
+      # issue_comment, which runs the default branch's copy, so no pull request is named for it:
+      # merging its branch would not help, and asking again does.
       - name: Fail when Claude did not run
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
-          PR: ${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+          PR: ${{ github.event.pull_request.number || '' }}
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
