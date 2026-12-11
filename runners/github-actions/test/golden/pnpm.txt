@@ -514,12 +514,13 @@ jobs:
             | grep -viE '^\W*(nothing|none)\b' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" || true
           # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
           # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
-          # Its first line names the rule, for the summary; its second is the hold, if any. A branch
-          # made before the rule was installed has no copy, and keeps the old rule.
-          if [[ -f .github/agent-runner/automerge-rule.sh ]]; then
-            decided=$(bash .github/agent-runner/automerge-rule.sh)
+          # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
+          # base branch's copy, so a pull request cannot rewrite or delete the rule that decides its own
+          # merge (ADR 0006). A base with no copy yet keeps the old rule.
+          if git show "origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$RUNNER_TEMP/automerge-rule.sh" 2>/dev/null; then
+            decided=$(bash "$RUNNER_TEMP/automerge-rule.sh")
           else
-            decided="old rule: this branch has no .github/agent-runner/automerge-rule.sh"$'\n'
+            decided="old rule: $BASE has no .github/agent-runner/automerge-rule.sh"$'\n'
             [[ "$AUTOMERGE" == true ]] || decided+="this repository has not opted in to auto-merge"
           fi
           sed -n 1p <<<"$decided" > "$RUNNER_TEMP/rule.txt"

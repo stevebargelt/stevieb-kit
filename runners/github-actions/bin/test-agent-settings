@@ -25,7 +25,8 @@ if [[ "$(jq -c .required_checks <<<"$out")" == '["check"]' && "$(jq .allow_auto_
 else fail "want: wrong settings" "$out"; fi
 
 out=$(check --have "$F/in-step.json")
-if grep -qx "settings: no drift" <<<"$out" && ! grep -q "would file" <<<"$out"; then ok "a repository in step: no drift, no issue"
+if grep -qx "settings: no drift" <<<"$out" && ! grep -q "would file" <<<"$out" && grep -q "would close" <<<"$out"; then
+  ok "a repository in step: no drift, no issue, and an open drift issue closes"
 else fail "a repository in step" "$out"; fi
 
 out=$(check --have "$F/auto-merge-off.json")
@@ -39,7 +40,8 @@ else fail "one drifted setting" "$out"; fi
 # Settings the token cannot read are notes, not drift.
 jq '.repo |= del(.allow_auto_merge) | .branch = null' "$F/in-step.json" > "${TMPDIR:-/tmp}/unreadable.$$.json"
 out=$(check --have "${TMPDIR:-/tmp}/unreadable.$$.json"); rm -f "${TMPDIR:-/tmp}/unreadable.$$.json"
-if grep -qx "settings: no drift" <<<"$out" && grep -q "could not be read" <<<"$out"; then ok "an unreadable setting is a note, not drift"
+if grep -qx "settings: no drift" <<<"$out" && grep -q "could not be read" <<<"$out" && ! grep -q "would close" <<<"$out"; then
+  ok "an unreadable setting is a note, not drift, and leaves an open drift issue open"
 else fail "an unreadable setting" "$out"; fi
 
 # A verify identity wants its tenant and scope beside it.

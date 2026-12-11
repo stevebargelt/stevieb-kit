@@ -4,7 +4,8 @@
 #
 #   automerge-rule.sh
 #
-# Run from the pull request's checkout, with REPO (owner/name), BASE (the base branch) and
+# agent-review.yml runs the base branch's copy of this file, so a pull request cannot rewrite the
+# rule that decides its own merge. It runs in the pull request's checkout, with REPO (owner/name), BASE (the base branch) and
 # AUTOMERGE (the repository variable AGENT_AUTOMERGE) in the environment. Prints two lines:
 #   1. the rule that decided, for the review's summary: "old rule: ..." or "Verification setup: ..."
 #   2. why auto-merge must wait, or an empty line when it may go ahead.
@@ -12,6 +13,7 @@
 # The Verification setup is the app's verify skill (.claude/skills/verify-*/) and its Doctor,
 # run in the runner by the agent-verify-doctor.yml workflow on BASE. The rule:
 #   - Until that Doctor has passed once, the old rule decides: AGENT_AUTOMERGE=true merges.
+#   - When the Doctor's runs cannot be read, it holds.
 #   - From its first pass on, AGENT_AUTOMERGE is ignored. A pull request merges only when a
 #     verify skill exists, and the latest finished Doctor run passed and started no earlier than
 #     the last commit that changed the skill. Otherwise it holds, naming the missing setup.
@@ -20,10 +22,19 @@
 set -euo pipefail
 
 doctor_wf=agent-verify-doctor.yml
-runs=$(gh run list --repo "$REPO" --workflow "$doctor_wf" --branch "$BASE" --limit 50 \
-  --json status,conclusion,createdAt 2>/dev/null || echo '[]')
-[[ "$runs" == \[* ]] || runs='[]'
-ever=$(jq '[.[] | select(.conclusion == "success")] | length > 0' <<<"$runs")
+# Runs that cannot be read hold: an error must never hand an app that switched over back to
+# AGENT_AUTOMERGE. "Ever passed" asks for successes alone, so no number of later runs hides one.
+read_runs() {
+  local out
+  out=$(gh run list --repo "$REPO" --workflow "$doctor_wf" --branch "$BASE" "$@" \
+    --json status,conclusion,createdAt 2>/dev/null) && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$out" && printf '%s' "$out"
+}
+if ! passed=$(read_runs --status success --limit 1) || ! runs=$(read_runs --limit 50); then
+  echo "unknown: the runs of the Verification setup's Doctor ($doctor_wf) could not be read"
+  echo "the runs of $doctor_wf could not be read, so it is not known which auto-merge rule applies"
+  exit 0
+fi
+ever=$(jq 'length > 0' <<<"$passed")
 
 if [[ "$ever" != true ]]; then
   echo "old rule: the Verification setup's Doctor ($doctor_wf) has never passed here, so AGENT_AUTOMERGE decides"

@@ -16,8 +16,11 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
-[[ "$1 $2" == "run list" ]] && { printf '%s\n' "${RUNS:-[]}"; exit 0; }
-exit 1
+# Applies --status and --limit as gh does, newest first as $RUNS lists them. RUNS=fail: gh fails.
+[[ "$1 $2" == "run list" && "${RUNS:-}" != fail ]] || exit 1
+status=""; limit=20
+while (( $# )); do case "$1" in --status) status=$2; shift ;; --limit) limit=$2; shift ;; esac; shift; done
+jq -c --arg s "$status" --argjson n "$limit" '[.[] | select($s == "" or .conclusion == $s)] | .[:$n]' <<<"${RUNS:-[]}"
 GH
 chmod +x "$T/bin/gh"
 export PATH="$T/bin:$PATH" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
@@ -55,16 +58,22 @@ check "skill with a stale Doctor run: holds" skill true "[$(run_ok 2026-12-09T00
 check "Doctor passed once, the skill removed: holds naming the missing skill" bare true "[$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "no verify skill"
 check "a run still in progress does not count as the latest" skill "" \
   "[{\"status\":\"in_progress\",\"conclusion\":\"\",\"createdAt\":\"2026-12-11T10:00:00Z\"},$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" ""
-check "gh fails: the old rule decides" bare true 'not json' "old rule" ""
+check "gh fails: holds, never the old rule" skill true fail "unknown" "could not be read"
+fifty=$(for _ in $(seq 50); do printf '%s,' "$(run_failed 2026-12-11T09:00:00Z)"; done)
+check "a pass older than the last 50 runs still switches the rule over" skill true \
+  "[${fifty}$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "did not pass \(failure\)"
 
 # The installed copy is the template (install-agent-action copies it).
 installed="$RUNNER_DIR/../../.github/agent-runner/automerge-rule.sh"
 if cmp -s "$installed" "$SCRIPT"; then echo "ok    the Kit's installed copy matches the template"
 else echo "FAIL  the Kit's .github/agent-runner/automerge-rule.sh is missing or differs from the template"; fails=$((fails + 1)); fi
-# install-agent-action copies it next to wait-checks.sh, where agent-review.yml runs it.
+# install-agent-action copies it next to wait-checks.sh, and agent-review.yml runs the base
+# branch's copy of that path, never the pull request's own.
 if grep -q 'install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"' "$RUNNER_DIR/bin/install-agent-action" \
-  && grep -q 'bash .github/agent-runner/automerge-rule.sh' "$RUNNER_DIR/templates/agent-runner/agent-review.yml"; then
-  echo "ok    the installer copies the rule where agent-review.yml runs it"
+  && grep -qF 'git show "origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$RUNNER_TEMP/automerge-rule.sh"' "$RUNNER_DIR/templates/agent-runner/agent-review.yml" \
+  && grep -qF 'decided=$(bash "$RUNNER_TEMP/automerge-rule.sh")' "$RUNNER_DIR/templates/agent-runner/agent-review.yml" \
+  && ! grep -q 'bash .github/agent-runner/automerge-rule.sh' "$RUNNER_DIR/templates/agent-runner/agent-review.yml"; then
+  echo "ok    the installer copies the rule, and agent-review.yml runs the base branch's copy"
 else echo "FAIL  the installer's copy of automerge-rule.sh and agent-review.yml's path disagree"; fails=$((fails + 1)); fi
 
 (( fails == 0 )) || { echo "$fails failed"; exit 1; }

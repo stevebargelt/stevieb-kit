@@ -14,7 +14,7 @@ job names of the app's .github/workflows/ci.yml), the runner's labels, and the v
 when the repository has them (AZURE_AGENT_VERIFY_CLIENT_ID wants its tenant and scope beside it).
 --vars-json is the repository's variables as a JSON object (a workflow's toJSON(vars)); without
 it they come from `gh variable list`. A setting the token cannot read is reported as unreadable,
-never as drift. Installed by the Kit's runners/github-actions/bin/install-agent-action.
+never as drift, and a run with an unreadable setting leaves an open drift issue open. Installed by the Kit's runners/github-actions/bin/install-agent-action.
 """
 import argparse
 import json
@@ -171,13 +171,20 @@ def file_issue(repo, body, dry):
     if dry:
         print(f"would file or update the issue \"{TITLE}\" (ready-for-human):\n")
         print(body)
-        return
+        return True
+    # A failed write fails the run: a green check that filed nothing hides the drift.
     if number:
-        gh("issue", "edit", str(number), "--repo", repo, "--body", body)
+        if gh("issue", "edit", str(number), "--repo", repo, "--body", body) is None:
+            print(f"could not update #{number}")
+            return False
         print(f"updated #{number}")
     else:
         url = gh("issue", "create", "--repo", repo, "--title", TITLE, "--label", "ready-for-human", "--body", body)
-        print(f"filed {(url or '').strip()}")
+        if url is None:
+            print(f"could not file the issue \"{TITLE}\"")
+            return False
+        print(f"filed {url.strip()}")
+    return True
 
 
 def main():
@@ -218,15 +225,19 @@ def main():
         print(f"{'drift' if fix else 'note '}  {what}")
     if not drift:
         print("settings: no drift")
-        if not a.dry_run:
+        # Only a week that read every setting may close the issue: an unreadable one may still drift.
+        if any(not fix for _, fix in diffs):
+            print("settings: some could not be read, so an open drift issue stays open")
+        elif a.dry_run:
+            print(f"would close the issue \"{TITLE}\" if one is open")
+        else:
             for i in gh_json("issue", "list", "--repo", a.repo, "--state", "open", "--search", f'"{TITLE}" in:title',
                              "--json", "number,title") or []:
                 if i["title"] == TITLE:
                     gh("issue", "close", str(i["number"]), "--repo", a.repo, "--comment", "The weekly settings check found no drift.")
                     print(f"closed #{i['number']}")
         return 0
-    file_issue(a.repo, issue_body(a.repo, diffs), a.dry_run)
-    return 0
+    return 0 if file_issue(a.repo, issue_body(a.repo, diffs), a.dry_run) else 1
 
 
 if __name__ == "__main__":
