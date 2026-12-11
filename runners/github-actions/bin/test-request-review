@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# test-request-review — runs templates/agent-runner/request-review.sh against a stand-in `gh`,
+# then reads the templates that must call it.
+#
+#   test-request-review        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: `gh` is a stand-in. `pr view` prints $PR_JSON; `api` for the
+# agent-review runs prints $RUNS, and for a run's jobs prints $T/jobs-<id>.json. Every `pr edit`
+# is written to $T/edits, so a case reads which labels the script added or removed.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
+TEMPLATES="$HOME_REPO/templates/agent-runner"
+SCRIPT="$TEMPLATES/request-review.sh"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") printf '%s\n' "$PR_JSON" ;;
+  "pr edit") shift 2; echo "$*" >> "$T/edits" ;;
+  "api "*)
+    case "$2" in
+      */actions/workflows/agent-review.yml/runs*) printf '%s\n' "$RUNS" ;;
+      */actions/runs/*/jobs*) id=${2#*/actions/runs/}; id=${id%%/*}; cat "$T/jobs-$id.json" 2>/dev/null || echo '{"jobs":[]}' ;;
+      *) echo "unexpected api call: $2" >&2; exit 1 ;;
+    esac ;;
+  *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" T GITHUB_REPOSITORY=owner/app REQUEST_REVIEW_POLL_SECONDS=0
+
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+draft='{"state":"OPEN","isDraft":true,"headRefName":"agent/7-thing","labels":[]}'
+# run <pr json> <runs json>: sets $out, $code and $edits.
+run() {
+  rm -f "$T/edits"
+  out=$(PR_JSON="$1" RUNS="$2" timeout 20 "$SCRIPT" 7 2>&1); code=$?
+  edits=$(cat "$T/edits" 2>/dev/null || true)
+}
+runs() { printf '{"workflow_runs":[%s]}' "$1"; }
+jobs() { printf '{"jobs":[%s]}' "$2" > "$T/jobs-$1.json"; }
+
+case="no review run is queued or in progress: adds agent-review"
+run "$draft" "$(runs '')"
+if [[ $code -eq 0 && "$edits" == *"--add-label agent-review"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="a review run is in progress for the pull request: adds nothing"
+jobs 11 '{"name":"pick","status":"completed","conclusion":"success"},{"name":"review","status":"in_progress","conclusion":null}'
+run "$draft" "$(runs '{"id":11,"status":"in_progress","head_branch":"agent/7-thing"}')"
+if [[ $code -eq 0 && -z "$edits" && "$out" == *"already"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="a review job waits on the pull request's lock (pick passed, review queued): adds nothing"
+jobs 12 '{"name":"pick","status":"completed","conclusion":"success"},{"name":"review","status":"queued","conclusion":null}'
+run "$draft" "$(runs '{"id":12,"status":"in_progress","head_branch":"agent/7-thing"}')"
+if [[ $code -eq 0 && -z "$edits" ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="a run just queued, listing no jobs yet: adds nothing"
+jobs 16 ''
+run "$draft" "$(runs '{"id":16,"status":"queued","head_branch":"agent/7-thing"}')"
+if [[ $code -eq 0 && -z "$edits" ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="the only open run skipped its review (another label was added): adds agent-review"
+jobs 13 '{"name":"pick","status":"completed","conclusion":"skipped"},{"name":"review","status":"completed","conclusion":"skipped"}'
+run "$draft" "$(runs '{"id":13,"status":"in_progress","head_branch":"agent/7-thing"}')"
+if [[ $code -eq 0 && "$edits" == *"--add-label agent-review"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="finished runs and another branch's runs do not count: adds agent-review"
+jobs 14 '{"name":"pick","status":"completed","conclusion":"success"}'
+run "$draft" "$(runs '{"id":14,"status":"completed","head_branch":"agent/7-thing"},{"id":15,"status":"in_progress","head_branch":"agent/8-other"}')"
+if [[ $code -eq 0 && "$edits" == *"--add-label agent-review"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="a stale agent-review label is taken off first, so adding it fires the review"
+run '{"state":"OPEN","isDraft":true,"headRefName":"agent/7-thing","labels":[{"name":"agent-review"}]}' "$(runs '')"
+first=$(head -1 <<<"$edits"); last=$(tail -1 <<<"$edits")
+if [[ $code -eq 0 && "$first" == *"--remove-label agent-review"* && "$last" == *"--add-label agent-review"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="a closed pull request gets no review"
+run '{"state":"MERGED","isDraft":false,"headRefName":"agent/7-thing","labels":[]}' "$(runs '')"
+if [[ $code -eq 0 && -z "$edits" ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
+case="no pull request number: exits 2"
+out=$("$SCRIPT" 2>&1); code=$?
+if [[ $code -eq 2 ]]; then pass "$case"; else fail "$case" "exit $code: $out"; fi
+
+case="the installed copy matches the template"
+if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/request-review.sh"; then pass "$case"
+else fail "$case" "update .github/agent-runner/request-review.sh from the template"; fi
+
+# The wiring: each place that leaves a draft needing a review calls the script.
+case="the installer copies request-review.sh into the app"
+if grep -q 'request-review.sh" "$WT/.github/agent-runner/request-review.sh"' "$HOME_REPO/bin/install-agent-action"; then pass "$case"
+else fail "$case" "bin/install-agent-action does not install templates/agent-runner/request-review.sh"; fi
+
+case="agent-update-branch asks for a review after resolving a draft, and after a ready one"
+step5=$(grep -E '^ +5\. ' "$TEMPLATES/agent-update-branch.yml")
+if [[ "$step5" == *"request-review.sh {0}"*"request-review.sh {0}"* && "$step5" != *"review that is due will see"* ]]; then pass "$case"
+else fail "$case" "step 5: $step5"; fi
+
+case="a run for a pull request already up to date still asks for the review (no step skips the agent)"
+if grep -q 'already up to date (another run merged it first), go straight to step 5' "$TEMPLATES/agent-update-branch.yml" \
+  && ! awk '/- id: claude/{getline; print}' "$TEMPLATES/agent-update-branch.yml" | grep -q 'if:'; then pass "$case"
+else fail "$case" "agent-update-branch.yml skips the agent, or its step 1 does not send an up-to-date branch to step 5"; fi
+
+case="the builder asks for a review after merging the default branch into its draft"
+if grep -q 'push, then run `.github/agent-runner/request-review.sh' "$TEMPLATES/agent.yml"; then pass "$case"
+else fail "$case" "agent.yml's prompt does not tell the builder to run request-review.sh after the merge"; fi
+
+case="a review that ends a draft on a conflict starts agent-update-branch, and is allowed to"
+check=$(sed -n '/name: Check the result/,/^      - name: Enforce/p' "$TEMPLATES/agent-review.yml")
+if [[ "$check" == *CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] && grep -qE '^  actions: write' "$TEMPLATES/agent-review.yml"; then pass "$case"
+else fail "$case" "agent-review.yml's Check the result does not dispatch agent-update-branch on CONFLICTING, or lacks actions: write"; fi
+
+(( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
+echo "all cases passed"
