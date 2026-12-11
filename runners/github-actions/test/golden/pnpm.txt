@@ -400,9 +400,11 @@ name: Agent review
 
 # A fresh agent reviews each draft pull request the agent opens, before the owner sees it.
 # It posts its findings as inline review comments, pushes fixes, and marks the pull
-# request ready for review once the review is clean. Then, if the repository opted in
-# (variable AGENT_AUTOMERGE=true) and nothing holds it, it turns on auto-merge, so the
-# pull request merges itself when the required checks pass. Held for the owner, with the
+# request ready for review once the review is clean. Then, if the auto-merge rule allows it
+# and nothing holds it, it turns on auto-merge, so the pull request merges itself when the
+# required checks pass. The rule (.github/agent-runner/automerge-rule.sh): the variable
+# AGENT_AUTOMERGE=true until the app's Verification setup (its verify skill's Doctor) first
+# passes in the runner; from then on, only a passing, current Doctor run. Held for the owner, with the
 # needs-owner label and a comment repeating the owner's steps: steps in the body's
 # "🙋 Owner: do this before merging" section (what merging needs first), a change
 # under a held path (workflows, infrastructure, migrations), or "Door: one-way" in its
@@ -510,7 +512,20 @@ jobs:
                on && /[^[:space:]]/ {seen=1}
                on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on' <<<"$body" \
             | grep -viE '^\W*(nothing|none)\b' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" || true
-          [[ "$AUTOMERGE" == true ]] || { echo "this repository has not opted in to auto-merge"; exit 0; }
+          # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
+          # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
+          # Its first line names the rule, for the summary; its second is the hold, if any. A branch
+          # made before the rule was installed has no copy, and keeps the old rule.
+          if [[ -f .github/agent-runner/automerge-rule.sh ]]; then
+            decided=$(bash .github/agent-runner/automerge-rule.sh)
+          else
+            decided="old rule: this branch has no .github/agent-runner/automerge-rule.sh"$'\n'
+            [[ "$AUTOMERGE" == true ]] || decided+="this repository has not opted in to auto-merge"
+          fi
+          sed -n 1p <<<"$decided" > "$RUNNER_TEMP/rule.txt"
+          automerge_hold=$(sed -n 2p <<<"$decided")
+          printf '%s\n' "$automerge_hold" > "$RUNNER_TEMP/rule-hold.txt"
+          [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
           ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
           held=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' | grep -E "$HOLD_PATHS" | head -5 || true)
@@ -536,7 +551,8 @@ jobs:
           # Where the review starts: the hold rules count the review's own commits after it.
           reason=$(bash "$RUNNER_TEMP/hold.sh")
           echo "REVIEW_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "Auto-merge before review: ${reason:-allowed}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "automerge=$(head -1 "$RUNNER_TEMP/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
+          echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: pnpm/action-setup@v4
 
@@ -627,9 +643,9 @@ jobs:
             5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`.
                Then run `gh pr merge ${{ github.event.pull_request.number }} --auto --squash`, so it merges itself once the
                required checks pass, only if all of these hold for the body as it now stands: the owner section says
-               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, and the repository variable
-               AGENT_AUTOMERGE is `true` (it is `${{ vars.AGENT_AUTOMERGE }}`). Otherwise leave it: the workflow
-               adds `needs-owner` and comments the owner's steps.
+               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, and the repository's
+               auto-merge rule allows it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). Otherwise
+               leave it: the workflow adds `needs-owner` and comments the owner's steps.
 
             If it is still not clean after two rounds of fixes, leave the pull request as a draft and comment
             on it with what is left and why.
@@ -666,7 +682,7 @@ jobs:
           reason=$(bash "$RUNNER_TEMP/hold.sh")
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
           auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
-          echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ -n "$reason" ]] || exit 0
           note=""
           if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi
@@ -2099,6 +2115,161 @@ jobs:
         if: always() && steps.claude.outputs.execution_file != ''
         with:
           name: agent-transcript-${{ github.run_number }}-docs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transcript.json.age
+          retention-days: 30
+          if-no-files-found: ignore
+===== .github/workflows/agent-verify-doctor.yml
+name: Agent verify doctor
+
+# Runs the app's Verification setup check in the runner: an agent follows the Doctor section of
+# the app's verify skill (.claude/skills/verify-*/SKILL.md) on main and reports pass or fail. The
+# job passes only when the Doctor passed. agent-review reads this workflow's runs on main
+# (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE decides
+# auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
+# run passed and is no older than the last change to the skill.
+# Runs when the skill changes on main (a deleted skill fails, so the rule holds) and by hand
+# ("Run workflow"). Without a verify skill it never runs on its own, so it never counts as a pass.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+on:
+  push:
+    branches: [main]
+    paths: ['.claude/skills/verify-*/**']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  doctor:
+    if: vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    concurrency:
+      group: agent-verify-doctor
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - id: skill
+        run: |
+          skill=$(find .claude/skills -mindepth 2 -maxdepth 2 -path '*/verify-*/SKILL.md' 2>/dev/null | sort | head -1)
+          [[ -n "$skill" ]] || { echo "Doctor: FAIL: no verify skill (.claude/skills/verify-*/SKILL.md)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "path=$skill" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - id: start
+        if: steps.skill.outputs.path != ''
+        run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
+
+      - id: claude
+        if: steps.skill.outputs.path != ''
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
+          plugins: mattpocock-skills@claude-plugins-official
+          settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
+          claude_args: |
+            --model sonnet
+            --allowedTools "Read,Glob,Grep,Skill,TodoWrite,Bash"
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+          prompt: |
+            You are checking the Verification setup of ${{ github.repository }} in the agent runner. Read
+            ${{ steps.skill.outputs.path }} and run its Doctor section exactly as written: nothing else in the
+            skill, no journey, no change to the repository, and never the owner's own instance. Never run `az`
+            itself, `terraform apply` or `supabase`, and never deploy.
+
+            Then write one line to the file "$RUNNER_TEMP/doctor.txt" (a path in the environment): `PASS` when
+            every Doctor check passed, or `FAIL: <each check that failed, and what it needs>`. Write the same
+            line, with one line per check, to "$GITHUB_STEP_SUMMARY", and say it in your reply.
+
+      # The job's conclusion is the Doctor's: agent-review reads it.
+      - name: The Doctor's result
+        if: always() && steps.skill.outputs.path != ''
+        run: |
+          set -euo pipefail
+          result=$(head -1 "$RUNNER_TEMP/doctor.txt" 2>/dev/null || echo "FAIL: the agent wrote no result")
+          echo "Doctor: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == PASS ]]
+
+      # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
+      - name: Report the usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        continue-on-error: true
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          python3 - "$EXECUTION_FILE" <<'PY' || true
+          import json
+          import math
+          import sys
+          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
+          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
+          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
+          # A missing or unreadable file, or a field that is not there or not a finite number, prints
+          # nothing; it always exits 0.
+
+
+          def num(v):
+              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                  return v
+              return None
+
+
+          try:
+              with open(sys.argv[1]) as f:
+                  messages = json.load(f)
+              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
+              u = result["usage"]
+              usage = {
+                  "turns": num(result["num_turns"]),
+                  "costUsd": num(result["total_cost_usd"]),
+                  "input": num(u["input_tokens"]),
+                  "output": num(u["output_tokens"]),
+                  "durationMs": num(result["duration_ms"]),
+              }
+              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
+              if None in usage.values() or None in cache:
+                  sys.exit(0)
+              usage["input"] += sum(cache)
+              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
+          except Exception:
+              pass
+          PY
+      # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
+      - name: Save the transcript
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          KEY: ${{ vars.AGENT_LOG_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
+          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
+          esac
+          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claude.outputs.execution_file != ''
+        with:
+          name: agent-transcript-${{ github.run_number }}-verify-doctor-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore

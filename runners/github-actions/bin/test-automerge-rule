@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# test-automerge-rule — runs templates/agent-runner/automerge-rule.sh against a stand-in `gh`
+# and a throwaway git repository, one case per auto-merge decision.
+#
+#   test-automerge-rule        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: `gh run list` prints $RUNS, the Doctor workflow's runs.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$RUNNER_DIR/templates/agent-runner/automerge-rule.sh"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+[[ "$1 $2" == "run list" ]] && { printf '%s\n' "${RUNS:-[]}"; exit 0; }
+exit 1
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+
+# Two app checkouts: one with no verify skill, one whose skill last changed at 2026-12-10 12:00 UTC.
+git init -q "$T/bare"; ( cd "$T/bare" && echo app > README.md && git add -A && git commit -q -m app )
+git init -q "$T/skill"
+( cd "$T/skill" && mkdir -p .claude/skills/verify-app && echo doctor > .claude/skills/verify-app/SKILL.md && git add -A \
+  && GIT_COMMITTER_DATE="2026-12-10T12:00:00Z" GIT_AUTHOR_DATE="2026-12-10T12:00:00Z" git commit -q -m skill )
+
+run_ok() { printf '{"status":"completed","conclusion":"success","createdAt":"%s"}' "$1"; }
+run_failed() { printf '{"status":"completed","conclusion":"failure","createdAt":"%s"}' "$1"; }
+
+fails=0
+# check <name> <checkout> <AGENT_AUTOMERGE> <runs json> <rule prefix> <hold reason pattern, empty: merges>
+check() {
+  local out rule reason
+  out=$(cd "$T/$2" && REPO=o/app BASE=main AUTOMERGE="$3" RUNS="$4" bash "$SCRIPT" 2>&1)
+  rule=$(sed -n 1p <<<"$out"); reason=$(sed -n 2p <<<"$out")
+  if [[ "$rule" != "$5"* ]]; then echo "FAIL  $1: rule was \"$rule\", wanted \"$5...\""; fails=$((fails + 1))
+  elif [[ -z "$6" && -n "$reason" ]]; then echo "FAIL  $1: held (\"$reason\"), wanted a merge"; fails=$((fails + 1))
+  elif [[ -n "$6" ]] && ! grep -qE "$6" <<<"$reason"; then echo "FAIL  $1: reason was \"$reason\", wanted /$6/"; fails=$((fails + 1))
+  else echo "ok    $1"; fi
+}
+
+check "no skill, AGENT_AUTOMERGE=true: merges by the old rule" bare true '[]' "old rule" ""
+check "no skill, AGENT_AUTOMERGE unset: holds by the old rule" bare "" '[]' "old rule" "not opted in"
+check "skill, Doctor never passed: the old rule still decides" skill true "[$(run_failed 2026-12-11T00:00:00Z)]" "old rule" ""
+check "skill with a passing Doctor: merges, AGENT_AUTOMERGE ignored" skill "" "[$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" ""
+check "skill with a failing Doctor: holds with the reason" skill true \
+  "[$(run_failed 2026-12-11T09:00:00Z),$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "Doctor run .* did not pass \(failure\)"
+check "skill with a stale Doctor run: holds" skill true "[$(run_ok 2026-12-09T00:00:00Z)]" "Verification setup" "changed after its last passing Doctor"
+check "Doctor passed once, the skill removed: holds naming the missing skill" bare true "[$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "no verify skill"
+check "a run still in progress does not count as the latest" skill "" \
+  "[{\"status\":\"in_progress\",\"conclusion\":\"\",\"createdAt\":\"2026-12-11T10:00:00Z\"},$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" ""
+check "gh fails: the old rule decides" bare true 'not json' "old rule" ""
+
+# The installed copy is the template (install-agent-action copies it).
+installed="$RUNNER_DIR/../../.github/agent-runner/automerge-rule.sh"
+if cmp -s "$installed" "$SCRIPT"; then echo "ok    the Kit's installed copy matches the template"
+else echo "FAIL  the Kit's .github/agent-runner/automerge-rule.sh is missing or differs from the template"; fails=$((fails + 1)); fi
+# install-agent-action copies it next to wait-checks.sh, where agent-review.yml runs it.
+if grep -q 'install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"' "$RUNNER_DIR/bin/install-agent-action" \
+  && grep -q 'bash .github/agent-runner/automerge-rule.sh' "$RUNNER_DIR/templates/agent-runner/agent-review.yml"; then
+  echo "ok    the installer copies the rule where agent-review.yml runs it"
+else echo "FAIL  the installer's copy of automerge-rule.sh and agent-review.yml's path disagree"; fails=$((fails + 1)); fi
+
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }
