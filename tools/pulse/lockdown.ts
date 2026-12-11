@@ -21,6 +21,8 @@ export interface RepoLimit {
 
 const RENEW_USER = 'gh api -X PUT user/interaction-limits -f limit=collaborators_only -f expiry=six_months';
 const renewRepo = (repo: string) => `gh api -X PUT repos/${repo}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
+/** An organization-wide limit is renewed on the organization: GitHub refuses a repository's own (409) under it. */
+const renewOrg = (repo: string) => `gh api -X PUT orgs/${repo.split('/')[0]}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
 
 /** One line per limit that has lapsed or lapses within `WARN_DAYS`, saying when and the command that renews it. An
  * account-wide limit covers every repository: it is one line, naming them. */
@@ -36,6 +38,10 @@ export function lockdownWarnings(limits: RepoLimit[], now: Date): string[] {
     if (left >= WARN_DAYS * DAY) continue;
     if (limit.origin === 'user') {
       account.set(limit.expires_at, [...(account.get(limit.expires_at) ?? []), repo]);
+      continue;
+    }
+    if (limit.origin === 'organization') {
+      out.push(`${repo.split('/')[0]}'s organization-wide interaction limit (${repo}) ${lapses(limit.expires_at, left)}. Renew it: ${renewOrg(repo)}`);
       continue;
     }
     out.push(`${repo}'s interaction limit ${lapses(limit.expires_at, left)}. Renew it: ${renewRepo(repo)}`);

@@ -22,6 +22,12 @@ describe('lockdownWarnings', () => {
     ]);
   });
 
+  it('warns about an organization-wide limit with the organization command, which a repository PUT cannot renew', () => {
+    expect(lockdownWarnings([{ repo: 'acme/acorn', limit: { limit: 'collaborators_only', origin: 'organization', expires_at: daysOut(20) } }], now)).toEqual([
+      "acme's organization-wide interaction limit (acme/acorn) lapses in 20 days, on 2026-12-31. Renew it: gh api -X PUT orgs/acme/interaction-limits -f limit=collaborators_only -f expiry=six_months",
+    ]);
+  });
+
   it('warns about a public repository with no limit, which is how a lapsed one reads', () => {
     expect(lockdownWarnings([{ repo: 'owner/acorn', limit: {} }], now)).toEqual([
       'owner/acorn has no interaction limit, so anyone can comment on its issues: gh api -X PUT repos/owner/acorn/interaction-limits -f limit=collaborators_only -f expiry=six_months',

@@ -732,6 +732,7 @@ var WARN_DAYS = 30;
 var DAY2 = 24 * 36e5;
 var RENEW_USER = "gh api -X PUT user/interaction-limits -f limit=collaborators_only -f expiry=six_months";
 var renewRepo = (repo) => `gh api -X PUT repos/${repo}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
+var renewOrg = (repo) => `gh api -X PUT orgs/${repo.split("/")[0]}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
 function lockdownWarnings(limits, now2) {
   const out = [];
   const account = /* @__PURE__ */ new Map();
@@ -744,6 +745,10 @@ function lockdownWarnings(limits, now2) {
     if (left >= WARN_DAYS * DAY2) continue;
     if (limit.origin === "user") {
       account.set(limit.expires_at, [...account.get(limit.expires_at) ?? [], repo]);
+      continue;
+    }
+    if (limit.origin === "organization") {
+      out.push(`${repo.split("/")[0]}'s organization-wide interaction limit (${repo}) ${lapses(limit.expires_at, left)}. Renew it: ${renewOrg(repo)}`);
       continue;
     }
     out.push(`${repo}'s interaction limit ${lapses(limit.expires_at, left)}. Renew it: ${renewRepo(repo)}`);

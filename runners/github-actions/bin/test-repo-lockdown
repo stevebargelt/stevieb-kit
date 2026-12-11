@@ -12,7 +12,8 @@ RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 # The stand-in: reads and writes $S/<setting>, logs every write to $S/calls. A file $S/stuck makes the
-# writes do nothing, as when a setting does not take.
+# writes do nothing, as when a setting does not take; a file $S/refuse makes them fail, as GitHub does for a
+# token that is not an admin.
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 S="$GH_STATE"
@@ -22,6 +23,7 @@ if [[ "$1 $2" == "api graphql" ]]; then
   q="${4#query=}"
   if [[ "$q" == mutation* ]]; then
     echo "graphql $q" >> "$S/calls"
+    [[ -f "$S/refuse" ]] && { echo "gh: Must have admin rights to Repository. (HTTP 403)" >&2; exit 1; }
     [[ -f "$S/stuck" ]] || { echo COLLABORATORS_ONLY > "$S/issues"; echo COLLABORATORS_ONLY > "$S/pulls"; }
     echo '{"data":{"updateRepository":{"repository":{"id":"R_1"}}}}'
   else
@@ -31,6 +33,7 @@ if [[ "$1 $2" == "api graphql" ]]; then
   fi
 elif [[ "$1 $2 $3" == "api -X PUT" ]]; then
   echo "PUT ${*:4}" >> "$S/calls"
+  [[ -f "$S/refuse" ]] && { echo "gh: Must have admin rights to Repository. (HTTP 403)" >&2; exit 1; }
   [[ -f "$S/stuck" ]] || { echo COLLABORATORS_ONLY > "$S/limit"; echo 2027-06-09T00:00:00Z > "$S/expires"; echo REPOSITORY > "$S/origin"; }
   echo '{}'
 else
@@ -52,6 +55,7 @@ lockdown_case() {
   echo "$vis" > "$S/vis"; echo "$issues" > "$S/issues"; echo "$pulls" > "$S/pulls"
   echo "$limit" > "$S/limit"; echo "$expires" > "$S/expires"; echo "$origin" > "$S/origin"
   [[ "$name" == *"does not take"* ]] && touch "$S/stuck"
+  [[ "$name" == *"refuses"* ]] && touch "$S/refuse"
   # shellcheck disable=SC2086  # $args is empty or --dry-run
   out="$(GH_STATE="$S" LOCKDOWN_NOW=2026-12-11T00:00:00Z PATH="$T/bin:$PATH" "$RUNNER_DIR/bin/repo-lockdown" owner/app $args 2>&1)"; rc=$?
   (( rc == want_rc )) || ok=0
@@ -108,5 +112,17 @@ lockdown_case "a setting that does not take fails the read back, naming each" "P
   "lockdown: FAILED: issue creation is ALL, not COLLABORATORS_ONLY" \
   "lockdown: FAILED: pull request creation is ALL, not COLLABORATORS_ONLY" \
   "lockdown: FAILED: the interaction limit is NO_LIMIT, not COLLABORATORS_ONLY. Set it: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months"
+
+lockdown_case "a weaker organization-wide limit is kept, and the read back fails with the organization's command" "PUBLIC COLLABORATORS_ONLY COLLABORATORS_ONLY EXISTING_USERS 2027-05-01T00:00:00Z ORGANIZATION" "" 1 \
+  "lockdown: FAILED: the interaction limit is EXISTING_USERS, not COLLABORATORS_ONLY. Set it: gh api -X PUT orgs/owner/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "calls:"
+
+lockdown_case "a call GitHub refuses still tries the other, then the read back names both" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 \
+  "lockdown: this call failed: gh api graphql -f query=${MUTATION#graphql }" \
+  "lockdown: this call failed: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "lockdown: FAILED: issue creation is ALL, not COLLABORATORS_ONLY" \
+  "lockdown: FAILED: the interaction limit is NO_LIMIT, not COLLABORATORS_ONLY. Set it: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "calls:$MUTATION
+$PUT"
 
 exit $FAILED

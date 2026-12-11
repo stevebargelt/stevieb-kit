@@ -108,6 +108,15 @@ lockdown: would run: gh api -X PUT repos/owner/neither/interaction-limits -f lim
   else
     echo "FAIL  public: the dry run's lockdown lines"; diff <(echo "$want") <(grep '^lockdown:' "$T/public.txt") | sed 's/^/        /'; FAILED=1
   fi
+  # The real run cannot run here (it pushes, opens a pull request, sets secrets), so read its wiring: step 4d
+  # runs repo-lockdown for real, and the installer's last line exits 1 when it failed.
+  installer="$RUNNER_DIR/bin/install-agent-action"
+  if grep -qxF '"$RUNNER_DIR/bin/repo-lockdown" "$REPO" || LOCKDOWN=1' "$installer" \
+     && [[ "$(grep -v '^[[:space:]]*$' "$installer" | tail -1)" == 'exit $LOCKDOWN' ]]; then
+    echo "ok    public: the real run locks the repository down and exits 1 when that failed"
+  else
+    echo "FAIL  public: install-agent-action no longer runs repo-lockdown for real, or no longer exits with its result"; FAILED=1
+  fi
 fi
 
 # Models are named by alias only (opus, sonnet, haiku): each machine maps an alias in its own

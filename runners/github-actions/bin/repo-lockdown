@@ -34,6 +34,7 @@ NAME="${REPO#*/}"
 RENEW_DAYS=30
 RENEW_REPO="gh api -X PUT repos/$REPO/interaction-limits -f limit=collaborators_only -f expiry=six_months"
 RENEW_USER="gh api -X PUT user/interaction-limits -f limit=collaborators_only -f expiry=six_months"
+RENEW_ORG="gh api -X PUT orgs/$OWNER/interaction-limits -f limit=collaborators_only -f expiry=six_months"
 
 # One tab-separated line: id, visibility, issue policy, pull request policy, limit, expiresAt, origin,
 # whole days left. An unset value is "-".
@@ -59,16 +60,19 @@ if [[ "$VIS" != PUBLIC ]]; then
   exit 0
 fi
 
+# A call that fails (no admin rights, a limit GitHub refuses) does not stop the others: the read back
+# names each setting it left undone.
 run() {
-  if (( DRY )); then echo "lockdown: would run: $*"; else "$@" > /dev/null; fi
+  if (( DRY )); then echo "lockdown: would run: $*"; return; fi
+  "$@" > /dev/null || { echo "lockdown: this call failed: $*" >&2; return 1; }
 }
 
 # 1. Issue and pull request creation.
 if [[ "$ISSUES" == COLLABORATORS_ONLY && "$PULLS" == COLLABORATORS_ONLY ]]; then
   echo "lockdown: issue and pull request creation: collaborators only already"
 else
-  run gh api graphql -f query="mutation{updateRepository(input:{repositoryId:\"$ID\",issueCreationPolicy:COLLABORATORS_ONLY,pullRequestCreationPolicy:COLLABORATORS_ONLY}){repository{id}}}"
-  (( DRY )) || echo "lockdown: issue and pull request creation: set to collaborators only"
+  run gh api graphql -f query="mutation{updateRepository(input:{repositoryId:\"$ID\",issueCreationPolicy:COLLABORATORS_ONLY,pullRequestCreationPolicy:COLLABORATORS_ONLY}){repository{id}}}" \
+    && { (( DRY )) || echo "lockdown: issue and pull request creation: set to collaborators only"; }
 fi
 
 # 2. The interaction limit.
@@ -78,8 +82,8 @@ if [[ "$ORIGIN" == USER || "$ORIGIN" == ORGANIZATION ]]; then
 elif [[ "$LIMIT" == COLLABORATORS_ONLY && "$DAYS" != - ]] && (( DAYS >= RENEW_DAYS )); then
   echo "lockdown: interaction limit: collaborators only already, until $EXPIRES"
 else
-  run gh api -X PUT "repos/$REPO/interaction-limits" -f limit=collaborators_only -f expiry=six_months
-  (( DRY )) || echo "lockdown: interaction limit: set to collaborators only for six months"
+  run gh api -X PUT "repos/$REPO/interaction-limits" -f limit=collaborators_only -f expiry=six_months \
+    && { (( DRY )) || echo "lockdown: interaction limit: set to collaborators only for six months"; }
 fi
 
 (( DRY )) && exit 0
@@ -92,7 +96,8 @@ FAILED=0
 [[ "$ISSUES" == COLLABORATORS_ONLY ]] || { echo "lockdown: FAILED: issue creation is $ISSUES, not COLLABORATORS_ONLY" >&2; FAILED=1; }
 [[ "$PULLS" == COLLABORATORS_ONLY ]] || { echo "lockdown: FAILED: pull request creation is $PULLS, not COLLABORATORS_ONLY" >&2; FAILED=1; }
 if [[ "$LIMIT" != COLLABORATORS_ONLY ]]; then
-  fix="$RENEW_REPO"; [[ "$ORIGIN" == USER ]] && fix="$RENEW_USER"
+  # A limit set higher up is changed there: GitHub refuses a repository's own (409) under it.
+  case "$ORIGIN" in USER) fix="$RENEW_USER" ;; ORGANIZATION) fix="$RENEW_ORG" ;; *) fix="$RENEW_REPO" ;; esac
   echo "lockdown: FAILED: the interaction limit is $LIMIT, not COLLABORATORS_ONLY. Set it: $fix" >&2; FAILED=1
 fi
 exit $FAILED

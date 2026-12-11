@@ -40,7 +40,8 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   Kit's `runners/github-actions/bin/repo-lockdown` sets it to collaborators only for 6 months, GitHub's longest,
   and a workflow cannot renew it. From 30 days before it lapses, or when it is gone, the page and `--json` show
   one `lockdown:` line in `errors` with the command that renews it: per repository, or one line for an
-  account-wide limit (origin `user`) naming the repositories it covers. A repository the account cannot read
+  account-wide limit (origin `user`) naming the repositories it covers; an organization-wide one (origin
+  `organization`) gets the `orgs/{org}/interaction-limits` command. A repository the account cannot read
   it for (a 404) is left out.
 - Each completed agent run's **usage**, once: its job's annotations
   (`/repos/{repo}/check-runs/{job id}/annotations`), where the runner's "Report the usage" step leaves one
