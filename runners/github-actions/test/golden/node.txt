@@ -187,6 +187,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -538,6 +539,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -865,6 +867,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1025,6 +1028,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1509,6 +1513,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1675,6 +1680,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -1835,6 +1841,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -2000,6 +2007,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
@@ -2237,6 +2245,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
           cache: npm
 
       - run: npm ci
