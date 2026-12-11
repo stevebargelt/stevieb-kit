@@ -44,7 +44,7 @@ Every machine follows the Kit's `main` ([ADR 0005](../../../docs/adr/0005-every-
   - "Run workflow" with a PR number does one by hand.
   - Tickets can't reliably predict which files they'll share, so conflicts are fixed when they happen. Matt's Sandcastle does the same, with its merge agent.
 - **`.github/agent-runner/wait-checks.sh <pr>`.** How every run waits for a PR's checks: only the required ones (the branch's required status checks, else `check`), including an aggregate job that does not exist until the jobs it gathers finish, which made `gh pr checks --watch --required` exit at once in 11 of 13 MeatGeek runs. Exits 0 passed, 1 failed (listing the failing checks), 2 after 45 minutes. Runs never wait on optional workflows (an iOS build) or after a merge.
-- **A merged `Part of #n` PR restarts the agent on #n** (`agent.yml`'s restart job) when #n is still `ready-for-agent`, up to 3 partial PRs; the partial PR ends with a `## Left for the next run` list.
+- **A merged `Part of #n` PR restarts the agent on #n** (`agent.yml`'s restart job) when #n is still `ready-for-agent`, up to 3 partial PRs; the partial PR ends with a `## Left for the next run` list. Past 3, it does not restart: it comments on #n with the merged partial PRs and the last one's `Left for the next run` list, adds `needs-owner` and takes `ready-for-agent` off. Add `ready-for-agent` again to run the agent once more, or split what is left into new issues.
 - **`agent-mention.yml`.** An `@claude` comment on an issue or PR, or in a review, starts a run. On a PR, that run pushes to the PR's branch.
 - **`agent-install-workflows.yml`.** Merging a workflow change installs it ([ADR 0004](../../../docs/adr/0004-merge-installs-staged-workflows.md)).
   - GitHub refuses the Claude App anything under `.github/workflows/`, so an agent writes the whole file at `.github/staged-workflows/<name>.yml`. Such a PR is always held from auto-merge (a held path), and its owner step is always "Read the staged workflow in the diff, then merge." The merge is the approval.
@@ -111,7 +111,7 @@ Changing the template later: edit `templates/agent-runner/`, then rerun the scri
 | Ask for changes on a PR | comment `@claude <what to change>` |
 | Review a PR again | add the `agent-review` label (it also clears `needs-owner`) |
 | Install a workflow an agent staged | read it in the PR's diff, then merge the PR |
-| See what's waiting on you | the `needs-owner` label on PRs (the comment says why); the pinned `Owner checks` issue for checks after merges; `ready-for-human` issues |
+| See what's waiting on you | the `needs-owner` label on PRs and on issues past the partial-PR cap (the comment says why); the pinned `Owner checks` issue for checks after merges; `ready-for-human` issues |
 | Report a failed check | comment `fail <id>: <what you saw>` on the `Owner checks` issue |
 | Read what an agent did | From home, `/retro on the last 20 agent runs` (or `on MeatGeek #450`). Behind it, `bin/agent-logs --last <n> [app...]` or `bin/agent-logs <app> <issue or PR>` fetches the transcripts into `agent-logs/<app>/<n>/` as JSON and Markdown and writes `agent-logs/index.md` (result, turns, time, cost, failed tool calls per run). Kept 30 days |
 | Stop auto-merge only | `gh variable set AGENT_AUTOMERGE --body false --repo stevebargelt/<app>` |

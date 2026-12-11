@@ -165,6 +165,102 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# A merged partial pull request restarts the agent on its issue, up to 3; past that, the issue
+# goes to the owner where they look. agent.yml's restart job, as rendered, runs against a
+# stand-in `gh` that answers with the issue's labels and the merged pull requests (through the
+# job's own --jq, run by jq) and logs every call it gets.
+if (( ! UPDATE )); then
+  awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /^  restart:$/ {job = 1; next}
+       job && /^  [A-Za-z0-9_-]+:$/ {exit} job && /^      - run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/node.txt" > "$T/restart.sh"
+  mkdir -p "$T/restart-bin"
+  cat > "$T/restart-bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+q=""; prev=""
+for a in "$@"; do [[ "$prev" == --jq ]] && q="$a"; prev="$a"; done
+case "$1 $2" in
+  "api "*) jq -r "$q" <<<"$ISSUE_JSON" ;;
+  "pr list") jq -r "$q" <<<"$MERGED_JSON" ;;
+  "issue comment") cat > "$GH_COMMENT" ;;
+esac
+GH
+  chmod +x "$T/restart-bin/gh"
+  # restart_run <merged pull requests as JSON>: runs the job for #59, "Part of #33", and sets
+  # $log (the gh calls), $comment (the body posted) and $rc.
+  restart_run() {
+    : > "$T/gh.log"; : > "$T/comment.md"; : > "$T/summary.md"
+    PATH="$T/restart-bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENT="$T/comment.md" GITHUB_STEP_SUMMARY="$T/summary.md" \
+      ISSUE_JSON='{"state":"open","labels":[{"name":"ready-for-agent"}]}' MERGED_JSON="$1" \
+      REPO=o/app PR=59 DEFAULT_BRANCH=main \
+      BODY=$'Part of #33\r\n\r\n## Summary\r\nthe board\r\n\r\n## Left for the next run\r\n- realtime sync\r\n- offline mode\r\n\r\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\r\n' \
+      bash "$T/restart.sh" > "$T/restart.out" 2>&1
+    rc=$?; log="$(cat "$T/gh.log")"; comment="$(cat "$T/comment.md")"
+  }
+  restart_case() { # name; passes when $r is 0
+    if (( r == 0 )); then echo "ok    restart: $1"
+    else echo "FAIL  restart: $1"; sed 's/^/        /' "$T/restart.out" "$T/gh.log" "$T/comment.md"; FAILED=1; fi
+  }
+  part() { printf '{"number":%s,"body":"Part of #33\\n\\n## Left for the next run\\n- x"}' "$1"; }
+  if ! grep -q 'partial pull requests merged' "$T/restart.sh"; then
+    echo "FAIL  restart: could not find agent.yml's restart job in test/golden/node.txt"; FAILED=1
+  else
+    restart_run "[$(part 55),$(part 57),$(part 59),{\"number\":60,\"body\":\"Part of #330\"}]"
+    [[ $rc -eq 0 && "$log" == *"workflow run agent.yml --repo o/app --ref main -f issue=33"* \
+       && "$log" != *"issue comment"* && "$log" != *"issue edit"* ]] && r=0 || r=1
+    restart_case "3 partial pull requests merged: starts the agent again, no comment or label"
+
+    restart_run "[$(part 55),$(part 57),$(part 58),$(part 59)]"
+    [[ $rc -eq 0 && "$log" != *"workflow run"* \
+       && "$log" == *"issue edit 33 --repo o/app --remove-label ready-for-agent --add-label needs-owner"* \
+       && "$log" == *"issue comment 33 --repo o/app --body-file -"* ]] && r=0 || r=1
+    restart_case "4 merged: needs-owner on, ready-for-agent off, a comment, no run"
+    [[ "$comment" == *"4 partial pull requests have merged for it (#55, #57, #58, #59)"* \
+       && "$comment" == *$'Left for the next run, from #59:\n\n- realtime sync\n- offline mode\n'* \
+       && "$comment" != *"## Summary"* && "$comment" != *"Generated with"* && "$comment" != *$'\r'* \
+       && "$comment" == *"Add \`ready-for-agent\` again"* && "$comment" == *"Split what is left into new issues"* ]] && r=0 || r=1
+    restart_case "4 merged: the comment lists the pull requests, the last one's Left for the next run and both ways on"
+    grep -q '#33 has 4 partial pull requests merged: leaving it for the owner' "$T/summary.md" && r=0 || r=1
+    restart_case "4 merged: the step summary still says so"
+  fi
+
+  # The owner's way on from the cap: ready-for-agent again. The gate, as rendered, starts the
+  # agent and takes needs-owner off, so the issue no longer reads as waiting on the owner.
+  awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /^  gate:$/ {job = 1; next}
+       job && /^  [A-Za-z0-9_-]+:$/ {exit} job && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/node.txt" > "$T/gate.sh"
+  cat > "$T/restart-bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+q=""; prev=""
+for a in "$@"; do [[ "$prev" == --jq ]] && q="$a"; prev="$a"; done
+case "$1 $2" in
+  "api "*/dependencies/*) ;;
+  "api "*) jq -r "$q" <<<"$ISSUE_JSON" ;;
+  "pr list") jq -r "$q" <<<'[]' ;;
+esac
+GH
+  gate_run() { # labels as a JSON array; sets $log and $rc
+    : > "$T/gh.log"
+    PATH="$T/restart-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_STEP_SUMMARY="$T/summary.md" GITHUB_OUTPUT="$T/output" \
+      ISSUE_JSON="{\"state\":\"open\",\"title\":\"t\",\"body\":\"\",\"labels\":$1}" \
+      REPO=o/app ISSUE=33 MACOS_RUNNER='' MACOS_PATHS='' MACOS_WORDS='x' RUN_URL=https://run \
+      bash "$T/gate.sh" > "$T/restart.out" 2>&1
+    rc=$?; log="$(cat "$T/gh.log")"
+  }
+  if ! grep -q 'add-label agent-working' "$T/gate.sh"; then
+    echo "FAIL  restart: could not find agent.yml's gate job in test/golden/node.txt"; FAILED=1
+  else
+    gate_run '[{"name":"ready-for-agent"},{"name":"needs-owner"}]'
+    [[ $rc -eq 0 && "$log" == *"issue edit 33 --repo o/app --add-label agent-working"* \
+       && "$log" == *"issue edit 33 --repo o/app --remove-label needs-owner"* ]] && r=0 || r=1
+    restart_case "ready-for-agent added again past the cap: the agent starts and needs-owner comes off"
+    gate_run '[{"name":"ready-for-agent"}]'
+    [[ $rc -eq 0 && "$log" == *"--add-label agent-working"* && "$log" != *"needs-owner"* ]] && r=0 || r=1
+    restart_case "an issue without needs-owner: the gate starts the agent and touches no other label"
+  fi
+fi
+
 # setup-node v5 caches with the package manager package.json names unless told not to, and
 # dies when that one is not installed yet (riffbook, pnpm, #98). In each golden file every
 # setup-node step turns package-manager-cache off; in the pnpm app pnpm is set up before
