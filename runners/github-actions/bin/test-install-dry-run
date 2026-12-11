@@ -252,6 +252,25 @@ if (( ! UPDATE )); then
   else
     echo "ok    go: a dev deploy gets promotion, and only its promote job has the prod environment"
   fi
+  # The wiring the decision's tests cannot see: what dev runs comes from the app's own deploy
+  # workflow, and only the owner's comment on a promotion-hold issue approves a one-way door.
+  promote_wf="$(awk '/^===== / {on = ($2 ~ /agent-promote/)} on' "$g")"
+  if ! grep -qF "DEPLOY_WF: 'Deploy to dev'" <<<"$promote_wf" || ! grep -qF 'gh run list -R "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WF"' <<<"$promote_wf"; then
+    echo "FAIL  go: prove does not read the commit dev runs from the dev deploy (Deploy to dev)"; FAILED=1
+  else
+    echo "ok    go: prove records the commit the dev deploy (Deploy to dev) deployed, not main's head"
+  fi
+  approve_if="$(sed -n '/^  approve:$/,/^    runs-on:/p' <<<"$promote_wf")"
+  if ! grep -qF "github.event.comment.user.login == github.repository_owner" <<<"$approve_if" || ! grep -qF "'promotion-hold')" <<<"$approve_if"; then
+    echo "FAIL  go: approve is not limited to the owner's comment on a promotion-hold issue"; FAILED=1
+  else
+    echo "ok    go: only the owner's comment on a promotion-hold issue approves a one-way door"
+  fi
+  if grep -q '^concurrency:' <<<"$promote_wf"; then
+    echo "FAIL  go: agent-promote.yml has a workflow-level concurrency group: a comment or the hourly run would cancel a queued proof"; FAILED=1
+  else
+    echo "ok    go: agent-promote.yml serializes only decide and promote, so no comment cancels a queued proof"
+  fi
   for app in node pnpm neither; do
     if grep -q 'agent-promote' "$GOLDEN/$app.txt"; then
       echo "FAIL  $app: no dev deploy, but promotion is installed"; FAILED=1

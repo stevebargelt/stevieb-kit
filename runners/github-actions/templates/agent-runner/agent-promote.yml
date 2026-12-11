@@ -3,8 +3,10 @@ name: Agent promote
 # Prod receives only commits proven on dev (the Kit's ADR 0006, rules 4 and 5).
 # - prove: after the dev deploy and the agent's proof of the [dev] items that follow it (the
 #   "Agent checks" run the deploy started), run the app's standing suite against dev, and record
-#   the result on the deployed commit as the commit status `dev-proven`: success when the suite
-#   passes and no [dev] item of a pull request in that commit failed.
+#   the result as the commit status `dev-proven` on the commit dev runs: the head of the newest
+#   run of @@DEPLOY_WF@@ that deployed (not main's head, which may not have reached dev). Success
+#   when the suite passes and every [dev] item of the pull requests since the last decided proof
+#   is proven; pending while one is still open; failure when the suite or one of them failed.
 # - decide: .github/agent-runner/promote.py next reads main's newest commits and says what to do:
 #   promote the newest dev-proven commit; wait, with a ready-for-human issue, for the owner on a
 #   one-way door; or, when dev's newest proof failed, freeze (prod stays put) with a
@@ -28,9 +30,8 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: agent-promote
-  cancel-in-progress: false
+# No workflow-level concurrency: a group keeps one pending run, so every issue comment or hourly
+# run would cancel a queued proof. decide and promote share a group of their own instead.
 
 jobs:
   prove:
@@ -40,18 +41,51 @@ jobs:
     timeout-minutes: 30
     environment: dev
     permissions:
+      actions: read
       contents: read
       issues: read
+      pull-requests: read
       statuses: write
+    concurrency:
+      group: agent-promote-prove
+      cancel-in-progress: false
     steps:
+      # The commit dev runs: the newest successful deploy whose acceptance (or verify, smoke, test)
+      # job ran, the test agent-checks.yml uses, as a deploy also ends "success" when it skips. A
+      # commit whose proof is already decided is not proved again: that would move its red_since.
+      - name: The commit dev runs
+        id: dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_WF: '@@DEPLOY_WF@@'
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          sha=""
+          for run in $(gh run list -R "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WF" --branch "$BRANCH" --status success \
+                         --limit 10 --json databaseId,headSha -q '.[] | "\(.databaseId):\(.headSha)"'); do
+            ran=$(gh run view "${run%%:*}" -R "$GITHUB_REPOSITORY" --json jobs --jq '
+              [.jobs[] | select(.name | test("accept|verif|smoke|test"; "i"))] as $a
+              | (if ($a | length) > 0 then $a else .jobs end)
+              | map(select(.conclusion != "skipped")) | length')
+            if (( ran > 0 )); then sha="${run#*:}"; break; fi
+          done
+          [[ -n "$sha" ]] || { echo "no deploy of $BRANCH that deployed: nothing to prove"; exit 0; }
+          decided=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" \
+            -q '[.[] | select(.context == "dev-proven")][0].state // ""')
+          if [[ "$decided" == success || "$decided" == failure ]]; then echo "$sha is already dev-proven $decided"; exit 0; fi
+          echo "dev runs $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # Checked out even with nothing to prove, so the app's setup steps below find their files.
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ steps.dev.outputs.sha || github.event.workflow_run.head_sha }}
           persist-credentials: false
 
 @@SETUP@@
       - name: Standing suite against dev
         id: suite
+        if: steps.dev.outputs.sha != ''
         continue-on-error: true
         env:
           DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
@@ -60,9 +94,10 @@ jobs:
           if [[ -z "$DEV_PROOF_COMMAND" ]]; then echo "::warning::no DEV_PROOF_COMMAND variable: only the [dev] items prove this commit"; exit 0; fi
           bash -c "$DEV_PROOF_COMMAND"
       - name: Record dev-proven
+        if: steps.dev.outputs.sha != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
+          SHA: ${{ steps.dev.outputs.sha }}
           SUITE: ${{ steps.suite.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -100,6 +135,9 @@ jobs:
       (github.event_name != 'workflow_run' || needs.prove.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
@@ -143,6 +181,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: prod
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
     permissions:
       contents: read
       statuses: write

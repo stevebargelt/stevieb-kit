@@ -17,7 +17,8 @@ name: CI
 #     template (runners/github-actions/bin/test-owner-checks);
 #   - the runner's promote.py decides promotion as ADR 0006 says, with a fake clock: the newest
 #     dev-proven commit is promoted, a red one freezes it, a one-way door waits for the owner, 4 hours
-#     of red opens the revert; and it records dev-proven and files each decision once
+#     of red opens the revert; and it reads the state, records dev-proven (pending while a [dev]
+#     item is open) and files each decision once, against a stand-in gh
 #     (runners/github-actions/bin/test-promote);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what

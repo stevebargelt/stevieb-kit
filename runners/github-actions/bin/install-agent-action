@@ -373,8 +373,8 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 
 render() { # template -> stdout
   DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" DEPLOYWF_V="$deploy_wf" \
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
               s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
 }

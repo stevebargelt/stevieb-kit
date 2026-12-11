@@ -9,7 +9,8 @@ deploy; agent-promote.yml runs it. Change the template in the Kit, not the copy 
   promote.py next [--now ISO]     state, then decide: what agent-promote.yml runs
   promote.py record <sha> <suite outcome> <items.jsonl> <run url>
                                   post dev-proven on a deployed commit: the standing suite's outcome
-                                  and the [dev] items (owner-checks.py list) of its pull requests
+                                  and the [dev] items (owner-checks.py list) of its pull requests;
+                                  pending while one of those items is still open
   promote.py tell '<decision>'    file what a decision needs, once per commit: a ready-for-human
                                   issue for wait, a ready-for-agent issue for freeze, a revert pull
                                   request for revert (onto BRANCH, default main)
@@ -73,12 +74,19 @@ def decide(commits, now):
 
 def proof(suite, items, prs):
     """The dev-proven status of a deployed commit: the standing suite's outcome ("success",
-    "failure" or "skipped") and the [dev] items (owner-checks.py list) of its pull requests."""
-    failed = [i for i in items if i.get("kind") == "dev" and i.get("state") == "failed" and i.get("pr") in prs]
+    "failure" or "skipped") and the [dev] items (owner-checks.py list) of its pull requests.
+    ADR 0006 rule 4 wants those proofs passed, so an item still open leaves the commit pending:
+    not promotable, and judged again on the next deploy. A waiting item needs something dev
+    cannot give (prod, a third party), so it does not hold the commit."""
+    mine = [i for i in items if i.get("kind") == "dev" and i.get("pr") in prs]
+    failed = [i for i in mine if i.get("state") == "failed"]
+    unproven = [i for i in mine if i.get("state") == "open"]
     if suite not in ("success", "skipped"):
         return "failure", "The standing suite failed against dev"
     if failed:
         return "failure", ("[dev] check failed: " + ", ".join(i["id"] for i in failed))[:140]
+    if unproven:
+        return "pending", ("[dev] check not proven yet: " + ", ".join(i["id"] for i in unproven))[:140]
     return "success", "Standing suite and [dev] checks passed on dev"
 
 
@@ -135,11 +143,13 @@ def run(*args):
 
 def record(repo, sha, suite, items_path, url):
     """Post dev-proven on sha, judging the [dev] items of every pull request merged since the
-    newest commit that already has a dev proof."""
+    newest commit whose dev proof is decided (success or failure; a pending one is judged again)."""
     prs = set()
     for c in gh(f"repos/{repo}/commits?sha={sha}&per_page={DEPTH}"):
-        if c["sha"] != sha and any(s["context"] == STATUS_PROVEN for s in gh(f"repos/{repo}/commits/{c['sha']}/statuses?per_page=100")):
-            break
+        if c["sha"] != sha:
+            mine = [s for s in gh(f"repos/{repo}/commits/{c['sha']}/statuses?per_page=100") if s["context"] == STATUS_PROVEN]
+            if mine and mine[0]["state"] in ("success", "failure"):  # newest first
+                break
         prs |= {p["number"] for p in gh(f"repos/{repo}/commits/{c['sha']}/pulls") if p.get("merged_at")}
     items = [json.loads(l) for l in open(items_path) if l.strip()]
     state_, desc = proof(suite, items, prs)

@@ -95,6 +95,8 @@ fn "dev-proven: a failed standing suite fails it" \
   "m.proof('failure', [], {8})[0] == 'failure'"
 fn "dev-proven: an app with no standing suite is proven by its [dev] items" \
   "m.proof('skipped', $ITEMS, {8})[0] == 'success'"
+fn "dev-proven: a [dev] item of the commit's pull requests still open leaves it pending, naming the item" \
+  "m.proof('success', [{'id':'8.1','kind':'dev','state':'open','pr':8},{'id':'8.2','kind':'dev','state':'waiting','pr':8}], {8}) == ('pending', '[dev] check not proven yet: 8.1')"
 
 S=0123456789abcdef0123456789abcdef01234567
 fn "freeze files one ready-for-agent issue naming the commits since the last green one" \
@@ -107,5 +109,46 @@ fn "revert opens one pull request, reviewed like any other" \
   "(lambda p: p[0] == 'revert' and p[3] == ['agent-review'])(m.tell_plan({'action':'revert','offending':'$S','pr':4}, [], [])) and m.tell_plan({'action':'revert','offending':'$S'}, [], ['promote/revert-${S:0:12}']) is None"
 fn "promote and nothing file nothing" \
   "m.tell_plan({'action':'promote','sha':'$S'}, [], []) is None and m.tell_plan({'action':'nothing'}, [], []) is None"
+
+# state and record against a stand-in `gh`: `gh api <path>` prints $T/<case>/<path without the
+# query, repos/example/app/ dropped, / as _>, or [] when there is none; with -f fields it appends
+# the call to $T/<case>/posted instead.
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+[[ "$1" == api ]] || exit 1
+path="$2"; shift 2
+if (( $# )); then printf '%s %s\n' "$path" "$*" >> "$CASE/posted"; echo '{}'; exit 0; fi
+f="$CASE/$(sed 's/?.*//; s#^repos/example/app/##; s#/#_#g' <<<"$path")"
+if [[ -f "$f" ]]; then cat "$f"; else echo '[]'; fi
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" GITHUB_REPOSITORY="example/app"
+# api <case> <path> <json>
+api() { mkdir -p "$T/$1"; printf '%s' "$3" > "$T/$1/$2"; }
+st() { printf '{"context":"%s","state":"%s","updated_at":"%s","target_url":"u","description":"d"}' "$@"; }
+pr() { printf '{"number":%s,"merged_at":%s,"body":"%s","labels":[%s]}' "$@"; }
+
+api state commits '[{"sha":"a3"},{"sha":"a2"},{"sha":"a1"}]'
+api state commits_a3_statuses "[$(st dev-proven pending 2026-12-11T11:00:00Z),$(st dev-proven failure 2026-12-11T10:00:00Z)]"
+api state commits_a2_statuses "[$(st dev-proven success 2026-12-11T09:00:00Z),$(st dev-proven failure 2026-12-11T08:00:00Z),$(st promotion-approved success 2026-12-11T08:00:00Z)]"
+api state commits_a1_statuses "[$(st prod-promoted success 2026-12-11T07:00:00Z)]"
+api state commits_a3_pulls "[$(pr 9 null '**Door:** `one-way`' ''),$(pr 3 '"2026-12-11"' '## Merge Danger\n\n**Door:** `one-way`' '')]"
+api state commits_a2_pulls "[$(pr 2 '"2026-12-11"' '**Door:** two-way' '{"name":"one-way-door"}')]"
+api state commits_a1_pulls "[$(pr 1 '"2026-12-11"' '**Door:** two-way' '')]"
+CASE="$T/state" fn "state: the newest status per context, the merged pull request, Door: one-way or its label" \
+  "(lambda s: [(c['sha'], c['proven'], c['promoted'], c['one_way'], c['approved'], c['pr']) for c in s] == [('a3', None, False, True, False, 3), ('a2', 'success', False, True, True, 2), ('a1', None, True, False, False, 1)] and s[1]['proven_at'] == '2026-12-11T09:00:00Z')(m.state('example/app', 'main'))"
+
+# record r3: r2's proof is pending, so its pull request is judged again; r1's is decided, so not.
+api record commits '[{"sha":"r3"},{"sha":"r2"},{"sha":"r1"},{"sha":"r0"}]'
+api record commits_r2_statuses "[$(st dev-proven pending 2026-12-11T11:00:00Z)]"
+api record commits_r1_statuses "[$(st dev-proven failure 2026-12-11T10:00:00Z)]"
+api record commits_r3_pulls "[$(pr 30 '"2026-12-11"' '' '')]"
+api record commits_r2_pulls "[$(pr 20 '"2026-12-11"' '' '')]"
+api record commits_r1_pulls "[$(pr 10 '"2026-12-11"' '' '')]"
+printf '%s\n' '{"id":"20.1","kind":"dev","state":"open","pr":20}' '{"id":"10.1","kind":"dev","state":"failed","pr":10}' '{"id":"30.1","kind":"dev","state":"done","pr":30}' > "$T/record/items.jsonl"
+CASE="$T/record" fn "record: judges the pull requests since the last decided proof, a pending one included, and posts dev-proven" \
+  "m.record('example/app', 'r3', 'success', '$T/record/items.jsonl', 'https://run') is None and open('$T/record/posted').read() == 'repos/example/app/statuses/r3 -f state=pending -f context=dev-proven -f description=[dev] check not proven yet: 20.1 -f target_url=https://run\n'"
 
 if (( fails )); then echo "$fails case(s) failed"; exit 1; fi
