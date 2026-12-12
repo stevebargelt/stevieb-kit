@@ -622,10 +622,11 @@ fi
 # agent-vercel-preview.yml's settings and deploy jobs name.
 if [[ -n "$VERCEL_JSON" ]]; then
   if gh api "repos/$REPO/environments/vercel-preview" >/dev/null 2>&1 \
-     && gh secret list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -qx VERCEL_TOKEN; then
+     && gh secret list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -qx VERCEL_TOKEN \
+     && [[ "$(gh variable list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -cxE 'VERCEL_(ORG|PROJECT)_ID')" == 2 ]]; then
     echo "environment vercel-preview: set"
   else
-    echo "environment vercel-preview: missing, so pull requests get no Vercel preview. Run, with the IDs from .vercel/project.json after 'vercel link' in $VERCEL_DIR:"
+    echo "environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, so pull requests get no Vercel preview. Run, with the IDs from .vercel/project.json after 'vercel link' in $VERCEL_DIR:"
     echo "  gh api -X PUT repos/$REPO/environments/vercel-preview"
     echo "  gh secret set VERCEL_TOKEN --env vercel-preview --repo $REPO"
     echo "  gh variable set VERCEL_ORG_ID --env vercel-preview --repo $REPO --body <orgId>"

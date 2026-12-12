@@ -270,6 +270,54 @@ jobs:
       - run: vercel deploy
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+
+  # vercel.json at the root: every pull request gets a preview (no paths filter), built from
+  # the root with the root's .nvmrc. No fixture takes this branch, so it is built here.
+  root="$T/code/rootvercel"
+  git init -q --bare "$T/origins/rootvercel.git"; git clone -q "$T/origins/rootvercel.git" "$root" 2>/dev/null
+  printf '{}\n' > "$root/vercel.json"; printf '{"name":"web","private":true}\n' > "$root/package.json"; printf '22\n' > "$root/.nvmrc"
+  ( cd "$root" && git add -A && git commit -q -m fixture && git push -q origin main )
+  if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" rootvercel --dry-run > "$T/rootvercel.txt" 2> "$T/rootvercel.err"; then
+    echo "FAIL  root vercel.json: the dry run failed"; sed 's/^/        /' "$T/rootvercel.err"; FAILED=1
+  else
+    wf="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-vercel-preview.yml")} on' "$T/rootvercel.txt")"
+    on_block="$(awk '/^on:$/ {on = 1; next} /^[a-z]/ {on = 0} on' <<<"$wf")"
+    bad="$(token_leaks "$T/rootvercel.txt")"
+    if [[ -z "$wf" ]]; then
+      echo "FAIL  root vercel.json: agent-vercel-preview.yml is not written"; FAILED=1
+    elif [[ "$on_block" != "  pull_request:"$'\n'"    types: [opened, synchronize, reopened, ready_for_review]" ]]; then
+      echo "FAIL  root vercel.json: the trigger is not every pull request:"; sed 's/^/        /' <<<"$on_block"; FAILED=1
+    elif ! grep -qx '          path: ./.vercel' <<<"$wf" || ! grep -qx '        working-directory: .' <<<"$wf" \
+         || ! grep -qx '          node-version-file: .nvmrc' <<<"$wf"; then
+      echo "FAIL  root vercel.json: the build does not run from the root with the root's .nvmrc"; FAILED=1
+    elif [[ -n "$bad" ]]; then
+      echo "FAIL  root vercel.json: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
+    else
+      echo "ok    root vercel.json: every pull request gets a preview, built from the root"
+    fi
+  fi
+
+  # The settings step refuses to call Vercel without the token and both IDs: with an ID
+  # missing, vercel pull --yes would link a project of its own and deploy would upload there.
+  awk '/- name: Read the project.s Preview settings$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/vercel.txt" > "$T/settings.sh"
+  mkdir -p "$T/vercel-bin"; printf '#!/bin/sh\ntouch "%s/vercel-called"\n' "$T" > "$T/vercel-bin/vercel"; chmod +x "$T/vercel-bin/vercel"
+  settings_case() { # name, want (calls|refuses), token, org, project
+    rm -f "$T/vercel-called"
+    PATH="$T/vercel-bin:$PATH" RUNNER_TEMP="$T/runner" VERCEL_TOKEN="$3" VERCEL_ORG_ID="$4" VERCEL_PROJECT_ID="$5" \
+      bash "$T/settings.sh" > "$T/settings.out" 2>&1; local rc=$? got=refuses
+    [[ -f "$T/vercel-called" ]] && got=calls
+    if [[ "$got" == "$2" ]] && { [[ "$2" == calls ]] || (( rc != 0 )); }; then echo "ok    settings: $1"
+    else echo "FAIL  settings: $1: it $got Vercel (exit $rc)"; sed 's/^/        /' "$T/settings.out"; FAILED=1; fi
+  }
+  if ! grep -q 'vercel pull' "$T/settings.sh"; then
+    echo "FAIL  settings: could not find the Read the project's Preview settings step in test/golden/vercel.txt"; FAILED=1
+  else
+    settings_case "the token and both IDs call Vercel" calls tok org prj
+    settings_case "no token refuses" refuses "" org prj
+    settings_case "no VERCEL_ORG_ID refuses" refuses tok "" prj
+    settings_case "no VERCEL_PROJECT_ID refuses" refuses tok org ""
+  fi
 fi
 
 # setup-node v5 caches with the package manager package.json names unless told not to, and

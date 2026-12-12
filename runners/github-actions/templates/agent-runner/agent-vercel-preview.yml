@@ -68,6 +68,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$VERCEL_TOKEN" ]] || { echo "::error::the vercel-preview environment has no VERCEL_TOKEN secret"; exit 1; }
+          # Without both IDs, vercel pull --yes would link (or set up) a project of its own here,
+          # and deploy would upload the pull request's build to it.
+          for v in VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            [[ -n "${!v}" ]] || { echo "::error::the vercel-preview environment has no $v variable"; exit 1; }
+          done
           mkdir -p "$RUNNER_TEMP/settings" && cd "$RUNNER_TEMP/settings"
           vercel pull --yes --environment=preview --token="$VERCEL_TOKEN"
 
