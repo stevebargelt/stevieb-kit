@@ -114,6 +114,12 @@ reset; EXECUTION_FILE="$T/no-result.json" ran agent-review.yml 7
 case="ran: a transcript without a result is no-result"
 [[ "$cause" == no-result && "$why" == *"without a result"* ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
 
+# Claude ran for most of an hour and ended without a result while main changed the workflow: the
+# action did not skip, so this must not read as behind (which re-dispatches the run or the update).
+reset; EXECUTION_FILE="$T/no-result.json" WF_HERE=bbb PR_FILES=src/a.ts ran agent-review.yml 7
+case="ran: a transcript without a result is no-result, even when the workflow changed since"
+[[ "$cause" == no-result && "$why" == *"without a result"* ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
 reset; WF_HERE="" ran agent-review.yml 7
 case="ran: a failed lookup reads as no-result, and the script still exits 0"
 [[ $code -eq 0 && "$cause" == no-result ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"

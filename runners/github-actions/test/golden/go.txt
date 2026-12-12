@@ -297,7 +297,7 @@ jobs:
           # step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
           #
           #   cause=ran               the transcript holds a result: Claude ran
-          #   cause=behind            the action skipped: this run's workflow is not the default branch's,
+          #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
           #                           and the pull request (when there is one) does not change it, so a run
           #                           from the default branch's copy (or after merging it in) will work
           #   cause=changes-workflow  the action skipped: the pull request itself changes the workflow,
@@ -313,6 +313,15 @@ jobs:
           if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]] &&
              jq -e 'any(.[]?; .type? == "result")' "$EXECUTION_FILE" >/dev/null 2>&1; then
             echo "cause=ran"
+            exit 0
+          fi
+
+          # A transcript means the action got past workflow validation and ran Claude, which then did not
+          # finish: the default branch changing the workflow during a long run is not why, so nothing here
+          # may read as a skip (that would re-dispatch work Claude may already have pushed).
+          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
+            echo "cause=no-result"
+            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
             exit 0
           fi
 
@@ -333,11 +342,7 @@ jobs:
           fi
 
           echo "cause=no-result"
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
-            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
-          else
-            echo "why=claude-code-action ended without a transcript, so Claude did not run."
-          fi
+          echo "why=claude-code-action ended without a transcript, so Claude did not run."
           SH
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -730,7 +735,7 @@ jobs:
           # step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
           #
           #   cause=ran               the transcript holds a result: Claude ran
-          #   cause=behind            the action skipped: this run's workflow is not the default branch's,
+          #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
           #                           and the pull request (when there is one) does not change it, so a run
           #                           from the default branch's copy (or after merging it in) will work
           #   cause=changes-workflow  the action skipped: the pull request itself changes the workflow,
@@ -746,6 +751,15 @@ jobs:
           if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]] &&
              jq -e 'any(.[]?; .type? == "result")' "$EXECUTION_FILE" >/dev/null 2>&1; then
             echo "cause=ran"
+            exit 0
+          fi
+
+          # A transcript means the action got past workflow validation and ran Claude, which then did not
+          # finish: the default branch changing the workflow during a long run is not why, so nothing here
+          # may read as a skip (that would re-dispatch work Claude may already have pushed).
+          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
+            echo "cause=no-result"
+            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
             exit 0
           fi
 
@@ -766,11 +780,7 @@ jobs:
           fi
 
           echo "cause=no-result"
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
-            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
-          else
-            echo "why=claude-code-action ended without a transcript, so Claude did not run."
-          fi
+          echo "why=claude-code-action ended without a transcript, so Claude did not run."
           SH
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -1271,7 +1281,7 @@ jobs:
           # step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
           #
           #   cause=ran               the transcript holds a result: Claude ran
-          #   cause=behind            the action skipped: this run's workflow is not the default branch's,
+          #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
           #                           and the pull request (when there is one) does not change it, so a run
           #                           from the default branch's copy (or after merging it in) will work
           #   cause=changes-workflow  the action skipped: the pull request itself changes the workflow,
@@ -1287,6 +1297,15 @@ jobs:
           if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]] &&
              jq -e 'any(.[]?; .type? == "result")' "$EXECUTION_FILE" >/dev/null 2>&1; then
             echo "cause=ran"
+            exit 0
+          fi
+
+          # A transcript means the action got past workflow validation and ran Claude, which then did not
+          # finish: the default branch changing the workflow during a long run is not why, so nothing here
+          # may read as a skip (that would re-dispatch work Claude may already have pushed).
+          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
+            echo "cause=no-result"
+            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
             exit 0
           fi
 
@@ -1307,11 +1326,7 @@ jobs:
           fi
 
           echo "cause=no-result"
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
-            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
-          else
-            echo "why=claude-code-action ended without a transcript, so Claude did not run."
-          fi
+          echo "why=claude-code-action ended without a transcript, so Claude did not run."
           SH
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
