@@ -18,8 +18,9 @@ name: CI
 #   - the review's hold rules (holds.py) hold only where no machine can stand in for the owner:
 #     a 60-line reviewer fix gets a second review, not a hold; a Terraform plan holds only when it
 #     destroys or replaces a stateful resource; a migration only when destructive; a deleted or
-#     skipped test, a lowered threshold or an edited review prompt holds; and the review reads its
-#     rules from main (runners/github-actions/bin/test-holds);
+#     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
+#     review reads its rules, and the AGENTS.md and CLAUDE.md the pull request changes, from main
+#     (runners/github-actions/bin/test-holds);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);

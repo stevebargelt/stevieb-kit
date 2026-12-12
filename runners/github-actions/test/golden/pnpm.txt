@@ -529,7 +529,10 @@ jobs:
             use)
               git fetch -q origin "$BASE"
               # NUL-delimited: a quoted path ("caf\303\251/CLAUDE.md") would slip past the match.
-              git diff -z --name-only --no-renames "origin/$BASE...HEAD" | grep -zE '(^|/)(AGENTS|CLAUDE)\.md$' > "$list" || true
+              # The diff runs on its own, so a failed one fails the step instead of an empty list.
+              git diff -z --name-only --no-renames "origin/$BASE...HEAD" > "$list.all"
+              grep -zE '(^|/)(AGENTS|CLAUDE)\.md$' "$list.all" > "$list" || true
+              rm -f "$list.all"
               mkdir -p "$(dirname "$exclude")"
               while IFS= read -r -d '' f; do
                 if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then

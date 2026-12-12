@@ -176,6 +176,18 @@ grep -B3 'bash "$RUNNER_TEMP/base-docs.sh" use' "$REVIEW" | grep -q 'id: base-do
   && grep -q 'AGENTS.md and CLAUDE.md in this checkout are the base branch' "$REVIEW" \
   && ok || no "agent-review.yml does not swap in main's AGENTS.md and CLAUDE.md before each review (uses: $use)"
 
+CASE="when the branch cannot be compared with main, the swap fails instead of reviewing with the branch's AGENTS.md"
+# A base with no history in common with the branch: the three-dot diff fails. An empty list
+# would leave the branch's AGENTS.md in place, so the step must fail (and Check the result says so).
+(cd "$W" && git checkout -q --orphan unrelated && git rm -rqf . && printf 'z\n' > z.txt && git add z.txt \
+  && git commit -qm unrelated && git push -q origin unrelated && git checkout -q feat)
+rm -rf "$T/rt2"; mkdir -p "$T/rt2"
+if (cd "$W" && BASE=unrelated RUNNER_TEMP="$T/rt2" bash -e "$T/base-docs.sh" use) >"$T/docs2.log" 2>&1; then
+  no "use exited 0: $(cat "$T/docs2.log")"
+else
+  ok
+fi
+
 CASE="large fixes from a first review that no second review followed hold"
 grep -q 'fix-lines "$REVIEW_START" FETCH_HEAD)' <<<"$(sed -n '/^ *elif \[\[ -n "\${REVIEW_START:-}" \]\]/,/^ *fi$/p' "$REVIEW")" \
   && grep -q 'and no second review ran' "$REVIEW" && ok || no "hold.sh does not check the first review's fixes when no second review ran"
