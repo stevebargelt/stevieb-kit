@@ -237,4 +237,104 @@ run: pnpm install --frozen-lockfile" \
     'package.json={"name": "pnpm-app", "private": true}' "pnpm-lock.yaml=lockfileVersion: '9.0'"
 fi
 
+# The Claude login for the app (docs/adr/0007): off by default, so no golden file has it. With the
+# repository variable AGENT_CLAUDE_LOGIN at true the installer gives every job that runs Claude
+# the login step before Claude starts, gated on the same variable at run time, and a step that
+# takes the token out of the transcript before anything reads it. The token never goes into
+# settings or claude_args. Then the rendered steps run: the token lands in a mode-600 file that
+# with-claude-login hands to the command it runs, and the transcript step replaces it with ***.
+if (( ! UPDATE )); then
+  if grep -l 'AGENT_CLAUDE_LOGIN\|with-claude-login' "$GOLDEN"/*.txt > "$T/login-hits"; then
+    echo "FAIL  claude login: on without the variable in: $(xargs -n1 basename < "$T/login-hits" | paste -sd' ' -)"; FAILED=1
+  else
+    echo "ok    claude login: off by default"
+  fi
+  mkdir -p "$T/login-bin"
+  cat > "$T/login-bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2 $3" in
+  "repo view"*) echo PRIVATE ;;
+  "variable get AGENT_CLAUDE_LOGIN") echo true ;;
+  *) exit 1 ;;
+esac
+GH
+  chmod +x "$T/login-bin/gh"
+  if ! PATH="$T/login-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run > "$T/login.txt" 2> "$T/login.err"; then
+    echo "FAIL  claude login: the dry run failed"; sed 's/^/        /' "$T/login.err"; FAILED=1
+  else
+    # Per job: the login step comes before Claude, and the redact step, once per Claude run and
+    # for that run's execution file, before the result check (when the job has one) and before
+    # the transcript is saved.
+    bad="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1; login = 0; claude = 0; redact = 0}
+                /^      - id: / {id = $3}
+                /- name: Claude login for the app$/ {login = 1}
+                /uses: anthropics\/claude-code-action/ {claude = 1; redact = 0; cid = id; if (!login) print wf " " job " runs Claude before the login step"}
+                rif {rif = 0; if (index($0, "steps." cid ".outputs.execution_file") == 0) print wf " " job " takes the token out of another step than " cid "\x27s transcript"}
+                /- name: Keep the Claude token out of the transcript$/ {if (redact) print wf " " job " takes the token out of the same transcript twice"; redact = 1; rif = 1}
+                /- name: (Check the result|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the token is taken out"}' "$T/login.txt" | sort -u)"
+    # Jobs that run Claude, not Claude steps: a job's one login step serves all of its Claude runs.
+    jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
+                 /uses: anthropics\/claude-code-action/ {print wf " " job}' "$T/login.txt" | sort -u | wc -l | tr -d ' ')"
+    gated="$(grep -A1 -- '- name: Claude login for the app$' "$T/login.txt" | grep -c "if: vars.AGENT_CLAUDE_LOGIN == 'true'")"
+    if [[ -n "$bad" ]]; then
+      echo "FAIL  claude login: $bad"; FAILED=1
+    elif (( gated != jobs )); then
+      echo "FAIL  claude login: $gated of $jobs login steps are gated on AGENT_CLAUDE_LOGIN at run time"; FAILED=1
+    elif grep -E '^ +(settings|claude_args):' -A12 "$T/login.txt" | grep -q 'CLAUDE_CODE_OAUTH_TOKEN'; then
+      echo "FAIL  claude login: the token goes into settings or claude_args"; FAILED=1
+    elif ! grep -q 'with-claude-login <command>' "$T/login.txt"; then
+      echo "FAIL  claude login: the agent is not told about with-claude-login"; FAILED=1
+    else
+      echo "ok    claude login: in every job that runs Claude, before it, gated at run time ($jobs jobs)"
+    fi
+
+    # Run the rendered steps, as the runner would.
+    step_body() { # step name -> its run block, first occurrence
+      awk -v n="- name: $1" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
+           body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$T/login.txt"
+    }
+    step_body "Claude login for the app" > "$T/login.sh"
+    step_body "Keep the Claude token out of the transcript" > "$T/redact.sh"
+    tok="sk-ant-oat01-test-$RANDOM$RANDOM"
+    rt="$T/runner-temp"; mkdir -p "$rt"; : > "$T/github-env"
+    out="$(TOKEN="$tok" RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
+    cmd="$(sed -n 's/^CLAUDE_LOGIN_COMMAND=//p' "$T/github-env")"
+    if (( rc != 0 )); then
+      echo "FAIL  claude login: the login step failed: $out"; FAILED=1
+    elif grep -qF "$tok" <<<"$out"; then
+      echo "FAIL  claude login: the login step prints the token"; FAILED=1
+    elif [[ "$(stat -c %a "$rt/claude-login/token" 2>/dev/null || stat -f %Lp "$rt/claude-login/token")" != 600 ]]; then
+      echo "FAIL  claude login: the token file is not mode 600"; FAILED=1
+    elif [[ "$cmd" != "$rt/bin/with-claude-login" ]]; then
+      echo "FAIL  claude login: CLAUDE_LOGIN_COMMAND is '${cmd}', not the wrapper"; FAILED=1
+    elif [[ "$(env -u CLAUDE_CODE_OAUTH_TOKEN "$cmd" sh -c 'printf %s "$CLAUDE_CODE_OAUTH_TOKEN"')" != "$tok" ]]; then
+      echo "FAIL  claude login: with-claude-login does not hand the command the token"; FAILED=1
+    elif [[ "$("$cmd" sh -c 'echo "$1 $2"' - a 'b c')" != "a b c" ]]; then
+      echo "FAIL  claude login: with-claude-login does not pass the command's arguments through"; FAILED=1
+    else
+      echo "ok    claude login: the token is in a mode-600 file, and with-claude-login hands it to the command"
+    fi
+
+    printf '[{"type":"user","text":"x %s y"},{"type":"result","result":"%s"}]\n' "$tok" "$tok" > "$T/exec.json"
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" bash -e "$T/redact.sh" 2>&1)"; rc=$?
+    if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json" || ! grep -q '"x \*\*\* y"' "$T/exec.json" || ! grep -q '::error' <<<"$out"; then
+      echo "FAIL  claude login: a transcript holding the token is not redacted with an error (exit $rc): $out"; FAILED=1
+    else
+      echo "ok    claude login: a transcript holding the token has it replaced with *** and the job says so"
+    fi
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" bash -e "$T/redact.sh" 2>&1)"; rc=$?
+    if (( rc != 0 )) || [[ "$out" != "Claude token: not in the transcript" ]]; then
+      echo "FAIL  claude login: a clean transcript: exit $rc, printed: $out"; FAILED=1
+    else
+      echo "ok    claude login: a clean transcript is left as it is"
+    fi
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$T/no-login" bash -e "$T/redact.sh" 2>&1)"; rc=$?
+    if (( rc != 0 )) || [[ -n "$out" ]]; then
+      echo "FAIL  claude login: with the login off at run time the redact step should do nothing: exit $rc, printed: $out"; FAILED=1
+    else
+      echo "ok    claude login: off at run time, the redact step does nothing"
+    fi
+  fi
+fi
+
 exit $FAILED

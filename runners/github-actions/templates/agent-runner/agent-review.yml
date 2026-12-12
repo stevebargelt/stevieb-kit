@@ -404,6 +404,7 @@ jobs:
             If it is still not clean after two rounds of fixes, leave the pull request as a draft and comment
             on it with what is left and why.
 
+@@REDACT@@
 @@TRANSCRIPT ${{ github.event.pull_request.number }}-review@@
       # The review's own fixes get a second review on the new head when they change more than
       # REVIEW_FIX_LINES lines of code outside tests and docs (meatgeekv2 #739 changed retry
