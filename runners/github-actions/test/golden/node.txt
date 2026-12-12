@@ -523,8 +523,11 @@ jobs:
           # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
           # which the macOS reviewer writes. `verify: not run` is not one. The status is the word right
           # after the screen, so a passing line's evidence may say "failed" ("shows 2 failed attempts").
+          # Only the Evidence section counts, and a screen is a name, not the format's `<screen>`: a
+          # Summary that quotes the format proves nothing.
+          evidence=$(awk 'tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; next} /^#/ {on=0} on' <<<"$body")
           if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . \
-            && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$body"; then
+            && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
             echo "iOS change not verified on a simulator"; exit 0
           fi
           # The reviewer's own fixes get no second review, so a large one waits for the owner

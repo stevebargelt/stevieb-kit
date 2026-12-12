@@ -350,6 +350,14 @@ CASE="the iOS hold is not satisfied by a failed line that mentions passed"
 reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: failed, the passed-in id was empty")
 [[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
 
+CASE="the iOS hold reads only the Evidence section"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift $'Closes #1\n\n## Summary\n- verify: iOS Home: passed, list shows "Item one"\n\n## Evidence\n- tests pass\n\n## Merge Danger')
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by the line's format quoted as an example"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- \`verify: iOS <screen>: passed, <what it showed>\` is the format")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
 CASE="the iOS hold ignores config under the iOS paths, as pick does"
 reason=$(ios_hold "$IOS_PATHS" $'api-spec/openapi.yaml\nios/App/Info.json' "${EV}- tests pass")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
