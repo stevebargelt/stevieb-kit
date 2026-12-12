@@ -553,26 +553,35 @@ jobs:
           # author's description of it. A root that cannot plan holds. The providers and the plan
           # file stay in RUNNER_TEMP, out of the checkout the reviewer commits from (a plan file
           # can hold secrets), and a lock file init wrote is removed again.
+          # A root is planned when the pull request changes Terraform in it; every root is planned
+          # when it changes a module (under modules/), which any root may use.
           rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
+          tf_dirs=$(grep -E '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' <<<"$files" \
+            | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
+          modules=false; grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
           for root in ${TF_ROOTS:-}; do
-            grep -q "^$root/" <<<"$files" || continue
-            out="$RUNNER_TEMP/plans/${root//\//_}"
-            had_lock=false; [[ -e "$root/.terraform.lock.hcl" ]] && had_lock=true
+            [[ "$modules" == true ]] || grep -qxF "$root" <<<"$tf_dirs" || continue
+            name=${root//\//_}; [[ "$root" != . ]] || name=top
+            out="$RUNNER_TEMP/plans/$name"; lock="$root/.terraform.lock.hcl"
+            # init may write or rewrite the lock file: it goes back as it was after the plan.
+            rm -f "$RUNNER_TEMP/lock.hcl"; [[ ! -e "$lock" ]] || cp "$lock" "$RUNNER_TEMP/lock.hcl"
+            tf() { TF_DATA_DIR="$RUNNER_TEMP/tf/$name" terraform -chdir="$root" "$@"; }
             if command -v terraform >/dev/null \
-              && TF_DATA_DIR="$RUNNER_TEMP/tf/${root//\//_}" terraform -chdir="$root" init -input=false -lock=false >"$out.log" 2>&1 \
-              && TF_DATA_DIR="$RUNNER_TEMP/tf/${root//\//_}" terraform -chdir="$root" plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
-              && TF_DATA_DIR="$RUNNER_TEMP/tf/${root//\//_}" terraform -chdir="$root" show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
+              && tf init -input=false -lock=false >"$out.log" 2>&1 \
+              && tf plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
+              && tf show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
             else rm -f "$out.json"; : > "$out.failed"; fi
-            [[ "$had_lock" == true ]] || rm -f "$root/.terraform.lock.hcl"
+            if [[ -e "$RUNNER_TEMP/lock.hcl" ]]; then cp "$RUNNER_TEMP/lock.hcl" "$lock"; else rm -f "$lock"; fi
           done
-          # Terraform outside every root the installer found (a root added since) is never
-          # planned, so it holds as a plan that could not run.
-          while IFS= read -r tf; do
-            [[ -n "$tf" ]] || continue
-            planned=false
-            for root in ${TF_ROOTS:-}; do [[ "$tf" == "$root/"* ]] && planned=true; done
-            [[ "$planned" == true ]] || { d=$(dirname "$tf"); : > "$RUNNER_TEMP/plans/${d//\//_}.failed"; }
-          done < <(grep -E '\.tf$' <<<"$files" || true)
+          # Terraform in a folder that is neither a root the installer found (a root added since)
+          # nor a module is never planned, so it holds as a plan that could not run. So does a
+          # module change in an app with no root to plan it.
+          while IFS= read -r d; do
+            [[ -n "$d" ]] || continue
+            if [[ "$d" =~ (^|/)modules(/|$) ]]; then [[ -n "${TF_ROOTS// /}" ]] && continue
+            else grep -qxF "$d" <<<"$(tr ' ' '\n' <<<"${TF_ROOTS:-}")" && continue; fi
+            : > "$RUNNER_TEMP/plans/${d//\//_}.failed"
+          done < <(grep -E '\.tf$' <<<"$files" | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
           reason=$(python3 "$RUNNER_TEMP/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | head -3 | paste -sd ';' - | sed 's/;/; /g') \
             || { echo "its hold rules could not run"; exit 0; }
           [[ -z "$reason" ]] || { echo "$reason"; exit 0; }
@@ -580,6 +589,12 @@ jobs:
           # fixes have no third review: over the limit, they wait for the owner.
           if [[ -n "${SECOND_START:-}" && "${SECOND_OUTCOME:-success}" != success ]]; then
             echo "the second review of the review's own fixes did not finish ($SECOND_OUTCOME)"; exit 0
+          fi
+          # A second review that found what it could not fix leaves auto-merge off and says why in
+          # a comment: that waits for the owner too, or the pull request would sit with neither.
+          if [[ -n "${SECOND_START:-}" ]] \
+            && [[ "$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest != null')" != true ]]; then
+            echo "the second review of the review's own fixes left auto-merge off (its comment says why)"; exit 0
           fi
           if [[ -n "${SECOND_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
             fixed=$(python3 "$RUNNER_TEMP/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)

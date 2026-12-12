@@ -226,8 +226,9 @@ fi
 # review holds them only on a one-way door, from the plan JSON and the SQL
 # (templates/agent-runner/holds.py, the Kit's docs/adr/0006).
 HOLD='^\.github/workflows/|^\.github/staged-workflows/'
-# The app's Terraform roots, which the review plans when a pull request changes them.
-TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | awk -F/ 'NF>2{print $1"/"$2} NF<=2{print $1}' | sort -u | paste -sd' ' - || true)"
+# The app's Terraform roots, which the review plans when a pull request changes them: every
+# folder with a .tf file that is not a module (under modules/), "." for the repository's top.
+TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | grep -vE '(^|/)modules/' | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u | paste -sd' ' - || true)"
 # Mutation testing (wiki/mutation-testing.md): its config decides what is reported, so the owner reviews it.
 has '(^|/)stryker\.(conf|config)\.' && HOLD+='|(^|/)stryker\.'
 has '^tools/mutation/' && HOLD+='|^tools/mutation/'

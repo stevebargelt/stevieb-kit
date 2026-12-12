@@ -6,20 +6,22 @@ request does, not what its author says it does, and prints one line per reason t
 must wait for the owner, or nothing when none applies:
 
   holds.py check --diff <unified diff> --plans <dir>
-      - a destructive migration: SQL a pull request adds under migrations/ or supabase/ that
-        drops, renames, deletes or truncates data or changes a column's type, or a rewrite of a
-        migration already on main (its lines removed);
+      - a destructive migration: what a pull request adds under migrations/, or SQL under
+        supabase/, that drops, renames, deletes or truncates data or changes a column's type,
+        or a rewrite of a migration already on main (its lines removed);
       - a Terraform plan (`terraform show -json`, one <root>.json per planned root in <dir>) that
         destroys or replaces a stateful resource (a database, storage account, key vault, managed
         identity and the like), or a root whose plan could not run (<root>.failed in <dir>; a
         resource with prevent_destroy fails the plan, so it holds too);
       - checks loosened: a test file deleted, a test removed or skipped, a coverage, mutation or
         other threshold lowered, an assertion removed from a verify skill's journeys, or the
-        review's own rules changed (this file, the review workflow, the coding standards).
+        review's own rules changed (.github/agent-runner/: this file and the scripts the
+        review runs; the review workflow; the coding standards).
 
   holds.py fix-lines <from> <to>
       prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
-      changed: the review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
+      changed on the branch itself (first parent: not main's commits a merge brought in): the
+      review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
       review run on the new head before anything merges.
 
 The review loads this file from the base branch (main), never from the pull request's branch,
@@ -34,13 +36,18 @@ import sys
 
 # --- Migrations ---------------------------------------------------------------------------
 
-MIGRATION_PATH = re.compile(r"(^|/)(migrations|supabase)/")
+# Migrations: anything under migrations/, and SQL under supabase/ (not its functions' code).
+MIGRATION_PATH = re.compile(r"(^|/)migrations/|(^|/)supabase/.*\.sql$")
+# A migration already on main: its lines removed rewrites history the database has run.
+APPLIED_MIGRATION = re.compile(r"(^|/)migrations/[^/]*\.sql$|(^|/)migrations/.*/[^/]*\.sql$")
 DESTRUCTIVE_SQL = [
     (re.compile(r"\bdrop\s+(table|column|schema|database|view|materialized\s+view|type|function|trigger|policy|sequence|index|constraint)\b", re.I), "drops"),
     (re.compile(r"\brename\s+(column\s+)?(\w+\s+)?to\b|\brename\s+column\b", re.I), "renames"),
     (re.compile(r"\bdelete\s+from\b", re.I), "deletes data"),
     (re.compile(r"\btruncate\b", re.I), "truncates"),
-    (re.compile(r"\balter\s+column\s+\S+\s+(set\s+data\s+)?type\b", re.I), "changes a column's type"),
+    # COLUMN is optional in ALTER TABLE: "ALTER TABLE t DROP notes" drops a column too.
+    (re.compile(r"\balter\s+table\s+(if\s+exists\s+)?(only\s+)?\S+\s+drop\s+(?!constraint\b|default\b|not\b)", re.I), "drops"),
+    (re.compile(r"\balter\s+(column\s+)?\S+\s+(set\s+data\s+)?type\b", re.I), "changes a column's type"),
 ]
 
 
@@ -53,8 +60,7 @@ def migration_holds(files):
     for f in files:
         if not MIGRATION_PATH.search(f["path"]):
             continue
-        is_sql = f["path"].endswith(".sql")
-        if is_sql and f["removed"] and not f["new"]:
+        if APPLIED_MIGRATION.search(f["path"]) and f["removed"] and not f["new"]:
             reasons.append(f"it rewrites a migration already on main ({f['path']})")
             continue
         # The added SQL as one text, so a statement split over lines is read whole.
@@ -71,8 +77,8 @@ def migration_holds(files):
 # --- Terraform ----------------------------------------------------------------------------
 
 STATEFUL = re.compile(
-    r"(database|db_instance|rds_|_sql|sql_|postgres|mysql|mariadb|cosmosdb|redis|storage_account|"
-    r"storage_container|s3_bucket|key_vault|kms_key|user_assigned_identity|managed_identity|"
+    r"(database|db_instance|rds_|_sql|sql_|postgres|mysql|mariadb|cosmosdb|redis|storage|bucket|"
+    r"file_share|key_vault|kms_key|user_assigned_identity|managed_identity|"
     r"dynamodb|elasticache|efs_file_system|ebs_volume|disk|bigquery|spanner|firestore|"
     r"supabase_project|backup|recovery_services)", re.I)
 
@@ -108,18 +114,23 @@ def plan_holds(plans_dir):
 # --- Loosened checks ----------------------------------------------------------------------
 
 TEST_FILE = re.compile(
-    r"(^|/)(tests?|__tests__|e2e|[A-Za-z]*Tests|[A-Za-z]*UITests)/|\.(spec|test)\.[a-z]+$|_test\.(go|py)$|(^|/)test_[^/]+\.py$")
+    r"(^|/)(tests?|spec|__tests__|e2e|[A-Za-z]*Tests|[A-Za-z]*UITests)/|\.(spec|test)\.[a-z]+$|_(test|spec)\.(go|py|rb)$|(^|/)test_[^/]+\.py$")
 TEST_DEFINITION = re.compile(
     r"^\s*(it|test|describe)(\.\w+)*\s*\(|^\s*func\s+(Test|test)\w*\s*\(|^\s*(async\s+)?def\s+test_\w*|@Test\b|^\s*#\[test\]")
 SKIP = re.compile(
     r"\b(it|test|describe)\.(skip|todo|fixme)\s*\(|\bx(it|describe|test)\s*\(|\bt\.Skip(Now|f)?\s*\(|"
-    r"@pytest\.mark\.skip|@unittest\.skip|\bXCTSkip\w*\s*\(|@Disabled\b|#\[ignore\]|\btest\.fixme\b")
-THRESHOLD = re.compile(r"(threshold|coverage|fail[_-]under|break|minimum|min_?\w*|high|low|lines|branches|functions|statements|mutation\w*|score)", re.I)
+    r"@pytest\.mark\.skip|@unittest\.skip|\bXCTSkip\w*\s*\(|@Disabled\b|#\[ignore\]|\btest\.fixme\b|"
+    # .only runs one test and skips every other one in the file.
+    r"\b(it|test|describe)\.only\s*\(|\bf(it|describe)\s*\(")
+THRESHOLD = re.compile(r"\b(threshold\w*|coverage\w*|fail[_-]under|break|minimum|min_?\w*|high|low|lines|branches|functions|statements|mutation\w*|score)\b", re.I)
+# A dependency's version ("^1.2", "1.2.3", "~> 2.0") is not a threshold, whatever the package is
+# called; a quoted "80.0" still is.
+VERSION = re.compile(r"[\"'](?:[~^<>=]+\s*v?\d|v?\d+\.\d+\.\d+)|~>")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 VERIFY_SKILL = re.compile(r"(^|/)skills/verify[^/]*/")
 ASSERTION = re.compile(r"\b(expect|assert\w*|toHave\w*|toBe\w*|toContain|toEqual|must|should|passes if|PASS)\b", re.I)
 REVIEW_RULES = re.compile(
-    r"(^|/)\.github/agent-runner/holds\.py$|(^|/)agent-review\.ya?ml$|(^|/)docs/agents/coding-standards\.md$|(^|/)CODING_STANDARDS\.md$")
+    r"(^|/)\.github/agent-runner/|(^|/)agent-review\.ya?ml$|(^|/)docs/agents/coding-standards\.md$|(^|/)CODING_STANDARDS\.md$")
 CONFIG = re.compile(r"(^|/)([^/]*\.(json|ya?ml|toml|ini|cfg|config\.[a-z]+|conf\.[a-z]+)|\.[a-z]+rc(\.[a-z]+)?|Makefile|[^/]*\.mk)$")
 
 
@@ -131,7 +142,7 @@ def thresholds_lowered(f):
     """Pairs each removed line with an added line that reads the same but for its numbers."""
     added = {NUMBER.sub("#", a).strip(): a for a in f["added"]}
     for r in f["removed"]:
-        if not THRESHOLD.search(r):
+        if not THRESHOLD.search(r) or VERSION.search(r):
             continue
         a = added.get(NUMBER.sub("#", r).strip())
         if a is None:
@@ -216,7 +227,7 @@ NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\
 
 
 def fix_lines(args):
-    out = subprocess.run(["git", "log", "--no-merges", "--numstat", "--format=", f"{args.since}..{args.to}"],
+    out = subprocess.run(["git", "log", "--first-parent", "--no-merges", "--numstat", "--format=", f"{args.since}..{args.to}"],
                          capture_output=True, text=True, check=True).stdout
     n = 0
     for line in out.splitlines():
