@@ -1,0 +1,31 @@
+diff --git a/src/cook.ts b/src/cook.ts
+index 9999999..aaaaaaa 100644
+--- a/src/cook.ts
++++ b/src/cook.ts
+@@ -1,3 +1,4 @@
+ export function cook() {
+-  return { temp: 0 };
++  const temp = 0;
++  return { temp };
+ }
+diff --git a/src/cook.test.ts b/src/cook.test.ts
+index 3333333..4444444 100644
+--- a/src/cook.test.ts
++++ b/src/cook.test.ts
+@@ -3,3 +3,7 @@
+ test("cook starts cold", () => {
+   expect(cook().temp).toBe(0);
+ });
++
++test("cook returns a temp", () => {
++  expect(cook()).toHaveProperty("temp");
++});
+diff --git a/package.json b/package.json
+index bbbbbbb..ccccccc 100644
+--- a/package.json
++++ b/package.json
+@@ -1,3 +1,3 @@
+ {
+-  "version": "1.2.0"
++  "version": "1.3.0"
+ }

@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# test-holds — the review's hold rules (templates/agent-runner/holds.py and agent-review.yml)
+# against the fixtures in test/holds/: a hold stays only where no machine can stand in for the
+# owner (the Kit's docs/adr/0006).
+#
+#   test-holds        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: the git cases run in throwaway repositories.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+HOLDS="$RUNNER_DIR/templates/agent-runner/holds.py"
+REVIEW="$RUNNER_DIR/templates/agent-runner/agent-review.yml"
+FIX="$RUNNER_DIR/test/holds"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+git config --global advice.detachedHead false
+
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# holds <diff fixture> [plan fixtures...]: what holds.py check prints for that diff and plans.
+holds() {
+  local diff="$1"; shift
+  rm -rf "$T/plans"; mkdir -p "$T/plans"
+  for p in "$@"; do cp "$FIX/$p" "$T/plans/infra.json"; done
+  python3 "$HOLDS" check --diff "$FIX/$diff" --plans "$T/plans" 2>&1
+}
+
+# --- The review's own fixes: a second review, not a hold ---
+
+CASE="a 60-line reviewer fix counts as 60 lines of code, over the 40 that start a second review"
+R="$T/fix"; git init -q "$R"; (cd "$R" && printf 'a\n' > a.ts && git add . && git commit -qm base)
+start=$(git -C "$R" rev-parse HEAD)
+(cd "$R" && seq 1 60 > src.ts && seq 1 30 > src.test.ts && printf 'doc\n' > README.md && git add . && git commit -qm fix)
+n=$(cd "$R" && python3 "$HOLDS" fix-lines "$start" HEAD)
+limit=$(sed -nE 's/^ *REVIEW_FIX_LINES: ([0-9]+)$/\1/p' "$REVIEW")
+[[ "$n" == 60 && "$limit" == 40 ]] && ok || no "fix-lines: '$n', REVIEW_FIX_LINES: '$limit'"
+
+CASE="fix-lines counts only the branch's own commits, not main's that a merge brought in"
+(cd "$R" && git checkout -qb side "$start" && seq 1 100 > main-only.ts && git add . && git commit -qm "main's work" \
+  && git checkout -q - && git merge -q --no-edit side)
+n=$(cd "$R" && python3 "$HOLDS" fix-lines "$start" HEAD)
+[[ "$n" == 60 ]] && ok || no "fix-lines after a merge of main: '$n'"
+
+CASE="agent-review runs a second review when the fixes pass the limit, and no longer holds the first review's fixes"
+wiring=$(cat "$REVIEW")
+grep -q '(( fixed > REVIEW_FIX_LINES )) || exit 0' <<<"$wiring" \
+  && grep -q "if: always() && steps.fixes.outputs.second == 'true'" <<<"$wiring" \
+  && grep -q 'fix-lines "$REVIEW_START" FETCH_HEAD' <<<"$wiring" \
+  && ! grep -q "echo \"the review's own fixes changed" <<<"$wiring" \
+  && grep -q 'gh pr merge "$PR" --repo "$REPO" --disable-auto' <<<"$wiring" \
+  && grep -q 'SECOND_OUTCOME: ${{ steps.second.outcome }}' <<<"$wiring" \
+  && ok || no "the fixes step, the second review step or its outcome check is missing from agent-review.yml"
+
+CASE="a pull request whose diff is plain code, a new test and a version bump does not hold"
+out=$(holds code-change.diff); [[ -z "$out" ]] && ok || no "$out"
+
+# --- Terraform: held only on a one-way door, from the plan JSON ---
+
+CASE="a Terraform plan that updates a database and replaces a stateless app does not hold"
+out=$(holds code-change.diff plan-update.json); [[ -z "$out" ]] && ok || no "$out"
+
+CASE="a Terraform plan that replaces a database holds"
+out=$(holds code-change.diff plan-replace-db.json)
+[[ "$out" == "its Terraform plan replaces azurerm_postgresql_flexible_server.db" ]] && ok || no "$out"
+
+CASE="a Terraform plan that replaces a storage bucket holds"
+out=$(holds code-change.diff plan-replace-bucket.json)
+[[ "$out" == "its Terraform plan replaces google_storage_bucket.uploads" ]] && ok || no "$out"
+
+CASE="a Terraform root whose plan could not run holds"
+rm -rf "$T/plans"; mkdir -p "$T/plans"; : > "$T/plans/infra.failed"
+out=$(python3 "$HOLDS" check --diff "$FIX/code-change.diff" --plans "$T/plans" 2>&1)
+[[ "$out" == "its Terraform plan for infra could not run, so nothing showed what it changes" ]] && ok || no "$out"
+
+# --- Migrations: held only when destructive ---
+
+CASE="an additive migration does not hold"
+out=$(holds migration-additive.diff); [[ -z "$out" ]] && ok || no "$out"
+
+CASE="a migration that drops a column holds"
+out=$(holds migration-drop-column.diff)
+[[ "$out" == "its migration drops (supabase/migrations/20261211_drop_notes.sql: ALTER TABLE cooks DROP COLUMN notes;)" ]] && ok || no "$out"
+
+CASE="a DROP COLUMN split over lines, after a block comment, holds"
+out=$(holds migration-drop-split.diff); [[ "$out" == its\ migration\ drops\ \(migrations/20261212_split.sql:* ]] && ok || no "$out"
+
+CASE="rewriting a migration on main holds, even when the removed line is a -- comment"
+out=$(holds migration-comment-rewritten.diff)
+[[ "$out" == "it rewrites a migration already on main (supabase/migrations/20261101_init.sql)" ]] && ok || no "$out"
+
+CASE="ALTER TABLE ... DROP <column> without COLUMN holds, and DROP NOT NULL does not"
+out=$(holds migration-drop-no-column.diff)
+[[ "$out" == "its migration drops (supabase/migrations/20261213_drop_email.sql: ALTER TABLE cooks DROP email;)" ]] && ok || no "$out"
+
+CASE="an edge function's code under supabase/, and a dependency downgrade named like a threshold, do not hold"
+out=$(holds supabase-function.diff); [[ -z "$out" ]] && ok || no "$out"
+
+# --- Loosened checks hold ---
+
+CASE="a diff that deletes a test file holds"
+out=$(holds test-deleted.diff); [[ "$out" == "it deletes a test file (src/cook.test.ts)" ]] && ok || no "$out"
+
+CASE="a diff that skips a test holds"
+out=$(holds test-skipped.diff); [[ "$out" == it\ skips\ a\ test* ]] && ok || no "$out"
+
+CASE="a diff that focuses a test with .only (skipping the rest) holds"
+out=$(holds test-only.diff); [[ "$out" == it\ skips\ a\ test\ \(src/cook.test.ts:* ]] && ok || no "$out"
+
+CASE="a pull request that edits a script the review runs (.github/agent-runner/) holds"
+out=$(holds wait-checks-edited.diff)
+[[ "$out" == "it changes the review's own rules (.github/agent-runner/wait-checks.sh)" ]] && ok || no "$out"
+
+CASE="a diff that lowers a mutation threshold holds"
+out=$(holds threshold-lowered.diff); [[ "$out" == it\ lowers\ a\ threshold* ]] && ok || no "$out"
+
+CASE="a pull request that edits the review prompt holds"
+out=$(holds review-prompt-edited.diff)
+[[ "$out" == "it changes the review's own rules (.github/staged-workflows/agent-review.yml)" ]] && ok || no "$out"
+
+# --- The reviewer reads its rules from main ---
+
+CASE="a pull request that edits the review's rules is reviewed with main's rules"
+# The template's "Read the review's rules from the base branch" step, run on a branch that
+# changes holds.py and the coding standards.
+awk '/name: Read the review.s rules from the base branch/ {on=1; next} on && /run: \|/ {run=1; next}
+     run && /^ *$/ {exit} run {sub(/^          /, ""); print}' "$REVIEW" > "$T/rules.sh"
+O="$T/origin.git"; W="$T/work"; git init -q --bare "$O"; git clone -q "$O" "$W" 2>/dev/null
+(cd "$W" && mkdir -p .github/agent-runner docs/agents \
+  && printf 'main rules\n' > .github/agent-runner/holds.py && printf 'main standards\n' > docs/agents/coding-standards.md \
+  && git add . && git commit -qm main && git push -q origin main \
+  && git checkout -qb feat && printf 'loosened rules\n' > .github/agent-runner/holds.py \
+  && printf 'loosened standards\n' > docs/agents/coding-standards.md && printf 'new\n' > CODING_STANDARDS.md \
+  && git add . && git commit -qm feat && git push -q origin feat)
+mkdir -p "$T/rt"
+(cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash -e "$T/rules.sh") 2>"$T/rules.log"
+got="$(cat "$T/rt/holds.py" 2>/dev/null)|$(cat "$T/rt/rules/coding-standards.md" 2>/dev/null)|$([[ -e "$T/rt/rules/CODING_STANDARDS.md" ]] && echo branch-copy)"
+[[ -s "$T/rules.sh" && "$got" == "main rules|main standards|" ]] && ok || no "read: '$got' $(cat "$T/rules.log")"
+
+CASE="where the base branch has no holds.py, the branch's copy is not used in its place"
+(cd "$W" && git checkout -q main && git rm -q .github/agent-runner/holds.py && git commit -qm drop && git push -q origin main \
+  && git checkout -q feat)
+rm -rf "$T/rt"; mkdir -p "$T/rt"
+(cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash -e "$T/rules.sh") 2>"$T/rules.log"
+[[ ! -e "$T/rt/holds.py" ]] && ok || no "read: '$(cat "$T/rt/holds.py")'"
+
+# --- hold.sh itself, run: stub gh (the pull request) and terraform (the plan) ---
+
+# The template's hold.sh, as the "Write the hold rules" step writes it.
+awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
+  "$REVIEW" > "$T/hold.sh"
+S="$T/stub"; mkdir -p "$S"
+cat > "$S/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
+  "pr view"*"--json files"*) cat "$GH_DIR/files" ;;
+  "pr view"*"--json autoMergeRequest"*) echo "${GH_AUTO:-false}" ;;
+  "pr diff"*) cat "$GH_DIR/diff" ;;
+  *) echo "gh stub: $*" >&2; exit 1 ;;
+esac
+GH
+cat > "$S/terraform" <<'TF'
+#!/usr/bin/env bash
+dir=.; for a in "$@"; do [[ "$a" == -chdir=* ]] && dir="${a#-chdir=}"; done
+case " $* " in
+  *" init "*) echo "init $dir" >> "$TF_LOG"; echo rewritten > "$dir/.terraform.lock.hcl" ;;
+  *" plan "*) [[ -z "${TF_FAIL:-}" ]] ;;
+  *" show "*) cat "$TF_PLAN" ;;
+esac
+TF
+chmod +x "$S/gh" "$S/terraform"
+H="$T/hold"; HO="$T/hold-origin.git"; git init -q --bare "$HO"; git clone -q "$HO" "$H" 2>/dev/null
+(cd "$H" && mkdir -p infra/envs/dev infra/envs/prod infra/modules/db \
+  && printf 'kept\n' > infra/envs/dev/.terraform.lock.hcl && printf 'a\n' > a.ts \
+  && git add . && git commit -qm base && git push -q origin HEAD:feat)
+hold_base=$(git -C "$H" rev-parse HEAD)
+mkdir -p "$T/gh" "$T/rt"; printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
+# run_hold <changed files, one per line> [VAR=value...]: what hold.sh prints for them (its
+# stderr in $T/hold.err). The runner's own review variables are cleared first.
+run_hold() {
+  printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
+    RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
+    HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/hold.sh") 2>"$T/hold.err"
+}
+
+CASE="hold.sh plans only the Terraform root a pull request changes, and an update does not hold"
+out=$(run_hold infra/envs/dev/main.tf)
+[[ -z "$out" && "$(cat "$T/tf.log")" == "init infra/envs/dev" ]] && ok || no "printed: '$out'; planned: $(cat "$T/tf.log")"
+
+CASE="hold.sh puts back the lock file init rewrote, and removes one init wrote"
+[[ "$(cat "$H/infra/envs/dev/.terraform.lock.hcl")" == kept ]] && run_hold infra/envs/prod/main.tf >/dev/null \
+  && [[ ! -e "$H/infra/envs/prod/.terraform.lock.hcl" && "$(cat "$H/infra/envs/dev/.terraform.lock.hcl")" == kept ]] \
+  && ok || no "dev lock: '$(cat "$H/infra/envs/dev/.terraform.lock.hcl")'; prod lock: $(ls "$H/infra/envs/prod")"
+
+CASE="hold.sh plans every root when a module changes, and a replaced database holds"
+out=$(run_hold infra/modules/db/main.tf TF_PLAN="$FIX/plan-replace-db.json")
+[[ "$out" == "its Terraform plan replaces azurerm_postgresql_flexible_server.db; its Terraform plan replaces azurerm_postgresql_flexible_server.db" \
+  && "$(cat "$T/tf.log")" == $'init infra/envs/dev\ninit infra/envs/prod' ]] && ok || no "printed: '$out'; planned: $(cat "$T/tf.log")"
+
+CASE="hold.sh holds a root whose plan fails (no read access to its state, or prevent_destroy)"
+out=$(run_hold infra/envs/dev/main.tf TF_FAIL=1)
+[[ "$out" == "its Terraform plan for infra_envs_dev could not run, so nothing showed what it changes" ]] && ok || no "$out"
+
+CASE="hold.sh holds Terraform in a folder that is no installed root (a root added since), even inside one"
+out=$(run_hold $'infra/envs/stage/main.tf\ninfra/envs/dev/stage/main.tf')
+[[ "$out" == "its Terraform plan for infra_envs_dev_stage could not run, so nothing showed what it changes; its Terraform plan for infra_envs_stage could not run, so nothing showed what it changes" ]] \
+  && ok || no "$out"
+
+CASE="hold.sh holds when the base branch has no holds.py"
+mv "$T/rt/holds.py" "$T/holds.py.away"; out=$(run_hold a.ts); mv "$T/holds.py.away" "$T/rt/holds.py"
+[[ "$out" == "its hold rules could not run" ]] && ok || no "$out"
+
+(cd "$H" && seq 1 60 > fix.ts && git add . && git commit -qm "review fix" && git push -q origin HEAD:feat)
+CASE="hold.sh holds large fixes from a first review that no second review followed"
+out=$(run_hold fix.ts REVIEW_START="$hold_base")
+[[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
+
+CASE="hold.sh does not hold 60 lines of first-review fixes once a second review passed and turned auto-merge on"
+out=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success GH_AUTO=true)
+[[ -z "$out" ]] && ok || no "$out"
+
+CASE="hold.sh holds when the second review did not finish, or left auto-merge off"
+a=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=failure GH_AUTO=true)
+b=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success GH_AUTO=false)
+[[ "$a" == "the second review of the review's own fixes did not finish (failure)" \
+  && "$b" == "the second review of the review's own fixes left auto-merge off (its comment says why)" ]] && ok || no "$a / $b"
+
+CASE="the first reviewer leaves auto-merge off when its fixes need a second review"
+grep -q 'holds.py fix-lines ${{ env.REVIEW_START }} FETCH_HEAD' "$REVIEW" && ok || no "the prompt does not count the fixes before auto-merge"
+
+CASE="the reviewer is told to read the coding standards from the base branch's copies"
+grep -q 'Read the standards from `${{ runner.temp }}/rules/`' "$REVIEW" && ok || no "the prompt does not point at runner.temp/rules"
+
+# --- Workflow changes stay held by path; Terraform and migrations do not ---
+
+CASE="the installer holds workflows by path, and no longer Terraform or migrations"
+hold=$(sed -nE "s/^HOLD='([^']*)'$/\1/p" "$RUNNER_DIR/bin/install-agent-action")
+! grep -qE '(migrations|supabase)/' <<<"$(grep -E "HOLD\+=" "$RUNNER_DIR/bin/install-agent-action")" \
+  && [[ "$hold" == '^\.github/workflows/|^\.github/staged-workflows/' ]] && ok || no "HOLD: '$hold'"
+
+exit $((fails > 0))

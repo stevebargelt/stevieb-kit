@@ -262,14 +262,21 @@ GH
   if ! PATH="$T/login-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run > "$T/login.txt" 2> "$T/login.err"; then
     echo "FAIL  claude login: the dry run failed"; sed 's/^/        /' "$T/login.err"; FAILED=1
   else
-    # Per job: the login step comes before Claude, and the redact step, once, before the result
-    # check (when the job has one) and before the transcript is saved.
-    bad="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1; login = 0; claude = 0; redact = 0}
+    # Per job: the login step comes before Claude, and the redact step, once per Claude step's
+    # transcript, before the result check (when the job has one) and before that transcript is saved.
+    bad="$(awk 'function step(l) { return match(l, /steps\.[A-Za-z0-9_-]+\.outputs\.execution_file/) ? substr(l, RSTART + 6, RLENGTH - 29) : "" }
+                /^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1; login = 0; claude = 0; split("", redact)}
                 /- name: Claude login for the app$/ {login = 1}
                 /uses: anthropics\/claude-code-action/ {claude = 1; if (!login) print wf " " job " runs Claude before the login step"}
-                /- name: Keep the Claude token out of the transcript$/ {if (redact) print wf " " job " takes the token out of the transcript twice"; redact = 1}
-                /- name: (Check the result|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the token is taken out"}' "$T/login.txt" | sort -u)"
-    jobs="$(grep -c 'uses: anthropics/claude-code-action' "$T/login.txt")"
+                /- name: Keep the Claude token out of the transcript$/ {pending = "redact"; next}
+                /- name: Save the transcript$/ {pending = "save"; next}
+                /- name: Check the result$/ {if (claude && !redact["claude"]) print wf " " job " reads the transcript before the token is taken out"}
+                pending != "" && /^        if: / {s = step($0)
+                  if (pending == "redact") { if (redact[s]) print wf " " job " takes the token out of " s "'"'"'s transcript twice"; redact[s] = 1 }
+                  else if (!redact[s]) print wf " " job " saves " s "'"'"'s transcript before the token is taken out"
+                  pending = ""}' "$T/login.txt" | sort -u)"
+    # Jobs that run Claude, not Claude steps: agent-review's review job runs a second one.
+    jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1} /uses: anthropics\/claude-code-action/ {print wf " " job}' "$T/login.txt" | sort -u | wc -l | tr -d ' ')"
     gated="$(grep -A1 -- '- name: Claude login for the app$' "$T/login.txt" | grep -c "if: vars.AGENT_CLAUDE_LOGIN == 'true'")"
     if [[ -n "$bad" ]]; then
       echo "FAIL  claude login: $bad"; FAILED=1

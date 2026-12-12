@@ -1,0 +1,7 @@
+diff --git a/supabase/migrations/20261211_drop_notes.sql b/supabase/migrations/20261211_drop_notes.sql
+new file mode 100644
+index 0000000..2222222
+--- /dev/null
++++ b/supabase/migrations/20261211_drop_notes.sql
+@@ -0,0 +1 @@
++ALTER TABLE cooks DROP COLUMN notes;
