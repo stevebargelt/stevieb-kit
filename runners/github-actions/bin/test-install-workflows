@@ -2,7 +2,8 @@
 # test-install-workflows — runs the steps of templates/agent-runner/agent-install-workflows.yml
 # against scratch repositories: the install on a push to main ("move") and the pull request's
 # stale check ("check"). Then it shows agent-review.yml's hold rules hold a pull request that
-# stages a workflow from auto-merge.
+# stages a workflow from auto-merge, and one that changes iOS source with no passing
+# `verify: iOS` line in its Evidence.
 #
 #   test-install-workflows        prints one line per case; exits 1 if any case fails
 #
@@ -307,6 +308,62 @@ reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comme
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
   PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+# --- The iOS hold: a change to iOS source waits for the owner until a simulator proves it ---
+
+IOS_PATHS='^ios/|^api-spec/'
+ios_hold() { # <MACOS_PATHS> <files> <body> -> the hold reason
+  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
+    PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" MACOS_PATHS="$1" FILES="$2" BODY="$3" bash "$T/hold.sh" 2>>"$T/step.log")
+}
+EV=$'Closes #1\n\n## Evidence\n'
+CASE="the iOS hold holds an iOS source change with no verify line"
+reason=$(ios_hold "$IOS_PATHS" $'ios/App/Home.swift\nsrc/app.ts' "${EV}- tests pass")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by verify: not run"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: not run, iOS needs the macOS runner")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by a failed iOS journey or a passing web one"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: failed, no list"$'\n'"- verify: web Home: passed")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold lets a change with a passing iOS verify line auto-merge"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- **verify:** iOS Home: passed, list shows \"Item one\" (home.png)")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold reads a passing line in a numbered list"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}1. verify: iOS Home: passed, list shows \"Item one\"")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by not passed"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: not passed, sign-in passed but the list is empty")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold reads a passing line's status, not the word fail in its evidence"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Login: passed, banner shows \"2 failed attempts\" (login.png)")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by a failed line that mentions passed"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: failed, the passed-in id was empty")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold reads only the Evidence section"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift $'Closes #1\n\n## Summary\n- verify: iOS Home: passed, list shows "Item one"\n\n## Evidence\n- tests pass\n\n## Merge Danger')
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by the line's format quoted as an example"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- \`verify: iOS <screen>: passed, <what it showed>\` is the format")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold ignores config under the iOS paths, as pick does"
+reason=$(ios_hold "$IOS_PATHS" $'api-spec/openapi.yaml\nios/App/Info.json' "${EV}- tests pass")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold does nothing for an app without iOS paths"
+reason=$(ios_hold "" ios/App/Home.swift "${EV}- verify: no verify skill in this repository")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 exit $FAILED

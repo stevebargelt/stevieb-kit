@@ -21,6 +21,11 @@
 #      reads the issue, agent-review and agent-update-branch the pull request's changed files,
 #      against MACOS_PATHS (the Xcode project's folder plus the `/**` paths of the workflows
 #      that build it). agent-mention, which can't know ahead, stays on macOS.
+#      An app with a verify skill on main (.claude/skills/verify-*/SKILL.md) gets the verify
+#      step in agent.yml and agent-review.yml: the agent proves its change by driving the real
+#      app with that skill, and uploads the evidence. An app without one gets neither, only one
+#      Evidence line saying it has no verify skill. Either way, a pull request that changes iOS
+#      source (MACOS_PATHS) waits for the owner until its Evidence has a passing `verify: iOS` line.
 #      It also copies the Kit's baseline, runners/github-actions/coding-standards.md, to
 #      docs/agents/coding-standards.md, which the agent and the reviewer read.
 #   2. commits them in a worktree under <clone root>/worktrees/<app>/ci-agent-runner and opens a
@@ -422,15 +427,31 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
     types: [completed]
 "
 
+# The verify step, for an app with a project verification skill on main
+# (.claude/skills/verify-*/SKILL.md, made with pstack's /create-verification-skill): the agent and
+# the reviewer drive the real app with it and upload its evidence. A template's block
+# "@@VERIFY{@@ … [@@VERIFY|@@ …] @@VERIFY}@@" keeps its first part for such an app and its
+# second part, when it has one, for any other: that one's prompts only say, in one Evidence line,
+# that the repository has no verify skill. "@@VERIFY_SKILLS@@" names the skills. Driving dev as a
+# user is the "Agent verify identity" step above; the hold for an unverified iOS change is in
+# agent-review.yml's hold rules.
+VERIFY_SKILLS=""
+for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || true); do
+  n="${s#.claude/skills/}"; n="${n%/SKILL.md}"
+  VERIFY_SKILLS+="${VERIFY_SKILLS:+ and }\`$n\` ($s)"
+done
+
 render() { # template -> stdout
   # The redact step runs once per job: where the template puts @@REDACT@@, else before the transcript steps.
   local transcript="$TRANSCRIPT"
   grep -q '^@@REDACT@@$' "$1" || transcript="$REDACT$TRANSCRIPT"
+  VSKILLS_V="$VERIFY_SKILLS" perl -0pe 'if ($ENV{VSKILLS_V} ne "") { s/^\@\@VERIFY\|\@\@\n.*?(?=^\@\@VERIFY\}\@\@\n)//msg; s/^\@\@VERIFY[{}]\@\@\n//mg; s/\@\@VERIFY_SKILLS\@\@/$ENV{VSKILLS_V}/g }
+                                       else { s/^\@\@VERIFY\{\@\@\n.*?^\@\@VERIFY[|}]\@\@\n//msg; s/^\@\@VERIFY\}\@\@\n//mg }' "$1" |
   DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" \
   MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
-              s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
+              s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e'
 }
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)

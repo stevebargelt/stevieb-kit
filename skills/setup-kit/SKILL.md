@@ -63,7 +63,9 @@ request and needs the owner's secrets) to the user.
 ## 4. Verification skill
 
 Ask: **now** or **later**. Now: run pstack's `create-verification-skill`. Later: say how to
-start it (`/create-verification-skill`) and go on.
+start it (`/create-verification-skill`) and go on. Say why it matters: the agent runner uses
+it. Once the skill is on `main` and the runner is installed again, every agent run drives the real
+app with it to prove its change, and the reviewer runs it again.
 
 ## 5. Doc map
 

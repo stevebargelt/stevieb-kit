@@ -234,6 +234,9 @@ jobs:
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
                or `supabase`, and never deploy: a step that needs the owner's account or device is left undone
                and listed in the pull request.
+               This repository has no verify skill (.claude/skills/verify-*/SKILL.md), so the pull request's
+               Evidence says so in one line, `verify: no verify skill in this repository`, and proves each
+               behaviour as above.
             3. Commit on your branch following AGENTS.md's commit conventions, referencing `#${{ needs.gate.outputs.issue }}`.
             4. Push, then `gh pr create --draft --base ${{ github.event.repository.default_branch }} --fill-first` with a
                body laid out like this. A separate review agent reviews the draft next, so an open draft with its
@@ -483,6 +486,8 @@ jobs:
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
       # Changes under these paths always wait for the owner.
       HOLD_PATHS: '^\.github/workflows/|^\.github/staged-workflows/'
+      # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
+      MACOS_PATHS: ''
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       # The review's own code changes above this many lines wait for the owner.
       REVIEW_FIX_LINES: 40
@@ -513,8 +518,20 @@ jobs:
           [[ "$AUTOMERGE" == true ]] || { echo "this repository has not opted in to auto-merge"; exit 0; }
           ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
-          held=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' | grep -E "$HOLD_PATHS" | head -5 || true)
+          files=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' || true)
+          held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
+          # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
+          # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
+          # which the macOS reviewer writes. `verify: not run` is not one. The status is the word right
+          # after the screen, so a passing line's evidence may say "failed" ("shows 2 failed attempts").
+          # Only the Evidence section counts, and a screen is a name, not the format's `<screen>`: a
+          # Summary that quotes the format proves nothing.
+          evidence=$(awk 'tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; next} /^#/ {on=0} on' <<<"$body")
+          if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . \
+            && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
+            echo "iOS change not verified on a simulator"; exit 0
+          fi
           # The reviewer's own fixes get no second review, so a large one waits for the owner
           # (meatgeekv2 #739 changed retry semantics; #758's fix hung the iOS UI test).
           # Counts lines the review run's non-merge commits changed outside tests and docs.
@@ -531,7 +548,9 @@ jobs:
           set -euo pipefail
           gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
+          # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
+          # issue still has that issue as its spec, and its verify evidence is named for it.
+          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part of) #[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
           echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
           # Where the review starts: the hold rules count the review's own commits after it.
           reason=$(bash "$RUNNER_TEMP/hold.sh")
@@ -588,6 +607,8 @@ jobs:
                suite can show it): add the automated step on this branch, or, when that does not fit in this run,
                file a `ready-for-agent` issue for the automation, link it in Evidence, and remove the owner item
                (the issue replaces it).
+               This repository has no verify skill (.claude/skills/verify-*/SKILL.md): the Evidence says so in
+               one line, `verify: no verify skill in this repository`. Add it when the author left it out.
             2. Post the findings as one review with inline comments: write the review as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.

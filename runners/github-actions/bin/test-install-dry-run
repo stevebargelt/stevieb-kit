@@ -80,6 +80,58 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# The verify step (agent.yml and agent-review.yml): an app with a verify skill on main
+# (.claude/skills/verify-*/SKILL.md) gets prompts that name it and an upload of its evidence; an
+# app without one gets neither, only the one Evidence line `verify: no verify skill in this
+# repository` in both prompts. Every app's review holds an unverified iOS change (its review job
+# has MACOS_PATHS and its hold rules the iOS hold; bin/test-install-workflows runs them).
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    skills="$(cd "$FIXTURES/$app" 2>/dev/null && ls -d .claude/skills/verify-*/SKILL.md 2>/dev/null || true)"
+    if grep -qE '@@VERIFY' "$g"; then
+      echo "FAIL  $app: a @@VERIFY marker was left in the rendered workflows"; FAILED=1; continue
+    fi
+    review="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g")"
+    if ! grep -qE "^      MACOS_PATHS: '" <<<"$(awk '/^  review:$/ {on=1} on' <<<"$review")" \
+       || ! grep -qF 'echo "iOS change not verified on a simulator"' <<<"$review"; then
+      echo "FAIL  $app: agent-review.yml's hold rules do not hold an unverified iOS change"; FAILED=1
+    fi
+    if [[ -z "$skills" ]]; then
+      bad=""
+      grep -qE 'agent-evidence|feature map|verify: iOS <screen>: passed, <what' "$g" && bad+=" its workflows have the verify step;"
+      for wf in agent.yml agent-review.yml; do
+        grep -qF '`verify: no verify skill in this repository`' <<<"$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")" \
+          || bad+=" $wf lacks the no-verify-skill line;"
+      done
+      if [[ -n "$bad" ]]; then echo "FAIL  $app: no verify skill:$bad"; FAILED=1
+      else echo "ok    $app: no verify skill, one Evidence line says so"; fi
+      continue
+    fi
+    bad=""
+    grep -qF 'no verify skill in this repository' "$g" && bad+=" it says it has no verify skill;"
+    grep -qF 'verify: iOS <screen>: passed' <<<"$review" || bad+=" agent-review.yml does not make the iOS journeys required;"
+    for wf in agent.yml agent-review.yml; do
+      body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
+      for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
+      grep -qE '^          name: agent-evidence-' <<<"$body" || bad+=" $wf uploads no agent-evidence artifact;"
+      # The upload reads the folder the prompt tells the agent to copy the evidence into.
+      grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$body" && grep -qxF '          path: ${{ runner.temp }}/agent-evidence/' <<<"$body" \
+        || bad+=" $wf's upload path is not the evidence folder its prompt names;"
+      grep -qF 'verify: not run, iOS needs the macOS runner' <<<"$body" || bad+=" $wf lacks the iOS not-run line;"
+    done
+    # The reviewer's evidence is named for the issue the hold step reads from the body, which
+    # for a pull request that finishes part of an issue says "Part of #<n>", not "Closes".
+    line="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g" | grep -m1 -E '^ +issue=\$\(grep ')"
+    for b in 'Part of #85' 'Closes #85'; do
+      got="$(body="$b"; eval "${line#"${line%%[! ]*}"}"; echo "${issue:-none}")"
+      [[ "$got" == 85 ]] || bad+=" agent-review.yml reads issue '$got' from '$b', not 85;"
+    done
+    if [[ -n "$bad" ]]; then echo "FAIL  $app: verify step:$bad"; FAILED=1
+    else echo "ok    $app: verify step names $(paste -sd' ' - <<<"$skills")"; fi
+  done
+fi
+
 # Models are named by alias only (opus, sonnet, haiku): each machine maps an alias in its own
 # settings, and on Amazon Bedrock a full Anthropic model ID does not resolve. The templates,
 # the baseline, the Kit's skills and the golden files carry no full model ID; each one found is
