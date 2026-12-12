@@ -277,6 +277,7 @@ jobs:
           echo "::error title=Not reviewed::$why"
           exit 1
 
+@@REDACT@@
       # A run must leave the pull request ready for review, or a comment saying why not.
       - name: Check the result
         if: always() && steps.ran.outputs.cause == 'ran'

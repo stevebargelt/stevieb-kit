@@ -272,6 +272,7 @@ jobs:
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
 
 @@AGENT_RAN ''@@
+@@REDACT@@
       # The prompt tells the agent to open a pull request or park the issue. This makes
       # sure one of the two happened, so a run never ends silently. A run in which Claude did
       # not run or did not finish (step ran) fails, whatever it finds.
