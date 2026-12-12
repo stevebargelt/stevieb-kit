@@ -310,6 +310,7 @@ jobs:
           if-no-files-found: ignore
 @@VERIFY}@@
 
+@@REDACT@@
       # The prompt tells the agent to open a pull request or park the issue. This makes
       # sure one of the two happened, so a run never ends silently.
       - name: Check the result

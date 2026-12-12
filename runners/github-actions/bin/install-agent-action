@@ -317,6 +317,59 @@ YAML
   RULES+=" You can drive the real app against dev as your own test user: VERIFY_TOKEN_COMMAND (\${{ runner.temp }}/bin/agent-verify-token) prints a fresh API token for it, and AGENT_VERIFY_KIT_DIR (\${{ runner.temp }}/agent-verify/kit) holds its test kit. When the repository has a verify skill under .claude/skills, use it to prove a user-facing change in the real app and put its evidence in the pull request. Never print the token or copy it into a file, log, comment or pull request."
 fi
 
+# A Claude login for the app the agent runs (docs/adr/0007), for an app whose repository has the
+# variable AGENT_CLAUDE_LOGIN at true: an app that calls Claude itself (through the Claude Agent
+# SDK, say) can then be run end to end by its verification skill. Claude
+# Code keeps its own CLAUDE_CODE_OAUTH_TOKEN out of the Bash tool's environment, so the runner's
+# token is written to a mode-600 file under RUNNER_TEMP, and with-claude-login hands it to the one
+# command it runs. Nothing else in the agent's shell holds it: not settings, not claude_args, not
+# the environment. The step is also gated on the variable at run time, so setting it to anything
+# but true turns the login off without a reinstall. Before anything reads the transcript (the
+# result check, the encrypted artifact) the token is replaced in it with ***.
+REDACT=""
+if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == true ]]; then
+  login_step="$(cat <<'YAML'
+      # A Claude login for the app the agent runs (the Kit's docs/adr/0007): the runner's token,
+      # in a mode-600 file that with-claude-login hands to the command it runs.
+      - name: Claude login for the app
+        if: vars.AGENT_CLAUDE_LOGIN == 'true'
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$TOKEN" ]] || { echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set, so the app gets no Claude login"; exit 0; }
+          d="$RUNNER_TEMP/claude-login"; mkdir -p "$d" "$RUNNER_TEMP/bin"; chmod 700 "$d"
+          (umask 077; printf '%s' "$TOKEN" > "$d/token")
+          printf '#!/usr/bin/env bash\nCLAUDE_CODE_OAUTH_TOKEN="$(cat %q)"\nexport CLAUDE_CODE_OAUTH_TOKEN\nexec "$@"\n' "$d/token" > "$RUNNER_TEMP/bin/with-claude-login"
+          chmod +x "$RUNNER_TEMP/bin/with-claude-login"
+          echo "CLAUDE_LOGIN_COMMAND=$RUNNER_TEMP/bin/with-claude-login" >> "$GITHUB_ENV"
+          echo "Claude login for the app: $RUNNER_TEMP/bin/with-claude-login <command>"
+YAML
+)"
+  SETUP+="$login_step"$'\n\n'
+  REDACT="$(cat <<'YAML'
+      # The token the app was handed must not leave the runner: it is replaced with *** in the
+      # transcript before the result check reads it or it is saved (the Kit's docs/adr/0007).
+      - name: Keep the Claude token out of the transcript
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/claude-login/token"
+          [[ -s "$f" && -f "$EXECUTION_FILE" ]] || exit 0
+          if grep -qF -f "$f" "$EXECUTION_FILE"; then
+            python3 -c 'import sys; t = open(sys.argv[1]).read(); p = sys.argv[2]; s = open(p).read(); open(p, "w").write(s.replace(t, "***"))' "$f" "$EXECUTION_FILE"
+            echo "::error::The transcript held the Claude token; it is replaced with *** before it is read or saved. Find what printed it."
+          else
+            echo "Claude token: not in the transcript"
+          fi
+YAML
+)"$'\n'
+  RULES+=" The app may call Claude, and you can run it end to end: run the app, its tests, or any command that needs a Claude login (claude itself, the app's dev server, a prototype's scripts) as \${{ runner.temp }}/bin/with-claude-login <command>, which hands that command the runner's Claude token; CLAUDE_LOGIN_COMMAND names the same wrapper. \${{ runner.temp }}/bin/with-claude-login claude auth status shows it logged in. When the repository has a verify skill under .claude/skills, use it to prove a change in the running app. Never print the token, read its file, or copy it into a file, log, comment or pull request."
+fi
+
 APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 "
 
@@ -328,7 +381,8 @@ APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 # First, the run's usage: templates/agent-runner/agent-usage.py, inlined, prints one
 # `::notice title=agent-usage::{"turns":…,"costUsd":…,"input":…,"output":…,"durationMs":…}`
 # annotation from the execution file's result message, which the Kit's pulse reads. It never
-# fails the job and names no model.
+# fails the job and names no model. With the Claude login on, the redact step goes first, unless
+# the template already placed it with @@REDACT@@ (before its result check): see render().
 usage_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-usage.py")"
 TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
       - name: Report the usage
@@ -388,12 +442,15 @@ for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || tru
 done
 
 render() { # template -> stdout
+  # The redact step runs once per job: where the template puts @@REDACT@@, else before the transcript steps.
+  local transcript="$TRANSCRIPT"
+  grep -q '^@@REDACT@@$' "$1" || transcript="$REDACT$TRANSCRIPT"
   VSKILLS_V="$VERIFY_SKILLS" perl -0pe 'if ($ENV{VSKILLS_V} ne "") { s/^\@\@VERIFY\|\@\@\n.*?(?=^\@\@VERIFY\}\@\@\n)//msg; s/^\@\@VERIFY[{}]\@\@\n//mg; s/\@\@VERIFY_SKILLS\@\@/$ENV{VSKILLS_V}/g }
                                        else { s/^\@\@VERIFY\{\@\@\n.*?^\@\@VERIFY[|}]\@\@\n//msg; s/^\@\@VERIFY\}\@\@\n//mg }' "$1" |
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" \
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" \
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
-              s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
+              s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
               s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e'
 }
 

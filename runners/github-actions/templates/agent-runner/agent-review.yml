@@ -267,6 +267,7 @@ jobs:
             If it is still not clean after two rounds of fixes, leave the pull request as a draft and comment
             on it with what is left and why.
 
+@@REDACT@@
       # A run must leave the pull request ready for review, or a comment saying why not.
       - name: Check the result
         if: always()

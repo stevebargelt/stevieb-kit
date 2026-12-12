@@ -144,6 +144,7 @@ jobs:
             If you cannot resolve it with the checks passing, push nothing and comment on the pull request with
             what conflicts and why.
 
+@@REDACT@@
       - name: Check the result
         if: always()
         env:
