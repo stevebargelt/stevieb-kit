@@ -175,8 +175,10 @@ def tell(repo, d):
     run("git", "checkout", "-q", "-B", branch, f"origin/{base}")
     run("git", "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
         "revert", "--no-edit", *(["-m", "1"] if len(run("git", "rev-list", "--parents", "-n", "1", sha).split()) > 2 else []), sha)
+    # Pushed to origin (the checkout keeps no credentials), with the token added to its GitHub URL.
     token = os.environ["GH_TOKEN"]
-    run("git", "push", "-q", "-f", f"https://x-access-token:{token}@github.com/{repo}.git", f"HEAD:refs/heads/{branch}")
+    run("git", "-c", f"url.https://x-access-token:{token}@github.com/.insteadOf=https://github.com/",
+        "push", "-q", "-f", "origin", f"HEAD:refs/heads/{branch}")
     print(run("gh", "pr", "create", "-R", repo, "--base", base, "--head", branch, "--title", title, "--body", body,
               "--label", ",".join(labels)))
     return 0

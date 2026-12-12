@@ -271,6 +271,16 @@ if (( ! UPDATE )); then
   else
     echo "ok    go: agent-promote.yml serializes only decide and promote, so no comment cancels a queued proof"
   fi
+  # A job sees an environment's secret only where a step maps it: the promote command gets prod's
+  # PROMOTE_SECRET and the standing suite dev's DEV_PROOF_SECRET, each in its own step and nowhere else.
+  step_with() { awk -v want="$1" '/^  [a-z]+:$/ {job = $1} /^      - / {step = $0} index($0, want) {print job " " step}' <<<"$promote_wf" | sort -u; }
+  if [[ "$(step_with 'PROMOTE_SECRET: ${{ secrets.PROMOTE_SECRET }}')" != "promote:       - name: Promote the commit dev proved" ]] ||
+     [[ "$(step_with 'DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}')" != "prove:       - name: Standing suite against dev" ]] ||
+     [[ "$(grep -c 'secrets\.\(PROMOTE\|DEV_PROOF\)_SECRET' <<<"$promote_wf")" != 2 ]]; then
+    echo "FAIL  go: PROMOTE_SECRET reaches only the promote command, DEV_PROOF_SECRET only the standing suite"; FAILED=1
+  else
+    echo "ok    go: the promote command gets prod's PROMOTE_SECRET and the standing suite dev's DEV_PROOF_SECRET, nothing else does"
+  fi
   for app in node pnpm neither; do
     if grep -q 'agent-promote' "$GOLDEN/$app.txt"; then
       echo "FAIL  $app: no dev deploy, but promotion is installed"; FAILED=1
