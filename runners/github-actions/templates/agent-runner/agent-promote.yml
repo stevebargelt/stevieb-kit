@@ -1,0 +1,215 @@
+name: Agent promote
+
+# Prod receives only commits proven on dev (the Kit's ADR 0006, rules 4 and 5).
+# - prove: after the dev deploy and the agent's proof of the [dev] items that follow it (the
+#   "Agent checks" run the deploy started), run the app's standing suite against dev, and record
+#   the result as the commit status `dev-proven` on the commit dev runs: the head of the newest
+#   run of @@DEPLOY_WF@@ that deployed (not main's head, which may not have reached dev). Success
+#   when the suite passes and every [dev] item of the pull requests since the last decided proof
+#   is proven; pending while one is still open; failure when the suite or one of them failed.
+# - decide: .github/agent-runner/promote.py next reads main's newest commits and says what to do:
+#   promote the newest dev-proven commit; wait, with a ready-for-human issue, for the owner on a
+#   one-way door; or, when dev's newest proof failed, freeze (prod stays put) with a
+#   ready-for-agent issue, and after 4 hours of red open a revert pull request of the offending merge.
+# - promote: the only job with the prod environment's secrets. It runs the app's PROMOTE_COMMAND
+#   (a variable of the prod environment) with SHA and PROMOTE_SECRET (a secret of the prod
+#   environment) set, reusing the build dev ran, and records
+#   `prod-promoted` on that commit. No agent runs in it.
+# - approve: the owner's `approve` comment on a waiting issue records `promotion-approved`.
+# Issues and the revert pull request are made with the owner's WORKFLOW_INSTALL_TOKEN, so they start
+# the agent and CI, which ones made with the built-in token would not.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+on:
+  workflow_run:
+    workflows: ['Agent checks']
+    types: [completed]
+  schedule:
+    - cron: '17 * * * *'
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions: {}
+
+# No workflow-level concurrency: a group keeps one pending run, so every issue comment or hourly
+# run would cancel a queued proof. decide and promote share a group of their own instead.
+
+jobs:
+  prove:
+    # Only the Agent checks run a dev deploy started, once it has settled the [dev] items.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    concurrency:
+      group: agent-promote-prove
+      cancel-in-progress: false
+    steps:
+      # The commit dev runs: the newest successful deploy whose acceptance (or verify, smoke, test)
+      # job ran, the test agent-checks.yml uses, as a deploy also ends "success" when it skips. A
+      # commit whose proof is already decided is not proved again: that would move its red_since.
+      - name: The commit dev runs
+        id: dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_WF: '@@DEPLOY_WF@@'
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          sha=""
+          for run in $(gh run list -R "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WF" --branch "$BRANCH" --status success \
+                         --limit 10 --json databaseId,headSha -q '.[] | "\(.databaseId):\(.headSha)"'); do
+            ran=$(gh run view "${run%%:*}" -R "$GITHUB_REPOSITORY" --json jobs --jq '
+              [.jobs[] | select(.name | test("accept|verif|smoke|test"; "i"))] as $a
+              | (if ($a | length) > 0 then $a else .jobs end)
+              | map(select(.conclusion != "skipped")) | length')
+            if (( ran > 0 )); then sha="${run#*:}"; break; fi
+          done
+          [[ -n "$sha" ]] || { echo "no deploy of $BRANCH that deployed: nothing to prove"; exit 0; }
+          decided=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" \
+            -q '[.[] | select(.context == "dev-proven")][0].state // ""')
+          if [[ "$decided" == success || "$decided" == failure ]]; then echo "$sha is already dev-proven $decided"; exit 0; fi
+          echo "dev runs $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # Checked out even with nothing to prove, so the app's setup steps below find their files.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.dev.outputs.sha || github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+@@SETUP@@
+      - name: Standing suite against dev
+        id: suite
+        if: steps.dev.outputs.sha != ''
+        continue-on-error: true
+        # A job sees its environment's secrets only as mapped here: DEV_PROOF_SECRET, a secret of
+        # the dev environment, is the one the suite gets (several can go in it as JSON or dotenv).
+        env:
+          DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
+          DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEV_PROOF_COMMAND" ]]; then echo "::warning::no DEV_PROOF_COMMAND variable: only the [dev] items prove this commit"; exit 0; fi
+          bash -c "$DEV_PROOF_COMMAND"
+      - name: Record dev-proven
+        if: steps.dev.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.dev.outputs.sha }}
+          SUITE: ${{ steps.suite.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 .github/agent-runner/owner-checks.py list --kind dev > "$RUNNER_TEMP/items.jsonl"
+          python3 .github/agent-runner/promote.py record "$SHA" "$SUITE" "$RUNNER_TEMP/items.jsonl" "$RUN_URL"
+
+  approve:
+    if: >-
+      github.event_name == 'issue_comment' && contains(github.event.issue.labels.*.name, 'promotion-hold') &&
+      github.event.comment.user.login == github.repository_owner && startsWith(github.event.comment.body, 'approve')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ github.event.issue.body }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          sha="$(sed -nE 's/.*<!-- promotion-hold: ([0-9a-f]{40}) -->.*/\1/p' <<<"$BODY" | head -1)"
+          [[ -n "$sha" ]] || { echo "::error::issue #$ISSUE names no commit"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=success -f context=promotion-approved \
+            -f description="The owner approved promoting this one-way door (#$ISSUE)" >/dev/null
+          gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" --reason completed --comment "Approved: promotion goes on."
+
+  decide:
+    needs: [prove, approve]
+    if: >-
+      always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      (github.event_name != 'issue_comment' || needs.approve.result == 'success') &&
+      (github.event_name != 'workflow_run' || needs.prove.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      action: ${{ steps.next.outputs.action }}
+      sha: ${{ steps.next.outputs.sha }}
+    steps:
+      # All of main: a revert is made from it.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          d="$(python3 .github/agent-runner/promote.py next)"
+          echo "$d"
+          echo "action=$(jq -r .action <<<"$d")" >> "$GITHUB_OUTPUT"
+          echo "sha=$(jq -r '.sha // .offending // ""' <<<"$d")" >> "$GITHUB_OUTPUT"
+          echo "decision=$(jq -c . <<<"$d")" >> "$GITHUB_OUTPUT"
+      # Freeze, wait and revert each file at most one issue or pull request per commit.
+      - name: Tell the owner and the agent
+        if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait' || steps.next.outputs.action == 'revert'
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          DECISION: ${{ steps.next.outputs.decision }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ -n "${GH_TOKEN:-}" ]] || { echo "::error::the WORKFLOW_INSTALL_TOKEN secret is not set"; exit 1; }
+          python3 .github/agent-runner/promote.py tell "$DECISION"
+
+  promote:
+    needs: decide
+    if: needs.decide.outputs.action == 'promote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      statuses: write
+      deployments: read
+    steps:
+      # A job sees its environment's secrets only as mapped here: PROMOTE_SECRET, a secret of the
+      # prod environment, is the one the command gets (several can go in it as JSON or dotenv).
+      - name: Promote the commit dev proved
+        env:
+          SHA: ${{ needs.decide.outputs.sha }}
+          PROMOTE_COMMAND: ${{ vars.PROMOTE_COMMAND }}
+          PROMOTE_SECRET: ${{ secrets.PROMOTE_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -n "$PROMOTE_COMMAND" ]] || { echo "::error::the prod environment has no PROMOTE_COMMAND variable"; exit 1; }
+          bash -c "$PROMOTE_COMMAND"
+      - name: Record prod-promoted
+        env:
+          SHA: ${{ needs.decide.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=prod-promoted \
+            -f target_url="$RUN_URL" -f description="Promoted to prod" >/dev/null

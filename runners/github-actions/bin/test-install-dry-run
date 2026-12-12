@@ -237,6 +237,59 @@ run: pnpm install --frozen-lockfile" \
     'package.json={"name": "pnpm-app", "private": true}' "pnpm-lock.yaml=lockfileVersion: '9.0'"
 fi
 
+# Promotion (ADR 0006) is offered to an app with a deployed environment, and only to it: the go
+# fixture has a dev deploy (deploy-dev.yml) and gets agent-promote.yml, whose only job with the
+# prod environment is the one that promotes; the node fixture has none and gets no promotion.
+if (( ! UPDATE )); then
+  g="$GOLDEN/go.txt"
+  prod_jobs="$(awk '/^===== / {wf = $2} wf ~ /agent-promote/ && /^  [a-z]+:$/ {job = $1} wf ~ /agent-promote/ && /environment: prod/ {print job}' "$g")"
+  if ! grep -q '^===== .github/workflows/agent-promote.yml$' "$g"; then
+    echo "FAIL  go: has a dev deploy, but agent-promote.yml is not installed"; FAILED=1
+  elif [[ "$prod_jobs" != "promote:" ]]; then
+    echo "FAIL  go: the prod environment is given to jobs other than promote: $prod_jobs"; FAILED=1
+  elif grep -A40 '^  promote:$' "$g" | sed '/^  [a-z]*:$/q' | grep -q 'claude-code-action'; then
+    echo "FAIL  go: an agent runs in the job with the prod environment's secrets"; FAILED=1
+  else
+    echo "ok    go: a dev deploy gets promotion, and only its promote job has the prod environment"
+  fi
+  # The wiring the decision's tests cannot see: what dev runs comes from the app's own deploy
+  # workflow, and only the owner's comment on a promotion-hold issue approves a one-way door.
+  promote_wf="$(awk '/^===== / {on = ($2 ~ /agent-promote/)} on' "$g")"
+  if ! grep -qF "DEPLOY_WF: 'Deploy to dev'" <<<"$promote_wf" || ! grep -qF 'gh run list -R "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WF"' <<<"$promote_wf"; then
+    echo "FAIL  go: prove does not read the commit dev runs from the dev deploy (Deploy to dev)"; FAILED=1
+  else
+    echo "ok    go: prove records the commit the dev deploy (Deploy to dev) deployed, not main's head"
+  fi
+  approve_if="$(sed -n '/^  approve:$/,/^    runs-on:/p' <<<"$promote_wf")"
+  if ! grep -qF "github.event.comment.user.login == github.repository_owner" <<<"$approve_if" || ! grep -qF "'promotion-hold')" <<<"$approve_if"; then
+    echo "FAIL  go: approve is not limited to the owner's comment on a promotion-hold issue"; FAILED=1
+  else
+    echo "ok    go: only the owner's comment on a promotion-hold issue approves a one-way door"
+  fi
+  if grep -q '^concurrency:' <<<"$promote_wf"; then
+    echo "FAIL  go: agent-promote.yml has a workflow-level concurrency group: a comment or the hourly run would cancel a queued proof"; FAILED=1
+  else
+    echo "ok    go: agent-promote.yml serializes only decide and promote, so no comment cancels a queued proof"
+  fi
+  # A job sees an environment's secret only where a step maps it: the promote command gets prod's
+  # PROMOTE_SECRET and the standing suite dev's DEV_PROOF_SECRET, each in its own step and nowhere else.
+  step_with() { awk -v want="$1" '/^  [a-z]+:$/ {job = $1} /^      - / {step = $0} index($0, want) {print job " " step}' <<<"$promote_wf" | sort -u; }
+  if [[ "$(step_with 'PROMOTE_SECRET: ${{ secrets.PROMOTE_SECRET }}')" != "promote:       - name: Promote the commit dev proved" ]] ||
+     [[ "$(step_with 'DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}')" != "prove:       - name: Standing suite against dev" ]] ||
+     [[ "$(grep -c 'secrets\.\(PROMOTE\|DEV_PROOF\)_SECRET' <<<"$promote_wf")" != 2 ]]; then
+    echo "FAIL  go: PROMOTE_SECRET reaches only the promote command, DEV_PROOF_SECRET only the standing suite"; FAILED=1
+  else
+    echo "ok    go: the promote command gets prod's PROMOTE_SECRET and the standing suite dev's DEV_PROOF_SECRET, nothing else does"
+  fi
+  for app in node pnpm neither; do
+    if grep -q 'agent-promote' "$GOLDEN/$app.txt"; then
+      echo "FAIL  $app: no dev deploy, but promotion is installed"; FAILED=1
+    else
+      echo "ok    $app: no dev deploy, no promotion"
+    fi
+  done
+fi
+
 # The Claude login for the app (docs/adr/0007): off by default, so no golden file has it. With the
 # repository variable AGENT_CLAUDE_LOGIN at true the installer gives every job that runs Claude
 # the login step before Claude starts, gated on the same variable at run time, and a step that

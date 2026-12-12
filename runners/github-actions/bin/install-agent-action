@@ -21,6 +21,9 @@
 #      reads the issue, agent-review and agent-update-branch the pull request's changed files,
 #      against MACOS_PATHS (the Xcode project's folder plus the `/**` paths of the workflows
 #      that build it). agent-mention, which can't know ahead, stays on macOS.
+#      An app with a dev deploy (a workflow whose name says deploy and dev) also gets
+#      agent-promote.yml and .github/agent-runner/promote.py: prod receives only commits proven
+#      on dev (the Kit's docs/adr/0006), and the promotion-hold and promotion-frozen labels.
 #      It also copies the Kit's baseline, runners/github-actions/coding-standards.md, to
 #      docs/agents/coding-standards.md, which the agent and the reviewer read.
 #   2. commits them in a worktree under <clone root>/worktrees/<app>/ci-agent-runner and opens a
@@ -427,13 +430,20 @@ render() { # template -> stdout
   local transcript="$TRANSCRIPT"
   grep -q '^@@REDACT@@$' "$1" || transcript="$REDACT$TRANSCRIPT"
   DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" DEPLOYWF_V="$deploy_wf" \
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
               s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
 }
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
+# Promotion (the Kit's ADR 0006): an app with a dev deploy gets agent-promote.yml and promote.py,
+# so prod receives only commits proven on dev. An app without one has no deployed environment to prove.
+PROMOTE=0
+if [[ -n "$deploy_wf" ]]; then
+  PROMOTE=1
+  AGENT_WORKFLOWS+=(agent-promote.yml)
+fi
 
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
@@ -463,16 +473,19 @@ mkdir -p "$WT/.github/agent-runner"
 cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+# The promotion decision agent-promote.yml runs.
+(( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The newer agent workflows join the agent entries already there: tag pins like the
 # others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).
 if [[ -f "$WT/.github/zizmor.yml" ]]; then
-  python3 - "$WT/.github/zizmor.yml" <<'PY'
+  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" <<'PY'
 import re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml"],
-        "dangerous-triggers": ["agent-checks.yml"]}
-why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action)."}
+promote = sys.argv[2] == "1"
+want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml"] + (["agent-promote.yml"] if promote else []),
+        "dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else [])}
+why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml and agent-promote.yml run main's copy after the dev deploy (workflow_run) and\n      # act on issue comments only from the repository owner (install-agent-action)."}
 for rule, files in want.items():
     try:
         i = lines.index(f"  {rule}:")
@@ -515,6 +528,7 @@ else
 - \`agent-checks.yml\`: keeps the one \`Owner checks\` issue: a merged pull request's checks after merge join it, an agent proves the dev checks after each deploy to dev, and a \`fail <id>: ...\` comment becomes a bug.
 - \`agent-architecture.yml\`: where the variable \`AGENT_ARCHITECTURE_REVIEW\` is \`true\`, each weekday an agent proposes one deepening opportunity as a \`grill-ready\` spec, up to 10 open.
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
+$( (( PROMOTE )) && echo "- \`agent-promote.yml\`: prod receives only commits proven on dev. After each dev deploy the standing suite (the \`DEV_PROOF_COMMAND\` variable) and the [dev] checks record \`dev-proven\` on the commit; the newest proven commit is promoted with the prod environment's \`PROMOTE_COMMAND\`. A one-way door waits for the owner's \`approve\`; a red dev freezes promotion and, after 4 hours, opens a revert. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret and a \`prod\` environment.")
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
@@ -525,6 +539,9 @@ The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub 
 fi
 
 # --- 3. labels -----------------------------------------------------------------
+PROMOTE_LABELS=()
+(( PROMOTE )) && PROMOTE_LABELS=("promotion-hold|d93f0b|Promotion waits for the owner's approve on a one-way door (agent-promote.yml)"
+                                 "promotion-frozen|b60205|Dev's proof failed, so promotion to prod is frozen (agent-promote.yml)")
 labels="$(gh label list --repo "$REPO" --limit 200 --json name -q '.[].name')"
 for spec in "ready-for-agent|0e8a16|Fully specified, ready for an AFK agent" \
             "ready-for-human|d93f0b|Requires human implementation" \
@@ -533,7 +550,8 @@ for spec in "ready-for-agent|0e8a16|Fully specified, ready for an AFK agent" \
             "needs-owner|b60205|Reviewed by the agent, but merging needs the owner" \
             "owner-checks|c5def5|The one issue that lists every check after a merge" \
             "grill-ready|bfd4f2|Discovery written down: grill it with /grill-with-docs before anyone builds it" \
-            "source:architecture-review|5319e7|Proposed by the weekday architecture review (agent-architecture.yml)"; do
+            "source:architecture-review|5319e7|Proposed by the weekday architecture review (agent-architecture.yml)" \
+            ${PROMOTE_LABELS[@]+"${PROMOTE_LABELS[@]}"}; do
   IFS='|' read -r name color desc <<<"$spec"
   if grep -qx "$name" <<<"$labels"; then echo "label $name: exists"
   else gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" >/dev/null && echo "label $name: created"; fi
