@@ -271,6 +271,7 @@ jobs:
             worth pushing), comment on the issue with what you tried and where it stuck, and run
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
 
+@@REDACT@@
       # The prompt tells the agent to open a pull request or park the issue. This makes
       # sure one of the two happened, so a run never ends silently.
       - name: Check the result
