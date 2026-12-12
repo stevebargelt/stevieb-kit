@@ -550,7 +550,8 @@ jobs:
               f = todo.pop()
               text = git("show", f"{ref}:{f}").decode("utf-8", "replace")
               text = re.sub(r"(?ms)^ *(```|~~~).*?^ *\1[^\n]*$", "", text)
-              text = re.sub(r"(`+)[^`]*?\1", "", text)
+              # A code span ends with its line: a stray backtick never hides the imports after it.
+              text = re.sub(r"(`+)[^`\n]*?\1", "", text)
               for m in re.finditer(r"(?:^|(?<=\s))@(\S+)", text):
                   for name in {m.group(1), m.group(1).rstrip(".,;:!?)]'\"")}:
                       if not name or name.startswith(("/", "~")):
