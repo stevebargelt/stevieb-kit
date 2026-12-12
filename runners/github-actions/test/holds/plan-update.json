@@ -1,0 +1,6 @@
+{"format_version": "1.2", "resource_changes": [
+  {"address": "azurerm_postgresql_flexible_server.db", "mode": "managed", "type": "azurerm_postgresql_flexible_server", "name": "db",
+   "change": {"actions": ["update"]}},
+  {"address": "azurerm_container_app.api", "mode": "managed", "type": "azurerm_container_app", "name": "api",
+   "change": {"actions": ["delete", "create"]}}
+]}

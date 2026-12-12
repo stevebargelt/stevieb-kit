@@ -262,14 +262,19 @@ GH
   if ! PATH="$T/login-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run > "$T/login.txt" 2> "$T/login.err"; then
     echo "FAIL  claude login: the dry run failed"; sed 's/^/        /' "$T/login.err"; FAILED=1
   else
-    # Per job: the login step comes before Claude, and the redact step, once, before the result
-    # check (when the job has one) and before the transcript is saved.
+    # Per job: the login step comes before Claude, and the redact step, once per Claude run and
+    # for that run's execution file, before the result check (when the job has one) and before
+    # the transcript is saved.
     bad="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1; login = 0; claude = 0; redact = 0}
+                /^      - id: / {id = $3}
                 /- name: Claude login for the app$/ {login = 1}
-                /uses: anthropics\/claude-code-action/ {claude = 1; if (!login) print wf " " job " runs Claude before the login step"}
-                /- name: Keep the Claude token out of the transcript$/ {if (redact) print wf " " job " takes the token out of the transcript twice"; redact = 1}
+                /uses: anthropics\/claude-code-action/ {claude = 1; redact = 0; cid = id; if (!login) print wf " " job " runs Claude before the login step"}
+                rif {rif = 0; if (index($0, "steps." cid ".outputs.execution_file") == 0) print wf " " job " takes the token out of another step than " cid "\x27s transcript"}
+                /- name: Keep the Claude token out of the transcript$/ {if (redact) print wf " " job " takes the token out of the same transcript twice"; redact = 1; rif = 1}
                 /- name: (Check the result|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the token is taken out"}' "$T/login.txt" | sort -u)"
-    jobs="$(grep -c 'uses: anthropics/claude-code-action' "$T/login.txt")"
+    # Jobs that run Claude, not Claude steps: a job's one login step serves all of its Claude runs.
+    jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
+                 /uses: anthropics\/claude-code-action/ {print wf " " job}' "$T/login.txt" | sort -u | wc -l | tr -d ' ')"
     gated="$(grep -A1 -- '- name: Claude login for the app$' "$T/login.txt" | grep -c "if: vars.AGENT_CLAUDE_LOGIN == 'true'")"
     if [[ -n "$bad" ]]; then
       echo "FAIL  claude login: $bad"; FAILED=1

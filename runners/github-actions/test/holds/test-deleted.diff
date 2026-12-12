@@ -1,0 +1,11 @@
+diff --git a/src/cook.test.ts b/src/cook.test.ts
+deleted file mode 100644
+index 3333333..0000000
+--- a/src/cook.test.ts
++++ /dev/null
+@@ -1,5 +0,0 @@
+-import { cook } from "./cook";
+-
+-test("cook starts cold", () => {
+-  expect(cook().temp).toBe(0);
+-});
