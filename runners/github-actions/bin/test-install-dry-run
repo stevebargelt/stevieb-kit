@@ -165,6 +165,161 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# A Vercel app (vercel.json) gets agent-vercel-preview.yml, and no other app does (ADR 0006,
+# rule 1). The Vercel token is account-wide and could deploy prod, so in every golden file
+# secrets.VERCEL_TOKEN appears only in a step's own env, in agent-vercel-preview.yml's settings
+# and deploy jobs, which name the vercel-preview environment; no job that names that environment
+# runs Claude, checks out the pull request's code or builds it (a build's code could otherwise
+# reach a later step holding the token through $GITHUB_ENV, $GITHUB_PATH or a patched CLI); no
+# workflow hands every secret on; and the agent is told to prove web changes against the preview
+# URL for its head SHA.
+if (( ! UPDATE )); then
+  token_leaks() { # golden file -> one line per way the Vercel token could reach an agent
+    awk '
+      /^===== / {wf = $2; job = ""; injobs = 0; stepenv = 0; next}
+      /^jobs:$/ {injobs = 1; next}
+      injobs && /^  [A-Za-z0-9_-]+:$/ {job = $1; sub(/:$/, "", job); stepenv = 0; next}
+      /^      - / {stepenv = 0}
+      /^        env:$/ {stepenv = 1; next}
+      /^        [A-Za-z_-]+:/ {stepenv = 0}
+      /^    environment: vercel-preview$/ {envjob[wf " " job] = 1}
+      /uses: anthropics\/claude-code-action|claude-code|claude -p/ {claude[wf " " job] = 1}
+      /uses: actions\/checkout|vercel build/ {prcode[wf " " job] = 1}
+      /secrets: inherit|toJSON\(secrets\)|secrets\[/ {print "every secret is handed on: " wf " job " job ": " $0}
+      /secrets\.VERCEL_TOKEN/ {
+        if (wf != ".github/workflows/agent-vercel-preview.yml" || (job != "settings" && job != "deploy") || !stepenv)
+          print "the token is outside a settings or deploy step'"'"'s env: " wf " job " job ": " $0
+        tokjob[wf " " job] = 1
+      }
+      END {
+        for (j in tokjob) if (!envjob[j]) print "the token is in a job without environment vercel-preview: " j
+        for (j in envjob) if (claude[j]) print "a job in environment vercel-preview runs Claude: " j
+        for (j in envjob) if (prcode[j]) print "a job in environment vercel-preview checks out or builds the pull request: " j
+      }' "$1"
+  }
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    has_wf=0; grep -qx '===== .github/workflows/agent-vercel-preview.yml' "$g" && has_wf=1
+    vercel=0; [[ -n "$(find "$FIXTURES/$app" -name vercel.json -not -path '*/node_modules/*' 2>/dev/null)" ]] && vercel=1
+    if (( has_wf != vercel )); then
+      echo "FAIL  $app: vercel.json $( ((vercel)) && echo is || echo is not ) there, but agent-vercel-preview.yml $( ((has_wf)) && echo is || echo is not ) written"; FAILED=1; continue
+    fi
+    bad="$(token_leaks "$g")"
+    if [[ -n "$bad" ]]; then
+      echo "FAIL  $app: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
+    elif (( ! vercel )); then
+      echo "ok    $app: no vercel.json, no preview workflow"
+    elif ! grep -q 'secrets\.VERCEL_TOKEN' "$g"; then
+      echo "FAIL  $app: agent-vercel-preview.yml never reads the token"; FAILED=1
+    elif ! grep -q 'vercel deploy --prebuilt --token' "$g" || grep -qE 'vercel (deploy|promote).*--prod' "$g"; then
+      echo "FAIL  $app: the preview is not deployed with vercel deploy --prebuilt, or something deploys prod"; FAILED=1
+    elif [[ "$(awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g" | grep -c 'vercel-preview sha=')" != 1 ]]; then
+      echo "FAIL  $app: agent.yml does not tell the agent to prove web changes against the preview URL"; FAILED=1
+    else
+      echo "ok    $app: a preview job holds the Vercel token, and the agent gets only its URL"
+    fi
+  done
+  # The check catches a leak: the token in a Claude step's env, in a job's env, in a job
+  # without the environment, the build in that environment, every secret handed on, or
+  # Claude in that environment each fail it.
+  leak_case() { # name, workflow text
+    printf '%s\n' "$2" > "$T/leak.txt"
+    if [[ -n "$(token_leaks "$T/leak.txt")" ]]; then echo "ok    token check: catches $1"
+    else echo "FAIL  token check: misses $1"; FAILED=1; fi
+  }
+  leak_case "the token in an agent's step" '===== .github/workflows/agent.yml
+jobs:
+  agent:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "the token in the deploy job's env" '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    environment: vercel-preview
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "a deploy job without the environment" '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    steps:
+      - run: vercel deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "the build in the preview environment" '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    environment: vercel-preview
+    steps:
+      - run: vercel build
+      - run: vercel deploy --prebuilt
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "every secret handed to a reusable workflow" '===== .github/workflows/agent.yml
+jobs:
+  agent:
+    uses: ./.github/workflows/other.yml
+    secrets: inherit'
+  leak_case "Claude in the preview environment" '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    environment: vercel-preview
+    steps:
+      - uses: anthropics/claude-code-action@v1
+      - run: vercel deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+
+  # vercel.json at the root: every pull request gets a preview (no paths filter), built from
+  # the root with the root's .nvmrc. No fixture takes this branch, so it is built here.
+  root="$T/code/rootvercel"
+  git init -q --bare "$T/origins/rootvercel.git"; git clone -q "$T/origins/rootvercel.git" "$root" 2>/dev/null
+  printf '{}\n' > "$root/vercel.json"; printf '{"name":"web","private":true}\n' > "$root/package.json"; printf '22\n' > "$root/.nvmrc"
+  ( cd "$root" && git add -A && git commit -q -m fixture && git push -q origin main )
+  if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" rootvercel --dry-run > "$T/rootvercel.txt" 2> "$T/rootvercel.err"; then
+    echo "FAIL  root vercel.json: the dry run failed"; sed 's/^/        /' "$T/rootvercel.err"; FAILED=1
+  else
+    wf="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-vercel-preview.yml")} on' "$T/rootvercel.txt")"
+    on_block="$(awk '/^on:$/ {on = 1; next} /^[a-z]/ {on = 0} on' <<<"$wf")"
+    bad="$(token_leaks "$T/rootvercel.txt")"
+    if [[ -z "$wf" ]]; then
+      echo "FAIL  root vercel.json: agent-vercel-preview.yml is not written"; FAILED=1
+    elif [[ "$on_block" != "  pull_request:"$'\n'"    types: [opened, synchronize, reopened, ready_for_review]" ]]; then
+      echo "FAIL  root vercel.json: the trigger is not every pull request:"; sed 's/^/        /' <<<"$on_block"; FAILED=1
+    elif ! grep -qx '          path: ./.vercel' <<<"$wf" || ! grep -qx '        working-directory: .' <<<"$wf" \
+         || ! grep -qx '          node-version-file: .nvmrc' <<<"$wf"; then
+      echo "FAIL  root vercel.json: the build does not run from the root with the root's .nvmrc"; FAILED=1
+    elif [[ -n "$bad" ]]; then
+      echo "FAIL  root vercel.json: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
+    else
+      echo "ok    root vercel.json: every pull request gets a preview, built from the root"
+    fi
+  fi
+
+  # The settings step refuses to call Vercel without the token and both IDs: with an ID
+  # missing, vercel pull --yes would link a project of its own and deploy would upload there.
+  awk '/- name: Read the project.s Preview settings$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/vercel.txt" > "$T/settings.sh"
+  mkdir -p "$T/vercel-bin"; printf '#!/bin/sh\ntouch "%s/vercel-called"\n' "$T" > "$T/vercel-bin/vercel"; chmod +x "$T/vercel-bin/vercel"
+  settings_case() { # name, want (calls|refuses), token, org, project
+    rm -f "$T/vercel-called"
+    PATH="$T/vercel-bin:$PATH" RUNNER_TEMP="$T/runner" VERCEL_TOKEN="$3" VERCEL_ORG_ID="$4" VERCEL_PROJECT_ID="$5" \
+      bash "$T/settings.sh" > "$T/settings.out" 2>&1; local rc=$? got=refuses
+    [[ -f "$T/vercel-called" ]] && got=calls
+    if [[ "$got" == "$2" ]] && { [[ "$2" == calls ]] || (( rc != 0 )); }; then echo "ok    settings: $1"
+    else echo "FAIL  settings: $1: it $got Vercel (exit $rc)"; sed 's/^/        /' "$T/settings.out"; FAILED=1; fi
+  }
+  if ! grep -q 'vercel pull' "$T/settings.sh"; then
+    echo "FAIL  settings: could not find the Read the project's Preview settings step in test/golden/vercel.txt"; FAILED=1
+  else
+    settings_case "the token and both IDs call Vercel" calls tok org prj
+    settings_case "no token refuses" refuses "" org prj
+    settings_case "no VERCEL_ORG_ID refuses" refuses tok "" prj
+    settings_case "no VERCEL_PROJECT_ID refuses" refuses tok org ""
+  fi
+fi
+
 # setup-node v5 caches with the package manager package.json names unless told not to, and
 # dies when that one is not installed yet (riffbook, pnpm, #98). In each golden file every
 # setup-node step turns package-manager-cache off; in the pnpm app pnpm is set up before
