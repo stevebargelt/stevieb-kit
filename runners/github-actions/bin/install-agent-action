@@ -222,14 +222,12 @@ EOF
 fi
 
 # Paths whose changes always wait for the owner (agent-review.yml): workflows and staged
-# workflows (agent-install-workflows.yml), plus any Terraform roots and database migrations
-# the app has.
+# workflows (agent-install-workflows.yml). Terraform and migrations are not held by path: the
+# review holds them only on a one-way door, from the plan JSON and the SQL
+# (templates/agent-runner/holds.py, the Kit's docs/adr/0006).
 HOLD='^\.github/workflows/|^\.github/staged-workflows/'
-for d in $(grep -E '\.tf$' <<<"$FILES" | awk -F/ 'NF>2{print $1"/"$2} NF<=2{print $1}' | sort -u); do
-  HOLD+="|^${d//./\\.}/"
-done
-has '(^|/)migrations/' && HOLD+='|(^|/)migrations/'
-has '(^|/)supabase/' && HOLD+='|(^|/)supabase/'
+# The app's Terraform roots, which the review plans when a pull request changes them.
+TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | awk -F/ 'NF>2{print $1"/"$2} NF<=2{print $1}' | sort -u | paste -sd' ' - || true)"
 # Mutation testing (wiki/mutation-testing.md): its config decides what is reported, so the owner reviews it.
 has '(^|/)stryker\.(conf|config)\.' && HOLD+='|(^|/)stryker\.'
 has '^tools/mutation/' && HOLD+='|^tools/mutation/'
@@ -372,12 +370,15 @@ APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 # age key (repository variable AGENT_LOG_KEY, set below), saved as a 30-day artifact named
 # agent-transcript-<issue or PR number>-<workflow>-<run>-<attempt>. A public repository's
 # artifacts are public, so the transcript never leaves the runner unencrypted. bin/agent-logs
-# fetches and decrypts them. "@@TRANSCRIPT <label>@@" in a template becomes these steps.
+# fetches and decrypts them. "@@TRANSCRIPT <label>@@" in a template becomes these steps, for
+# the Claude step with id `claude`; "@@TRANSCRIPT@<id> <label>@@", for the one with id <id>.
 # First, the run's usage: templates/agent-runner/agent-usage.py, inlined, prints one
 # `::notice title=agent-usage::{"turns":…,"costUsd":…,"input":…,"output":…,"durationMs":…}`
 # annotation from the execution file's result message, which the Kit's pulse reads. It never
 # fails the job and names no model. With the Claude login on, the redact step goes first, unless
 # the template already placed it with @@REDACT@@ (before its result check): see render().
+# agent-review.yml has no @@REDACT@@: its two Claude steps (the review, the second review) each
+# get the redact step before their own transcript, and its result check comes after both.
 usage_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-usage.py")"
 TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
       - name: Report the usage
@@ -423,14 +424,15 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 "
 
 render() { # template -> stdout
-  # The redact step runs once per job: where the template puts @@REDACT@@, else before the transcript steps.
+  # The redact step runs once per Claude step: where the template puts @@REDACT@@, else before
+  # each Claude step's transcript steps (for @@TRANSCRIPT@<id>@@, redacting step <id>'s file).
   local transcript="$TRANSCRIPT"
   grep -q '^@@REDACT@@$' "$1" || transcript="$REDACT$TRANSCRIPT"
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" \
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" \
   MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
-              s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
+              s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e' "$1"
 }
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
@@ -461,6 +463,8 @@ mkdir -p "$WT/docs/agents"
 # The tool that keeps the Owner checks issue (agent-checks.yml).
 mkdir -p "$WT/.github/agent-runner"
 cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
+# The hold rules agent-review.yml reads from main (holds.py --help).
+cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions

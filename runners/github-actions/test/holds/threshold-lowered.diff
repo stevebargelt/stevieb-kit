@@ -1,0 +1,10 @@
+diff --git a/stryker.config.json b/stryker.config.json
+index 5555555..6666666 100644
+--- a/stryker.config.json
++++ b/stryker.config.json
+@@ -2,5 +2,5 @@
+   "thresholds": {
+-    "break": 80
++    "break": 60
+   }
+ }

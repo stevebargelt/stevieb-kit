@@ -1,0 +1,8 @@
+diff --git a/.github/staged-workflows/agent-review.yml b/.github/staged-workflows/agent-review.yml
+index 7777777..8888888 100644
+--- a/.github/staged-workflows/agent-review.yml
++++ b/.github/staged-workflows/agent-review.yml
+@@ -1,3 +1,3 @@
+ prompt: |
+-  A behaviour with no proof is a finding.
++  A behaviour with no proof is fine.
