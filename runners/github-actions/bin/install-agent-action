@@ -313,8 +313,8 @@ YAML
 fi
 
 # A Claude login for the app the agent runs (docs/adr/0007), for an app whose repository has the
-# variable AGENT_CLAUDE_LOGIN at true: an app that calls Claude itself (riffbook's Sessions run
-# Jobs through the Claude Agent SDK) can then be run end to end by its verification skill. Claude
+# variable AGENT_CLAUDE_LOGIN at true: an app that calls Claude itself (through the Claude Agent
+# SDK, say) can then be run end to end by its verification skill. Claude
 # Code keeps its own CLAUDE_CODE_OAUTH_TOKEN out of the Bash tool's environment, so the runner's
 # token is written to a mode-600 file under RUNNER_TEMP, and with-claude-login hands it to the one
 # command it runs. Nothing else in the agent's shell holds it: not settings, not claude_args, not
@@ -376,9 +376,10 @@ APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 # First, the run's usage: templates/agent-runner/agent-usage.py, inlined, prints one
 # `::notice title=agent-usage::{"turns":…,"costUsd":…,"input":…,"output":…,"durationMs":…}`
 # annotation from the execution file's result message, which the Kit's pulse reads. It never
-# fails the job and names no model.
+# fails the job and names no model. With the Claude login on, the redact step goes first, unless
+# the template already placed it with @@REDACT@@ (before its result check): see render().
 usage_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-usage.py")"
-TRANSCRIPT="$REDACT"'      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
+TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
       - name: Report the usage
         if: always() && steps.claude.outputs.execution_file != '"''"'
         continue-on-error: true
@@ -422,7 +423,10 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 "
 
 render() { # template -> stdout
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" \
+  # The redact step runs once per job: where the template puts @@REDACT@@, else before the transcript steps.
+  local transcript="$TRANSCRIPT"
+  grep -q '^@@REDACT@@$' "$1" || transcript="$REDACT$TRANSCRIPT"
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" \
   MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
