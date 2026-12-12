@@ -204,6 +204,7 @@ grep -B3 'bash "$RUNNER_TEMP/base-docs.sh" use' "$REVIEW" | grep -q 'id: base-do
   && [[ "$use" == 2 ]] && grep -q '|| bash "$RUNNER_TEMP/base-docs.sh" restore' "$REVIEW" \
   && grep -A2 '^ *bash "$RUNNER_TEMP/base-docs.sh" restore$' "$REVIEW" | tail -1 | grep -q 'base-docs.sh" use' \
   && [[ $(grep -c 'CLAUDE.local.md, `.claude/`, `.mcp.json`' "$REVIEW") == 2 ]] \
+  && [[ $(grep -c 'runner.temp }}/base-docs.list`; a fix to a listed file is never committed\|runner.temp }}/base-docs.list` (`tr' "$REVIEW") == 2 ]] \
   && ok || no "agent-review.yml does not swap in main's instruction files before each review (uses: $use)"
 
 CASE="large fixes from a first review that no second review followed hold"
