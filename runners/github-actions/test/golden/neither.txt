@@ -2396,7 +2396,8 @@ name: Agent verify upkeep
 #     last upkeep's pull request (a verify/upkeep-* branch) is still open, or when
 #     nothing a user touches changed since the last upkeep (the newest commit on main touching
 #     .claude/skills/verify-*) and no pull request merged since then has an Evidence line
-#     `verify: map drift, <feature>` (agent.yml's verify step writes it). "Changed" means a commit
+#     `verify: map drift, <feature>` (the runner's verify step, Kit #85, is to write it; until it
+#     does, nothing does, and only app changes start an upkeep). "Changed" means a commit
 #     since then outside .claude/, .github/, docs/ and tests. It also picks the runner: MACOS_RUNNER
 #     when the skill has iOS features and MACOS_RUNNER is set, else Linux.
 #   upkeep: the agent run.
