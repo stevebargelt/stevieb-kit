@@ -10,8 +10,10 @@ name: CI
 #     collaborators-only, never replaces an account-wide interaction limit or shortens one, leaves a
 #     private repository alone, and fails when a setting does not take
 #     (runners/github-actions/bin/test-repo-lockdown);
-#   - the runner's install-workflows move step passes its test
-#     (runners/github-actions/bin/test-install-workflows);
+#   - the runner's install-workflows move step, for staged workflows and staged skills, passes its
+#     test (runners/github-actions/bin/test-install-workflows);
+#   - the runner's verify upkeep plan skips and runs when it should, on the right runner
+#     (runners/github-actions/bin/test-verify-upkeep);
 #   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
 #     protection can't be read, still uses the required checks it can read, and its installed
 #     copy matches the template (runners/github-actions/bin/test-wait-checks);
@@ -25,6 +27,10 @@ name: CI
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
 #     review reads its rules, and the instruction files the pull request changes, from main
 #     (runners/github-actions/bin/test-holds);
+#   - the runner's request-review.sh, against a stand-in `gh`, adds agent-review only when no
+#     agent-review run for the pull request is queued or in progress, its installed copy matches
+#     the template, and the installer and the agent workflows call it
+#     (runners/github-actions/bin/test-request-review);
 #   - the runner's automerge-rule.sh, against a stand-in `gh` and throwaway repositories, lets
 #     AGENT_AUTOMERGE decide until the Verification setup's Doctor first passes, then merges only on
 #     a passing, current Doctor run and holds with the reason otherwise
@@ -43,11 +49,6 @@ name: CI
 #     was not accepted (skills/create-home/scripts/test-create-home);
 #   - leave-forge's forge-to-scratch, run against a fake `forge`, writes each open ticket once
 #     and nothing when `forge` fails (skills/leave-forge/scripts/test-leave-forge);
-#   - the plugin's duplicate-issue hook, fed PreToolUse JSON with a stand-in `gh`, refuses a
-#     `gh issue create` like an open issue, an issue closed in the last 90 days or an open pull
-#     request (the #128/#130 case among them), lets one through with no match or with every
-#     candidate named on a `Not a duplicate of:` line, refuses when `gh` fails, and leaves other
-#     commands alone (hooks/test-check-duplicate-issue);
 #   - tools/model-verify's tests and type-check pass, and the committed bundle the pin-bedrock-models
 #     skill runs matches a fresh build of it (tools/model-verify/build-bundle --check);
 #   - tools/pulse's tests and type-check pass, its committed bundle matches a fresh build
@@ -57,6 +58,11 @@ name: CI
 #     Playwright and prints an `ok` line per check, then `PASS pulse live proof` (tools/pulse/live-proof);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
+#   - the plugin's duplicate-issue hook, fed PreToolUse JSON with a stand-in `gh`, refuses a
+#     `gh issue create` like an open issue, an issue closed in the last 90 days or an open pull
+#     request (the #128/#130 case among them), lets one through with no match or with every
+#     candidate named on a `Not a duplicate of:` line, refuses when `gh` fails, and leaves other
+#     commands alone (hooks/test-check-duplicate-issue);
 on:
   push:
     branches: [main]
@@ -93,12 +99,16 @@ jobs:
         run: runners/github-actions/bin/test-repo-lockdown
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
+      - name: Verify upkeep plan test
+        run: runners/github-actions/bin/test-verify-upkeep
       - name: wait-checks test
         run: runners/github-actions/bin/test-wait-checks
       - name: owner-checks test
         run: runners/github-actions/bin/test-owner-checks
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
+      - name: request-review test
+        run: runners/github-actions/bin/test-request-review
       - name: automerge-rule test
         run: runners/github-actions/bin/test-automerge-rule
       - name: agent-settings test
@@ -111,10 +121,10 @@ jobs:
         run: skills/create-home/scripts/test-create-home
       - name: leave-forge script test
         run: skills/leave-forge/scripts/test-leave-forge
-      - name: duplicate-issue hook test
-        run: hooks/test-check-duplicate-issue
       - name: pin-bedrock-models script test (the committed bundle, before any npm install)
         run: skills/pin-bedrock-models/scripts/test-pin-bedrock-models
+      - name: duplicate-issue hook test
+        run: hooks/test-check-duplicate-issue
       - name: model-verify tests, type-check and bundle is current
         working-directory: tools/model-verify
         run: |
