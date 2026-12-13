@@ -191,6 +191,14 @@ describe('stuck', () => {
   it('parked', () => {
     expect(item({ issue: issue({ labels: labels('ready-for-human') }) })!.stuck).toEqual({ sev: 'med', why: 'Agent parked it: ready-for-human', fix: 'gh issue view 39 --repo owner/acorn --web' });
   });
+
+  it('a frozen promotion (promotion-frozen), at once and in any stage before merged: prod is held (#109)', () => {
+    const frozen = { sev: 'med', why: 'Promotion frozen: a dev proof failed, so prod stays on its last promoted commit', fix: 'gh issue view 39 --repo owner/acorn --web' };
+    expect(item({ issue: issue({ labels: labels('promotion-frozen', 'ready-for-agent') }), issueEvents: [labelled('ready-for-agent', 1 * MIN)] })!.stuck).toEqual(frozen);
+    expect(item({ issue: issue({ labels: labels('promotion-frozen', 'agent-working') }), issueEvents: [labelled('agent-working', 1 * MIN)] })!.stuck).toEqual(frozen);
+    // Its fix merged: dev is proving it again, and the issue is no longer the owner's.
+    expect(item({ issue: issue({ state: 'closed', labels: labels('promotion-frozen') }), pr: pull({ state: 'closed', merged_at: ago(MIN) }) })!.stuck).toBeNull();
+  });
 });
 
 describe('a partial pull request (Part of #n)', () => {

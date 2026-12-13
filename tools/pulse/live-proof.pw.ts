@@ -187,6 +187,14 @@ test('75.1: an issue whose Part of PR is in agent review sits in Review with no 
   ok('75.1 acorn #33 (Part of #43, PR #46 in agent review) is in the Review column with no Queued row in Needs you');
 });
 
+test('109.1: a promoting repository’s row says what prod runs', async ({ page }) => {
+  await open(page);
+  await expect(page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.prod')).toHaveText('prod runs 3f9c2e1, promoted 1h 35m ago, 2 commits behind');
+  await expect(page.locator('#repos li', { hasText: 'owner/birch-app' }).locator('.prod')).toHaveText('prod runs none of the newest 50 commits');
+  await expect(page.locator('#repos li', { hasText: 'owner/cedar-api' }).locator('.prod')).toHaveCount(0);
+  ok('109.1 acorn’s Repositories row shows prod runs 3f9c2e1, 2 commits behind; a repository without promotion shows no prod');
+});
+
 test('81.1: before the first pipeline read finishes, the page already shows Now and Reading the pipeline…', async ({ page }) => {
   const slow = await startPulse({ PULSE_SAMPLE_PIPELINE_DELAY_MS: '600000' });
   try {
