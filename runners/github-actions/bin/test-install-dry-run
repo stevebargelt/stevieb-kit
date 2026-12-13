@@ -109,9 +109,10 @@ fi
 # The real install, against a gh stand-in that answers every call and logs it: without a
 # verification skill it files the ready-for-human issue once, and not while an open one with
 # that title exists; with one it files nothing. Like the real gh, `issue list` answers with the
-# matching issues as JSON and applies the caller's --jq filter (with jq). Its search matches
-# words, not the exact title, so the answer always holds an open issue whose title only starts
-# with "Create the verification skill": the installer must pick out the exact title itself.
+# open issues as JSON and applies the caller's --jq filter (with jq). The answer always holds an
+# open issue whose title only starts with "Create the verification skill": the installer must
+# pick out the exact title itself. Like GitHub's search index, a --search answer lacks the
+# issue just filed (OPEN_VERIFY), so a lookup through search would file a duplicate.
 # GH_FAIL=list or GH_FAIL=create makes that call fail, as gh does, with a message on stderr.
 mkdir -p "$T/bin-real"
 cat > "$T/bin-real/gh" <<'GH'
@@ -122,10 +123,10 @@ case "$1 $2" in
   "api graphql") echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   "issue list")
     [ "${GH_FAIL:-}" = list ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-    filter=.
-    while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter="$2"; shift; done
+    filter=. search=
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter="$2"; [ "$1" = --search ] && search=1; shift; done
     json='{"number": 3, "title": "Create the verification skill for the iOS app"}'
-    [ -n "${OPEN_VERIFY:-}" ] && json="$json, {\"number\": $OPEN_VERIFY, \"title\": \"Create the verification skill\"}"
+    [ -n "${OPEN_VERIFY:-}" ] && [ -z "$search" ] && json="$json, {\"number\": $OPEN_VERIFY, \"title\": \"Create the verification skill\"}"
     echo "[$json]" | jq -r "$filter" ;;
   "issue create")
     [ "${GH_FAIL:-}" = create ] && { echo "could not add label: 'ready-for-human' not found" >&2; exit 1; }

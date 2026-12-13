@@ -604,8 +604,9 @@ if (( HAS_VERIFY )); then
 else
   echo "$VERIFY_WARNING"
   # A lookup that fails files nothing: an empty answer from a failed call is not "no open issue",
-  # and filing on it would make a duplicate.
-  if ! open_verify="$(gh issue list --repo "$REPO" --state open --search "\"$VERIFY_TITLE\" in:title" --json number,title \
+  # and filing on it would make a duplicate. No --search: that reads GitHub's search index, which
+  # can miss an issue filed seconds ago, so a quick re-run would file a second one.
+  if ! open_verify="$(gh issue list --repo "$REPO" --state open --limit 1000 --json number,title \
     --jq ".[] | select(.title == \"$VERIFY_TITLE\") | .number" 2>/dev/null)"; then
     echo "issue \"$VERIFY_TITLE\": not created, could not list the open issues (gh issue list failed)"
   elif [[ -n "$open_verify" ]]; then
