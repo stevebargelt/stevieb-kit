@@ -267,7 +267,8 @@ jobs:
             5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`.
                Then run `gh pr merge ${{ github.event.pull_request.number }} --auto --squash`, so it merges itself once the
                required checks pass, only if all of these hold for the body as it now stands: the owner section says
-               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, and the repository variable
+               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the review you posted in
+               step 2 has both `### Standards` and `### Spec` headings, and the repository variable
                AGENT_AUTOMERGE is `true` (it is `${{ vars.AGENT_AUTOMERGE }}`). Otherwise leave it: the workflow
                adds `needs-owner` and comments the owner's steps.
 

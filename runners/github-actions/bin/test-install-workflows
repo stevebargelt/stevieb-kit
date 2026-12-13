@@ -402,6 +402,14 @@ CASE="agent-review's hold step sets REVIEW_SINCE, and \"Check the result\" runs 
 grep -qF 'echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/hold-step.sh" \
   && grep -qF 'bash "$RUNNER_TEMP/review-skill.sh"' "$T/result.sh" && ok || no "$(cat "$T/hold-step.sh" "$T/result.sh")"
 
+# With green checks, the reviewer's own `gh pr merge --auto` merges at once, before the check can
+# hold anything: so the prompt's step 5 allows auto-merge only when the review has both headings.
+CASE="agent-review's prompt turns auto-merge on only when the review has Standards and Spec"
+awk '/^ *5\. When the review is clean/ {on=1} on && /^ *$/ {exit} on' "$HOME_REPO/templates/agent-runner/agent-review.yml" \
+  | tr -s ' \n' ' ' > "$T/step5.txt"
+grep -qF 'the review you posted in step 2 has both `### Standards` and `### Spec` headings' "$T/step5.txt" \
+  && grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
+
 # enforce <skill-skipped reason or ""> <view json>: runs the "Enforce the holds" step on a pull
 # request whose body says it merges itself, with fresh logs. AUTOMERGE=true, nothing else held.
 enforce() {
