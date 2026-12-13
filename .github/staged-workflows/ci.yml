@@ -6,6 +6,10 @@ name: CI
 #   - the GitHub Actions runner's installer dry runs match their golden files, and the templates,
 #     the baseline, the skills and the golden files name models by alias only, never by full model ID
 #     (runners/github-actions/bin/test-install-dry-run);
+#   - the runner's repo-lockdown, against a stand-in `gh` that keeps state, makes a public repository
+#     collaborators-only, never replaces an account-wide interaction limit or shortens one, leaves a
+#     private repository alone, and fails when a setting does not take
+#     (runners/github-actions/bin/test-repo-lockdown);
 #   - the runner's install-workflows move step passes its test
 #     (runners/github-actions/bin/test-install-workflows);
 #   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
@@ -15,6 +19,11 @@ name: CI
 #     `Why not automated:` line (adds it failed, says why, prints it), adds one with the line as
 #     before, its --help puts the automate-first rule first, and its installed copy matches the
 #     template (runners/github-actions/bin/test-owner-checks);
+#   - the review's hold rules (holds.py) hold only where no machine can stand in for the owner:
+#     a 60-line reviewer fix gets a second review, not a hold; a Terraform plan holds only when it
+#     destroys or replaces a stateful resource; a migration only when destructive; a deleted or
+#     skipped test, a lowered threshold or an edited review prompt holds; and the review reads its
+#     rules from main (runners/github-actions/bin/test-holds);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);
@@ -61,12 +70,16 @@ jobs:
           if (( ${#scripts[@]} )); then shellcheck --severity=warning "${scripts[@]}"; fi
       - name: Installer dry runs match their golden files
         run: runners/github-actions/bin/test-install-dry-run
+      - name: repo-lockdown test
+        run: runners/github-actions/bin/test-repo-lockdown
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
       - name: wait-checks test
         run: runners/github-actions/bin/test-wait-checks
       - name: owner-checks test
         run: runners/github-actions/bin/test-owner-checks
+      - name: hold rules test
+        run: runners/github-actions/bin/test-holds
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
