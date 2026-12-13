@@ -25,6 +25,13 @@ name: CI
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
 #     review reads its rules, and the instruction files the pull request changes, from main
 #     (runners/github-actions/bin/test-holds);
+#   - the runner's automerge-rule.sh, against a stand-in `gh` and throwaway repositories, lets
+#     AGENT_AUTOMERGE decide until the Verification setup's Doctor first passes, then merges only on
+#     a passing, current Doctor run and holds with the reason otherwise
+#     (runners/github-actions/bin/test-automerge-rule);
+#   - the runner's agent-settings.py, against fixture repository descriptions, finds no drift in a
+#     repository in step, and in dry run files the "Agent runner settings drifted" issue listing a
+#     drifted setting and the command that fixes it (runners/github-actions/bin/test-agent-settings);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);
@@ -81,6 +88,10 @@ jobs:
         run: runners/github-actions/bin/test-owner-checks
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
+      - name: automerge-rule test
+        run: runners/github-actions/bin/test-automerge-rule
+      - name: agent-settings test
+        run: runners/github-actions/bin/test-agent-settings
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
