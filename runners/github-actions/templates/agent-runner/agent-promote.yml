@@ -8,10 +8,11 @@ name: Agent promote
 #   when the suite passes and every [dev] item of the pull requests since the last green proof
 #   (less any a later commit reverts) is proven; pending while one is still open; failure when
 #   the suite or one of them failed, so a failed item fails every later commit until it is covered.
-# - decide: .github/agent-runner/promote.py next reads main's newest commits and says what to do:
+# - decide: .github/agent-runner/promote.py state, then decide, reads main's newest commits and says what to do:
 #   promote the newest dev-proven commit; wait, with a ready-for-human issue, for the owner on a
 #   one-way door; or, when dev's newest proof failed, freeze (prod stays put) with a
-#   ready-for-agent issue, and after 4 hours of red open a revert pull request of the offending merge.
+#   ready-for-agent issue, and after 4 hours of red open a revert pull request of the offending merge
+#   (Part of that issue). The frozen issue closes once a newer commit is dev-proven success.
 # - promote: the only job with the prod environment's secrets. It runs the app's PROMOTE_COMMAND
 #   (a variable of the prod environment) with SHA and PROMOTE_SECRET (a secret of the prod
 #   environment) set, reusing the build dev ran, and records
@@ -145,6 +146,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      issues: write
       pull-requests: read
       statuses: read
     outputs:
@@ -163,11 +165,20 @@ jobs:
           BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          d="$(python3 .github/agent-runner/promote.py next)"
+          python3 .github/agent-runner/promote.py state > "$RUNNER_TEMP/state.json"
+          d="$(python3 .github/agent-runner/promote.py decide < "$RUNNER_TEMP/state.json")"
           echo "$d"
           echo "action=$(jq -r .action <<<"$d")" >> "$GITHUB_OUTPUT"
           echo "sha=$(jq -r '.sha // .offending // ""' <<<"$d")" >> "$GITHUB_OUTPUT"
           echo "decision=$(jq -c . <<<"$d")" >> "$GITHUB_OUTPUT"
+      # Whatever the decision, a frozen issue closes once a newer commit is dev-proven success.
+      # Housekeeping: a failed close must not fail decide, which would skip promote; the next run
+      # closes it.
+      - name: Close frozen issues dev's green proof lifted
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/agent-runner/promote.py thaw < "$RUNNER_TEMP/state.json"
       # Freeze, wait and revert each file at most one issue or pull request per commit.
       - name: Tell the owner and the agent
         if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait' || steps.next.outputs.action == 'revert'
