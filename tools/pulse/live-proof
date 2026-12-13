@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# live-proof: pulse's live proof (#100). Drives the page of `pulse --sample` (the committed bundle) in headless
+# Chromium with Playwright (live-proof.pw.ts), prints an `ok` line per check, and `PASS pulse live proof` when
+# every check passed. Needs `npm ci` here and Playwright's Chromium (`npx playwright install chromium`).
+set -euo pipefail
+cd "$(dirname "$0")"
+npx playwright test --config playwright.config.ts
+echo "PASS pulse live proof"
