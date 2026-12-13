@@ -105,6 +105,27 @@ describe('GitHubSource', () => {
     expect(calls.filter((c) => c.url.includes('/user/repos'))).toHaveLength(2);
   });
 
+  it('reads the interaction limit of each public agent-runner repository, leaves out one it may not read, and reads again after 15 minutes', async () => {
+    const r = routes() as Record<string, unknown>;
+    r['/user/repos'] = { status: 200, body: [
+      { full_name: 'owner/acorn', archived: false, private: false, pushed_at: '2026-03-04T00:00:00Z' },
+      { full_name: 'owner/cedar', archived: false, private: false, pushed_at: '2026-03-04T00:00:00Z' },
+      { full_name: 'owner/hidden', archived: false, private: true, pushed_at: '2026-03-04T00:00:00Z' },
+    ] };
+    for (const name of ['cedar', 'hidden']) r[`/repos/owner/${name}/contents/.github/workflows/agent.yml`] = { status: 200, body: {} };
+    const limit = { limit: 'collaborators_only', origin: 'repository', expires_at: '2026-03-25T00:00:00Z' };
+    r['/repos/owner/acorn/interaction-limits'] = { status: 200, body: limit };
+    r['/repos/owner/hidden/interaction-limits'] = { status: 200, body: limit };
+    const { fetchFn, calls } = fakeGitHub(r as Parameters<typeof fakeGitHub>[0]);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    expect(await src.readLimits(now)).toEqual([{ repo: 'owner/acorn', limit }]);
+    await src.readLimits(new Date(now.getTime() + 60_000));
+    const reads = () => calls.filter((c) => c.url.endsWith('/interaction-limits')).map((c) => new URL(c.url).pathname);
+    expect(reads()).toEqual(['/repos/owner/acorn/interaction-limits', '/repos/owner/cedar/interaction-limits']);
+    await src.readLimits(new Date(now.getTime() + 15 * 60_000));
+    expect(reads()).toHaveLength(4);
+  });
+
   const usage = { turns: 41, costUsd: 1.23, input: 812_345, output: 20_311, durationMs: 604_000 };
   const annotations = (r: Record<string, unknown>, id: number, body: unknown) => {
     r[`/repos/owner/acorn/check-runs/${id}/annotations`] = { status: 200, body };
