@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# test-repo-lockdown — runs bin/repo-lockdown against a stand-in `gh` that keeps a repository's
+# settings in files, and checks what it sets, what it leaves alone, and when it fails.
+#
+#   test-repo-lockdown    prints one line per case; exits 1 if any fails
+#
+# Nothing leaves this machine. The clock is LOCKDOWN_NOW, fixed at 2026-12-11.
+
+set -uo pipefail
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+# The stand-in: reads and writes $S/<setting>, logs every write to $S/calls. A file $S/stuck makes the
+# writes do nothing, as when a setting does not take; a file $S/refuse makes them fail, as GitHub does for a
+# token that is not an admin.
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+S="$GH_STATE"
+g() { cat "$S/$1"; }
+j() { [[ "$1" == - ]] && echo null || echo "\"$1\""; }
+if [[ "$1 $2" == "api graphql" ]]; then
+  q="${4#query=}"
+  if [[ "$q" == mutation* ]]; then
+    echo "graphql $q" >> "$S/calls"
+    [[ -f "$S/refuse" ]] && { echo "gh: Must have admin rights to Repository. (HTTP 403)" >&2; exit 1; }
+    [[ -f "$S/stuck" ]] || { echo COLLABORATORS_ONLY > "$S/issues"; echo COLLABORATORS_ONLY > "$S/pulls"; }
+    echo '{"data":{"updateRepository":{"repository":{"id":"R_1"}}}}'
+  else
+    ability=null
+    [[ "$(g limit)" != NO_LIMIT ]] && ability="{\"limit\":\"$(g limit)\",\"expiresAt\":$(j "$(g expires)"),\"origin\":\"$(g origin)\"}"
+    echo "{\"data\":{\"repository\":{\"id\":\"R_1\",\"visibility\":\"$(g vis)\",\"issueCreationPolicy\":\"$(g issues)\",\"pullRequestCreationPolicy\":\"$(g pulls)\",\"interactionAbility\":$ability}}}"
+  fi
+elif [[ "$1 $2 $3" == "api -X PUT" ]]; then
+  echo "PUT ${*:4}" >> "$S/calls"
+  [[ -f "$S/refuse" ]] && { echo "gh: Must have admin rights to Repository. (HTTP 403)" >&2; exit 1; }
+  [[ -f "$S/stuck" ]] || { echo COLLABORATORS_ONLY > "$S/limit"; echo 2027-06-09T00:00:00Z > "$S/expires"; echo REPOSITORY > "$S/origin"; }
+  echo '{}'
+else
+  echo "stand-in gh: unexpected: $*" >&2; exit 1
+fi
+GH
+chmod +x "$T/bin/gh"
+
+FAILED=0
+n=0
+# A case: its name, the starting settings (vis issues pulls limit expires origin), extra args, the
+# exit code wanted, and patterns: "calls:<text>" must equal the logged writes ("" for none), any
+# other pattern must be a line of the output.
+lockdown_case() {
+  local name="$1" start="$2" args="$3" want_rc="$4"; shift 4
+  local S="$T/state$((n++))" out rc p ok=1
+  mkdir -p "$S"; : > "$S/calls"
+  read -r vis issues pulls limit expires origin <<<"$start"
+  echo "$vis" > "$S/vis"; echo "$issues" > "$S/issues"; echo "$pulls" > "$S/pulls"
+  echo "$limit" > "$S/limit"; echo "$expires" > "$S/expires"; echo "$origin" > "$S/origin"
+  [[ "$name" == *"does not take"* ]] && touch "$S/stuck"
+  [[ "$name" == *"refuses"* ]] && touch "$S/refuse"
+  # shellcheck disable=SC2086  # $args is empty or --dry-run
+  out="$(GH_STATE="$S" LOCKDOWN_NOW=2026-12-11T00:00:00Z PATH="$T/bin:$PATH" "$RUNNER_DIR/bin/repo-lockdown" owner/app $args 2>&1)"; rc=$?
+  (( rc == want_rc )) || ok=0
+  for p in "$@"; do
+    if [[ "$p" == calls:* ]]; then [[ "$(cat "$S/calls")" == "${p#calls:}" ]] || ok=0
+    else grep -qxF -- "$p" <<<"$out" || ok=0; fi
+  done
+  if (( ok )); then echo "ok    $name"
+  else
+    echo "FAIL  $name: exit $rc (wanted $want_rc), printed:"; sed 's/^/        /' <<<"$out"
+    echo "      writes:"; sed 's/^/        /' "$S/calls"; FAILED=1
+  fi
+}
+
+MUTATION='graphql mutation{updateRepository(input:{repositoryId:"R_1",issueCreationPolicy:COLLABORATORS_ONLY,pullRequestCreationPolicy:COLLABORATORS_ONLY}){repository{id}}}'
+PUT='PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months'
+
+lockdown_case "a private repository is left alone" "PRIVATE ALL ALL NO_LIMIT - -" "" 0 \
+  "lockdown: owner/app is private, so it needs none: only a public repository takes issues, pull requests and comments from anyone" "calls:"
+
+lockdown_case "an open public repository gets all three, read back" "PUBLIC ALL ALL NO_LIMIT - -" "" 0 \
+  "lockdown: issue and pull request creation: set to collaborators only" \
+  "lockdown: interaction limit: set to collaborators only for six months" \
+  "lockdown: read back: issues COLLABORATORS_ONLY, pull requests COLLABORATORS_ONLY, interaction limit COLLABORATORS_ONLY until 2027-06-09T00:00:00Z (origin REPOSITORY)" \
+  "calls:$MUTATION
+$PUT"
+
+lockdown_case "the dry run prints the calls and makes none" "PUBLIC ALL ALL NO_LIMIT - -" "--dry-run" 0 \
+  "lockdown: would run: gh api graphql -f query=${MUTATION#graphql }" \
+  "lockdown: would run: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "calls:"
+
+lockdown_case "an account-wide limit is never replaced" "PUBLIC ALL ALL COLLABORATORS_ONLY 2027-06-11T00:00:00Z USER" "" 0 \
+  "lockdown: interaction limit: left as it is, the account-wide limit covers owner/app (COLLABORATORS_ONLY until 2027-06-11T00:00:00Z)" \
+  "calls:$MUTATION"
+
+lockdown_case "an account-wide limit is never replaced, even one lapsing soon" "PUBLIC COLLABORATORS_ONLY COLLABORATORS_ONLY COLLABORATORS_ONLY 2026-12-20T00:00:00Z USER" "" 0 \
+  "lockdown: issue and pull request creation: collaborators only already" "calls:"
+
+lockdown_case "a repository limit with 30 days or more left is kept, so a re-run changes nothing" "PUBLIC COLLABORATORS_ONLY COLLABORATORS_ONLY COLLABORATORS_ONLY 2027-01-10T00:00:00Z REPOSITORY" "" 0 \
+  "lockdown: interaction limit: collaborators only already, until 2027-01-10T00:00:00Z" "calls:"
+
+lockdown_case "a repository limit with under 30 days left is renewed for six months" "PUBLIC COLLABORATORS_ONLY COLLABORATORS_ONLY COLLABORATORS_ONLY 2027-01-09T00:00:00Z REPOSITORY" "" 0 \
+  "calls:$PUT"
+
+lockdown_case "a weaker repository limit is raised to collaborators only" "PUBLIC COLLABORATORS_ONLY COLLABORATORS_ONLY EXISTING_USERS 2027-05-01T00:00:00Z REPOSITORY" "" 0 \
+  "calls:$PUT"
+
+lockdown_case "a weaker account-wide limit is kept, and the read back fails with the command that raises it" "PUBLIC COLLABORATORS_ONLY COLLABORATORS_ONLY EXISTING_USERS 2027-05-01T00:00:00Z USER" "" 1 \
+  "lockdown: FAILED: the interaction limit is EXISTING_USERS, not COLLABORATORS_ONLY. Set it: gh api -X PUT user/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "calls:"
+
+lockdown_case "a setting that does not take fails the read back, naming each" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 \
+  "lockdown: FAILED: issue creation is ALL, not COLLABORATORS_ONLY" \
+  "lockdown: FAILED: pull request creation is ALL, not COLLABORATORS_ONLY" \
+  "lockdown: FAILED: the interaction limit is NO_LIMIT, not COLLABORATORS_ONLY. Set it: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months"
+
+lockdown_case "a weaker organization-wide limit is kept, and the read back fails with the organization's command" "PUBLIC COLLABORATORS_ONLY COLLABORATORS_ONLY EXISTING_USERS 2027-05-01T00:00:00Z ORGANIZATION" "" 1 \
+  "lockdown: FAILED: the interaction limit is EXISTING_USERS, not COLLABORATORS_ONLY. Set it: gh api -X PUT orgs/owner/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "calls:"
+
+lockdown_case "a call GitHub refuses still tries the other, then the read back names both" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 \
+  "lockdown: this call failed: gh api graphql -f query=${MUTATION#graphql }" \
+  "lockdown: this call failed: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "lockdown: FAILED: issue creation is ALL, not COLLABORATORS_ONLY" \
+  "lockdown: FAILED: the interaction limit is NO_LIMIT, not COLLABORATORS_ONLY. Set it: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
+  "calls:$MUTATION
+$PUT"
+
+exit $FAILED
