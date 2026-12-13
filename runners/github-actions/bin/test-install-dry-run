@@ -763,6 +763,7 @@ if (( ! UPDATE )); then
 case "$1 $2 $3" in
   "repo view"*) echo PRIVATE ;;
   "variable get AGENT_CLAUDE_LOGIN") echo true ;;
+  # The lockdown's read (bin/repo-lockdown): a private repository, which it leaves alone.
   "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   *) exit 1 ;;
 esac
