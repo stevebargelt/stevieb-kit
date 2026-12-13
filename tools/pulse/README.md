@@ -14,7 +14,15 @@ tools/pulse/pulse                    # serve on http://127.0.0.1:4313 ($PULSE_PO
 tools/pulse/pulse --json             # one reading on stdout, then exit (for sessions and skills)
 tools/pulse/pulse --sample           # a made-up busy day, marked SAMPLE DATA: reads no credentials or files
 tools/pulse/pulse --sample --json    # the same day as JSON
+PULSE_SAMPLE_PIPELINE_DELAY_MS=60000 tools/pulse/pulse --sample   # the sample, its pipeline held back a minute
 ```
+
+### The live proof
+
+`tools/pulse/live-proof` drives the page in headless Chromium with Playwright (`live-proof.pw.ts`): it starts
+`pulse --sample` (the committed bundle) on a free `PULSE_PORT`, prints an `ok` line per check, and ends with
+`PASS pulse live proof`. CI's `check` job runs it on every pull request and on `main`. Run it here after
+`npm ci` and, once, `npx playwright install chromium`.
 
 Started at login on macOS by a launchd agent that keeps it running and logs to
 `~/Library/Logs/pulse/pulse.log`, where each start logs, once, how long its first reading took (sessions,

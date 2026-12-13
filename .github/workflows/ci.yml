@@ -34,6 +34,8 @@ name: CI
 #   - tools/pulse's tests and type-check pass, its committed bundle matches a fresh build
 #     (tools/pulse/build-bundle --check), and its launchd plist is what install-login-agent promises
 #     (tools/pulse/test-login-agent);
+#   - pulse's live proof drives its page (`pulse --sample`, the committed bundle) in headless Chromium with
+#     Playwright and prints an `ok` line per check, then `PASS pulse live proof` (tools/pulse/live-proof);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
 on:
@@ -47,7 +49,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -101,3 +103,8 @@ jobs:
           npm run typecheck
           ./build-bundle --check
           ./test-login-agent
+      - name: pulse live proof (Playwright, headless Chromium)
+        working-directory: tools/pulse
+        run: |
+          npx playwright install --with-deps chromium
+          ./live-proof
