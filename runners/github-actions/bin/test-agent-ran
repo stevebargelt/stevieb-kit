@@ -191,9 +191,9 @@ if [[ "$r" == "always() && steps.ran.outputs.cause == 'ran'" && "$h" == "$r" &&
       "$f" == "always() && steps.ran.outputs.cause != 'ran'" && "$a" == "always()" ]]; then pass "$case"
 else fail "$case" "check: $r"$'\n'"holds: $h"$'\n'"fail: $f"$'\n'"ran: $a"; fi
 
-case="update-branch: review=true has the agent add agent-review after the merge"
+case="update-branch: review=true has the agent ask for the review (request-review.sh) after the merge"
 p=$(step agent-update-branch.yml resolve claude with)
-[[ "$p" == *"github.event.inputs.review == 'true' && format('Its review is due again. Only once the merge is pushed"*"--add-label agent-review"* ]] \
+[[ "$p" == *"github.event.inputs.review == 'true' && format('Its review is due again. Only once the merge is pushed"*"then \`.github/agent-runner/request-review.sh {0}\`"* ]] \
   && pass "$case" || fail "$case" "$p"
 
 # @claude on a pull request whose branch is behind.

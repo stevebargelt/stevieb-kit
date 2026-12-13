@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# test-verify-upkeep — runs the plan step of templates/agent-runner/agent-verify-upkeep.yml against
+# scratch repositories: when the weekly upkeep skips, when it runs, and on which runner. Then it
+# reads the workflow's triggers and the upkeep job's plugins and model.
+#
+#   test-verify-upkeep        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: each case is a repository in a temp directory, and `gh` is a
+# stand-in that answers `pr list` from $PRS (a JSON array of {number, body}) through the step's own
+# --jq filter, logs its arguments, and fails when $GH_FAILS is set. Needs ruby and jq.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TEMPLATE="$RUNNER_DIR/templates/agent-runner/agent-verify-upkeep.yml"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+# The template as YAML: its @@...@@ slots, which the installer fills, are not YAML.
+sed -e 's/^@@APPEND@@//' -e '/^@@/d' "$TEMPLATE" > "$T/workflow.yml"
+ruby -ryaml -e 'y = YAML.load_file(ARGV[0])
+  File.write(ARGV[1], y["jobs"]["plan"]["steps"].find { |s| s["id"] == "plan" }["run"])' \
+  "$T/workflow.yml" "$T/plan.sh" || exit 1
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "gh $*" >> "$GH_LOG"
+[[ -n "${GH_FAILS:-}" ]] && exit 1
+if [[ "$1 $2" == "pr list" ]]; then
+  jqf=""; state=""
+  while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; [[ "$1" == --state ]] && state="$2"; shift; done
+  if [[ "$state" == open ]]; then jq -r "$jqf" <<<"${OPEN_PRS:-[]}"; else jq -r "$jqf" <<<"${PRS:-[]}"; fi
+fi
+GH
+chmod +x "$T/bin/gh"
+
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+
+R="$T/repo"
+# An app with source, then its verify skill: the skill's commit is the last upkeep.
+world() { # [skill content]
+  rm -rf "$R"; mkdir -p "$R/src"; : > "$T/gh.log"
+  ( cd "$R" && git init -q && printf 'app\n' > src/app.ts && git add -A && git commit -q -m app )
+  if [[ -n "${1-web}" ]]; then
+    mkdir -p "$R/.claude/skills/verify-app"; printf '%s\n' "${1-# verify-app: drives the web app}" > "$R/.claude/skills/verify-app/SKILL.md"
+    ( cd "$R" && git add -A && git commit -q -m "verify skill" )
+  fi
+}
+commit() { # <path> — a commit after the last upkeep
+  mkdir -p "$R/$(dirname "$1")"; printf 'x\n' >> "$R/$1"; ( cd "$R" && git add -A && git commit -q -m "change $1" )
+}
+plan() {
+  : > "$T/out"; : > "$T/summary"
+  ( cd "$R" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" \
+      REPO=o/r BRANCH=main MACOS_RUNNER="${MACOS_RUNNER-}" PRS="${PRS:-[]}" OPEN_PRS="${OPEN_PRS:-[]}" GH_FAILS="${GH_FAILS:-}" \
+      bash "$T/plan.sh" ) > "$T/step.log" 2>&1
+  RC=$?
+}
+out() { sed -n "s/^$1=//p" "$T/out"; }
+
+FAILED=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE: $1"; sed 's/^/        /' "$T/step.log" "$T/gh.log"; FAILED=1; }
+skips() { # <reason the summary must give>
+  [[ $RC -eq 0 ]] || { no "exit $RC, wanted 0"; return; }
+  [[ "$(out run)" == false ]] || { no "run=$(out run), wanted false"; return; }
+  grep -q "Upkeep skipped: .*$1" "$T/summary" || { no "the summary does not say why: $(cat "$T/summary")"; return; }
+  ok
+}
+runs() { # <runner>
+  [[ $RC -eq 0 ]] || { no "exit $RC, wanted 0"; return; }
+  [[ "$(out run)" == true ]] || { no "run=$(out run), wanted true"; return; }
+  [[ "$(out runner)" == "$1" ]] || { no "runner=$(out runner), wanted $1"; return; }
+  ok
+}
+
+# --- When it skips ---
+
+CASE="no verify skill: skips"
+world ""; commit src/app.ts; plan; skips "no verify skill"
+
+CASE="nothing changed since the last upkeep: skips"
+world; plan; skips "nothing a user touches changed"
+
+CASE="only docs, workflows, staged files and tests changed: skips"
+world; commit docs/guide.md; commit .github/workflows/ci.yml; commit .github/staged-skills/verify-app/SKILL.md
+commit src/app.test.ts; commit test/e2e.ts; commit api/tests/handler_test.go; commit ios/AppTests/AppTests.swift; plan
+skips "nothing a user touches changed"
+
+CASE="a change before the last upkeep does not count: skips"
+world; commit src/app.ts; commit .claude/skills/verify-app/SKILL.md; plan; skips "nothing a user touches changed"
+
+CASE="a pull request merged since without map drift: skips"
+world; PRS='[{"number":5,"body":"## Evidence\n- verify: proved, sign-in"},{"number":6,"body":null}]' plan
+skips "nothing a user touches changed"
+
+CASE="the last upkeep's pull request is still open: skips, and names it"
+world; commit src/app.ts
+OPEN_PRS='[{"number":3,"headRefName":"feature/x"},{"number":9,"headRefName":"verify/upkeep-2026-12-06"}]' plan
+skips 'still open (#9)'
+
+# --- When it runs ---
+
+CASE="an open pull request from another branch does not hold it: runs"
+world; commit src/app.ts; OPEN_PRS='[{"number":3,"headRefName":"feature/x"}]' plan; runs ubuntu-latest
+
+CASE="a change to the app since the last upkeep: runs, on Linux"
+world; commit src/app.ts; plan; runs ubuntu-latest
+
+CASE="a merged pull request found map drift, with no app change: runs, and names it"
+world; PRS='[{"number":5,"body":"x"},{"number":12,"body":"## Evidence\n- verify: map drift, export to CSV"}]' plan
+runs ubuntu-latest
+grep -q 'Map drift found by: #12$' "$T/summary" || { CASE="$CASE (summary)"; no "summary: $(cat "$T/summary")"; }
+
+CASE="it asks only for the pull requests merged into main since the last upkeep"
+world; since=$(git -C "$R" log -1 --format=%cI); plan
+grep -qF -- "--base main" "$T/gh.log" && grep -qF -- "merged:>=$since" "$T/gh.log" && ok || no "gh was asked: $(cat "$T/gh.log")"
+
+CASE="the merged pull requests cannot be listed: fails rather than skip"
+world; GH_FAILS=1 plan
+[[ $RC -ne 0 && "$(out run)" != false ]] && grep -q 'could not list' "$T/step.log" && ok || no "exit $RC, run=$(out run)"
+
+# --- The runner ---
+
+CASE="a skill with iOS features runs on MACOS_RUNNER"
+world "# verify-app: Launch the iOS app with xcrun simctl"; commit src/app.ts; MACOS_RUNNER=macos-26 plan; runs macos-26
+
+CASE="a skill with iOS features stays on Linux when MACOS_RUNNER is empty"
+world "# verify-app: Launch the iOS app with xcrun simctl"; commit src/app.ts; MACOS_RUNNER="" plan; runs ubuntu-latest
+
+CASE="a web skill stays on Linux even when MACOS_RUNNER is set"
+world; commit src/app.ts; MACOS_RUNNER=macos-26 plan; runs ubuntu-latest
+
+# --- The workflow around the step ---
+
+CASE="weekly on Sunday 09:00 UTC and by hand; the upkeep needs the plan and runs on its runner"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); on = y[true] || y["on"]; j = y["jobs"]["upkeep"]
+  puts "schedule: #{on["schedule"].inspect}" unless on["schedule"] == [{ "cron" => "0 9 * * 0" }]
+  puts "no workflow_dispatch" unless on.key?("workflow_dispatch")
+  puts "needs: #{j["needs"].inspect}" unless j["needs"] == "plan"
+  puts "if: #{j["if"]}" unless j["if"] == "needs.plan.outputs.run == '"'"'true'"'"'"
+  puts "runs-on: #{j["runs-on"]}" unless j["runs-on"] == "${{ needs.plan.outputs.runner }}"' "$T/workflow.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$(paste -sd, - <<<"$wrong")"; }
+
+CASE="the upkeep adds pstack next to mattpocock-skills, by model alias, and runs maintain-verification-skill"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); c = y["jobs"]["upkeep"]["steps"].find { |s| s["id"] == "claude" }["with"]
+  puts "marketplaces: #{c["plugin_marketplaces"]}" unless c["plugin_marketplaces"].split == %w[https://github.com/anthropics/claude-plugins-official.git https://github.com/cursor/plugins.git]
+  puts "plugins: #{c["plugins"]}" unless c["plugins"].split == %w[mattpocock-skills@claude-plugins-official pstack@cursor-plugins]
+  puts "model: #{c["claude_args"]}" unless c["claude_args"] =~ /--model opus\b/
+  ["/pstack:maintain-verification-skill", ".github/staged-skills/", "ready-for-agent", "--draft",
+   "VERIFY_TOKEN_COMMAND is not set", "`not run, no verify identity`"].each { |w| puts "prompt lacks #{w}" unless c["prompt"].include?(w) }' \
+  "$T/workflow.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$(paste -sd, - <<<"$wrong")"; }
+
+CASE="one run at a time, plan included, so a second run's plan sees the first's open pull request"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0])
+  puts "workflow concurrency: #{y["concurrency"].inspect}" unless y["concurrency"] == { "group" => "agent-verify-upkeep", "cancel-in-progress" => false }' \
+  "$T/workflow.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$wrong"; }
+
+CASE="install-agent-action lets zizmor pass its unpinned actions in an app that runs zizmor"
+grep -qE '"unpinned-uses": \[[^]]*"agent-verify-upkeep\.yml"' "$RUNNER_DIR/bin/install-agent-action" && ok \
+  || { : > "$T/step.log"; : > "$T/gh.log"; no "agent-verify-upkeep.yml is not in the zizmor unpinned-uses list"; }
+
+CASE="install-agent-action installs it"
+grep -qE '^AGENT_WORKFLOWS=\(.* agent-verify-upkeep\.yml( |\))' "$RUNNER_DIR/bin/install-agent-action" && ok \
+  || { : > "$T/step.log"; : > "$T/gh.log"; no "agent-verify-upkeep.yml is not in AGENT_WORKFLOWS"; }
+
+exit $FAILED

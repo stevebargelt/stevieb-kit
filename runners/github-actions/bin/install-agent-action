@@ -12,11 +12,14 @@
 #      agent resolves conflicts in the agent's open PRs, and one only behind main is updated with
 #      the WORKFLOW_INSTALL_TOKEN secret, no agent, its generated files refreshed when the app
 #      commits .github/agent-runner/refresh-generated), agent-mention.yml (an @claude comment starts a
-#      run) and agent-install-workflows.yml (merging a pull request moves the workflows an agent
-#      staged under .github/staged-workflows/ into place on main; a stale staged copy fails the
-#      pull request's check) and agent-verify-doctor.yml (an agent runs the app's verify skill's
-#      Doctor in the runner; agent-review's auto-merge rule, .github/agent-runner/automerge-rule.sh,
-#      follows its result once it has passed) from
+#      run), agent-install-workflows.yml (merging a pull request moves the workflows an agent
+#      staged under .github/staged-workflows/, and the skills under .github/staged-skills/, into
+#      place on main; a stale staged copy fails the pull request's check), agent-verify-doctor.yml
+#      (an agent runs the app's verify skill's Doctor in the runner; agent-review's auto-merge rule,
+#      .github/agent-runner/automerge-rule.sh, follows its result once it has passed),
+#      agent-verify-upkeep.yml (each Sunday an agent keeps the app's verify skill true to the app,
+#      staging its corrections) and the scheduled agent-checks.yml, agent-architecture.yml and
+#      agent-docs.yml from
 #      templates/agent-runner/,
 #      with toolchain setup steps for what it finds on the app's main: Node (package.json;
 #      version from .nvmrc, .node-version or CI's NODE_VERSION) and Go (go.mod). An app with
@@ -537,7 +540,7 @@ render() { # template -> stdout
               s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e' "$1"
 }
 
-AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml)
+AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml)
 [[ -z "$VERCEL_JSON" ]] || AGENT_WORKFLOWS+=(agent-vercel-preview.yml)
 # Promotion (the Kit's ADR 0006): an app with a dev deploy gets agent-promote.yml and promote.py,
 # so prod receives only commits proven on dev. An app without one has no deployed environment to prove.
@@ -631,6 +634,9 @@ install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-se
 cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+# What an agent run calls after merging the default branch into a pull request, so it gets
+# the review GitHub skipped while it conflicted (agent.yml, agent-update-branch.yml).
+install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
 # Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
 # Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
@@ -645,7 +651,7 @@ if [[ -f "$WT/.github/zizmor.yml" ]]; then
 import re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
 promote = sys.argv[2] == "1"
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml"] + (["agent-promote.yml"] if promote else []),
+want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml", "agent-verify-upkeep.yml"] + (["agent-promote.yml"] if promote else []),
         "dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else [])}
 who = "agent-checks.yml and agent-promote.yml run" if promote else "agent-checks.yml runs"
 why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action)."}
@@ -693,8 +699,9 @@ else
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
 - \`agent-verify-doctor.yml\`: when the app's verify skill (\`.claude/skills/verify-*/\`) changes on main, or by hand, an agent runs its Doctor in the runner. Until a Doctor run passes, the variable \`AGENT_AUTOMERGE\` decides whether agent-review turns on auto-merge; from then on, only a passing Doctor run no older than the skill does.
 - \`agent-settings-check.yml\`: each Monday, compares this repository's settings (auto-merge allowed, branch protection and its required checks, the runner's labels, the verify variables) with what the installer sets, and files or updates one \`ready-for-human\` issue, \`Agent runner settings drifted\`, listing each difference and the command that fixes it.
+- \`agent-verify-upkeep.yml\`: where the app has a verify skill (\`.claude/skills/verify-*/\`), each Sunday when the app changed since its last upkeep, or a merged pull request found map drift, an agent runs pstack's \`maintain-verification-skill\` and opens one draft pull request staging the corrections it proved under \`.github/staged-skills/\`.
 $(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commits proven on dev. After each dev deploy the standing suite (the \`DEV_PROOF_COMMAND\` variable) and the [dev] checks record \`dev-proven\` on the commit; the newest proven commit is promoted with the prod environment's \`PROMOTE_COMMAND\`. A one-way door waits for the owner's \`approve\`; a red dev freezes promotion and, after 4 hours, opens a revert. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret and a \`prod\` environment."; fi)
-- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
+- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\` or \`.claude/\`, so it stages a workflow under \`.github/staged-workflows/\` and a skill under \`.github/staged-skills/\`. A pull request staging a workflow is held for the owner; merging moves each staged copy into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
     [[ -z "$VERCEL_JSON" ]] || body+=$'\n\n'"- \`agent-vercel-preview.yml\`: a pull request that changes the web app gets a Vercel preview, deployed by a job in the \`vercel-preview\` environment, which alone holds the Vercel token. The job comments the preview's URL on the pull request, and the agent proves web changes against it. Needs that environment's secret and variables: see the note below."
