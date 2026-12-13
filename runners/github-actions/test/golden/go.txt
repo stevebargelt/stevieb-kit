@@ -1371,7 +1371,8 @@ name: Agent update branch
 # is queued or in progress (.github/agent-runner/request-review.sh): GitHub runs no
 # pull_request workflow while a pull request conflicts, so a draft opened then, or one whose
 # review gave up on the conflict, would otherwise wait for the owner.
-# "Run workflow" with a pull request number does one by hand; agent-review starts one that
+# "Run workflow" with a pull request number does one by hand (update=true for the plain
+# update); agent-review starts one that
 # way when its review ends a draft on a conflict. A run for a pull request that already
 # contains the default branch (another run fixed it first) merges nothing but still asks for
 # the review: its own queued job may have cancelled the review job waiting on the lock.
