@@ -29,6 +29,9 @@
 #      repository has the variable AGENT_RUNNER at macos (an Electron app, say, whose verification
 #      runs the app where it ships) runs every agent job that runs the app on macos-26 for all
 #      work; a private one is refused with a note and stays on Linux.
+#      An app with a dev deploy (a workflow whose name says deploy and dev) also gets
+#      agent-promote.yml and .github/agent-runner/promote.py: prod receives only commits proven
+#      on dev (the Kit's docs/adr/0006), and the promotion-hold and promotion-frozen labels.
 #      It also copies the Kit's baseline, runners/github-actions/coding-standards.md, to
 #      docs/agents/coding-standards.md, which the agent and the reviewer read.
 #   2. commits them in a worktree under <clone root>/worktrees/<app>/ci-agent-runner and opens a
@@ -526,8 +529,8 @@ render() { # template -> stdout
   local placed=""
   if grep -q '^@@REDACT@@$' "$1"; then placed=1; fi
   DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" \
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g; s/\@\@DOCTOR_RUNS_ON\@\@/$ENV{DOCRUNS_V}/;
               s/^( *)\@\@MACOS_ALWAYS\@\@\n/$ENV{MACALL_V} ne "" ? "$1$ENV{MACALL_V}\n" : ""/e;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
@@ -536,6 +539,13 @@ render() { # template -> stdout
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml)
 [[ -z "$VERCEL_JSON" ]] || AGENT_WORKFLOWS+=(agent-vercel-preview.yml)
+# Promotion (the Kit's ADR 0006): an app with a dev deploy gets agent-promote.yml and promote.py,
+# so prod receives only commits proven on dev. An app without one has no deployed environment to prove.
+PROMOTE=0
+if [[ -n "$deploy_wf" ]]; then
+  PROMOTE=1
+  AGENT_WORKFLOWS+=(agent-promote.yml)
+fi
 
 # --- 4e. Vercel preview environment -------------------------------------------------
 # The token stays with the owner: the script only reads whether the one environment
@@ -559,10 +569,12 @@ vercel_env_check() {
 
 # The repository settings the runner needs (templates/agent-runner/agent-settings.py, which the
 # weekly agent-settings-check.yml compares with the repository): auto-merge allowed, the default
-# branch protected and requiring the jobs of main's ci.yml, the labels, and the verify variables.
+# branch protected and requiring the jobs of main's ci.yml, the labels (promotion's with --promote),
+# and the verify variables.
 CI_FILE="$(mktemp)"; trap 'rm -f "$CI_FILE"' EXIT
 printf '%s\n' "$CI" > "$CI_FILE"
-settings() { python3 -I "$TEMPLATES/agent-settings.py" "$@" --repo "$REPO" --ci "$CI_FILE"; }
+PROMOTE_FLAG=(); (( PROMOTE )) && PROMOTE_FLAG=(--promote)
+settings() { python3 -I "$TEMPLATES/agent-settings.py" "$@" --repo "$REPO" --ci "$CI_FILE" ${PROMOTE_FLAG[@]+"${PROMOTE_FLAG[@]}"}; }
 
 # The app's verification skill (pstack's /create-verification-skill), read from main. A runner
 # agent cannot write under .claude/, so it cannot make one: until the owner does, an open
@@ -623,16 +635,20 @@ install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
 # Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
 install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generated-merge.py"
+# The promotion decision agent-promote.yml runs.
+(( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The newer agent workflows join the agent entries already there: tag pins like the
 # others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).
 if [[ -f "$WT/.github/zizmor.yml" ]]; then
-  python3 - "$WT/.github/zizmor.yml" <<'PY'
+  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" <<'PY'
 import re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml"],
-        "dangerous-triggers": ["agent-checks.yml"]}
-why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action)."}
+promote = sys.argv[2] == "1"
+want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml"] + (["agent-promote.yml"] if promote else []),
+        "dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else [])}
+who = "agent-checks.yml and agent-promote.yml run" if promote else "agent-checks.yml runs"
+why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action)."}
 for rule, files in want.items():
     try:
         i = lines.index(f"  {rule}:")
@@ -677,6 +693,7 @@ else
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
 - \`agent-verify-doctor.yml\`: when the app's verify skill (\`.claude/skills/verify-*/\`) changes on main, or by hand, an agent runs its Doctor in the runner. Until a Doctor run passes, the variable \`AGENT_AUTOMERGE\` decides whether agent-review turns on auto-merge; from then on, only a passing Doctor run no older than the skill does.
 - \`agent-settings-check.yml\`: each Monday, compares this repository's settings (auto-merge allowed, branch protection and its required checks, the runner's labels, the verify variables) with what the installer sets, and files or updates one \`ready-for-human\` issue, \`Agent runner settings drifted\`, listing each difference and the command that fixes it.
+$(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commits proven on dev. After each dev deploy the standing suite (the \`DEV_PROOF_COMMAND\` variable) and the [dev] checks record \`dev-proven\` on the commit; the newest proven commit is promoted with the prod environment's \`PROMOTE_COMMAND\`. A one-way door waits for the owner's \`approve\`; a red dev freezes promotion and, after 4 hours, opens a revert. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret and a \`prod\` environment."; fi)
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
