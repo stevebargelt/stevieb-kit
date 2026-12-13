@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# test-macos-runner — the opt-in that runs every agent job of an app on macOS (Kit #133, the Kit's
+# docs/adr/0002): the repository variable AGENT_RUNNER at macos, read when the installer runs. For
+# an app that ships for macOS but has no Xcode project (an Electron app), whose verification must run
+# the app where it ships. This renders the pnpm fixture with `install-agent-action --dry-run`
+# against a stand-in `gh`, and checks that:
+#   - on, in a public repository: the build (agent.yml), review, update-branch, @claude and verify
+#     Doctor jobs run on macOS for any work, even an issue and a pull request that name no iOS path
+#     or word and change only a README; the Claude login (docs/adr/0007) and the pnpm setup are still
+#     there; and the agent is told it is on macOS;
+#   - on, in a private repository: refused with a note, and the workflows are those of an app that
+#     has not opted in;
+#   - an unknown value: refused with a note, the same.
+# The off case is the golden files, unchanged (bin/test-install-dry-run).
+#
+#   test-macos-runner        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine. Run by test-install-dry-run, which CI runs.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+FIXTURE="$RUNNER_DIR/test/fixtures/pnpm"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+fails=0
+pass() { echo "ok    macos runner: $1"; }
+fail() { echo "FAIL  macos runner: $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+git config --global url."$T/origins/".insteadOf https://github.com/owner/
+mkdir -p "$T/origins" "$T/code"
+git init -q --bare "$T/origins/app.git"
+git clone -q https://github.com/owner/app.git "$T/code/app" 2>/dev/null
+cp -R "$FIXTURE/." "$T/code/app/"
+( cd "$T/code/app" && git add -A && git commit -q -m fixture && git push -q origin main ) \
+  || { echo "FAIL  macos runner: could not build the fixture"; exit 1; }
+
+# render <name> <visibility> <AGENT_RUNNER, or empty for unset> [AGENT_CLAUDE_LOGIN]: the dry run
+# into $T/<name>.txt.
+render() {
+  mkdir -p "$T/$1-bin"
+  cat > "$T/$1-bin/gh" <<GH
+#!/bin/sh
+case "\$1 \$2 \$3" in
+  "repo view"*) echo $2 ;;
+  "variable get AGENT_RUNNER") [ -n "$3" ] && echo "$3" || exit 1 ;;
+  "variable get AGENT_CLAUDE_LOGIN") [ -n "${4:-}" ] && echo "${4:-}" || exit 1 ;;
+  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"$2","issueCreationPolicy":"COLLABORATORS_ONLY","pullRequestCreationPolicy":"COLLABORATORS_ONLY","interactionAbility":{"limit":"COLLABORATORS_ONLY"}}}}' ;;
+  *) exit 1 ;;
+esac
+GH
+  chmod +x "$T/$1-bin/gh"
+  PATH="$T/$1-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" app --dry-run > "$T/$1.txt" 2> "$T/$1.err"
+}
+
+# wf <file> <workflow> <path...>: the value at that path in a rendered workflow (a step by id or name).
+wf() {
+  python3 - "$@" <<'PY'
+import json, sys, yaml
+src, wf, *path = sys.argv[1:]
+text, on = [], False
+for line in open(src):
+    if line.startswith("===== "):
+        on = line.split()[1] == f".github/workflows/{wf}"
+    elif on and not line.startswith("note: "):
+        text.append(line)
+v = yaml.safe_load("".join(text))
+for p in path:
+    if isinstance(v, list):
+        v = next((s for s in v if p in (s.get("id"), s.get("name"))), None)
+    else:
+        v = (v or {}).get(p if p != "on" else True, None)
+print(v if isinstance(v, str) else json.dumps(v) if v is not None else "")
+PY
+}
+
+# A stand-in gh for the steps that pick the runner: an open issue, ready, with no blocker, no pull
+# request closing it, and a title and body that name no iOS path or word; a pull request that changes
+# only README.md. Every call is logged.
+mkdir -p "$T/step-bin"
+cat > "$T/step-bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "gh $*" >> "$GH_LOG"
+case "$*" in
+  "api repos/o/r/issues/7 --jq \"\\(.state)"*) echo "open ,ready-for-agent," ;;
+  "api repos/o/r/issues/7 --jq [.title"*) printf 'Fix the song list\nThe list drops a song.\n' ;;
+  "pr diff"*) echo README.md ;;
+esac
+exit 0
+GH
+chmod +x "$T/step-bin/gh"
+
+# runner_of <file> <workflow> <job> <step> [VAR=value...]: runs that step as GitHub does, with its
+# job's env, and prints the runner it picked (its runner= output).
+runner_of() {
+  local src="$1" w="$2" job="$3" step="$4"; shift 4
+  : > "$T/gh.log"; : > "$T/output"; : > "$T/summary"
+  wf "$src" "$w" jobs "$job" steps "$step" run > "$T/step.sh"
+  local envs=()
+  while IFS=$'\t' read -r k v; do envs+=("$k=$v"); done < <(wf "$src" "$w" jobs "$job" env | python3 -c '
+import json, sys
+for k, v in (json.loads(sys.stdin.read() or "{}") or {}).items():
+    if "${{" not in str(v): print(f"{k}\t{v}")')
+  env "${envs[@]}" PATH="$T/step-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" \
+    REPO=o/r GH_TOKEN=x ISSUE=7 PR=5 ONE="" RUN_URL=u "$@" \
+    bash --noprofile --norc -eo pipefail "$T/step.sh" > "$T/step.log" 2>&1 \
+    || { echo "(the step failed: $(tr '\n' ' ' < "$T/step.log"))"; return; }
+  sed -n 's/^runner=//p' "$T/output"
+}
+
+# --- on, public --------------------------------------------------------------------------
+if ! render on PUBLIC macos true; then
+  fail "the dry run with AGENT_RUNNER=macos failed" "$(cat "$T/on.err")"
+else
+  got="agent.yml: $(runner_of "$T/on.txt" agent.yml gate check)
+agent-review.yml: $(runner_of "$T/on.txt" agent-review.yml pick pick)
+agent-update-branch.yml: $(runner_of "$T/on.txt" agent-update-branch.yml find find ONE=5)
+agent-mention.yml: $(wf "$T/on.txt" agent-mention.yml jobs respond runs-on)
+agent-verify-doctor.yml: $(wf "$T/on.txt" agent-verify-doctor.yml jobs doctor runs-on)"
+  want="agent.yml: macos-26
+agent-review.yml: macos-26
+agent-update-branch.yml: macos-26
+agent-mention.yml: macos-26
+agent-verify-doctor.yml: macos-26"
+  case="on: every agent job runs on macOS, for an issue and a pull request that name no iOS path"
+  [[ "$got" == "$want" ]] && pass "$case" || fail "$case" "$(diff <(echo "$want") <(echo "$got"))"
+
+  # The jobs that only pick, plan or report stay on Linux: they run no app.
+  case="on: the jobs that run Claude take the picked runner, and the pickers stay on Linux"
+  got="$(wf "$T/on.txt" agent.yml jobs implement runs-on) $(wf "$T/on.txt" agent-review.yml jobs review runs-on) $(wf "$T/on.txt" agent.yml jobs gate runs-on) $(wf "$T/on.txt" agent-review.yml jobs pick runs-on)"
+  [[ "$got" == '${{ needs.gate.outputs.runner }} ${{ needs.pick.outputs.runner }} ubuntu-latest ubuntu-latest' ]] \
+    && pass "$case" || fail "$case" "$got"
+
+  case="on: composes with the Claude login and the pnpm setup in the build and review jobs"
+  bad=""
+  for spec in "agent.yml implement" "agent-review.yml review" "agent-mention.yml respond"; do
+    set -- $spec
+    steps="$(wf "$T/on.txt" "$1" jobs "$2" steps)"
+    for want in '"Claude login for the app"' '"Keep the Claude token out of the transcript"' 'pnpm/action-setup@' '"pnpm install --frozen-lockfile"' '"package-manager-cache": false'; do
+      grep -qF -- "$want" <<<"$steps" || bad+="$1 $2 has no $want"$'\n'
+    done
+  done
+  [[ -z "$bad" ]] && pass "$case" || fail "$case" "$bad"
+
+  case="on: the agent is told it is on macOS, with BSD tools, and gets no iOS notes"
+  if grep -q 'This runner is macOS (AGENT_RUNNER=macos)' "$T/on.txt" && grep -q 'sed is BSD sed' "$T/on.txt" \
+     && ! grep -q 'Swift packages are resolved' "$T/on.txt"; then pass "$case"; else fail "$case" "$(grep -o 'This runner is[^.]*' "$T/on.txt" | sort -u)"; fi
+
+  # The login step and the transcript scrub, run under macOS's tools where they differ: BSD stat
+  # (no -c) and a RUNNER_TEMP with a space in it.
+  step_body() { awk -v n="- name: $1" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$T/on.txt"; }
+  step_body "Claude login for the app" > "$T/login.sh"
+  step_body "Keep the Claude token out of the transcript" > "$T/redact.sh"
+  rt="$T/runner temp"; mkdir -p "$rt"; : > "$T/github-env"
+  tok="sk-ant-oat01-test-$RANDOM$RANDOM"
+  TOKEN="$tok" RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" > /dev/null 2>&1
+  cmd="$(sed -n 's/^CLAUDE_LOGIN_COMMAND=//p' "$T/github-env")"
+  printf '[{"type":"result","result":"done"}]\n' > "$T/exec.json"
+  out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" bash -e "$T/redact.sh" 2>&1)"
+  case="on: the login hands the token over from a RUNNER_TEMP with a space, and a clean transcript logs so"
+  if [[ "$("$cmd" sh -c 'printf %s "$CLAUDE_CODE_OAUTH_TOKEN"' 2>/dev/null)" == "$tok" && "$out" == "Claude token: not in the transcript" ]] \
+     && ! grep -qE 'sed -i|stat -c|readlink -f|\btimeout ' "$T/login.sh" "$T/redact.sh"; then
+    pass "$case"
+  else
+    fail "$case" "wrapper: ${cmd:-none}; redact printed: $out"
+  fi
+fi
+
+# --- refused -----------------------------------------------------------------------------
+render off PRIVATE "" || fail "the dry run without AGENT_RUNNER failed" "$(cat "$T/off.err")"
+for c in "private PRIVATE macos" "unknown PUBLIC linux"; do
+  set -- $c
+  if ! render "$1" "$2" "$3"; then fail "$1: the dry run failed" "$(cat "$T/$1.err")"; continue; fi
+  case="$1: refused with a note, and the workflows are those of an app that has not opted in"
+  pub_off="$T/off.txt"
+  if [[ "$2" == PUBLIC ]]; then render offpub PUBLIC "" || true; pub_off="$T/offpub.txt"; fi
+  if grep -q '^note: AGENT_RUNNER' "$T/$1.txt" \
+     && diff <(grep -v '^note: AGENT_RUNNER' "$T/$1.txt") "$pub_off" > "$T/$1.diff"; then
+    pass "$case"
+  else
+    fail "$case" "$(grep '^note:' "$T/$1.txt"; cat "$T/$1.diff" 2>/dev/null)"
+  fi
+done
+
+exit $(( fails > 0 ))

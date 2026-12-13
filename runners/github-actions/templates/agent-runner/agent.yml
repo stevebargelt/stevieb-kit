@@ -166,6 +166,7 @@ jobs:
             text+=$'\n'$(gh api "repos/$REPO/issues/$ISSUE/comments" --paginate --jq '.[].body')
             grep -qiE "${MACOS_PATHS//^/}|$MACOS_WORDS" <<<"$text" && runner=$MACOS_RUNNER || true
           fi
+          @@MACOS_ALWAYS@@
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "Runner: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
           # Visible while the agent works: the label (in lists, searches, and on hover in a
