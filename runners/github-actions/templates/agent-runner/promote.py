@@ -13,7 +13,10 @@ deploy; agent-promote.yml runs it. Change the template in the Kit, not the copy 
                                   pending while one of those items is still open
   promote.py tell '<decision>'    file what a decision needs, once per commit: a ready-for-human
                                   issue for wait, a ready-for-agent issue for freeze, a revert pull
-                                  request for revert (onto BRANCH, default main)
+                                  request for revert (onto BRANCH, default main), its body naming
+                                  the frozen issue (Part of #<n>)
+  promote.py thaw                 read the state on stdin, close each open promotion-frozen issue
+                                  once a commit newer than its offending one is dev-proven success
 
 The state is main's commits, newest first, each:
   {"sha": "...", "proven": "success" | "failure" | null, "proven_at": ISO or null,
@@ -102,7 +105,7 @@ def proof(suite, items, prs):
 
 def tell_plan(d, issues, prs):
     """What to file for a decision, as (kind, title, body, labels); None when it is already filed.
-    issues are the promotion issues ({"body", "state"}, open or closed) and prs the head branches
+    issues are the promotion issues ({"number", "body", "state"}, open or closed) and prs the head branches
     of pull requests (open, closed or merged): each commit's issue or revert is filed once, so a
     closed issue or a merged revert is not filed again while the next proof is still to come."""
     a = d["action"]
@@ -151,12 +154,34 @@ def tell_plan(d, issues, prs):
         if f"promote/revert-{sha[:12]}" in prs:
             return None
         pr = f"#{d['pr']}" if d.get("pr") else sha[:7]
+        # Part of, not Closes: the frozen issue closes on dev's green proof (thaw), not on the merge.
+        frozen = next((i["number"] for i in issues if f"<!-- promotion-frozen: {sha} -->" in i["body"]
+                       and i.get("number")), None)
+        part = f"#{frozen}" if frozen else "the frozen promotion"
         return ("revert", f"revert: {pr}, red on dev for 4 hours",
-                f"Part of the frozen promotion. Dev has failed its proof since {d.get('red_since')}, starting at "
+                f"Part of {part}. Dev has failed its proof since {d.get('red_since')}, starting at "
                 f"{sha} ({pr}), so this reverts it; it goes through review and CI like any other pull request.\n\n"
                 f"## Merge Danger\n\n**Door:** two-way\n\n**Blast Radius:** what {pr} added leaves dev, then prod.\n",
                 ["agent-review"])
     return None
+
+
+def thaw_plan(commits, issues):
+    """The open promotion-frozen issues to close, as (number, comment): each one whose offending
+    commit has a newer commit dev-proven success, or is out of reach behind a green commit.
+    commits are the state (newest first) and issues the promotion issues ({"number", "body", "state"})."""
+    green = next((j for j, c in enumerate(commits) if c.get("proven") == "success"), None)
+    if green is None:
+        return []
+    order = {c["sha"]: j for j, c in enumerate(commits)}
+    out = []
+    for i in issues:
+        m = re.search(r"<!-- promotion-frozen: (\S+) -->", i["body"])
+        if i["state"] != "OPEN" or not m or order.get(m.group(1), len(commits)) <= green:
+            continue
+        out.append((i["number"], f"Dev is green again: {commits[green]['sha']} is `{STATUS_PROVEN}` success, "
+                                 f"newer than {m.group(1)}, so promotion goes on."))
+    return out
 
 
 def gh(*args):
@@ -188,9 +213,21 @@ def record(repo, sha, suite, items_path, url):
     print(f"{STATUS_PROVEN} {state_}: {desc}")
 
 
+def promotion_issues(repo):
+    return json.loads(run("gh", "issue", "list", "-R", repo, "--state", "all", "--limit", "100",
+                          "--search", "Promotion in:title", "--json", "number,body,state"))
+
+
+def thaw(repo, commits):
+    """Close the open promotion-frozen issues dev's green proof has lifted (thaw_plan)."""
+    for number, comment in thaw_plan(commits, promotion_issues(repo)):
+        run("gh", "issue", "close", str(number), "-R", repo, "--reason", "completed", "--comment", comment)
+        print(f"closed #{number}: {comment}")
+    return 0
+
+
 def tell(repo, d):
-    issues = json.loads(run("gh", "issue", "list", "-R", repo, "--state", "all", "--limit", "100",
-                            "--search", "Promotion in:title", "--json", "body,state"))
+    issues = promotion_issues(repo)
     prs = json.loads(run("gh", "pr", "list", "-R", repo, "--state", "all", "--head",
                          f"promote/revert-{d['offending'][:12]}", "--json", "headRefName")) if d["action"] == "revert" else []
     plan = tell_plan(d, issues, [p["headRefName"] for p in prs])
@@ -256,6 +293,8 @@ def main(argv):
         record(os.environ["GITHUB_REPOSITORY"], *argv[1:5])
     elif cmd == "tell":
         return tell(os.environ["GITHUB_REPOSITORY"], json.loads(argv[1]))
+    elif cmd == "thaw":
+        return thaw(os.environ["GITHUB_REPOSITORY"], json.load(sys.stdin))
     elif cmd in ("state", "next"):
         s = state(os.environ["GITHUB_REPOSITORY"], os.environ.get("BRANCH", "main"))
         print(json.dumps(s if cmd == "state" else decide(s, now)))
