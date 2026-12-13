@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# test-update-branch — with "require branches to be up to date" on, a pull request that is only
+# behind the default branch can't merge until its branch is updated, and auto-merge never does
+# that itself (Kit #128). This runs agent-update-branch.yml's find job, as rendered into
+# test/golden/node.txt, the way GitHub runs a push (bash -eo pipefail, the step's env,
+# $GITHUB_OUTPUT), against a stand-in `gh` and `curl`, and checks what each pull request gets:
+#
+#   BEHIND, auto-merge on         updated with `gh pr update-branch`, as the Claude GitHub App
+#   CONFLICTING                   the agent run is dispatched, as before
+#   CLEAN                         nothing
+#   a draft                       nothing
+#   changes .github/workflows/    not updated, and the run says so
+#
+#   test-update-branch        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine. The stand-in `gh` answers `pr list` with $PR_LIST and fails
+# `pr update-branch` when UPDATE_EXIT is set; it logs each call with the GH_TOKEN it ran with.
+# The stand-in `curl` answers the OIDC request and the token exchange (no token when NO_APP is
+# set). Run by test-install-dry-run, which CI runs, after the golden files are checked.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+GOLDEN="$RUNNER_DIR/test/golden/node.txt"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "GH_TOKEN=$GH_TOKEN gh $*" >> "$GH_LOG"
+case "$1 $2" in
+  "pr list") printf '%s\n' "$PR_LIST" ;;
+  "pr update-branch") exit "${UPDATE_EXIT:-0}" ;;
+esac
+exit 0
+GH
+cat > "$T/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+echo "curl $*" >> "$GH_LOG"
+case "$*" in
+  *audience=claude-code-github-action*) echo '{"value":"oidc-jwt"}' ;;
+  *github-app-token-exchange*)
+    [[ -n "${NO_APP:-}" ]] && exit 22
+    [[ "$*" == *"Authorization: Bearer oidc-jwt"* ]] && echo '{"token":"app-token"}' ;;
+  *) exit 22 ;;
+esac
+CURL
+chmod +x "$T/bin/gh" "$T/bin/curl"
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log"
+
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# step <step id> <field>: prints the find job's step's run script or its if.
+step() {
+  python3 - "$GOLDEN" "$@" <<'PY'
+import sys, yaml
+golden, want, field = sys.argv[1:]
+text, on = [], False
+for line in open(golden):
+    if line.startswith("===== "):
+        on = line.split()[1] == ".github/workflows/agent-update-branch.yml"
+    elif on and not line.startswith("note: "):
+        text.append(line)
+steps = yaml.safe_load("".join(text))["jobs"]["find"]["steps"]
+s = [s for s in steps if s.get("id") == want]
+print(s[0].get(field, "") if s else "")
+PY
+}
+step app run > "$T/app.sh"
+step find run > "$T/find.sh"
+app_if="$(step app if)"
+find_token="$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "):
+        on = line.split()[1] == ".github/workflows/agent-update-branch.yml"
+    elif on and not line.startswith("note: "):
+        text.append(line)
+steps = yaml.safe_load("".join(text))["jobs"]["find"]["steps"]
+print([s for s in steps if s.get("id") == "find"][0].get("env", {}).get("APP_TOKEN", ""))
+PY
+)"
+
+# push <pr list json>: runs the app step, then find with its token, as a push to main does.
+push() {
+  : > "$GH_LOG"; : > "$T/output"; : > "$T/summary"; : > "$T/out.log"
+  export PR_LIST="$1" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
+  export GH_TOKEN=workflow-token REPO=o/r DEFAULT_BRANCH=main ONE="" MACOS_RUNNER="" MACOS_PATHS=""
+  export ACTIONS_ID_TOKEN_REQUEST_URL="https://oidc.invalid/token?x=1" ACTIONS_ID_TOKEN_REQUEST_TOKEN=req
+  bash --noprofile --norc -eo pipefail "$T/app.sh" >> "$T/out.log" 2>&1
+  APP_TOKEN="$(sed -n 's/^token=//p' "$T/output")" bash --noprofile --norc -eo pipefail "$T/find.sh" >> "$T/out.log" 2>&1
+  code=$?
+}
+pr() { # number mergeable mergeStateStatus isDraft autoMerge(true|false) [labels csv] [file]
+  local labels="[]" am=null
+  [[ "$5" == true ]] && am='{"enabledBy":{"login":"claude"}}'
+  [[ -n "${6:-}" ]] && labels="[{\"name\":\"$6\"}]"
+  printf '{"number":%s,"mergeable":"%s","mergeStateStatus":"%s","isDraft":%s,"autoMergeRequest":%s,"labels":%s,"files":[{"path":"%s"}]}' \
+    "$1" "$2" "$3" "$4" "$am" "$labels" "${7:-src/a.ts}"
+}
+show() { cat "$T/out.log" "$GH_LOG" "$T/summary"; }
+
+case="wiring: the token step runs on a push, and find gets its token"
+[[ "$app_if" == "github.event_name == 'push'" && "$find_token" == '${{ steps.app.outputs.token }}' && -s "$T/app.sh" && -s "$T/find.sh" ]] \
+  && pass "$case" || fail "$case" "if: $app_if, APP_TOKEN: $find_token"
+
+push "[$(pr 5 MERGEABLE BEHIND false true)]"
+case="a BEHIND pull request with auto-merge on is updated with the App's token"
+[[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=app-token gh pr update-branch 5 --repo o/r' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" \
+  && grep -q 'Updated #5' "$T/summary" && pass "$case" || fail "$case" "$(show)"
+
+push "[$(pr 6 CONFLICTING DIRTY false true)]"
+case="a CONFLICTING pull request dispatches the agent run, as before"
+[[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=workflow-token gh workflow run agent-update-branch.yml --repo o/r --ref main -f pr=6' "$GH_LOG" \
+  && ! grep -q 'update-branch 6' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+push "[$(pr 7 MERGEABLE CLEAN false true)]"
+case="a CLEAN pull request is left alone"
+[[ $code -eq 0 ]] && ! grep -qE 'pr update-branch|workflow run' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+push "[$(pr 8 MERGEABLE BEHIND true false),$(pr 9 MERGEABLE DRAFT true false)]"
+case="a draft is left alone"
+[[ $code -eq 0 ]] && ! grep -qE 'pr update-branch|workflow run' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+push "[$(pr 10 MERGEABLE BEHIND false false)]"
+case="a ready BEHIND pull request with no hold is updated"
+[[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=app-token gh pr update-branch 10 --repo o/r' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+push "[$(pr 11 MERGEABLE BEHIND false false needs-owner)]"
+case="a BEHIND pull request held for the owner, auto-merge off, is left alone"
+[[ $code -eq 0 ]] && ! grep -q 'pr update-branch' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+push "[$(pr 12 MERGEABLE BEHIND false true '' .github/workflows/ci.yml)]"
+case="a BEHIND pull request that changes .github/workflows/ is not updated, and the run says so"
+[[ $code -eq 0 ]] && ! grep -q 'pr update-branch' "$GH_LOG" && grep -q '::notice::#12 is behind but changes .github/workflows/' "$T/out.log" \
+  && grep -q 'Not updated #12: it changes .github/workflows/' "$T/summary" && pass "$case" || fail "$case" "$(show)"
+
+UPDATE_EXIT=1 push "[$(pr 13 MERGEABLE BEHIND false true),$(pr 14 MERGEABLE BEHIND false true)]"
+case="a failed update warns and the next one is still updated"
+[[ $code -eq 0 ]] && grep -q '::warning::Could not update #13' "$T/out.log" && grep -q 'update-branch 14' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(show)"
+
+NO_APP=1 push "[$(pr 15 MERGEABLE BEHIND false true),$(pr 16 CONFLICTING DIRTY false true)]"
+case="without the App's token, behind ones wait with a warning and conflicting ones still dispatch"
+[[ $code -eq 0 ]] && ! grep -q 'pr update-branch' "$GH_LOG" && grep -q "::warning::Could not get the Claude GitHub App's token" "$T/out.log" \
+  && grep -q 'Not updated #15: no Claude GitHub App token' "$T/summary" && grep -q 'workflow run .* -f pr=16' "$GH_LOG" \
+  && ! grep -q 'token=' "$T/output" && pass "$case" || fail "$case" "$(show)"
+
+exit $(( fails > 0 ))

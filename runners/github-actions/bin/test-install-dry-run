@@ -282,6 +282,12 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-agent-ran" || FAILED=1
 fi
 
+# After a merge, a BEHIND agent pull request is updated as the App, a CONFLICTING one gets the agent,
+# and a CLEAN one or a draft is left alone, from the steps rendered into the golden files (Kit #128).
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
+fi
+
 # The Claude login for the app (docs/adr/0007): off by default, so no golden file has it. With the
 # repository variable AGENT_CLAUDE_LOGIN at true the installer gives every job that runs Claude
 # the login step before Claude starts, gated on the same variable at run time, and a step that
@@ -300,6 +306,7 @@ if (( ! UPDATE )); then
 case "$1 $2 $3" in
   "repo view"*) echo PRIVATE ;;
   "variable get AGENT_CLAUDE_LOGIN") echo true ;;
+  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   *) exit 1 ;;
 esac
 GH

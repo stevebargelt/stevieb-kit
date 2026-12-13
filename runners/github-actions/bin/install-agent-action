@@ -8,7 +8,8 @@
 #   1. writes .github/workflows/agent.yml (a ready-for-agent label starts a run; it ends in
 #      a draft PR), agent-review.yml (a fresh agent reviews that draft, marks it ready and,
 #      when allowed, turns on auto-merge), agent-update-branch.yml (after a merge to main, an
-#      agent resolves conflicts in the agent's open PRs), agent-mention.yml (an @claude comment starts a
+#      agent resolves conflicts in the agent's open PRs, and the ones only behind main are
+#      updated), agent-mention.yml (an @claude comment starts a
 #      run) and agent-install-workflows.yml (merging a pull request moves the workflows an agent
 #      staged under .github/staged-workflows/ into place on main; a stale staged copy fails the
 #      pull request's check) from

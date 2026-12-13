@@ -969,6 +969,14 @@ name: Agent update branch
 # one and resolve the conflicts. Tickets can't reliably predict which files they will
 # share, so collisions are fixed when they happen instead.
 #
+# With "require branches to be up to date before merging" on, a pull request that only
+# falls behind can't merge either, and auto-merge waits forever. So the same push updates
+# each agent pull request that is BEHIND (ready, with auto-merge on or no needs-owner hold):
+# a plain `gh pr update-branch`, no agent run, made with the Claude GitHub App's token,
+# because a push made with GITHUB_TOKEN starts no CI and its required check would never run.
+# One that changes .github/workflows/ is left behind and the run says so: its review would
+# skip on the updated branch (Kit #103).
+#
 # A pull request that had already passed review goes back through it: the agent turns
 # auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
 # before anything merges. "Run workflow" with a pull request number does one by hand.
@@ -1015,7 +1023,29 @@ jobs:
       MACOS_PATHS: ''
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
+      # The Claude GitHub App's token, swapped for this run's OIDC token as claude-code-action
+      # does, so the branch updates below start CI. Without it, behind pull requests wait.
+      - id: app
+        if: github.event_name == 'push'
+        run: |
+          set -uo pipefail
+          oidc=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=claude-code-github-action" | jq -r '.value // empty') || oidc=""
+          [[ -n "$oidc" ]] && echo "::add-mask::$oidc"
+          tok=""
+          if [[ -n "$oidc" ]]; then
+            tok=$(curl -fsS -X POST -H "Authorization: Bearer $oidc" \
+              https://api.anthropic.com/api/github/github-app-token-exchange | jq -r '.token // .app_token // empty') || tok=""
+          fi
+          if [[ -n "$tok" ]]; then
+            echo "::add-mask::$tok"
+            echo "token=$tok" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not get the Claude GitHub App's token, so behind pull requests are not updated on this push"
+          fi
       - id: find
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
           if [[ -n "${ONE:-}" ]]; then
@@ -1039,9 +1069,31 @@ jobs:
           fi
           # GitHub computes mergeability lazily after a push; ask until it answers.
           for _ in $(seq 1 12); do
-            list=$(gh pr list --repo "$REPO" --state open --author "app/claude" --limit 100 --json number,mergeable)
-            jq -e 'all(.mergeable != "UNKNOWN")' <<<"$list" >/dev/null && break
+            list=$(gh pr list --repo "$REPO" --state open --author "app/claude" --limit 100 \
+              --json number,mergeable,mergeStateStatus,isDraft,autoMergeRequest,labels,files)
+            jq -e 'all(.mergeable != "UNKNOWN" and .mergeStateStatus != "UNKNOWN")' <<<"$list" >/dev/null && break
             sleep 15
+          done
+          # Behind but not conflicting: bring it up to date with a plain merge, as the App, so its
+          # checks run again and auto-merge can finish. A draft, or one held for the owner without
+          # auto-merge, is left until it is ready.
+          behind=$(jq -c '[.[] | select(.mergeable != "CONFLICTING" and .mergeStateStatus == "BEHIND" and (.isDraft | not)
+                             and (.autoMergeRequest != null or ([.labels[].name] | index("needs-owner") | not)))
+                           | {number, workflows: any(.files[]?.path; startswith(".github/workflows/"))}]' <<<"$list")
+          echo "Behind agent pull requests: $(jq -c 'map(.number)' <<<"$behind")" | tee -a "$GITHUB_STEP_SUMMARY"
+          for b in $(jq -c '.[]' <<<"$behind"); do
+            n=$(jq -r .number <<<"$b")
+            if [[ "$(jq -r .workflows <<<"$b")" == true ]]; then
+              echo "::notice::#$n is behind but changes .github/workflows/, so it is not updated: its review would skip on the updated branch (Kit #103). Stage the workflow under .github/staged-workflows/ instead, or update it by hand."
+              echo "Not updated #$n: it changes .github/workflows/" >> "$GITHUB_STEP_SUMMARY"
+            elif [[ -z "${APP_TOKEN:-}" ]]; then
+              echo "Not updated #$n: no Claude GitHub App token" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif GH_TOKEN="$APP_TOKEN" gh pr update-branch "$n" --repo "$REPO"; then
+              echo "Updated #$n with $DEFAULT_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Could not update #$n with $DEFAULT_BRANCH (gh pr update-branch $n)"
+              echo "Could not update #$n" >> "$GITHUB_STEP_SUMMARY"
+            fi
           done
           prs=$(jq -c '[.[] | select(.mergeable == "CONFLICTING") | .number]' <<<"$list")
           echo "Conflicting agent pull requests: $prs" | tee -a "$GITHUB_STEP_SUMMARY"
