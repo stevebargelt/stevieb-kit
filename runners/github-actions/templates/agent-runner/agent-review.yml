@@ -597,6 +597,11 @@ jobs:
                conventions and push. Wait for checks only with `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}`.
                Never run `az` itself, `terraform apply` or `supabase`, and never deploy. Keep the pull request body's
                sections true to the code as it now stands.
+@@VERIFY{@@
+               When you pushed, your head is the final one: run the verify skill's journeys again for the features
+               your fixes touch, as the first review's step 3 says (iOS journeys required on macOS), copy the evidence
+               into `${{ runner.temp }}/agent-evidence/`, and replace those `verify:` lines with yours.
+@@VERIFY}@@
             4. When the fixes are clean (no real findings left, checks pass), make sure the pull request is ready for
                review (`gh pr ready ${{ github.event.pull_request.number }}`), and run
                `gh pr merge ${{ github.event.pull_request.number }} --auto --squash` only if the body's owner section says

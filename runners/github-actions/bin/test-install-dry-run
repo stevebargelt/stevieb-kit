@@ -116,6 +116,9 @@ if (( ! UPDATE )); then
     bad=""
     grep -qF 'no verify skill in this repository' "$g" && bad+=" it says it has no verify skill;"
     grep -qF 'verify: iOS <screen>: passed' <<<"$review" || bad+=" agent-review.yml does not make the iOS journeys required;"
+    # The second review's fixes make the final head, so it runs the journeys they touch again.
+    grep -qF 'your head is the final one: run the verify skill' <<<"$(awk '/^      - id: second$/ {on=1} /^      - name: Put back/ {on=0} on' <<<"$review")" \
+      || bad+=" agent-review.yml's second review does not verify its own fixes;"
     for wf in agent.yml agent-review.yml; do
       body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
       for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
@@ -548,7 +551,6 @@ if (( ! UPDATE )); then
 #!/bin/sh
 case "$1 $2 $3" in
   "repo view"*) echo PRIVATE ;;
-  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE"}}}' ;;
   "variable get AGENT_CLAUDE_LOGIN") echo true ;;
   "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   *) exit 1 ;;
