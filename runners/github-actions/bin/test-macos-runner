@@ -132,13 +132,13 @@ agent-verify-doctor.yml: macos-26"
 
   # The jobs that only pick, plan or report stay on Linux: they run no app.
   case="on: the jobs that run Claude take the picked runner, and the pickers stay on Linux"
-  got="$(wf "$T/on.txt" agent.yml jobs implement runs-on) $(wf "$T/on.txt" agent-review.yml jobs review runs-on) $(wf "$T/on.txt" agent.yml jobs gate runs-on) $(wf "$T/on.txt" agent-review.yml jobs pick runs-on)"
-  [[ "$got" == '${{ needs.gate.outputs.runner }} ${{ needs.pick.outputs.runner }} ubuntu-latest ubuntu-latest' ]] \
+  got="$(wf "$T/on.txt" agent.yml jobs implement runs-on) $(wf "$T/on.txt" agent-review.yml jobs review runs-on) $(wf "$T/on.txt" agent-update-branch.yml jobs resolve runs-on) $(wf "$T/on.txt" agent.yml jobs gate runs-on) $(wf "$T/on.txt" agent-review.yml jobs pick runs-on) $(wf "$T/on.txt" agent-update-branch.yml jobs find runs-on)"
+  [[ "$got" == "\${{ needs.gate.outputs.runner }} \${{ needs.pick.outputs.runner }} \${{ needs.find.outputs.runner || 'ubuntu-latest' }} ubuntu-latest ubuntu-latest ubuntu-latest" ]] \
     && pass "$case" || fail "$case" "$got"
 
-  case="on: composes with the Claude login and the pnpm setup in the build and review jobs"
+  case="on: composes with the Claude login and the pnpm setup in the build, review, branch update and @claude jobs"
   bad=""
-  for spec in "agent.yml implement" "agent-review.yml review" "agent-mention.yml respond"; do
+  for spec in "agent.yml implement" "agent-review.yml review" "agent-update-branch.yml resolve" "agent-mention.yml respond"; do
     set -- $spec
     steps="$(wf "$T/on.txt" "$1" jobs "$2" steps)"
     for want in '"Claude login for the app"' '"Keep the Claude token out of the transcript"' 'pnpm/action-setup@' '"pnpm install --frozen-lockfile"' '"package-manager-cache": false'; do
@@ -151,8 +151,9 @@ agent-verify-doctor.yml: macos-26"
   if grep -q 'This runner is macOS (AGENT_RUNNER=macos)' "$T/on.txt" && grep -q 'sed is BSD sed' "$T/on.txt" \
      && ! grep -q 'Swift packages are resolved' "$T/on.txt"; then pass "$case"; else fail "$case" "$(grep -o 'This runner is[^.]*' "$T/on.txt" | sort -u)"; fi
 
-  # The login step and the transcript scrub, run under macOS's tools where they differ: BSD stat
-  # (no -c) and a RUNNER_TEMP with a space in it.
+  # The login step and the transcript scrub, run from a RUNNER_TEMP with a space in it. This runs on
+  # Linux, so the BSD tools are not run here: the steps are checked for the GNU-only forms instead
+  # (sed -i, stat -c, readlink -f, timeout). A real macOS run is the check after merge.
   step_body() { awk -v n="- name: $1" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
        body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$T/on.txt"; }
   step_body "Claude login for the app" > "$T/login.sh"
