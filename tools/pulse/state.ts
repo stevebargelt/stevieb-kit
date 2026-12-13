@@ -16,6 +16,10 @@ export interface PulseState {
   pipelineReady: boolean;
   /** Repositories with the agent runner that were read. */
   repoCount: number;
+  /** Each repository with the agent runner and the rule that decides its auto-merge: `old` (the variable
+   * AGENT_AUTOMERGE) until its Verification setup's Doctor (agent-verify-doctor.yml) has passed once on the
+   * default branch, then `verification`. Empty until the repositories are read. */
+  repos: RepoRule[];
   /** GitHub's `x-ratelimit-remaining`, or null when unknown. */
   rateRemaining: number | null;
   /** One line per failing source, e.g. "github: GitHub 502 for /user/repos". The rest still shows. */
@@ -29,6 +33,11 @@ export interface PulseState {
   merged7d: number[];
   /** The lanes for the timeline's 7 days, one per project, sorted by total activity. */
   lanes: Lane[];
+}
+
+export interface RepoRule {
+  repo: string;
+  rule: 'old' | 'verification';
 }
 
 export interface Bar {
