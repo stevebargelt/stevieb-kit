@@ -2,19 +2,21 @@ name: Agent review
 
 # A fresh agent reviews each draft pull request the agent opens, before the owner sees it.
 # It posts its findings as inline review comments, pushes fixes, and marks the pull
-# request ready for review once the review is clean. Then, if the repository opted in
-# (variable AGENT_AUTOMERGE=true) and nothing holds it, it turns on auto-merge, so the
-# pull request merges itself when the required checks pass. Held for the owner, with the
-# needs-owner label and a comment repeating the owner's steps. A hold stays only where no
-# machine can stand in for the owner (the Kit's docs/adr/0006): steps in the body's
+# request ready for review once the review is clean. Then, if the auto-merge rule allows it
+# and nothing holds it, it turns on auto-merge, so the pull request merges itself when the
+# required checks pass. The rule (.github/agent-runner/automerge-rule.sh): the variable
+# AGENT_AUTOMERGE=true until the app's Verification setup (its verify skill's Doctor) first
+# passes in the runner; from then on, only a passing, current Doctor run. Held for the owner,
+# with the needs-owner label and a comment repeating the owner's steps. A hold stays only where
+# no machine can stand in for the owner (the Kit's docs/adr/0006): steps in the body's
 # "🙋 Owner: do this before merging" section (what merging needs first), a workflow change
 # (a held path), "Door: one-way" in its Merge Danger (a change a revert does not undo), and
 # what .github/agent-runner/holds.py finds in the diff itself: a destructive migration, a
 # Terraform plan that destroys or replaces a stateful resource, or checks the pull request
 # loosens (a test deleted or skipped, a threshold lowered, the review's own rules changed).
-# The review reads holds.py and the coding standards from the base branch, never from the
-# pull request. When the review's own fixes change more than REVIEW_FIX_LINES lines of code,
-# a second review runs on the new head, and auto-merge follows only when it passes.
+# The review reads holds.py, the auto-merge rule and the coding standards from the base branch,
+# never from the pull request. When the review's own fixes change more than REVIEW_FIX_LINES
+# lines of code, a second review runs on the new head, and auto-merge follows only when it passes.
 # "Checks after merge" items do not hold; after the merge they join the one "Owner checks"
 # issue (agent-checks.yml), where an agent proves the [dev] ones.
 #
@@ -231,7 +233,21 @@ jobs:
                on && /[^[:space:]]/ {seen=1}
                on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on' <<<"$body" \
             | grep -viE '^\W*(nothing|none)\b' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" || true
-          [[ "$AUTOMERGE" == true ]] || { echo "this repository has not opted in to auto-merge"; exit 0; }
+          # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
+          # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
+          # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
+          # base branch's copy, so a pull request cannot rewrite or delete the rule that decides its own
+          # merge (ADR 0006). A base with no copy yet keeps the old rule.
+          if git show "origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$RUNNER_TEMP/automerge-rule.sh" 2>/dev/null; then
+            decided=$(bash "$RUNNER_TEMP/automerge-rule.sh")
+          else
+            decided="old rule: $BASE has no .github/agent-runner/automerge-rule.sh"$'\n'
+            [[ "$AUTOMERGE" == true ]] || decided+="this repository has not opted in to auto-merge"
+          fi
+          sed -n 1p <<<"$decided" > "$RUNNER_TEMP/rule.txt"
+          automerge_hold=$(sed -n 2p <<<"$decided")
+          printf '%s\n' "$automerge_hold" > "$RUNNER_TEMP/rule-hold.txt"
+          [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
           ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
           files=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path')
@@ -262,26 +278,35 @@ jobs:
           # author's description of it. A root that cannot plan holds. The providers and the plan
           # file stay in RUNNER_TEMP, out of the checkout the reviewer commits from (a plan file
           # can hold secrets), and a lock file init wrote is removed again.
+          # A root is planned when the pull request changes Terraform in it; every root is planned
+          # when it changes a module (under modules/), which any root may use.
           rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
+          tf_dirs=$(grep -E '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' <<<"$files" \
+            | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
+          modules=false; grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
           for root in ${TF_ROOTS:-}; do
-            grep -q "^$root/" <<<"$files" || continue
-            out="$RUNNER_TEMP/plans/${root//\//_}"
-            had_lock=false; [[ -e "$root/.terraform.lock.hcl" ]] && had_lock=true
+            [[ "$modules" == true ]] || grep -qxF "$root" <<<"$tf_dirs" || continue
+            name=${root//\//_}; [[ "$root" != . ]] || name=top
+            out="$RUNNER_TEMP/plans/$name"; lock="$root/.terraform.lock.hcl"
+            # init may write or rewrite the lock file: it goes back as it was after the plan.
+            rm -f "$RUNNER_TEMP/lock.hcl"; [[ ! -e "$lock" ]] || cp "$lock" "$RUNNER_TEMP/lock.hcl"
+            tf() { TF_DATA_DIR="$RUNNER_TEMP/tf/$name" terraform -chdir="$root" "$@"; }
             if command -v terraform >/dev/null \
-              && TF_DATA_DIR="$RUNNER_TEMP/tf/${root//\//_}" terraform -chdir="$root" init -input=false -lock=false >"$out.log" 2>&1 \
-              && TF_DATA_DIR="$RUNNER_TEMP/tf/${root//\//_}" terraform -chdir="$root" plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
-              && TF_DATA_DIR="$RUNNER_TEMP/tf/${root//\//_}" terraform -chdir="$root" show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
+              && tf init -input=false -lock=false >"$out.log" 2>&1 \
+              && tf plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
+              && tf show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
             else rm -f "$out.json"; : > "$out.failed"; fi
-            [[ "$had_lock" == true ]] || rm -f "$root/.terraform.lock.hcl"
+            if [[ -e "$RUNNER_TEMP/lock.hcl" ]]; then cp "$RUNNER_TEMP/lock.hcl" "$lock"; else rm -f "$lock"; fi
           done
-          # Terraform outside every root the installer found (a root added since) is never
-          # planned, so it holds as a plan that could not run.
-          while IFS= read -r tf; do
-            [[ -n "$tf" ]] || continue
-            planned=false
-            for root in ${TF_ROOTS:-}; do [[ "$tf" == "$root/"* ]] && planned=true; done
-            [[ "$planned" == true ]] || { d=$(dirname "$tf"); : > "$RUNNER_TEMP/plans/${d//\//_}.failed"; }
-          done < <(grep -E '\.tf$' <<<"$files" || true)
+          # Terraform in a folder that is neither a root the installer found (a root added since)
+          # nor a module is never planned, so it holds as a plan that could not run. So does a
+          # module change in an app with no root to plan it.
+          while IFS= read -r d; do
+            [[ -n "$d" ]] || continue
+            if [[ "$d" =~ (^|/)modules(/|$) ]]; then [[ -n "${TF_ROOTS// /}" ]] && continue
+            else grep -qxF "$d" <<<"$(tr ' ' '\n' <<<"${TF_ROOTS:-}")" && continue; fi
+            : > "$RUNNER_TEMP/plans/${d//\//_}.failed"
+          done < <(grep -E '\.tf$' <<<"$files" | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
           reason=$(python3 "$RUNNER_TEMP/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | head -3 | paste -sd ';' - | sed 's/;/; /g') \
             || { echo "its hold rules could not run"; exit 0; }
           [[ -z "$reason" ]] || { echo "$reason"; exit 0; }
@@ -289,6 +314,12 @@ jobs:
           # fixes have no third review: over the limit, they wait for the owner.
           if [[ -n "${SECOND_START:-}" && "${SECOND_OUTCOME:-success}" != success ]]; then
             echo "the second review of the review's own fixes did not finish ($SECOND_OUTCOME)"; exit 0
+          fi
+          # A second review that found what it could not fix leaves auto-merge off and says why in
+          # a comment: that waits for the owner too, or the pull request would sit with neither.
+          if [[ -n "${SECOND_START:-}" ]] \
+            && [[ "$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest != null')" != true ]]; then
+            echo "the second review of the review's own fixes left auto-merge off (its comment says why)"; exit 0
           fi
           if [[ -n "${SECOND_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
             fixed=$(python3 "$RUNNER_TEMP/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
@@ -314,7 +345,8 @@ jobs:
           # change too much.
           reason=$(bash "$RUNNER_TEMP/hold.sh")
           echo "REVIEW_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "Auto-merge before review: ${reason:-allowed}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "automerge=$(head -1 "$RUNNER_TEMP/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
+          echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
 
 @@SETUP@@
       # The review runs with the base branch's instruction files (base-docs.sh, above).
@@ -447,9 +479,9 @@ jobs:
                Then run `gh pr merge ${{ github.event.pull_request.number }} --auto --squash`, so it merges itself once the
                required checks pass, only if all of these hold for the body as it now stands: the owner section says
                "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Merge Danger is not
-               one-way, nothing above loosens its checks, and the repository variable AGENT_AUTOMERGE is `true` (it is
-               `${{ vars.AGENT_AUTOMERGE }}`). Otherwise leave it: the workflow adds `needs-owner` and comments the
-               owner's steps. Before turning auto-merge on, run
+               one-way, nothing above loosens its checks, and the repository's auto-merge rule allows it (it says
+               `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). Otherwise leave it: the workflow adds
+               `needs-owner` and comments the owner's steps. Before turning auto-merge on, run
                `git fetch -q origin ${{ github.event.pull_request.head.ref }} && python3 ${{ runner.temp }}/holds.py fix-lines ${{ env.REVIEW_START }} FETCH_HEAD`:
                it prints how many lines of code your own fixes changed. Over ${{ env.REVIEW_FIX_LINES }}, leave auto-merge
                off (with green checks it would merge at once): a second review reads them first and turns it on.
@@ -569,8 +601,8 @@ jobs:
                review (`gh pr ready ${{ github.event.pull_request.number }}`), and run
                `gh pr merge ${{ github.event.pull_request.number }} --auto --squash` only if the body's owner section says
                "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Merge Danger is not
-               one-way, nothing loosens its checks (as the first review's step 1 lists them), and AGENT_AUTOMERGE is
-               `true` (it is `${{ vars.AGENT_AUTOMERGE }}`). When they are not clean,
+               one-way, nothing loosens its checks (as the first review's step 1 lists them), and the repository's
+               auto-merge rule allows it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). When they are not clean,
                leave auto-merge off and comment on the pull request with what is left and why.
 
 @@TRANSCRIPT@second ${{ github.event.pull_request.number }}-second-review@@
@@ -613,7 +645,7 @@ jobs:
           reason=$(bash "$RUNNER_TEMP/hold.sh")
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
           auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
-          echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ -n "$reason" ]] || exit 0
           note=""
           if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi

@@ -3,7 +3,7 @@
 /** The jobs in runners/github-actions/templates/agent-runner/ that hold the Claude step (runs.test.ts derives
  * this list from the templates, so it cannot drift). A queued job lists no steps yet; its name is all there is. A matrix job's
  * name carries its values after the key (`resolve (123)`). */
-export const AGENT_JOB_NAMES = ['docs', 'fail', 'implement', 'prove', 'resolve', 'respond', 'review'];
+export const AGENT_JOB_NAMES = ['docs', 'doctor', 'fail', 'implement', 'prove', 'resolve', 'respond', 'review'];
 
 /** The step that marks a job as an agent run: `Run anthropics/claude-code-action@v1`. */
 export const CLAUDE_STEP = 'claude-code-action';
@@ -14,6 +14,7 @@ const JOB_LABELS: Record<string, string> = {
   'Agent mention': '@claude reply',
   'Agent checks': 'dev checks',
   'Agent docs pass': 'docs pass',
+  'Agent verify doctor': 'verify doctor',
   'Agent architecture review': 'architecture',
   'Agent update branch': 'branch update',
 };
