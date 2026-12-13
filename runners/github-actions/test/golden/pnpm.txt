@@ -1462,6 +1462,7 @@ jobs:
       PR: ${{ github.event.inputs.pr }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       HOOK: .github/agent-runner/refresh-generated
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - id: pr
         env:
@@ -1491,6 +1492,8 @@ jobs:
             echo "::warning::#$PR does not merge cleanly with $DEFAULT_BRANCH, so nothing is refreshed"; exit 0
           fi
           if ! "./$HOOK"; then
+            # The update merges plain and comments this, so the red says why.
+            echo "$HOOK failed after merging $DEFAULT_BRANCH in, so nothing was refreshed. Its output is in the refresh job of $RUN_URL" > "$RUNNER_TEMP/refresh.why"
             echo "::warning::$HOOK failed after the merge, so nothing is refreshed and the update is plain"; exit 0
           fi
           git add -A
@@ -1501,7 +1504,9 @@ jobs:
         if: steps.pr.outputs.state == 'OPEN'
         with:
           name: refresh-${{ github.run_id }}
-          path: ${{ runner.temp }}/refresh.patch
+          path: |
+            ${{ runner.temp }}/refresh.patch
+            ${{ runner.temp }}/refresh.why
           retention-days: 1
           if-no-files-found: ignore
 
@@ -1549,6 +1554,9 @@ jobs:
               exit 1
             fi
             echo "Merged the default branch into #$PR; its checks run on the new head" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [[ -s "$RUNNER_TEMP/refresh/refresh.why" ]]; then
+              gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/refresh/refresh.why"
+            fi
             exit 0
           fi
           # The refresh changed generated files: merge here, so the merge and the refresh go up together.
@@ -1566,14 +1574,17 @@ jobs:
             exit 1
           fi
           git show "origin/$DEFAULT_BRANCH:.github/agent-runner/generated-merge.py" > "$RUNNER_TEMP/generated-merge.py"
-          if why=$(python3 "$RUNNER_TEMP/generated-merge.py" "$base" "$head" "$patch" 2>&1) && git apply --index "$patch"; then
+          # Apply first, then judge what git staged, never the patch's text: the patch comes from a
+          # runner that ran the pull request's code (generated-merge.py --help).
+          why="The refresh no longer applies to the branch, which moved after it ran."
+          if git apply --index "$patch" && why=$(python3 "$RUNNER_TEMP/generated-merge.py" "$base" "$head" 2>&1); then
             git commit -q -m "chore: refresh the generated files after merging $DEFAULT_BRANCH"
             git push -q origin "HEAD:$branch"
             echo "Merged the default branch into #$PR and refreshed its generated files; its checks run on the new head" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          git reset -q --hard HEAD
           git push -q origin "HEAD:$branch"
-          [[ -n "$why" ]] || why="The refresh no longer applies to the branch, which moved after it ran."
           printf 'Merged %s in, but left its generated files as the merge made them, so the checks may fail: the refresh (%s) is not only the merge of both sides.\n\n```\n%s\n```\n\nRun the refresh here, read what it changes, and commit it if it is meant. %s\n' \
             "$DEFAULT_BRANCH" '.github/agent-runner/refresh-generated' "$why" "$RUN_URL" > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"

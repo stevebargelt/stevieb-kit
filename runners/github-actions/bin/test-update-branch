@@ -10,7 +10,9 @@
 #   - the refresh (Kit #136), replayed on throwaway repositories: a branch from before a merge that
 #     added a golden file comes out green, main merged in and its golden files refreshed in one
 #     push; a refresh with lines from neither side is left out, the merge pushed plain (red) and a
-#     comment lists those lines; a patch touching .github/ is refused; without .github/agent-runner/refresh-generated the update is plain;
+#     comment lists those lines; a patch touching .github/ (however it spells the path) or writing
+#     a symlink is refused; a hook that fails gives the plain update and a comment; without
+#     .github/agent-runner/refresh-generated the update is plain;
 #   - the wiring: the conflict agent never runs for an update, the update job takes the pull
 #     request's lock, the refresh job holds no secret, and the Kit's generated-merge.py is the template's.
 #
@@ -86,7 +88,7 @@ reset() {
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
   export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR="" RUN_URL=https://example.invalid/run
   unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH
-  rm -rf "$T/pr" "$T/co" "$T/check" "$T/refresh" "$T/refresh.patch" "$GH_LOG.comment"
+  rm -rf "$T/pr" "$T/co" "$T/check" "$T/refresh" "$T/refresh.patch" "$T/refresh.why" "$GH_LOG.comment"
 }
 
 # --- find, on a push -------------------------------------------------------------------
@@ -190,7 +192,7 @@ runjobs() {
   git clone -q https://github.com/o/r.git "$T/co" 2>/dev/null && git -C "$T/co" checkout -q pr
   export PR=2 PR_BRANCH=pr HOOK=.github/agent-runner/refresh-generated
   ( cd "$T/co" && GH_TOKEN="" runstep refresh "Merge the default branch in and refresh the generated files"; exit $code ); rcode=$?
-  mkdir -p "$T/refresh"; [[ -f "$T/refresh.patch" ]] && cp "$T/refresh.patch" "$T/refresh/"
+  mkdir -p "$T/refresh"; for f in refresh.patch refresh.why; do [[ -f "$T/$f" ]] && cp "$T/$f" "$T/refresh/"; done
   GH_TOKEN=owner runstep update "Merge the default branch in"
   git clone -q https://github.com/o/r.git "$T/check" 2>/dev/null && git -C "$T/check" checkout -q pr
 }
@@ -219,17 +221,42 @@ case="refresh: a refresh with lines from neither side is left out: main is merge
   && grep -q '^gh pr comment 2 --repo o/r' "$GH_LOG" \
   && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$GH_LOG.comment" "$T/out.log" 2>&1)"
 
+# judge <patch>: applies <patch> to the pull request's branch in the seed, as the update does, and
+# runs generated-merge.py on what git staged. Sets rc and out.
+judge() {
+  out=$( cd "$T/seed" && git checkout -q -f pr && git clean -qfd && base=$(git merge-base pr main) \
+    && git apply --index "$1" && python3 .github/agent-runner/generated-merge.py "$base" pr 2>&1 ); rc=$?
+  ( cd "$T/seed" && git reset -q --hard && git clean -qfd )
+}
+
 reset; replay
 case="refresh: a patch that touches .github/ is refused, even with only the pull request's lines (the update pushes with a token that can write workflows)"
-out=$( cd "$T/seed" && git checkout -q pr && base=$(git merge-base pr main) \
-  && printf 'diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/x.yml\n@@ -0,0 +1 @@\n+pr line\n' > "$T/evil.patch" \
-  && python3 .github/agent-runner/generated-merge.py "$base" pr "$T/evil.patch" 2>&1 ); rc=$?
+printf 'diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/x.yml\n@@ -0,0 +1 @@\n+pr line\n' > "$T/evil.patch"
+judge "$T/evil.patch"
 [[ $rc -eq 1 && "$out" == *".github/workflows/x.yml"* ]] && pass "$case" || fail "$case" "exit $rc: $out"
+
+case="refresh: a patch that spells .github with an escape git apply unquotes is refused too"
+printf 'diff --git "a/\\056github/workflows/x.yml" "b/\\056github/workflows/x.yml"\nnew file mode 100644\n--- /dev/null\n+++ "b/\\056github/workflows/x.yml"\n@@ -0,0 +1 @@\n+pr line\n' > "$T/evil.patch"
+judge "$T/evil.patch"
+[[ $rc -eq 1 && "$out" == *".github/workflows/x.yml"* ]] && pass "$case" || fail "$case" "exit $rc: $out"
+
+case="refresh: a patch that writes a symlink is refused, even when its target is a line the pull request added"
+printf 'diff --git a/g/link b/g/link\nnew file mode 120000\n--- /dev/null\n+++ b/g/link\n@@ -0,0 +1 @@\n+pr line\n\\ No newline at end of file\n' > "$T/evil.patch"
+judge "$T/evil.patch"
+[[ $rc -eq 1 && "$out" == *"symlink"*"g/link"* ]] && pass "$case" || fail "$case" "exit $rc: $out"
 
 reset; replay; ( cd "$T/seed" && git checkout -q main && git rm -q .github/agent-runner/refresh-generated && git commit -qm "no hook" && git push -q origin main ) >> "$T/out.log" 2>&1
 runjobs
 case="refresh: without the hook on the default branch there is no patch, and the update is the plain gh pr update-branch"
 [[ $rcode -eq 0 && $code -eq 0 && ! -s "$T/refresh.patch" ]] && grep -qx 'gh pr update-branch 2 --repo o/r \[token=owner\]' "$GH_LOG" \
+  && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+reset; replay; ( cd "$T/seed" && git checkout -q main && printf '#!/usr/bin/env bash\nexit 1\n' > .github/agent-runner/refresh-generated \
+  && git commit -qam "a hook that fails" && git push -q origin main ) >> "$T/out.log" 2>&1
+runjobs
+case="refresh: a hook that fails after the merge gives the plain update, and a comment says the refresh failed"
+[[ $rcode -eq 0 && $code -eq 0 && ! -s "$T/refresh.patch" ]] && grep -qx 'gh pr update-branch 2 --repo o/r \[token=owner\]' "$GH_LOG" \
+  && grep -q 'refresh-generated failed' "$GH_LOG.comment" \
   && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
 
 case="wiring: the refresh job, which runs the pull request's code, holds no secret and no write token, and keeps no credentials in its checkout"
