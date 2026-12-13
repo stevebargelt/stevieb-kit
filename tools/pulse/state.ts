@@ -38,6 +38,19 @@ export interface PulseState {
 export interface RepoRule {
   repo: string;
   rule: 'old' | 'verification';
+  /** What prod runs, for a repository with promotion (agent-promote.yml); absent without it, or before it is read. */
+  prod?: Prod;
+}
+
+/** A repository's last promoted commit: the newest of its default branch's newest 50 commits whose `prod-promoted`
+ * status is success (agent-promote.yml records it). */
+export interface Prod {
+  /** Null when none of those commits is promoted: prod is further back, or was never promoted. */
+  sha: string | null;
+  /** When it was promoted, or null. */
+  at: string | null;
+  /** The commits on the default branch newer than it (all those read, when `sha` is null). */
+  behind: number;
 }
 
 export interface Bar {

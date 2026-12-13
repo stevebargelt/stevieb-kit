@@ -106,6 +106,39 @@ describe('GitHubSource', () => {
     expect(calls.find((c) => c.url.includes('/owner/acorn/actions/workflows/agent-verify-doctor.yml/runs'))!.url).toContain('branch=main&status=success');
   });
 
+  it('reads the last promoted commit of each repository with agent-promote.yml: the newest of main’s commits whose prod-promoted is success (#109)', async () => {
+    const r = routes() as Record<string, Reply>;
+    r['/user/repos'] = { status: 200, body: [
+      { full_name: 'owner/acorn', archived: false, default_branch: 'trunk', pushed_at: '2026-03-04T00:00:00Z' },
+      { full_name: 'owner/birch', archived: false, pushed_at: '2026-03-04T00:00:00Z' },
+      { full_name: 'owner/cedar', archived: false, pushed_at: '2026-03-04T00:00:00Z' },
+    ] };
+    for (const n of ['birch', 'cedar']) r[`/repos/owner/${n}/contents/.github/workflows/agent.yml`] = { status: 200, body: {} };
+    for (const n of ['acorn', 'birch']) r[`/repos/owner/${n}/contents/.github/workflows/agent-promote.yml`] = { status: 200, body: {} };
+    const st = (context: string, state: string, updated_at: string) => ({ context, state, updated_at });
+    r['/repos/owner/acorn/commits'] = { status: 200, body: [{ sha: 'a3' }, { sha: 'a2' }, { sha: 'a1' }, { sha: 'a0' }] };
+    r['/repos/owner/acorn/commits/a3/statuses'] = { status: 200, body: [st('dev-proven', 'success', '2026-03-05T11:00:00Z')] };
+    // A newer failed prod-promoted is not a promotion: the newest status of the context is what counts.
+    r['/repos/owner/acorn/commits/a2/statuses'] = { status: 200, body: [st('prod-promoted', 'failure', '2026-03-05T10:30:00Z'), st('prod-promoted', 'success', '2026-03-05T10:00:00Z')] };
+    r['/repos/owner/acorn/commits/a1/statuses'] = { status: 200, body: [st('dev-proven', 'success', '2026-03-05T09:30:00Z'), st('prod-promoted', 'success', '2026-03-05T09:00:00Z')] };
+    r['/repos/owner/birch/commits'] = { status: 200, body: [{ sha: 'b1' }] };
+    const { fetchFn, calls } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.listRepos(now);
+    expect(src.repoRules).toEqual([{ repo: 'owner/acorn', rule: 'old' }, { repo: 'owner/birch', rule: 'old' }, { repo: 'owner/cedar', rule: 'old' }]);
+    await src.readProd();
+    expect(src.repoRules).toEqual([
+      { repo: 'owner/acorn', rule: 'old', prod: { sha: 'a1', at: '2026-03-05T09:00:00Z', behind: 2 } },
+      // None of main's newest commits is promoted: prod is further back, or was never promoted.
+      { repo: 'owner/birch', rule: 'old', prod: { sha: null, at: null, behind: 1 } },
+      { repo: 'owner/cedar', rule: 'old' },
+    ]);
+    expect(calls.find((c) => c.url.includes('/owner/acorn/commits?'))!.url).toContain('sha=trunk&per_page=50');
+    // The walk stops at the promoted commit.
+    expect(calls.some((c) => c.url.includes('/commits/a0/statuses'))).toBe(false);
+    expect(calls.some((c) => c.url.includes('/owner/cedar/commits'))).toBe(false);
+  });
+
   it('caches a completed run’s jobs for good and rechecks repos only after 15 minutes', async () => {
     const { fetchFn, calls } = fakeGitHub(routes());
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));

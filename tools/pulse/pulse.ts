@@ -118,6 +118,13 @@ export class Pulse {
         }
         this.pipelineRead = true;
         this.firstPipeline();
+        // Each app's last promoted commit, on its Repositories row. It fails on its own line.
+        try {
+          await gh.source.readProd();
+          this.errors.delete('promotion');
+        } catch (e) {
+          this.errors.set('promotion', e instanceof Error ? e.message : String(e));
+        }
       }
     } finally {
       this.githubBusy = false;

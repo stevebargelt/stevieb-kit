@@ -42,7 +42,14 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 - Repositories: your own (`/user/repos?affiliation=owner`), not archived, pushed in the last 60 days, with
   `.github/workflows/agent.yml`. Rechecked every 15 minutes, with each one's auto-merge rule: whether
   `agent-verify-doctor.yml` has a successful run on its default branch
-  (`/repos/{repo}/actions/workflows/agent-verify-doctor.yml/runs?branch=…&status=success&per_page=1`).
+  (`/repos/{repo}/actions/workflows/agent-verify-doctor.yml/runs?branch=…&status=success&per_page=1`), and
+  whether it has **promotion** (`.github/workflows/agent-promote.yml`).
+- Each promoting repository's **last promoted commit**, every 60 s with the pipeline: its default branch's newest
+  50 commits (`/repos/{repo}/commits?sha=…&per_page=50`, as many as the runner's `promote.py` reads), newest
+  first, and each one's statuses (`/repos/{repo}/commits/{sha}/statuses`) until one whose newest
+  `prod-promoted` status is success (agent-promote.yml records it when it promotes). A failed read is one
+  `promotion:` line in `errors` (each failing repository's message, joined by `; `); that repository keeps its
+  last reading, and the others still update.
 - Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
@@ -102,7 +109,9 @@ without one, is not an item, whatever labels it kept. Each **pipeline item** get
 An item is **stuck** (high: a nudge moves it; med: it needs a decision) when it is queued and not blocked
 for over 30 min with no agent run (any `Agent…` workflow, working or waiting) on the issue or one of its pull
 requests (an issue built before says `Back in the queue for 40m after a partial PR`, or `after an agent
-run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked. The thresholds are
+run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
+runner's agent-promote.yml files when a dev proof fails, so prod stays on its last promoted commit) is stuck
+(med) at once, in any stage before `merged`. The thresholds are
 `STUCK_AFTER_MS` in `pipeline.ts`; each stuck item carries the `gh` command that unsticks it.
 
 **This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
@@ -157,8 +166,11 @@ that these keys are exactly the ones a reading has.
   "ready": true,                            // false until the first reading of the sessions and agent runs is in
   "pipelineReady": true,                    // false until the first pipeline read is in (items is empty until then)
   "repoCount": 3,                           // repositories with the agent runner
-  "repos": [{ "repo": "owner/acorn", "rule": "old" }], // each one's auto-merge rule: "old" (AGENT_AUTOMERGE) until its
+  "repos": [{ "repo": "owner/acorn", "rule": "old", // each one's auto-merge rule: "old" (AGENT_AUTOMERGE) until its
                                             // Verification setup's Doctor (agent-verify-doctor.yml) passed, then "verification"
+    "prod": { "sha": "3f9c2e1a…", "at": "2026-01-02T10:25:00Z", "behind": 2 } }], // only with promotion: its last
+                                            // promoted commit, when, and the commits newer on the default branch;
+                                            // sha and at null when none of the newest 50 is promoted
   "rateRemaining": 4987,                    // GitHub's x-ratelimit-remaining, or null
   "errors": ["github: GitHub 502 for /user/repos"], // one line per failing source
   "runs": [{
@@ -267,7 +279,9 @@ Top to bottom:
   for details"); clicking it opens its drawer.
 - **Repositories**: a row per repository with the agent runner, saying which rule decides its auto-merge
   (agent-review's `.github/agent-runner/automerge-rule.sh`): **old rule (AGENT_AUTOMERGE)** until the
-  repository's verify skill has passed its Doctor in the runner, then **follows Verification setup**.
+  repository's verify skill has passed its Doctor in the runner, then **follows Verification setup**. A
+  repository with promotion adds what prod runs: `prod runs 3f9c2e1, promoted 1h 35m ago, 2 commits behind`,
+  or `prod runs none of the newest 50 commits`.
 
 ### The drawer
 
