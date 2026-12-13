@@ -2065,3 +2065,4 @@ jobs:
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore
+lockdown: owner/go is private, so it needs none: only a public repository takes issues, pull requests and comments from anyone
