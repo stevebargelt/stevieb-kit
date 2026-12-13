@@ -38,6 +38,8 @@ step_run() {
 }
 step_run "Enforce the holds" > "$T/enforce.sh"; step_run "Check the result" > "$T/result.sh"; step_run hold > "$T/hold-step.sh"
 [[ -s "$T/enforce.sh" && -s "$T/result.sh" && -s "$T/hold-step.sh" ]] || { echo "FAIL  could not find the review steps in agent-review.yml"; exit 1; }
+# The rules it runs on the diff, which the workflow reads from the base branch into RUNNER_TEMP.
+cp "$HOME_REPO/templates/agent-runner/holds.py" "$T/holds.py"
 
 # The gh stand-in: logs every call. `pr comment` also keeps the comment, which `pr view` prints;
 # `api` (a commit's pull requests, or a pull request's reviews) prints $PULLS, or fails when
