@@ -47,7 +47,7 @@ cp "$HOME_REPO/templates/agent-runner/holds.py" "$T/holds.py"
 # $API_FAILS is set; `issue list`
 # prints $OPEN_ISSUE, the one open issue, titled $OPEN_TITLE (default: the one asked for), unless
 # its --jq keeps only issues titled $TITLE and that is another title;
-# `pr view --json files` prints $FILES, `--json state` $STATE (default OPEN), `--json autoMergeRequest,isDraft` $VIEW.
+# `pr view --json files` and `api .../pulls/<n>/files` print $FILES, `--json state` $STATE (default OPEN), `--json autoMergeRequest,isDraft` $VIEW.
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -62,7 +62,8 @@ case "$1 $2" in
       *autoMergeRequest*) printf '%s\n' "${VIEW:-}" ;;
       *) printf '%s\n' "${BODY:-}" ;;
     esac ;;
-  "api "*) [[ -n "${API_FAILS:-}" ]] && exit 1; [[ -n "${PULLS:-}" ]] && echo "$PULLS" ;;
+  "api "*) [[ -n "${API_FAILS:-}" ]] && exit 1
+    if [[ "$*" == *"/pulls/"*"/files"* ]]; then printf '%s\n' "${FILES:-}"; else [[ -n "${PULLS:-}" ]] && echo "$PULLS"; fi ;;
   "issue list")
     [[ -n "${OPEN_ISSUE:-}" ]] || exit 0
     [[ "$*" == *env.TITLE* && -n "${OPEN_TITLE:-}" && "$OPEN_TITLE" != "${TITLE:-}" ]] || echo "$OPEN_ISSUE" ;;
@@ -390,6 +391,15 @@ reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- \`verify: iOS <screen>
 CASE="the iOS hold holds a change with a long list of iOS files"
 reason=$(ios_hold "$IOS_PATHS" "$(for i in $(seq 1 3000); do echo "ios/App/Feature$i/View$i.swift"; done)" "${EV}- tests pass")
 [[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold reads every file of the pull request, paged, not gh pr view's first 100"
+: > "$T/gh.log"; ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass" >/dev/null
+grep -qxF 'gh api --paginate repos/o/r/pulls/7/files --jq .[].filename' "$T/gh.log" && ! grep -q 'json files' "$T/gh.log" \
+  && ok || no "gh calls: $(grep -E 'files' "$T/gh.log" | paste -sd'|' -)"
+
+CASE="the iOS hold reads past a line that starts with an issue number in the Evidence"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}#85 asked for this."$'\n'"- verify: iOS Home: passed, list shows \"Item one\"")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 CASE="the iOS hold ignores config under the iOS paths, as pick does"
 reason=$(ios_hold "$IOS_PATHS" $'api-spec/openapi.yaml\nios/App/Info.json' "${EV}- tests pass")
