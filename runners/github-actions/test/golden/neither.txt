@@ -757,7 +757,9 @@ jobs:
           evidence=$(awk '/^[[:space:]]*(```|~~~)/ {fence = !fence} !fence && /^#/ {match($0, /^#+/); d = RLENGTH}
                           !fence && tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; level=d; next}
                           !fence && /^#/ && d <= level {on=0} on' <<<"$body")
-          if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . \
+          # The last grep reads all its input (no -q): under pipefail, an early exit would kill the grep
+          # before it with SIGPIPE on a long file list, fail the test and let the change through.
+          if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' >/dev/null \
             && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
             echo "iOS change not verified on a simulator"; exit 0
           fi
