@@ -378,6 +378,13 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-agent-ran" || FAILED=1
 fi
 
+# After a push to the default branch, agent-update-branch.yml sends a conflicting pull request to
+# the agent and a behind one to a plain update made with the owner's token, from the steps
+# rendered into the golden files (bin/test-update-branch, Kit #130).
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
+fi
+
 # The Claude login for the app (docs/adr/0007): off by default, so no golden file has it. With the
 # repository variable AGENT_CLAUDE_LOGIN at true the installer gives every job that runs Claude
 # the login step before Claude starts, gated on the same variable at run time, and a step that
