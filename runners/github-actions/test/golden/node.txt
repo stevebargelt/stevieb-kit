@@ -263,6 +263,31 @@ jobs:
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
                or `supabase`, and never deploy: a step that needs the owner's account or device is left undone
                and listed in the pull request.
+               Then prove it in the real app, not only by its tests, with the repository's verify skill
+               `verify-node` (.claude/skills/verify-node/SKILL.md).
+               Load it with the Skill tool, or read its SKILL.md when the Skill tool does not list it, and say
+               which of the two loaded it in the Evidence (`verify: skill loaded by the Skill tool`, or
+               `verify: skill loaded by reading SKILL.md`). Before you open the pull request, drive every behaviour the issue adds or fixes that a
+               User would notice, following the skill's feature map, and only the features the diff touches.
+               When such a behaviour is not in the feature map, or a handle the map names no longer exists, add
+               the Evidence line `verify: map drift, <feature>` (the weekly verify upkeep reads it and fixes the map).
+               First install what the skill's Launch section says this runner needs, and only that (such as
+               `npx playwright install --with-deps chromium`, or `xvfb-run` for Electron). Follow its Doctor,
+               Cleanup and isolation rules, and never drive the owner's own instance. Keep the whole verify step
+               under about 10 minutes. Copy the evidence it captures (screenshots, logs) into
+               `${{ runner.temp }}/agent-evidence/`: the workflow uploads that folder as the artifact
+               `agent-evidence-${{ needs.gate.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, which anyone who can read
+               the repository can download, so nothing secret goes in it. In the pull request's Evidence, one
+               line per behaviour: `verify:` what was driven; what the resulting state showed, as text inline (an
+               accessibility-tree excerpt, an API response or a log line); and which screenshots in that
+               artifact show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+               When the skill cannot run here, the line still appears, as `verify: not run, <reason>`, and the
+               behaviour also gets a "Checks after merge" item. Reasons include a credential this run lacks, a
+               journey that needs a device, and an iOS journey on Linux, which says
+               `verify: not run, iOS needs the macOS runner` (iOS journeys run only on the macOS runner).
+               On macOS (this run is on ${{ runner.os }}), run the iOS journeys for the screens the diff changes on a
+               simulator, and write each as `verify: iOS <screen>: passed, <what it showed>`. The reviewer runs
+               them again on the final head; without a passing `verify: iOS` line, an iOS change waits for the owner.
             3. Commit on your branch following AGENTS.md's commit conventions, referencing `#${{ needs.gate.outputs.issue }}`.
             4. Push, then `gh pr create --draft --base ${{ github.event.repository.default_branch }} --fill-first` with a
                body laid out like this. A separate review agent reviews the draft next, so an open draft with its
@@ -314,6 +339,16 @@ jobs:
             under "🙋 Owner" and comment on the issue. With no pull request at all (you stopped before any work
             worth pushing), comment on the issue with what you tried and where it stuck, and run
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
+
+      # What the verify skill captured in the real app (screenshots, logs), which the pull
+      # request's Evidence names.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-evidence-${{ needs.gate.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/agent-evidence/
+          retention-days: 30
+          if-no-files-found: ignore
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
       # differs from the default branch's (workflow validation). The Kit's agent-ran.sh, inlined.
@@ -628,6 +663,8 @@ jobs:
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
       # Changes under these paths always wait for the owner.
       HOLD_PATHS: '^\.github/workflows/'
+      # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
+      MACOS_PATHS: ''
       # The app's Terraform roots: the review plans each one the pull request changes.
       TF_ROOTS: ''
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
@@ -789,7 +826,9 @@ jobs:
           grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" || true
           ! grep -qE '\w' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
-          files=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path')
+          # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
+          # a large pull request's iOS or held files past that would get through.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
           held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
           # Staged workflows (the Kit's issue #139): the policy (holds.py staged-workflow, from the base
@@ -813,6 +852,24 @@ jobs:
             done <<<"$staged"
             policy=$(grep . <<<"$policy" | head -3 | paste -sd ';' - | sed 's/;/; /g' || true)
             [[ -z "$policy" ]] || { echo "$policy"; exit 0; }
+          fi
+          # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
+          # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
+          # which the macOS reviewer writes. `verify: not run` is not one. The status is the word right
+          # after the screen, so a passing line's evidence may say "failed" ("shows 2 failed attempts").
+          # Only the Evidence section counts, and a screen is a name, not the format's `<screen>`: a
+          # Summary that quotes the format proves nothing. A `#` line inside a fenced block (a shell
+          # comment in pasted output) is not a heading, so it does not end the section, and nor does a
+          # sub-heading inside it (`### iOS` under `## Evidence`): only one at its level or above.
+          # A heading is `#`s then a space: a line such as `#85 fixed it` is text, not a heading.
+          evidence=$(awk '/^[[:space:]]*(```|~~~)/ {fence = !fence} h = (!fence && /^#+([[:space:]]|$)/) {match($0, /^#+/); d = RLENGTH}
+                          h && tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; level=d; next}
+                          h && d <= level {on=0} on' <<<"$body")
+          # The last grep reads all its input (no -q): under pipefail, an early exit would kill the grep
+          # before it with SIGPIPE on a long file list, fail the test and let the change through.
+          if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' >/dev/null \
+            && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
+            echo "iOS change not verified on a simulator"; exit 0
           fi
           # What the diff itself does (holds.py, from the base branch): destructive migrations,
           # Terraform plans that destroy or replace stateful resources, loosened checks.
@@ -924,7 +981,9 @@ jobs:
           set -euo pipefail
           gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
+          # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
+          # issue still has that issue as its spec, and its verify evidence is named for it.
+          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part[[:space:]]+of)[[:space:]]+#[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
           echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
           # Where the review starts: a second review runs when the review's own commits after it
           # change too much.
@@ -1005,6 +1064,8 @@ jobs:
                suite can show it): add the automated step on this branch, or, when that does not fit in this run,
                file a `ready-for-agent` issue for the automation, link it in Evidence, and remove the owner item
                (the issue replaces it).
+               The repository's verify skill, `verify-node` (.claude/skills/verify-node/SKILL.md), drives the real app.
+               A behaviour a User would notice that the skill's feature map covers, with no `verify:` line in the Evidence, is a finding.
             2. Post the review, always, even with no findings, as one review with inline comments: write it as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
@@ -1017,6 +1078,27 @@ jobs:
                for an optional workflow such as an iOS build, and never after the pull request merged. When you pushed
                nothing, the author's checks stand; don't run the repository's full pre-push check again. Reply to each inline comment with what you
                changed, or why it needs no change. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.
+               Then, on the final head (after your own fixes), run the verify skill's journeys again for the
+               features the diff touches: load it with the Skill tool, or read its SKILL.md when the Skill tool does
+               not list it. Install what its Launch section says this runner needs, and only that; follow its
+               Doctor, Cleanup and isolation rules; never drive the owner's own instance; keep it under about
+               10 minutes. A journey that passed for the author and fails for you is a finding: fix it as above.
+               When a behaviour you drive is not in the feature map, or a handle the map names no longer exists,
+               keep or add the Evidence line `verify: map drift, <feature>` (the weekly verify upkeep reads it).
+               Copy the evidence into `${{ runner.temp }}/agent-evidence/` (uploaded as the artifact
+               `agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, readable by anyone who can read the
+               repository, so nothing secret), and replace the Evidence's `verify:` lines with yours: what was
+               driven, what the resulting state showed as text inline, and which screenshots in that artifact
+               show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). A journey
+               that cannot run here keeps a `verify: not run, <reason>` line and a "Checks after merge" item, such
+               as `verify: not run, iOS needs the macOS runner` for an iOS journey on Linux.
+               iOS is required, not best-effort. This review runs on macOS (it is on ${{ runner.os }}) exactly when
+               the diff changes iOS source, and then you must run the skill's iOS journeys for every screen the
+               diff changes, on a simulator, driving dev as the agent's test user when VERIFY_TOKEN_COMMAND and
+               AGENT_VERIFY_KIT_DIR are set (the rules say how). Write each as `verify: iOS <screen>: passed, <what
+               it showed>`, or `verify: iOS <screen>: failed, <what it showed>` (a finding: fix it and run it again).
+               A pull request that changes iOS source with no passing `verify: iOS` line is held for the owner
+               ("iOS change not verified on a simulator"); `verify: not run` does not count.
             4. Sort the pull request body's sections, and fix them if the author misfiled anything:
                - "## Summary", "## Evidence", "## Merge Danger", after the owner section, written as the `pr` skill
                  says (load it). Check them against the diff: the picture matches the change, the evidence is real
@@ -1309,6 +1391,19 @@ jobs:
                conventions and push. Wait for checks only with `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}`.
                Never run `az` itself, `terraform apply` or `supabase`, and never deploy. Keep the pull request body's
                sections true to the code as it now stands.
+               When you pushed, your head is the final one: run the verify skill, `verify-node` (.claude/skills/verify-node/SKILL.md), again for the
+               features your fixes touch. Load it with the Skill tool, or read its SKILL.md when the Skill tool does
+               not list it; install only what its Launch section says this runner needs; follow its Doctor, Cleanup
+               and isolation rules; never drive the owner's own instance; keep it under about 10 minutes. Copy the
+               evidence into `${{ runner.temp }}/agent-evidence/` (uploaded as the artifact
+               `agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, readable by anyone who can read the
+               repository, so nothing secret), and replace those `verify:` lines in the Evidence with yours: what was
+               driven, what the resulting state showed as text inline, and which screenshots in that artifact show it,
+               with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+               This run is on ${{ runner.os }}: on macOS, run the iOS journeys for every screen your fixes touch on a
+               simulator and write each as `verify: iOS <screen>: passed, <what it showed>` (or `failed`, a finding).
+               A pull request that changes iOS source with no passing `verify: iOS` line in its Evidence is held for
+               the owner; `verify: not run` does not count.
             4. When the fixes are clean (no real findings left, checks pass), make sure the pull request is ready for
                review (`gh pr ready ${{ github.event.pull_request.number }}`), and run
                `gh pr merge ${{ github.event.pull_request.number }} --auto --squash` only if the body's owner section says
@@ -1471,6 +1566,16 @@ jobs:
             if grep -qE '\w' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
           } > "$RUNNER_TEMP/hold.md"
           gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/hold.md"
+
+      # What the verify skill captured in the real app on the final head, which the pull
+      # request's Evidence names.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/agent-evidence/
+          retention-days: 30
+          if-no-files-found: ignore
 
 ===== .github/workflows/agent-update-branch.yml
 name: Agent update branch
@@ -3256,8 +3361,8 @@ name: Agent verify upkeep
 #     last upkeep's pull request (a verify/upkeep-* branch) is still open, or when
 #     nothing a user touches changed since the last upkeep (the newest commit on main touching
 #     .claude/skills/verify-*) and no pull request merged since then has an Evidence line
-#     `verify: map drift, <feature>` (the runner's verify step, Kit #85, is to write it; until it
-#     does, nothing does, and only app changes start an upkeep). "Changed" means a commit
+#     `verify: map drift, <feature>` (the runner's verify step writes it when a behaviour it drives
+#     is missing from the skill's map, or a handle the map names no longer exists). "Changed" means a commit
 #     since then outside .claude/, .github/, docs/ and tests. It also picks the runner: MACOS_RUNNER
 #     when the skill has iOS features and MACOS_RUNNER is set, else Linux.
 #   upkeep: the agent run.

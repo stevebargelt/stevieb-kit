@@ -67,8 +67,8 @@ for dir in "$FIXTURES"/*/; do
   fi
 done
 
-# The verification skill: the node fixture has .claude/skills/verify-node/SKILL.md, the others
-# have none. A dry run without one prints the warning and the issue it would file, and only
+# The verification skill: the node and web fixtures have .claude/skills/verify-<app>/SKILL.md,
+# the others have none. A dry run without one prints the warning and the issue it would file, and only
 # prints it: the gh stand-in fails every call but `repo view`, so a dry run that tried to file
 # the issue would have failed above.
 DRY_RUN_ISSUE_LINE='issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:'
@@ -193,6 +193,76 @@ if (( ! UPDATE )); then
   else
     echo "FAIL  azure: failed for another reason"; sed 's/^/        /' "$T/azure.err"; FAILED=1
   fi
+fi
+
+# The verify step (agent.yml and agent-review.yml): an app with a verify skill on main
+# (.claude/skills/verify-*/SKILL.md) gets prompts that name it and an upload of its evidence; an
+# app without one gets neither, only the one Evidence line `verify: no verify skill in this
+# repository` in both prompts. Every app's review holds an unverified iOS change (its review job
+# has MACOS_PATHS and its hold rules the iOS hold; bin/test-install-workflows runs them).
+if (( ! UPDATE )); then
+  for g in "$GOLDEN"/*.txt; do
+    app="$(basename "$g" .txt)"
+    # The fixture keeps its .claude/ as dot-claude/; the app the installer reads has .claude/.
+    skills="$(cd "$FIXTURES/$app" 2>/dev/null && ls -d dot-claude/skills/verify-*/SKILL.md 2>/dev/null | sed 's|^dot-claude/|.claude/|' || true)"
+    if grep -qE '@@VERIFY' "$g"; then
+      echo "FAIL  $app: a @@VERIFY marker was left in the rendered workflows"; FAILED=1; continue
+    fi
+    review="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g")"
+    if ! grep -qE "^      MACOS_PATHS: '" <<<"$(awk '/^  [a-z][a-z-]*:$/ {on = ($0 == "  review:")} on' <<<"$review")" \
+       || ! grep -qF 'echo "iOS change not verified on a simulator"' <<<"$review"; then
+      echo "FAIL  $app: agent-review.yml's hold rules do not hold an unverified iOS change"; FAILED=1
+    fi
+    if [[ -z "$skills" ]]; then
+      bad=""
+      grep -qE 'agent-evidence|feature map|verify: iOS <screen>: passed, <what' "$g" && bad+=" its workflows have the verify step;"
+      for wf in agent.yml agent-review.yml; do
+        grep -qF '`verify: no verify skill in this repository`' <<<"$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")" \
+          || bad+=" $wf lacks the no-verify-skill line;"
+      done
+      if [[ -n "$bad" ]]; then echo "FAIL  $app: no verify skill:$bad"; FAILED=1
+      else echo "ok    $app: no verify skill, one Evidence line says so"; fi
+      continue
+    fi
+    bad=""
+    grep -qF 'no verify skill in this repository' "$g" && bad+=" it says it has no verify skill;"
+    # The first review's own prompt, not the hold step's comment that quotes the same format.
+    first="$(awk '/^      - id: claude$/ {on=1} /^      - name: Fail when Claude did not review/ {on=0} on' <<<"$review")"
+    grep -qF 'verify: iOS <screen>: passed' <<<"$first" || bad+=" agent-review.yml's first review does not make the iOS journeys required;"
+    # The second review's fixes make the final head, so it runs the journeys they touch again.
+    # It is its own Claude run and sees only its own prompt, so that prompt names the skill, the
+    # evidence folder and the iOS line the hold reads.
+    second="$(awk '/^      - id: second$/ {on=1} /^      - name: Put back/ {on=0} on' <<<"$review")"
+    grep -qF 'your head is the final one: run the verify skill' <<<"$second" \
+      || bad+=" agent-review.yml's second review does not verify its own fixes;"
+    for s in $skills; do grep -qF "$s" <<<"$second" || bad+=" agent-review.yml's second review does not name $s;"; done
+    grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$second" && grep -qF 'verify: iOS <screen>: passed' <<<"$second" \
+      || bad+=" agent-review.yml's second review lacks the evidence folder or the iOS verify line;"
+    # Which way the action loaded the skill is #85's open question: the agent says it in the Evidence.
+    grep -qF 'verify: skill loaded by the Skill tool' <<<"$(awk -v w=".github/workflows/agent.yml" '/^===== / {on = ($2 == w)} on' "$g")" \
+      || bad+=" agent.yml does not ask which way the skill loaded;"
+    for wf in agent.yml agent-review.yml; do
+      body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
+      for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
+      grep -qE '^          name: agent-evidence-' <<<"$body" || bad+=" $wf uploads no agent-evidence artifact;"
+      # The upload reads the folder the prompt tells the agent to copy the evidence into.
+      grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$body" && grep -qxF '          path: ${{ runner.temp }}/agent-evidence/' <<<"$body" \
+        || bad+=" $wf's upload path is not the evidence folder its prompt names;"
+      grep -qF 'verify: not run, iOS needs the macOS runner' <<<"$body" || bad+=" $wf lacks the iOS not-run line;"
+      # agent-verify-upkeep.yml starts an upkeep on a merged pull request whose Evidence has this line.
+      grep -qF '`verify: map drift, <feature>`' <<<"$(awk '/^      - id: claude$/ {on=1} /^      - (name|id|uses): / && !/id: claude$/ {on=0} on' <<<"$body")" \
+        || bad+=" $wf's prompt does not write the map drift line;"
+    done
+    # The reviewer's evidence is named for the issue the hold step reads from the body, which
+    # for a pull request that finishes part of an issue says "Part of #<n>", not "Closes".
+    line="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g" | grep -m1 -E '^ +issue=\$\(grep ')"
+    for b in 'Part of #85' 'Closes #85' 'Part of  #85' 'Part  of #85'; do
+      got="$(body="$b"; eval "${line#"${line%%[! ]*}"}"; echo "${issue:-none}")"
+      [[ "$got" == 85 ]] || bad+=" agent-review.yml reads issue '$got' from '$b', not 85;"
+    done
+    if [[ -n "$bad" ]]; then echo "FAIL  $app: verify step:$bad"; FAILED=1
+    else echo "ok    $app: verify step names $(paste -sd' ' - <<<"$skills")"; fi
+  done
 fi
 
 # A public repository: the dry run prints the calls that make it collaborators-only, and makes none

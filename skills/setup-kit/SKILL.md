@@ -65,7 +65,9 @@ request and needs the owner's secrets) to the user.
 Skip when the repository already has `.claude/skills/verify-*/SKILL.md`. Otherwise ask:
 **now** (recommended) or **later**. The agent runner proves a user-facing change in the real
 app with this skill (stevebargelt/stevieb-kit#85), and a runner agent cannot write under
-`.claude/`, so only an owner session can make it.
+`.claude/`, so only an owner session can make it. Once the skill is on `main` and the runner is
+installed again, every agent run drives the real app with it to prove its change, and the
+reviewer runs it again.
 
 - **Now:** run pstack's `/create-verification-skill`, and prove the new skill end to end (its
   own step 4) before it is committed.

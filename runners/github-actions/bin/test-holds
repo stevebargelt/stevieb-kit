@@ -384,7 +384,7 @@ cat > "$S/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
   "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
-  "pr view"*"--json files"*) cat "$GH_DIR/files" ;;
+  "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "pr view"*"--json autoMergeRequest"*) echo "${GH_AUTO:-false}" ;;
   "pr diff"*) cat "$GH_DIR/diff" ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
