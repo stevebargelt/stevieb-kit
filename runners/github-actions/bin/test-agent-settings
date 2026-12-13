@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# test-agent-settings — runs templates/agent-runner/agent-settings.py against fixture repository
+# descriptions (test/settings/*.json, the shape `--have` reads) and test/settings/ci.yml.
+#
+#   test-agent-settings        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: every case reads a fixture, and the drift case runs with --dry-run.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$RUNNER_DIR/templates/agent-runner/agent-settings.py"
+F="$RUNNER_DIR/test/settings"
+
+fails=0
+ok() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; sed 's/^/        /' <<<"$2"; fails=$((fails + 1)); }
+check() { python3 -I "$SCRIPT" check --repo o/app --ci "$F/ci.yml" --dry-run "$@" 2>&1; }
+
+# The CI's job becomes the required check.
+out=$(python3 -I "$SCRIPT" want --repo o/app --ci "$F/ci.yml")
+if [[ "$(jq -c .required_checks <<<"$out")" == '["check"]' && "$(jq .allow_auto_merge <<<"$out")" == true ]]; then
+  ok "want: the CI job is the required check, and auto-merge is allowed"
+else fail "want: wrong settings" "$out"; fi
+
+out=$(check --have "$F/in-step.json")
+if grep -qx "settings: no drift" <<<"$out" && ! grep -q "would file" <<<"$out" && grep -q "would close" <<<"$out"; then
+  ok "a repository in step: no drift, no issue, and an open drift issue closes"
+else fail "a repository in step" "$out"; fi
+
+out=$(check --have "$F/auto-merge-off.json")
+if grep -q 'would file or update the issue "Agent runner settings drifted" (ready-for-human)' <<<"$out" \
+  && grep -q -- "- auto-merge is not allowed" <<<"$out" \
+  && grep -q "gh api -X PATCH repos/o/app -F allow_auto_merge=true" <<<"$out" \
+  && [[ "$(grep -c '^- ' <<<"$out")" == 1 ]]; then
+  ok "one drifted setting: files the issue in dry run, listing it and the command that fixes it"
+else fail "one drifted setting" "$out"; fi
+
+# Settings the token cannot read are notes, not drift.
+jq '.repo |= del(.allow_auto_merge) | .branch = null' "$F/in-step.json" > "${TMPDIR:-/tmp}/unreadable.$$.json"
+out=$(check --have "${TMPDIR:-/tmp}/unreadable.$$.json"); rm -f "${TMPDIR:-/tmp}/unreadable.$$.json"
+if grep -qx "settings: no drift" <<<"$out" && grep -q "could not be read" <<<"$out" && ! grep -q "would close" <<<"$out"; then
+  ok "an unreadable setting is a note, not drift, and leaves an open drift issue open"
+else fail "an unreadable setting" "$out"; fi
+
+# A verify identity wants its tenant and scope beside it.
+jq '.variables = {"AZURE_AGENT_VERIFY_CLIENT_ID": "x"}' "$F/in-step.json" > "${TMPDIR:-/tmp}/verify.$$.json"
+out=$(check --have "${TMPDIR:-/tmp}/verify.$$.json"); rm -f "${TMPDIR:-/tmp}/verify.$$.json"
+if grep -q "gh variable set AZURE_AGENT_VERIFY_TENANT_ID --repo o/app" <<<"$out" && grep -q "AZURE_AGENT_VERIFY_SCOPE" <<<"$out"; then
+  ok "verify variables: a client ID without its tenant and scope is drift"
+else fail "verify variables" "$out"; fi
+
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+# Each other drifted setting, with the command that fixes it.
+jq '.labels |= map(select(.name != "needs-owner"))' "$F/in-step.json" > "$T/label.json"
+out=$(check --have "$T/label.json")
+if grep -q -- "- label needs-owner is missing" <<<"$out" && grep -q "gh label create needs-owner --repo o/app --color b60205" <<<"$out"; then
+  ok "a missing label is drift, with the gh label create that fixes it"
+else fail "a missing label" "$out"; fi
+jq '.branch.protected = false | del(.branch.protection)' "$F/in-step.json" > "$T/unprotected.json"
+out=$(check --have "$T/unprotected.json")
+if grep -q -- "- main has no branch protection (wanted: it requires check)" <<<"$out" \
+  && grep -q '"contexts": \["check"\]' <<<"$out" && grep -q "gh api -X PUT repos/o/app/branches/main/protection --input -" <<<"$out"; then
+  ok "an unprotected branch is drift, with the protection that requires ci.yml's jobs"
+else fail "an unprotected branch" "$out"; fi
+jq '.branch.protection.required_status_checks.contexts = []' "$F/in-step.json" > "$T/unrequired.json"
+out=$(check --have "$T/unrequired.json")
+if grep -q -- "- main does not require the check check" <<<"$out" \
+  && grep -q "required_status_checks/contexts -f 'contexts\[\]=check'" <<<"$out"; then
+  ok "a CI job that is not required is drift"
+else fail "a CI job that is not required" "$out"; fi
+jq '.branch.protection.required_status_checks.contexts = [] | .rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "check"}]}}]' \
+  "$F/in-step.json" > "$T/ruleset.json"
+out=$(check --have "$T/ruleset.json")
+if grep -qx "settings: no drift" <<<"$out"; then ok "a check a ruleset requires counts as required"
+else fail "a check a ruleset requires" "$out"; fi
+
+# Labels or variables that cannot be read are notes too, and hold an open drift issue open.
+jq '.labels = null | .variables = null' "$F/in-step.json" > "$T/unread.json"
+out=$(check --have "$T/unread.json")
+if grep -q "note   labels: could not be read" <<<"$out" && grep -q "note   variables: could not be read" <<<"$out" \
+  && grep -qx "settings: no drift" <<<"$out" && ! grep -q "would close" <<<"$out"; then
+  ok "unreadable labels and variables are notes, and leave an open drift issue open"
+else fail "unreadable labels and variables" "$out"; fi
+out=$(check --have "$F/in-step.json" --ci "$T/no-ci.yml")
+if grep -q "note   ci.yml has no jobs to require" <<<"$out" && ! grep -q "could not be read" <<<"$out" && grep -q "would close" <<<"$out"; then
+  ok "no ci.yml is a note: there is nothing to require, and an open drift issue still closes"
+else fail "no ci.yml" "$out"; fi
+
+# A check name known only when the job runs (matrix, reusable workflow, \${{ }} name) is never required.
+cat > "$T/matrix-ci.yml" <<'YML'
+name: CI
+on: [pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: true
+  test:
+    name: "Test (${{ matrix.n }})"
+    strategy:
+      matrix:
+        n: [18, 20]
+    runs-on: ubuntu-latest
+    steps:
+      - run: true
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        n: [1]
+    steps:
+      - run: true
+  lint:
+    uses: ./.github/workflows/lint.yml
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - run: true
+YML
+out=$(python3 -I "$SCRIPT" want --repo o/app --ci "$T/matrix-ci.yml")
+if [[ "$(jq -c .required_checks <<<"$out")" == '["Build","check"]' ]]; then
+  ok "a matrix, reusable or templated job is never required: GitHub names its check only when it runs"
+else fail "matrix and reusable jobs" "$out"; fi
+
+# A branch only a ruleset protects: the contexts endpoint needs classic protection, so the fix sets it.
+jq '.branch.protected = false | del(.branch.protection) | .rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "other"}]}}]' \
+  "$F/in-step.json" > "$T/ruleset-only.json"
+out=$(check --have "$T/ruleset-only.json")
+if grep -q -- "- main does not require the check check" <<<"$out" && grep -q "gh api -X PUT repos/o/app/branches/main/protection --input -" <<<"$out" \
+  && ! grep -q "required_status_checks/contexts" <<<"$out"; then
+  ok "a branch only a ruleset protects: the fix is classic protection requiring ci.yml's jobs"
+else fail "ruleset-only protection" "$out"; fi
+# Rulesets that cannot be read leave the required checks unknown: a note, not drift.
+jq '.branch.protection.required_status_checks.contexts = [] | .rules = null' "$F/in-step.json" > "$T/rules-unread.json"
+out=$(check --have "$T/rules-unread.json")
+if grep -q "note   the checks main requires (its rulesets): could not be read" <<<"$out" && grep -qx "settings: no drift" <<<"$out" \
+  && ! grep -q "would close" <<<"$out"; then
+  ok "unreadable rulesets are a note, not drift, and leave an open drift issue open"
+else fail "unreadable rulesets" "$out"; fi
+
+# apply (the installer's step 3) runs the fix for what differs, and only names what needs a value.
+out=$(python3 -I "$SCRIPT" apply --repo o/app --ci "$F/ci.yml" --have "$T/label.json" --dry-run)
+if grep -q "^settings: label needs-owner is missing; would run: gh label create needs-owner" <<<"$out" && [[ "$(wc -l <<<"$out")" -eq 1 ]]; then
+  ok "apply runs the fix for each drifted setting"
+else fail "apply" "$out"; fi
+out=$(python3 -I "$SCRIPT" apply --repo o/app --ci "$F/ci.yml" --have "$F/in-step.json" --dry-run)
+if [[ "$out" == "settings: as the runner needs them" ]]; then ok "apply on a repository in step changes nothing"
+else fail "apply in step" "$out"; fi
+
+# Read from GitHub (a stand-in gh): REST without allow_auto_merge falls back to GraphQL's autoMergeAllowed.
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<GH
+#!/usr/bin/env bash
+case "\$*" in
+  "api repos/o/app") echo '{"default_branch": "main"}' ;;
+  "api graphql "*) echo '{"data": {"repository": {"autoMergeAllowed": false}}}' ;;
+  "api repos/o/app/branches/main") jq -c .branch "$F/in-step.json" ;;
+  "api repos/o/app/rules/branches/main") echo '[]' ;;
+  "label list "*) jq -c .labels "$F/in-step.json" ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+out=$(PATH="$T/bin:$PATH" python3 -I "$SCRIPT" check --repo o/app --ci "$F/ci.yml" --vars-json '{}' --dry-run 2>&1)
+if grep -q -- "- auto-merge is not allowed" <<<"$out" && ! grep -q "could not be read" <<<"$out"; then
+  ok "auto-merge allowed is read from GraphQL when REST leaves it out"
+else fail "auto-merge from GraphQL" "$out"; fi
+
+# The installed copy is the template (install-agent-action copies it).
+if cmp -s "$RUNNER_DIR/../../.github/agent-runner/agent-settings.py" "$SCRIPT"; then ok "the Kit's installed copy matches the template"
+else fail "the Kit's .github/agent-runner/agent-settings.py is missing or differs from the template" ""; fi
+
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }
