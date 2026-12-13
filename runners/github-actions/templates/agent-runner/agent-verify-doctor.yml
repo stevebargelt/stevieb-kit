@@ -20,7 +20,7 @@ permissions: {}
 jobs:
   doctor:
     if: vars.AGENT_PAUSED != 'true'
-    runs-on: ubuntu-latest
+    runs-on: @@DOCTOR_RUNS_ON@@
     timeout-minutes: 30
     permissions:
       contents: read
