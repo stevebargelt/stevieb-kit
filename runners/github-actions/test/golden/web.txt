@@ -268,6 +268,8 @@ jobs:
                which of the two loaded it in the Evidence (`verify: skill loaded by the Skill tool`, or
                `verify: skill loaded by reading SKILL.md`). Before you open the pull request, drive every behaviour the issue adds or fixes that a
                User would notice, following the skill's feature map, and only the features the diff touches.
+               When such a behaviour is not in the feature map, or a handle the map names no longer exists, add
+               the Evidence line `verify: map drift, <feature>` (the weekly verify upkeep reads it and fixes the map).
                First install what the skill's Launch section says this runner needs, and only that (such as
                `npx playwright install --with-deps chromium`, or `xvfb-run` for Electron). Follow its Doctor,
                Cleanup and isolation rules, and never drive the owner's own instance. Keep the whole verify step
@@ -1049,6 +1051,8 @@ jobs:
                not list it. Install what its Launch section says this runner needs, and only that; follow its
                Doctor, Cleanup and isolation rules; never drive the owner's own instance; keep it under about
                10 minutes. A journey that passed for the author and fails for you is a finding: fix it as above.
+               When a behaviour you drive is not in the feature map, or a handle the map names no longer exists,
+               keep or add the Evidence line `verify: map drift, <feature>` (the weekly verify upkeep reads it).
                Copy the evidence into `${{ runner.temp }}/agent-evidence/` (uploaded as the artifact
                `agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, readable by anyone who can read the
                repository, so nothing secret), and replace the Evidence's `verify:` lines with yours: what was
@@ -3316,8 +3320,8 @@ name: Agent verify upkeep
 #     last upkeep's pull request (a verify/upkeep-* branch) is still open, or when
 #     nothing a user touches changed since the last upkeep (the newest commit on main touching
 #     .claude/skills/verify-*) and no pull request merged since then has an Evidence line
-#     `verify: map drift, <feature>` (the runner's verify step, Kit #85, is to write it; until it
-#     does, nothing does, and only app changes start an upkeep). "Changed" means a commit
+#     `verify: map drift, <feature>` (the runner's verify step writes it when a behaviour it drives
+#     is missing from the skill's map, or a handle the map names no longer exists). "Changed" means a commit
 #     since then outside .claude/, .github/, docs/ and tests. It also picks the runner: MACOS_RUNNER
 #     when the skill has iOS features and MACOS_RUNNER is set, else Linux.
 #   upkeep: the agent run.

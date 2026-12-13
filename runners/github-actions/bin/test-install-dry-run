@@ -249,6 +249,9 @@ if (( ! UPDATE )); then
       grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$body" && grep -qxF '          path: ${{ runner.temp }}/agent-evidence/' <<<"$body" \
         || bad+=" $wf's upload path is not the evidence folder its prompt names;"
       grep -qF 'verify: not run, iOS needs the macOS runner' <<<"$body" || bad+=" $wf lacks the iOS not-run line;"
+      # agent-verify-upkeep.yml starts an upkeep on a merged pull request whose Evidence has this line.
+      grep -qF '`verify: map drift, <feature>`' <<<"$(awk '/^      - id: claude$/ {on=1} /^      - (name|id|uses): / && !/id: claude$/ {on=0} on' <<<"$body")" \
+        || bad+=" $wf's prompt does not write the map drift line;"
     done
     # The reviewer's evidence is named for the issue the hold step reads from the body, which
     # for a pull request that finishes part of an issue says "Part of #<n>", not "Closes".
