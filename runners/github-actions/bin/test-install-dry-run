@@ -71,7 +71,7 @@ done
 # have none. A dry run without one prints the warning and the issue it would file, and only
 # prints it: the gh stand-in fails every call but `repo view`, so a dry run that tried to file
 # the issue would have failed above.
-VERIFY_TITLE='issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:'
+DRY_RUN_ISSUE_LINE='issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:'
 if (( ! UPDATE )); then
   for g in "$GOLDEN"/*.txt; do
     app="$(basename "$g" .txt)"
@@ -81,7 +81,7 @@ if (( ! UPDATE )); then
       else
         echo "ok    $app: has a verification skill, no warning"
       fi
-    elif grep -q '^warning: no verification skill .*/create-verification-skill' "$g" && grep -qxF "$VERIFY_TITLE" "$g" \
+    elif grep -q '^warning: no verification skill .*/create-verification-skill' "$g" && grep -qxF "$DRY_RUN_ISSUE_LINE" "$g" \
          && grep -q '^  | .*/create-verification-skill' "$g" && grep -q '^  | .*#85' "$g"; then
       echo "ok    $app: no verification skill, so it warns and prints the issue"
     else
@@ -103,6 +103,19 @@ if (( ! UPDATE )); then
     echo "ok    setup-kit: files the installer's verification skill issue on \"later\""
   else
     echo "FAIL  setup-kit: its verification skill issue body differs from the installer's"; sed 's/^/        /' "$T/body.diff"; FAILED=1
+  fi
+  # Its lookup is the installer's: every open issue, the exact title, and no --search (GitHub's
+  # search index can miss an issue filed seconds ago, so "later" right after an install would
+  # file a duplicate).
+  LOOKUP="gh issue list --state open --limit 1000 --json number,title --jq '.[] | select(.title == \"Create the verification skill\") | .number'"
+  if ! grep -qxF "  $LOOKUP" "$SETUP_KIT"; then
+    echo "FAIL  setup-kit: step 4 does not look up the open issue with: $LOOKUP"; FAILED=1
+  elif grep -n -- '--search' "$SETUP_KIT" | grep -q 'Create the verification skill'; then
+    echo "FAIL  setup-kit: step 4 looks the issue up through --search"; FAILED=1
+  elif ! grep -qF 'gh issue list --repo "$REPO" --state open --limit 1000 --json number,title' "$RUNNER_DIR/bin/install-agent-action"; then
+    echo "FAIL  setup-kit: the installer's lookup changed; change step 4's to match"; FAILED=1
+  else
+    echo "ok    setup-kit: looks up the open issue the way the installer does"
   fi
 fi
 
@@ -403,7 +416,6 @@ if (( ! UPDATE )); then
 #!/bin/sh
 case "$1 $2 $3" in
   "repo view"*) echo PRIVATE ;;
-  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   "variable get AGENT_CLAUDE_LOGIN") echo true ;;
   "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   *) exit 1 ;;

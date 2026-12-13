@@ -72,8 +72,15 @@ app with this skill (stevebargelt/stevieb-kit#85), and a runner agent cannot wri
 - **Later:** file an issue in this repository, in the tracker from step 2, so it is not lost.
   Its title is exactly `Create the verification skill`: `install-agent-action` looks for an
   open issue with that title and files its own when there is none. With GitHub Issues, first
-  check `gh issue list --state open --search '"Create the verification skill" in:title'`, and
-  when none has that exact title run:
+  run the installer's own lookup (no `--search`: GitHub's search index can miss an issue filed
+  seconds ago):
+
+  ```sh
+  gh issue list --state open --limit 1000 --json number,title --jq '.[] | select(.title == "Create the verification skill") | .number'
+  ```
+
+  When it prints a number, that issue already tracks the skill: name it and go on. When it
+  prints nothing, run:
 
   ```sh
   gh issue create --title "Create the verification skill" --label ready-for-human --body "$(cat <<'EOF'
