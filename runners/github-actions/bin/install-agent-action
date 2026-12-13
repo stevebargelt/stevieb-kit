@@ -31,6 +31,11 @@
 #      repository has the variable AGENT_RUNNER at macos (an Electron app, say, whose verification
 #      runs the app where it ships) runs every agent job that runs the app on macos-26 for all
 #      work; a private one is refused with a note and stays on Linux.
+#      An app with a verify skill on main (.claude/skills/verify-*/SKILL.md) gets the verify
+#      step in agent.yml and agent-review.yml: the agent proves its change by driving the real
+#      app with that skill, and uploads the evidence. An app without one gets neither, only one
+#      Evidence line saying it has no verify skill. Either way, a pull request that changes iOS
+#      source (MACOS_PATHS) waits for the owner until its Evidence has a passing `verify: iOS` line.
 #      An app with a dev deploy (a workflow whose name says deploy and dev) also gets
 #      agent-promote.yml and .github/agent-runner/promote.py: prod receives only commits proven
 #      on dev (the Kit's docs/adr/0006), and the promotion-hold and promotion-frozen labels.
@@ -524,19 +529,35 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
     types: [completed]
 "
 
+# The verify step, for an app with a project verification skill on main
+# (.claude/skills/verify-*/SKILL.md, made with pstack's /create-verification-skill): the agent and
+# the reviewer drive the real app with it and upload its evidence. A template's block
+# "@@VERIFY{@@ … [@@VERIFY|@@ …] @@VERIFY}@@" keeps its first part for such an app and its
+# second part, when it has one, for any other: that one's prompts only say, in one Evidence line,
+# that the repository has no verify skill. "@@VERIFY_SKILLS@@" names the skills. Driving dev as a
+# user is the "Agent verify identity" step above; the hold for an unverified iOS change is in
+# agent-review.yml's hold rules.
+VERIFY_SKILLS=""
+for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || true); do
+  n="${s#.claude/skills/}"; n="${n%/SKILL.md}"
+  VERIFY_SKILLS+="${VERIFY_SKILLS:+ and }\`$n\` ($s)"
+done
+
 render() { # template -> stdout
   # The redact step runs once per Claude run. For the step with id `claude`: where the template puts
   # @@REDACT@@, else before its transcript steps. A @@TRANSCRIPT@<id>@@ always brings its own,
   # for that step's execution file.
   local placed=""
   if grep -q '^@@REDACT@@$' "$1"; then placed=1; fi
+  VSKILLS_V="$VERIFY_SKILLS" perl -0pe 'if ($ENV{VSKILLS_V} ne "") { s/^\@\@VERIFY\|\@\@\n.*?(?=^\@\@VERIFY\}\@\@\n)//msg; s/^\@\@VERIFY[{}]\@\@\n//mg; s/\@\@VERIFY_SKILLS\@\@/$ENV{VSKILLS_V}/g }
+                                       else { s/^\@\@VERIFY\{\@\@\n.*?^\@\@VERIFY[|}]\@\@\n//msg; s/^\@\@VERIFY\}\@\@\n//mg }' "$1" |
   DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
   MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g; s/\@\@DOCTOR_RUNS_ON\@\@/$ENV{DOCRUNS_V}/;
               s/^( *)\@\@MACOS_ALWAYS\@\@\n/$ENV{MACALL_V} ne "" ? "$1$ENV{MACALL_V}\n" : ""/e;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
-              s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e' "$1"
+              s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e'
 }
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml)
