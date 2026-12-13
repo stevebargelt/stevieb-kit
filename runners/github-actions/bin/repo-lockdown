@@ -41,28 +41,32 @@ RENEW_ORG="gh api -X PUT orgs/$OWNER/interaction-limits -f limit=collaborators_o
 # whole days left. An unset value is "-". A read that fails, or answers with no settings, prints one
 # line saying why on stderr and returns 1: never a Python traceback (Kit #123).
 read_state() {
-  local raw err
-  err="$(mktemp)"
-  if ! raw="$(gh api graphql -f query="{repository(owner:\"$OWNER\",name:\"$NAME\"){id visibility issueCreationPolicy pullRequestCreationPolicy interactionAbility{limit expiresAt origin}}}" 2>"$err")"; then
-    echo "repo-lockdown: could not read $REPO's settings: $(tr -s '\n' ' ' < "$err" | sed 's/ *$//')" >&2
-    rm -f "$err"; return 1
+  local raw err why rc=0
+  err="$(mktemp)" || { echo "lockdown: could not read $REPO's settings: no temporary file for gh's errors" >&2; return 1; }
+  raw="$(gh api graphql -f query="{repository(owner:\"$OWNER\",name:\"$NAME\"){id visibility issueCreationPolicy pullRequestCreationPolicy interactionAbility{limit expiresAt origin}}}" 2>"$err")" || rc=$?
+  why="$(tr -s '\n' ' ' < "$err" | sed 's/ *$//')"; rm -f "$err"
+  if (( rc )); then
+    echo "lockdown: could not read $REPO's settings: ${why:-gh exited $rc and said nothing}" >&2
+    return 1
   fi
-  rm -f "$err"
+  # Everything that reads gh's answer is inside the try, so an answer with no settings (not JSON, no
+  # repository, a date that does not parse) exits 1 rather than printing a traceback.
   python3 -I -c '
 import datetime, json, os, sys
 try:
     r = json.loads(sys.argv[1])["data"]["repository"]
-    r["id"], r["visibility"]
-except (ValueError, TypeError, KeyError):
+    if not r.get("id") or not r.get("visibility"):
+        sys.exit(1)
+    a = r.get("interactionAbility") or {}
+    t = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    now = t(os.environ["LOCKDOWN_NOW"]) if os.environ.get("LOCKDOWN_NOW") else datetime.datetime.now(datetime.timezone.utc)
+    exp = a.get("expiresAt")
+    days = str((t(exp) - now).days) if exp else "-"
+except (ValueError, TypeError, KeyError, AttributeError):
     sys.exit(1)
-a = r.get("interactionAbility") or {}
-t = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
-now = t(os.environ["LOCKDOWN_NOW"]) if os.environ.get("LOCKDOWN_NOW") else datetime.datetime.now(datetime.timezone.utc)
-exp = a.get("expiresAt")
-days = str((t(exp) - now).days) if exp else "-"
 print("\t".join(v or "-" for v in [r["id"], r["visibility"], r.get("issueCreationPolicy"), r.get("pullRequestCreationPolicy"),
                                    a.get("limit") or "NO_LIMIT", exp, a.get("origin"), days]))' "$raw" \
-    || { echo "repo-lockdown: could not read $REPO's settings: gh's answer held none" >&2; return 1; }
+    || { echo "lockdown: could not read $REPO's settings: gh answered with no repository settings" >&2; return 1; }
 }
 
 # A failed read fails the run, --dry-run too: the dry run shows what a real run would do, and a real

@@ -27,7 +27,10 @@ if [[ "$1 $2" == "api graphql" ]]; then
     [[ -f "$S/stuck" ]] || { echo COLLABORATORS_ONLY > "$S/issues"; echo COLLABORATORS_ONLY > "$S/pulls"; }
     echo '{"data":{"updateRepository":{"repository":{"id":"R_1"}}}}'
   else
-    [[ -f "$S/unreadable" ]] && { echo "gh: Could not resolve to a Repository with the name 'owner/app'. (HTTP 404)" >&2; exit 1; }
+    # As real gh does for a GraphQL error: the answer on stdout, the error on stderr, exit 1.
+    [[ -f "$S/unreadable" ]] && {
+      echo '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '"'owner/app'"'."}]}'
+      echo "gh: Could not resolve to a Repository with the name 'owner/app'." >&2; exit 1; }
     [[ -f "$S/garbled" ]] && { echo '<html>502 Bad Gateway</html>'; exit 0; }
     ability=null
     [[ "$(g limit)" != NO_LIMIT ]] && ability="{\"limit\":\"$(g limit)\",\"expiresAt\":$(j "$(g expires)"),\"origin\":\"$(g origin)\"}"
@@ -133,10 +136,12 @@ $PUT"
 
 # A failed read (Kit #123): one line naming the repository and gh's error, no traceback, exit 1, no
 # writes. --dry-run fails too: a real run could not tell whether the repository is public.
-READ_FAIL="repo-lockdown: could not read owner/app's settings: gh: Could not resolve to a Repository with the name 'owner/app'. (HTTP 404)"
+READ_FAIL="lockdown: could not read owner/app's settings: gh: Could not resolve to a Repository with the name 'owner/app'."
+NO_SETTINGS="lockdown: could not read owner/app's settings: gh answered with no repository settings"
 lockdown_case "settings that cannot be read fail in one line" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 "$READ_FAIL" "lines:1" "calls:"
 lockdown_case "settings that cannot be read fail the dry run too" "PUBLIC ALL ALL NO_LIMIT - -" "--dry-run" 1 "$READ_FAIL" "lines:1" "calls:"
-lockdown_case "a read that answers with no JSON fails in one line" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 \
-  "repo-lockdown: could not read owner/app's settings: gh's answer held none" "lines:1" "calls:"
+lockdown_case "a read that answers with no JSON fails in one line" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 "$NO_SETTINGS" "lines:1" "calls:"
+lockdown_case "a read whose limit date does not parse fails in one line" "PUBLIC ALL ALL COLLABORATORS_ONLY not-a-date REPOSITORY" "" 1 \
+  "$NO_SETTINGS" "lines:1" "calls:"
 
 exit $FAILED
