@@ -23,6 +23,7 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   };
   const hhmm = (iso: string | number) => new Date(iso).toTimeString().slice(0, 5);
   const ago = (iso: string) => nowMs - Date.parse(iso);
+  const commits = (n: number) => (n === 1 ? 'commit' : 'commits');
   const sample = state.sample ? ' <span class="sample">SAMPLE DATA</span>' : '';
   const header =
     `<header><h1>pulse${sample}</h1><span>${esc(state.repoCount)} repos</span>` +
@@ -301,7 +302,12 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   const repoRows = repos.length
     ? `<section id="repos"><h2>Repositories <small>what lets agent-review turn on auto-merge</small></h2><ul>` +
       repos.map((r) => `<li data-rule="${esc(r.rule)}"><b>${esc(r.repo)}</b> ` +
-        (r.rule === 'verification' ? 'follows Verification setup (its verify skill’s Doctor)' : 'old rule (AGENT_AUTOMERGE)') + `</li>`).join('') +
+        (r.rule === 'verification' ? 'follows Verification setup (its verify skill’s Doctor)' : 'old rule (AGENT_AUTOMERGE)') +
+        // What prod runs, for a repository with promotion (agent-promote.yml): its last promoted commit.
+        (!r.prod ? '' : ` · <span class="prod">` + (r.prod.sha === null
+          ? `prod runs none of the newest ${esc(r.prod.behind)} ${commits(r.prod.behind)}`
+          : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur(ago(r.prod.at!)))} ago, ${esc(r.prod.behind)} ${commits(r.prod.behind)} behind`) + `</span>`) +
+        `</li>`).join('') +
       `</ul></section>`
     : '';
   return header + hero + needs + pipeline + now + chart + repoRows;
