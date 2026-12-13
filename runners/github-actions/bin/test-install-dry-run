@@ -254,6 +254,10 @@ if (( ! UPDATE )); then
       echo "FAIL  $app: the preview is not deployed with vercel deploy --prebuilt, or something deploys prod"; FAILED=1
     elif [[ "$(awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g" | grep -c 'vercel-preview sha=')" != 1 ]]; then
       echo "FAIL  $app: agent.yml does not tell the agent to prove web changes against the preview URL"; FAILED=1
+    elif ! awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g" | grep -q 'once your pull request exists'; then
+      # The workflow runs on pull_request only: waiting after the first push, before the pull
+      # request exists, would always time out and report a web change as having no preview.
+      echo "FAIL  $app: agent.yml does not wait for the preview only once the pull request exists"; FAILED=1
     else
       echo "ok    $app: a preview job holds the Vercel token, and the agent gets only its URL"
     fi

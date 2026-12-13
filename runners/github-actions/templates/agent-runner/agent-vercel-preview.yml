@@ -6,7 +6,8 @@
 # could deploy prod. It lives in the GitHub environment `vercel-preview`, which only the
 # `settings` and `deploy` jobs name; neither checks out or runs the pull request's code, and only
 # their steps that call Vercel (pull, deploy) get the token, never in a job's env. The app's own
-# build runs in the `build` job, on its own runner, with no environment and no secrets: code it
+# build runs in the `build` job, on its own runner, with no environment and no GitHub secrets
+# (only the Preview environment variables a preview build reads): code it
 # runs cannot reach a later step that holds the token (through $GITHUB_ENV, $GITHUB_PATH or a
 # patched CLI), because no later step on that runner holds it. No job here runs Claude.
 #   settings  vercel pull: the project's Preview settings and environment variables, as an artifact
@@ -22,7 +23,7 @@
 #
 # `vercel deploy --prebuilt`, without the prod flag, uploads the build made here, with the Vercel
 # project's Preview settings, which point at the dev API. It works with Git deployments off.
-# Promotion promotes a proven build like this one, not a rebuild.
+# Promotion to prod is not built here (the Kit's issue #109).
 #
 # vercel-preview environment (the owner sets it up once, install-agent-action lists the commands):
 #   secret VERCEL_TOKEN       a Vercel token for the team that owns the project
@@ -83,7 +84,8 @@ jobs:
           include-hidden-files: true
           retention-days: 1
 
-  # The pull request's code runs here, and only here: no environment, no secrets, a read-only token.
+  # The pull request's code runs here, and only here: no environment, no GitHub secrets, a
+  # read-only token. It gets only the Preview environment variables a preview build reads.
   build:
     needs: settings
     runs-on: ubuntu-latest
@@ -109,11 +111,10 @@ jobs:
       - name: Install the Vercel CLI
         run: npm install --global vercel@latest
 
+      # No IDs here: this job names no environment, so vars.VERCEL_* would be empty. vercel build
+      # reads the project from the settings job's .vercel/project.json.
       - name: Build
         working-directory: @@VERCEL_DIR@@
-        env:
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: vercel build
 
       - uses: actions/upload-artifact@v4
