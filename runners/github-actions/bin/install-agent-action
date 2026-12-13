@@ -497,9 +497,30 @@ render() { # template -> stdout
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
 [[ -z "$VERCEL_JSON" ]] || AGENT_WORKFLOWS+=(agent-vercel-preview.yml)
 
+# --- 4e. Vercel preview environment -------------------------------------------------
+# The token stays with the owner: the script only reads whether the one environment
+# agent-vercel-preview.yml's settings and deploy jobs name has its secret and both variables, and
+# says what to set. Only reads, so the dry run does it too.
+vercel_env_check() {
+  [[ -n "$VERCEL_JSON" ]] || return 0
+  if gh api "repos/$REPO/environments/vercel-preview" >/dev/null 2>&1 \
+     && gh secret list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -qx VERCEL_TOKEN \
+     && [[ "$(gh variable list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -cxE 'VERCEL_(ORG|PROJECT)_ID')" == 2 ]]; then
+    echo "environment vercel-preview: set"
+  else
+    echo "environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, so pull requests get no Vercel preview. Run, with the IDs from .vercel/project.json after 'vercel link' in $VERCEL_DIR:"
+    echo "  gh api -X PUT repos/$REPO/environments/vercel-preview"
+    echo "  gh secret set VERCEL_TOKEN --env vercel-preview --repo $REPO"
+    echo "  gh variable set VERCEL_ORG_ID --env vercel-preview --repo $REPO --body <orgId>"
+    echo "  gh variable set VERCEL_PROJECT_ID --env vercel-preview --repo $REPO --body <projectId>"
+    echo "  and in Vercel, point the project's Preview environment variables at the dev API."
+  fi
+}
+
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
   "$RUNNER_DIR/bin/repo-lockdown" "$REPO" --dry-run
+  vercel_env_check
   for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
   exit 0
 fi
@@ -660,23 +681,8 @@ fi
 LOCKDOWN=0
 "$RUNNER_DIR/bin/repo-lockdown" "$REPO" || LOCKDOWN=1
 
-# --- 4e. Vercel preview environment -------------------------------------------------
-# The token stays with the owner: the script only says what to set, in the one environment
-# agent-vercel-preview.yml's settings and deploy jobs name.
-if [[ -n "$VERCEL_JSON" ]]; then
-  if gh api "repos/$REPO/environments/vercel-preview" >/dev/null 2>&1 \
-     && gh secret list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -qx VERCEL_TOKEN \
-     && [[ "$(gh variable list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2>/dev/null | grep -cxE 'VERCEL_(ORG|PROJECT)_ID')" == 2 ]]; then
-    echo "environment vercel-preview: set"
-  else
-    echo "environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, so pull requests get no Vercel preview. Run, with the IDs from .vercel/project.json after 'vercel link' in $VERCEL_DIR:"
-    echo "  gh api -X PUT repos/$REPO/environments/vercel-preview"
-    echo "  gh secret set VERCEL_TOKEN --env vercel-preview --repo $REPO"
-    echo "  gh variable set VERCEL_ORG_ID --env vercel-preview --repo $REPO --body <orgId>"
-    echo "  gh variable set VERCEL_PROJECT_ID --env vercel-preview --repo $REPO --body <projectId>"
-    echo "  and in Vercel, point the project's Preview environment variables at the dev API."
-  fi
-fi
+# --- 4e. Vercel preview environment: vercel_env_check, above the dry run ---------------
+vercel_env_check
 
 # --- 5. app ----------------------------------------------------------------------
 echo "app: make sure the Claude GitHub App can reach $REPO: https://github.com/apps/claude"

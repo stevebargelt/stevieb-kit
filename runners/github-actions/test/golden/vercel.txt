@@ -2887,5 +2887,11 @@ jobs:
             gh api -X DELETE "repos/$REPO/actions/artifacts/$id"
           done
 lockdown: owner/vercel is private, so it needs none: only a public repository takes issues, pull requests and comments from anyone
+environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, so pull requests get no Vercel preview. Run, with the IDs from .vercel/project.json after 'vercel link' in web:
+  gh api -X PUT repos/owner/vercel/environments/vercel-preview
+  gh secret set VERCEL_TOKEN --env vercel-preview --repo owner/vercel
+  gh variable set VERCEL_ORG_ID --env vercel-preview --repo owner/vercel --body <orgId>
+  gh variable set VERCEL_PROJECT_ID --env vercel-preview --repo owner/vercel --body <projectId>
+  and in Vercel, point the project's Preview environment variables at the dev API.
 note: No Node or Go found: the workflows set up no toolchain.
 note: Vercel app (web/vercel.json): agent-vercel-preview.yml deploys a preview of each pull request that changes web/. Owner, once: create the GitHub environment vercel-preview with the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID (install-agent-action prints the commands), and point the Vercel project's Preview environment variables at the dev API.

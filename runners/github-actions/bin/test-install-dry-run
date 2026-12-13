@@ -340,6 +340,37 @@ jobs:
     fi
   fi
 
+  # The installer reads the vercel-preview environment (4e, in the dry run too): "set" only with
+  # the environment, its VERCEL_TOKEN secret and both ID variables; else the owner's commands.
+  mkdir -p "$T/vercel-env-bin"
+  cat > "$T/vercel-env-bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2 $3" in
+  "repo view"*) echo PRIVATE ;;
+  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
+  "api repos/owner/vercel/environments/vercel-preview"*) echo '{"name":"vercel-preview"}' ;;
+  "secret list --env") echo VERCEL_TOKEN ;;
+  "variable list --env") printf '%b\n' "$VERCEL_ENV_VARS" ;;
+  *) exit 1 ;;
+esac
+GH
+  chmod +x "$T/vercel-env-bin/gh"
+  env_case() { # name, variables the environment holds, want (set|missing)
+    if ! VERCEL_ENV_VARS="$2" PATH="$T/vercel-env-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" vercel --dry-run > "$T/env.txt" 2> "$T/env.err"; then
+      echo "FAIL  environment check: $1: the dry run failed"; sed 's/^/        /' "$T/env.err"; FAILED=1; return
+    fi
+    local got; got="$(grep -oE '^environment vercel-preview: (set|missing)' "$T/env.txt" | awk '{print $3}')"
+    if [[ "$got" != "$3" ]]; then
+      echo "FAIL  environment check: $1: it says ${got:-nothing}, not $3"; FAILED=1
+    elif [[ "$3" == missing ]] && ! grep -qx '  gh variable set VERCEL_PROJECT_ID --env vercel-preview --repo owner/vercel --body <projectId>' "$T/env.txt"; then
+      echo "FAIL  environment check: $1: it does not print the owner's commands"; FAILED=1
+    else
+      echo "ok    environment check: $1"
+    fi
+  }
+  env_case "the token and both IDs read as set" 'VERCEL_ORG_ID\nVERCEL_PROJECT_ID' set
+  env_case "no VERCEL_PROJECT_ID reads as missing, with the commands" 'VERCEL_ORG_ID' missing
+
   # The settings step refuses to call Vercel without the token and both IDs: with an ID
   # missing, vercel pull --yes would link a project of its own and deploy would upload there.
   awk '/- name: Read the project.s Preview settings$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
@@ -458,7 +489,6 @@ if (( ! UPDATE )); then
 #!/bin/sh
 case "$1 $2 $3" in
   "repo view"*) echo PRIVATE ;;
-  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   "variable get AGENT_CLAUDE_LOGIN") echo true ;;
   "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   *) exit 1 ;;
