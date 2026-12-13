@@ -32,6 +32,12 @@ name: CI
 #   - the runner's agent-settings.py, against fixture repository descriptions, finds no drift in a
 #     repository in step, and in dry run files the "Agent runner settings drifted" issue listing a
 #     drifted setting and the command that fixes it (runners/github-actions/bin/test-agent-settings);
+#   - the runner's promote.py decides promotion as ADR 0006 says, with a fake clock: the newest
+#     dev-proven commit is promoted, a red one freezes it, a one-way door waits for the owner, 4 hours
+#     of red opens the revert; and it reads the state, records dev-proven (pending while a [dev]
+#     item is open), files each decision once and pushes the revert pull request, against a stand-in
+#     gh and a local git origin
+#     (runners/github-actions/bin/test-promote);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);
@@ -97,6 +103,8 @@ jobs:
         run: runners/github-actions/bin/test-automerge-rule
       - name: agent-settings test
         run: runners/github-actions/bin/test-agent-settings
+      - name: promote test
+        run: runners/github-actions/bin/test-promote
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
