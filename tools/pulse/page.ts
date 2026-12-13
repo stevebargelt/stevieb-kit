@@ -70,7 +70,10 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
     `</svg>`;
   const hero =
     `<section id="hero">` +
-    (stuck.length
+    // Before the first pipeline read no verdict: an empty pipeline is not "All moving".
+    (!state.pipelineReady
+      ? `<div class="verdict"><b>–</b><span>Reading the pipeline…</span></div>`
+      : stuck.length
       ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge · ${stuck.length - high} need your decision</span></div>`
       : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) +
     `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span>` +
@@ -83,8 +86,10 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
     `<small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} ${unreported === 1 ? 'run' : 'runs'} not reported)` : ''}</small></div></section>`;
 
   // Needs you: every stuck item, high first, then the longest stuck.
-  const needs =
-    `<section id="needs"><h2>Needs you <span class="count">${stuck.length}</span></h2>` +
+  const reading = '<p class="quiet">Reading the pipeline…</p>';
+  const needs = !state.pipelineReady
+    ? `<section id="needs"><h2>Needs you</h2>${reading}</section>`
+    : `<section id="needs"><h2>Needs you <span class="count">${stuck.length}</span></h2>` +
     (stuck.length
       ? stuck
           .map(
@@ -138,7 +143,7 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   }
   const pipeline =
     `<section id="pipeline"><h2>Pipeline <small>ready-for-agent → run → draft PR → agent-review → merge</small></h2>` +
-    (items.length ? `<div class="grid">${cells}</div>` : '<p class="quiet">Nothing in the pipeline.</p>') +
+    (!state.pipelineReady ? reading : items.length ? `<div class="grid">${cells}</div>` : '<p class="quiet">Nothing in the pipeline.</p>') +
     `</section>`;
 
   const order: Record<string, number> = { working: 0, waiting: 1, idle: 2 };

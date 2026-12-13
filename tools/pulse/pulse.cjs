@@ -132,6 +132,7 @@ var TRAIL = {
 function toItem(input, now2) {
   const { repo, issue, pulls, rollup: roll } = input;
   const { open, closing: merged, pr: thePr } = pickPulls(issue.number, pulls, now2);
+  if (issue.state === "closed" && !merged) return null;
   const reviewRun = open ? input.runs.find((r) => r.workflow === "Agent review" && (r.prs.includes(open.number) || r.title === open.title)) : void 0;
   const issueSince = (label) => labelSince(input.issueEvents, label) ?? issue.created_at;
   const prSince = (label) => labelSince(input.prEvents, label) ?? open.created_at;
@@ -371,6 +372,25 @@ var MAX_BACKFILL_PAGES = 20;
 var BACKFILL_DAYS = 7;
 var CLOSED_PER_PAGE = 50;
 var MAX_CLOSED_PAGES = 4;
+var PARALLEL = 4;
+async function mapLimit(xs, limit, fn) {
+  const out = new Array(xs.length);
+  let next = 0;
+  let failed = null;
+  const worker = async () => {
+    while (!failed && next < xs.length) {
+      const i = next++;
+      try {
+        out[i] = await fn(xs[i]);
+      } catch (e) {
+        failed ??= { reason: e };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, xs.length) }, worker));
+  if (failed) throw failed.reason;
+  return out;
+}
 var GitHubClient = class {
   constructor(fetchFn, token) {
     this.fetchFn = fetchFn;
@@ -421,7 +441,11 @@ var GitHubSource = class {
   }
   gh;
   repos = [];
+  /** The ones of `repos` that are public: only those need an interaction limit. */
+  publicRepos = [];
   reposCheckedAt = -Infinity;
+  limits = [];
+  limitsReadAt = -Infinity;
   doneJobs = /* @__PURE__ */ new Map();
   agentChecks = /* @__PURE__ */ new Map();
   merges = /* @__PURE__ */ new Map();
@@ -463,14 +487,22 @@ var GitHubSource = class {
     const res = await this.gh.get("/user/repos?affiliation=owner&sort=pushed&per_page=100");
     const since = now2.getTime() - ACTIVE_DAYS * DAY;
     const active = (res.body ?? []).filter((r) => !r.archived && r.pushed_at && Date.parse(r.pushed_at) >= since);
-    const found = [];
-    for (const r of active) {
-      const wf = await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`);
-      if (wf.status !== 404) found.push(r.full_name);
-    }
+    const has2 = await mapLimit(active, PARALLEL, async (r) => (await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`)).status !== 404);
+    const found = active.filter((_, i) => has2[i]).map((r) => r.full_name);
     this.repos = found;
+    this.publicRepos = active.filter((r, i) => has2[i] && !r.private).map((r) => r.full_name);
     this.reposCheckedAt = now2.getTime();
     return found;
+  }
+  /** Each public agent-runner repository's interaction limit, read every 15 minutes (it changes in days). A
+   * repository whose limit cannot be read (404: the account is not an admin of it) is left out. */
+  async readLimits(now2) {
+    await this.listRepos(now2);
+    if (now2.getTime() - this.limitsReadAt < REPO_RECHECK_MS) return this.limits;
+    const got = await mapLimit(this.publicRepos, PARALLEL, async (repo) => ({ repo, res: await this.gh.get(`/repos/${repo}/interaction-limits`) }));
+    this.limits = got.filter((g) => g.res.status !== 404).map((g) => ({ repo: g.repo, limit: g.res.body ?? {} }));
+    this.limitsReadAt = now2.getTime();
+    return this.limits;
   }
   async readRepo(repo, now2, seen, jobOf) {
     const floor = createdFloor(now2);
@@ -515,7 +547,7 @@ var GitHubSource = class {
   async readPipeline(now2) {
     const out = [];
     const checksOf = /* @__PURE__ */ new Map();
-    for (const repo of this.repos) out.push(...await this.readRepoPipeline(repo, now2, checksOf));
+    for (const items of await mapLimit(this.repos, PARALLEL, (repo) => this.readRepoPipeline(repo, now2, checksOf))) out.push(...items);
     this.checksOf = checksOf;
     for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
@@ -637,15 +669,16 @@ var GitHubSource = class {
     for (const p of [...merged, ...open]) {
       for (const n of /* @__PURE__ */ new Set([...linkedIssues(p.body), ...partOfIssues(p.body)])) pullsOf.set(n, [...pullsOf.get(n) ?? [], p]);
     }
-    for (const n of pullsOf.keys()) {
-      if (issues.has(n)) continue;
-      const i = await this.issue(repo, n);
+    const missing = [...pullsOf.keys()].filter((n) => !issues.has(n));
+    const found = await mapLimit(missing, PARALLEL, (n) => this.issue(repo, n));
+    missing.forEach((n, k) => {
+      const i = found[k];
       if (i && !i.pull_request) issues.set(n, i);
-    }
+    });
     const agent = this.agentChecks.get(repo) ?? { suites: /* @__PURE__ */ new Set(), jobs: /* @__PURE__ */ new Set(), live: [] };
     const isAgent = (r) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
-    const out = [];
-    for (const issue of [...issues.values()].sort((a, b) => a.number - b.number)) {
+    const sorted = [...issues.values()].filter((i) => i.state !== "closed" || pickPulls(i.number, pullsOf.get(i.number) ?? [], now2).closing).sort((a, b) => a.number - b.number);
+    const items = await mapLimit(sorted, PARALLEL, async (issue) => {
       const pulls = pullsOf.get(issue.number) ?? [];
       const { pr } = pickPulls(issue.number, pulls, now2);
       const issueEvents = (await this.gh.get(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)).body ?? [];
@@ -657,10 +690,9 @@ var GitHubSource = class {
         checksOf.set(`${repo}#${issue.number}`, (res.body?.check_runs ?? []).filter((r) => !isAgent(r)));
       }
       const blockedBy = await this.blockers(repo, issue);
-      const item = toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now2);
-      if (item) out.push(item);
-    }
-    return out;
+      return toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now2);
+    });
+    return items.filter((i) => i !== null);
   }
   async read(now2) {
     const rechecked = now2.getTime() - this.reposCheckedAt >= REPO_RECHECK_MS;
@@ -668,7 +700,7 @@ var GitHubSource = class {
     const all = [];
     const seen = /* @__PURE__ */ new Set();
     const jobOf = /* @__PURE__ */ new Map();
-    for (const repo of repos) all.push(...await this.readRepo(repo, now2, seen, jobOf));
+    for (const runs of await mapLimit(repos, PARALLEL, (repo) => this.readRepo(repo, now2, seen, jobOf))) all.push(...runs);
     this.jobOf = jobOf;
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);
     for (const [id, u] of this.usageOf) if (u.endMs < now2.getTime() - KEEP_MS) this.usageOf.delete(id);
@@ -693,6 +725,44 @@ function itemDetail(state, id, src) {
   const session = state.sessions.find((s) => s.id === id);
   if (session) return { kind: "session", session, detail: src.session(id) };
   return null;
+}
+
+// lockdown.ts
+var WARN_DAYS = 30;
+var DAY2 = 24 * 36e5;
+var RENEW_USER = "gh api -X PUT user/interaction-limits -f limit=collaborators_only -f expiry=six_months";
+var renewRepo = (repo) => `gh api -X PUT repos/${repo}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
+var renewOrg = (repo) => `gh api -X PUT orgs/${repo.split("/")[0]}/interaction-limits -f limit=collaborators_only -f expiry=six_months`;
+function lockdownWarnings(limits, now2) {
+  const out = [];
+  const account = /* @__PURE__ */ new Map();
+  for (const { repo, limit } of limits) {
+    if (!limit.limit || !limit.expires_at) {
+      out.push(`${repo} has no interaction limit, so anyone can comment on its issues: ${renewRepo(repo)}`);
+      continue;
+    }
+    const left = Date.parse(limit.expires_at) - now2.getTime();
+    if (left >= WARN_DAYS * DAY2) continue;
+    if (limit.origin === "user") {
+      account.set(limit.expires_at, [...account.get(limit.expires_at) ?? [], repo]);
+      continue;
+    }
+    if (limit.origin === "organization") {
+      out.push(`${repo.split("/")[0]}'s organization-wide interaction limit (${repo}) ${lapses(limit.expires_at, left)}. Renew it: ${renewOrg(repo)}`);
+      continue;
+    }
+    out.push(`${repo}'s interaction limit ${lapses(limit.expires_at, left)}. Renew it: ${renewRepo(repo)}`);
+  }
+  for (const [at, repos] of account) {
+    out.push(`your account's interaction limit (${repos.join(", ")}) ${lapses(at, Date.parse(at) - now2.getTime())}. Renew it: ${RENEW_USER}`);
+  }
+  return out;
+}
+function lapses(at, leftMs) {
+  const day = at.slice(0, 10);
+  if (leftMs <= 0) return `lapsed on ${day}`;
+  const days = Math.ceil(leftMs / DAY2);
+  return `lapses in ${days} day${days === 1 ? "" : "s"}, on ${day}`;
 }
 
 // state.ts
@@ -759,7 +829,13 @@ var Pulse = class {
   lastPipeline = -Infinity;
   errors = /* @__PURE__ */ new Map();
   githubRead = false;
+  pipelineRead = false;
   sessionsRead = false;
+  firstPipeline;
+  /** Settles once, when the first pipeline read has finished (or failed): `main.ts` logs how long the first reading took.
+   * The pipeline is not read while the agent runs cannot be, so while GitHub fails from the start this stays pending,
+   * and the page shows the `github:` error with "Reading the pipeline…", never "All moving". */
+  firstRead = new Promise((resolve) => this.firstPipeline = resolve);
   lastGithub = -Infinity;
   githubBusy = false;
   history = null;
@@ -785,21 +861,39 @@ var Pulse = class {
     const gh = this.sources.github;
     if (!gh) {
       this.githubRead = true;
+      this.pipelineRead = true;
+      this.firstPipeline();
       return;
     }
     if (this.githubBusy || now2.getTime() - this.lastGithub < GITHUB_EVERY_MS) return;
     this.lastGithub = now2.getTime();
     this.githubBusy = true;
+    let runsRead = false;
     try {
       this.runs = await gh.source.read(now2);
       this.errors.delete("github");
+      runsRead = true;
       const jobs = {};
       for (const r of this.runs) {
         const j = gh.source.job(r.id);
         if (j && r.state === "done") jobs[r.id] = j;
       }
       this.remember(this.runs, jobs, now2);
-      if (now2.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
+    } catch (e) {
+      this.errors.set("github", e instanceof Error ? e.message : String(e));
+    }
+    if (runsRead) {
+      try {
+        const warnings = lockdownWarnings(await gh.source.readLimits(now2), now2);
+        if (warnings.length) this.errors.set("lockdown", warnings.join(" \xB7 "));
+        else this.errors.delete("lockdown");
+      } catch (e) {
+        this.errors.set("lockdown", e instanceof Error ? e.message : String(e));
+      }
+    }
+    this.githubRead = true;
+    try {
+      if (runsRead && now2.getTime() - this.lastPipeline >= PIPELINE_EVERY_MS) {
         this.lastPipeline = now2.getTime();
         try {
           this.items = await gh.source.readPipeline(now2);
@@ -807,13 +901,12 @@ var Pulse = class {
         } catch (e) {
           this.errors.set("pipeline", e instanceof Error ? e.message : String(e));
         }
+        this.pipelineRead = true;
+        this.firstPipeline();
       }
-    } catch (e) {
-      this.errors.set("github", e instanceof Error ? e.message : String(e));
     } finally {
       this.githubBusy = false;
     }
-    this.githubRead = true;
     if (!this.backfilled && !this.errors.has("github")) {
       this.backfilled = true;
       this.githubBusy = true;
@@ -868,6 +961,7 @@ var Pulse = class {
       {
         sample: false,
         ready: this.githubRead && this.sessionsRead,
+        pipelineReady: this.pipelineRead,
         repoCount: gh?.source.repoCount ?? 0,
         rateRemaining: gh?.client.rateRemaining ?? null,
         errors: [...this.errors.entries()].map(([k, v]) => `${k}: ${v}`),
@@ -1087,7 +1181,7 @@ var TranscriptTail = class {
 };
 
 // sessions.ts
-var DAY2 = 24 * 36e5;
+var DAY3 = 24 * 36e5;
 var WORKING_MS = 9e4;
 var IDLE_MS = 30 * 6e4;
 var GAP_MS = 10 * 6e4;
@@ -1149,20 +1243,20 @@ var SessionSource = class {
   paths;
   tails = /* @__PURE__ */ new Map();
   files(nowMs) {
-    const since = nowMs - SESSION_DAYS * DAY2;
+    const since = nowMs - SESSION_DAYS * DAY3;
     const out = [];
     for (const proj of list(import_node_path2.default.join(this.paths.claudeDir, "projects"))) {
       for (const f of list(proj)) if (f.endsWith(".jsonl") && mtime(f) >= since) out.push({ file: f, kind: "claude" });
     }
     for (let back = 0; back <= SESSION_DAYS; back++) {
-      const day = import_node_path2.default.join(this.paths.codexDir, "sessions", ...ymd(new Date(nowMs - back * DAY2)));
+      const day = import_node_path2.default.join(this.paths.codexDir, "sessions", ...ymd(new Date(nowMs - back * DAY3)));
       for (const f of list(day)) if (f.endsWith(".jsonl") && mtime(f) >= since) out.push({ file: f, kind: "codex" });
     }
     return out;
   }
   read(now2) {
     const nowMs = now2.getTime();
-    const since = nowMs - SESSION_DAYS * DAY2;
+    const since = nowMs - SESSION_DAYS * DAY3;
     const seen = /* @__PURE__ */ new Set();
     const out = [];
     for (const { file, kind } of this.files(nowMs)) {
@@ -1302,7 +1396,7 @@ function sampleState(now2, seed = 4313) {
   ];
   const items = sampleItems(now2, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === "merged").length];
-  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
+  return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
 }
 var say = (who, text) => ({ who, text });
 var TX = {
@@ -1484,8 +1578,10 @@ function renderBody(state, nowMs, view) {
     const h = Math.max(1, Math.round(v / top * 22));
     return `<rect x="${i * 17}" y="${22 - h}" width="12" height="${h}" rx="1" fill="${i === days.length - 1 ? C.ink : "#444"}"/>`;
   }).join("") + `</svg>`;
-  const hero = `<section id="hero">` + (stuck.length ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge \xB7 ${stuck.length - high} need your decision</span></div>` : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) + `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div class="stat"><b>${inFlight.length}</b><span>issues in flight</span><small>${items.filter((i) => i.stage === "queued").length} queued \xB7 ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div><div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div><div class="stat"><b>${(runnerMs / 36e5).toFixed(1)}h</b><span>runner time in 24 h</span><small>${finished} agent runs finished \xB7 ${runsWaiting.length} waiting</small><small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} ${unreported === 1 ? "run" : "runs"} not reported)` : ""}</small></div></section>`;
-  const needs = `<section id="needs"><h2>Needs you <span class="count">${stuck.length}</span></h2>` + (stuck.length ? stuck.map(
+  const hero = `<section id="hero">` + // Before the first pipeline read no verdict: an empty pipeline is not "All moving".
+  (!state.pipelineReady ? `<div class="verdict"><b>\u2013</b><span>Reading the pipeline\u2026</span></div>` : stuck.length ? `<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge \xB7 ${stuck.length - high} need your decision</span></div>` : `<div class="verdict good"><b>All moving</b><span>Nothing waiting on you</span></div>`) + `<div class="stat"><b>${runsWorking.length + sessWorking.length}</b><span>working now</span><small>${runsWorking.length} agent runs \xB7 ${sessWorking.length} sessions (+${subs} subagents)</small></div><div class="stat"><b>${inFlight.length}</b><span>issues in flight</span><small>${items.filter((i) => i.stage === "queued").length} queued \xB7 ${inFlight.filter((i) => i.pr !== null).length} in PR</small></div><div class="stat"><b>${mergedNow}</b><span>merged in 24 h</span>${spark}</div><div class="stat"><b>${(runnerMs / 36e5).toFixed(1)}h</b><span>runner time in 24 h</span><small>${finished} agent runs finished \xB7 ${runsWaiting.length} waiting</small><small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} ${unreported === 1 ? "run" : "runs"} not reported)` : ""}</small></div></section>`;
+  const reading = '<p class="quiet">Reading the pipeline\u2026</p>';
+  const needs = !state.pipelineReady ? `<section id="needs"><h2>Needs you</h2>${reading}</section>` : `<section id="needs"><h2>Needs you <span class="count">${stuck.length}</span></h2>` + (stuck.length ? stuck.map(
     (i) => `<div class="row" data-open="${esc(i.id)}"><i class="sev ${esc(i.stuck.sev)}"></i><div><div class="proj">${esc(i.project)}</div><div class="what">#${esc(i.issue)}${i.pr === null ? "" : ` \xB7 PR #${esc(i.pr)}`}</div></div><div><div class="why">${esc(i.stuck.why)}</div><div class="what">${esc(i.title)}</div></div><div class="cmd"><code>${esc(i.stuck.fix)}</code><button type="button" data-copy="${esc(i.stuck.fix)}">Copy</button></div></div>`
   ).join("") : '<p class="allclear">Nothing is stuck.</p>') + `</section>`;
   const COLS = [
@@ -1523,7 +1619,7 @@ in stage ${age}`) + (i.stuck ? `
       cells += `<div class="cell">${here.map(chip).join("")}</div>`;
     }
   }
-  const pipeline = `<section id="pipeline"><h2>Pipeline <small>ready-for-agent \u2192 run \u2192 draft PR \u2192 agent-review \u2192 merge</small></h2>` + (items.length ? `<div class="grid">${cells}</div>` : '<p class="quiet">Nothing in the pipeline.</p>') + `</section>`;
+  const pipeline = `<section id="pipeline"><h2>Pipeline <small>ready-for-agent \u2192 run \u2192 draft PR \u2192 agent-review \u2192 merge</small></h2>` + (!state.pipelineReady ? reading : items.length ? `<div class="grid">${cells}</div>` : '<p class="quiet">Nothing in the pipeline.</p>') + `</section>`;
   const order = { working: 0, waiting: 1, idle: 2 };
   const cards = [
     ...state.runs.filter((r) => r.state !== "done").map((r) => {
@@ -1978,6 +2074,8 @@ async function main() {
     await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
     const pulse = new Pulse(sources(true));
+    const started = Date.now();
+    void pulse.firstRead.then(() => console.log(`pulse: first reading (sessions, agent runs and pipeline) in ${((Date.now() - started) / 1e3).toFixed(1)} s`));
     const tick = () => pulse.tick(now());
     void tick();
     setInterval(() => void tick(), SESSIONS_EVERY_MS);

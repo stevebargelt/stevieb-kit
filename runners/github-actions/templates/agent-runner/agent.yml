@@ -215,8 +215,10 @@ jobs:
             1. Read the issue with `gh issue view ${{ needs.gate.outputs.issue }} --comments`.
             2. Implement what it asks ("What done looks like", when it has one), test-first where it has
                behaviour to test. Give every behaviour the issue adds or fixes that a User or the owner would
-               notice a named proof: a test, a step in the repository's live or end-to-end proof, or a "Checks
-               after merge" item when only the deployed system can show it. Wiring a unit test cannot see (a
+               notice a named proof: first choice a step in the repository's automated live proof (Playwright
+               against the deployed web app, XCUITest in the simulator, the post-deploy acceptance suite), else
+               a test or a step in its end-to-end proof, or a "Checks after merge" item when only the deployed
+               system can show it. Wiring a unit test cannot see (a
                route, binding, registration or setting) gets a test that reads the registration. The issue's
                Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
                names, when it names one, and review your own diff against docs/agents/coding-standards.md and,
@@ -258,11 +260,16 @@ jobs:
                ## Checks after merge
                Proofs that can only happen after merging. One `- ` item each, starting with where it happens:
                `[dev]` (an agent can show it from dev's logs, metrics, API, web app or CI), `[phone]`, `[browser]`,
-               `[device]` (the hardware), `[account]` (the owner's accounts or portals) or `[judgement]`. Prefer
-               `[dev]` wherever logs, metrics or the API can show it. A `[dev]` item says what to query or call and
-               what passing looks like. Every other item follows the owner-check format in
-               `python3 .github/agent-runner/owner-checks.py --help` (before you start, numbered steps, passes if),
-               with every command and value written in; never just the check's name. "Nothing" if none.
+               `[device]` (the hardware), `[account]` (the owner's accounts or portals) or `[judgement]`. Automate
+               anything a machine can drive: a page, a screen, a dropped or restored connection, the app in the
+               background and back, what the UI shows after a push are a test in the diff or a step in the live
+               proof, and the item is `[dev]`, reading that proof's PASS line. A `[dev]` item says what to query or
+               call and what passing looks like. A non-`[dev]` item is only for what no machine can do (physical
+               hardware, behaviour only a real device shows, the owner's real accounts or portals, taste or
+               judgement); it carries a `**Why not automated:**` line saying what no machine can do here, or it
+               is refused after the merge, and it follows the owner-check format in
+               `python3 .github/agent-runner/owner-checks.py --help` (why not automated, before you start, numbered
+               steps, passes if), with every command and value written in; never just the check's name. "Nothing" if none.
                After the merge they join the repository's Owner checks issue by themselves.
 
             Once the draft exists, it stays open: if the checks are not green by minute 50, list what is left
@@ -270,8 +277,11 @@ jobs:
             worth pushing), comment on the issue with what you tried and where it stuck, and run
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
 
+@@AGENT_RAN ''@@
+@@REDACT@@
       # The prompt tells the agent to open a pull request or park the issue. This makes
-      # sure one of the two happened, so a run never ends silently.
+      # sure one of the two happened, so a run never ends silently. A run in which Claude did
+      # not run or did not finish (step ran) fails, whatever it finds.
       - name: Check the result
         if: always()
         env:
@@ -280,16 +290,31 @@ jobs:
           ISSUE: ${{ needs.gate.outputs.issue }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          CAUSE: ${{ steps.ran.outputs.cause }}
+          WHY: ${{ steps.ran.outputs.why }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           gh issue edit "$ISSUE" --repo "$REPO" --remove-label agent-working >/dev/null || true
+          # Claude did not run or did not finish: the run ends red. Its copy of this workflow
+          # differing from the default branch's (main changed it as the run started) is fixed by a
+          # run from the default branch's copy (Kit #103).
+          status=0
+          if [[ "${CAUSE:-}" != ran ]]; then
+            status=1; why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
+            echo "::error title=Claude did not run::$why"
+            if [[ "${CAUSE:-}" == behind ]] && gh workflow run agent.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f issue="$ISSUE"; then
+              gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not run: $why ($RUN_URL) Started it again from \`$DEFAULT_BRANCH\`'s copy."
+              exit 1
+            fi
+          fi
           # Closed already: its pull request merged during the run (auto-merge after a fast review).
           state=$(gh api "repos/$REPO/issues/$ISSUE" --jq .state)
-          if [[ "$state" == closed ]]; then echo "#$ISSUE: closed during the run" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ "$state" == closed ]]; then echo "#$ISSUE: closed during the run" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           # Not --search: the search index lags the pull request the agent just opened.
           pr=$(gh pr list --repo "$REPO" --state open --limit 200 --json url,body \
             --jq "[.[] | select(.body // \"\" | test(\"(?i)\\\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #$ISSUE\\\\b\"))][0].url // empty")
-          if [[ -n "$pr" ]]; then echo "#$ISSUE: $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ -n "$pr" ]]; then echo "#$ISSUE: $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           # A pull request that does only part of the issue says "Part of #N" (AGENTS.md), so it is
           # a pull request too, not a run that ended without one. It counts open, or merged since this
           # run started: a partial pull request can auto-merge before this step runs, leaving the
@@ -298,9 +323,9 @@ jobs:
           pr=$(gh pr list --repo "$REPO" --state all --limit 200 --json url,body,state,mergedAt \
             --jq "[.[] | select(.state == \"OPEN\" or (.state == \"MERGED\" and .mergedAt >= \"$started\"))
                    | select(.body // \"\" | test(\"(?i)\\\\bpart of #$ISSUE\\\\b\"))][0].url // empty")
-          if [[ -n "$pr" ]]; then echo "#$ISSUE: part of it in $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ -n "$pr" ]]; then echo "#$ISSUE: part of it in $pr" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           labels=$(gh api "repos/$REPO/issues/$ISSUE" --jq '[.labels[].name] | join(",")')
-          if [[ ",$labels," != *",ready-for-agent,"* ]]; then echo "#$ISSUE: parked by the agent" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [[ ",$labels," != *",ready-for-agent,"* ]]; then echo "#$ISSUE: parked by the agent" | tee -a "$GITHUB_STEP_SUMMARY"; exit "$status"; fi
           # What the agent last said, and what it was stopped from running, from its transcript.
           said="(no transcript)"; denied=""
           if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
@@ -310,11 +335,13 @@ jobs:
           fi
           {
             echo "The agent run ended without a pull request: $RUN_URL. Moved to ready-for-human."
+            if (( status )); then echo; echo "Claude did not run or did not finish: $why"; fi
             echo; echo "**Its last message:**"; echo; echo "$said" | sed 's/^/> /'
             if [[ -n "$denied" ]]; then echo; echo "**Tool calls it was not allowed to make:**"; echo "$denied"; fi
           } > "$RUNNER_TEMP/parked.md"
           gh issue comment "$ISSUE" --repo "$REPO" --body-file "$RUNNER_TEMP/parked.md"
           gh issue edit "$ISSUE" --repo "$REPO" --remove-label ready-for-agent --add-label ready-for-human
           echo "#$ISSUE: no pull request; moved to ready-for-human" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
 @@TRANSCRIPT ${{ needs.gate.outputs.issue }}-agent@@

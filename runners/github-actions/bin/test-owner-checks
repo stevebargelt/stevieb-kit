@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# test-owner-checks — runs templates/agent-runner/owner-checks.py add-pr against a stand-in `gh`.
+#
+#   test-owner-checks        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine: `gh` is a stand-in. The Owner checks issue is #1 and starts with
+# the body in $T/issue.md; `pr view` prints $PR_JSON; `issue edit` writes the rebuilt body back
+# to $T/issue.md, where each case reads the items' hidden notes.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$HOME_REPO/templates/agent-runner/owner-checks.py"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "issue list") echo 1 ;;
+  "issue view") cat "$STATE/issue.md" ;;
+  "issue edit") cat > "$STATE/issue.md" ;;
+  "pr view") printf '%s\n' "$PR_JSON" ;;
+  "api graphql") echo '{}' ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" STATE="$T" GITHUB_REPOSITORY="example/app"
+
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# run <pull request body>: adds pull request 7's checks to an empty issue; sets $out, $code and $notes
+# (one JSON line per item, from the hidden notes in the rebuilt body).
+run() {
+  printf '<!-- owner-checks: header -->\n' > "$T/issue.md"
+  PR_JSON=$(python3 -c 'import json,sys; print(json.dumps({"number": 7, "mergedAt": "2026-12-11T00:00:00Z", "body": sys.argv[1]}))' "$1")
+  out=$(PR_JSON="$PR_JSON" python3 "$SCRIPT" add-pr 7 2>&1)
+  code=$?
+  notes=$(sed -n 's/^<!-- item \({.*}\) -->$/\1/p' "$T/issue.md")
+}
+
+# state_of <kind>: the state of the one item of that kind.
+state_of() { printf '%s\n' "$notes" | python3 -c 'import json,sys; print(*[i["state"] for i in map(json.loads, sys.stdin) if i["kind"] == sys.argv[1]])' "$1"; }
+note_of() { printf '%s\n' "$notes" | python3 -c 'import json,sys; print(*[i.get("note", "") for i in map(json.loads, sys.stdin) if i["kind"] == sys.argv[1]])' "$1"; }
+
+body_without='Closes #7
+
+## Checks after merge
+- [browser] The chart redraws after the connection drops.
+  **Before you start:** open https://example.invalid/cook in a browser.
+  1. Turn the Wi-Fi off, then on → the chart redraws.
+  **Passes if:** the chart shows the new reading.
+- [dev] `curl https://example.invalid/health` prints `ok`.'
+
+body_with='Closes #7
+
+## Checks after merge
+- [device] The probe reads the grill within 2 degrees.
+  **Why not automated:** only the physical probe in a real grill reads its temperature.
+  **Before you start:** light the grill.
+  1. Read the probe on the app → it shows the temperature.
+  **Passes if:** the app and a kitchen thermometer agree within 2 degrees.'
+
+case="a [browser] item with no Why not automated: line is added as failed, with why, and printed"
+run "$body_without"
+if [[ $code -eq 0 && "$(state_of browser)" == failed && "$(note_of browser)" == *"Why not automated:"* \
+      && "$out" == *"7.1"* && "$out" == *"The chart redraws after the connection drops."* ]]; then pass "$case"
+else fail "$case" "exit $code: $out
+$notes"; fi
+
+case="a [dev] item needs no Why not automated: line and is added open"
+if [[ "$(state_of dev)" == open ]]; then pass "$case"
+else fail "$case" "$notes"; fi
+
+case="an owner item with a Why not automated: line is added open, as before"
+run "$body_with"
+if [[ $code -eq 0 && "$(state_of device)" == open && "$out" == "added 1 item(s) from #7" ]]; then pass "$case"
+else fail "$case" "exit $code: $out
+$notes"; fi
+
+case="the --help states the automate-first rule before the owner-check-runner rule"
+help=$(python3 "$SCRIPT" --help)
+auto=$(printf '%s\n' "$help" | grep -n "browser or a simulator can show is automated" | cut -d: -f1)
+runner=$(printf '%s\n' "$help" | grep -n "owner-check runner" | head -1 | cut -d: -f1)
+if [[ -n "$auto" && -n "$runner" && "$auto" -lt "$runner" && "$help" == *"**Why not automated:**"* ]]; then pass "$case"
+else fail "$case" "automate-first rule at line '${auto}', owner-check runner at line '${runner}'"; fi
+
+case="the installed copy matches the template"
+if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/owner-checks.py"; then pass "$case"
+else fail "$case" "update .github/agent-runner/owner-checks.py from the template"; fi
+
+(( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
+echo "all cases passed"

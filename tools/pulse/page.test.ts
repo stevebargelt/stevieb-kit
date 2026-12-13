@@ -226,9 +226,24 @@ describe('renderBody', () => {
   });
 
   it('shows a reading message, not zeros, before the first reading', () => {
-    const html = renderBody(makeState({ sample: false, ready: false, repoCount: 0, rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [] }, now), now.getTime());
+    const html = renderBody(makeState({ sample: false, ready: false, pipelineReady: false, repoCount: 0, rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [] }, now), now.getTime());
     expect(html).toContain("Reading GitHub and this machine's sessions…");
     expect(html).not.toContain('working now');
+  });
+
+  it('shows the runs and sessions while the pipeline is still being read, with "–" and never "All moving" (#81)', () => {
+    const s = sampleState(now);
+    s.pipelineReady = false;
+    s.items = [];
+    const html = renderBody(s, now.getTime());
+    expect(html).toContain('working now');
+    expect(html).toContain('<section id="now">');
+    expect(html).toContain('<div class="verdict"><b>–</b><span>Reading the pipeline…</span></div>');
+    expect(html).not.toContain('All moving');
+    expect(html).toContain('<section id="needs"><h2>Needs you</h2><p class="quiet">Reading the pipeline…</p></section>');
+    expect(html).toContain('<section id="pipeline"><h2>Pipeline <small>ready-for-agent → run → draft PR → agent-review → merge</small></h2><p class="quiet">Reading the pipeline…</p></section>');
+    expect(html).not.toContain('Nothing is stuck.');
+    expect(html).not.toContain('Nothing in the pipeline.');
   });
 
   it('shows source errors in one line without hiding the rest, and escapes what it shows', () => {

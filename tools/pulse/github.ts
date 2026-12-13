@@ -19,6 +19,7 @@ import {
   type PipelineItem,
 } from './pipeline.js';
 import { KEEP_MS } from './history.js';
+import type { GhInteractionLimit, RepoLimit } from './lockdown.js';
 import { isAgentWorkflowRun, parseUsage, toAgentRuns, toStep, type AgentRun, type GhAnnotation, type GhJob, type GhRun, type Step, type Usage } from './runs.js';
 
 /** The issue lists the pipeline starts from. `agent-working` too: an issue the runner is building keeps its
@@ -44,6 +45,29 @@ export const BACKFILL_DAYS = 7;
 /** Closed pull requests are read 50 a page, newest updated first, until a page reaches back `SPARK_DAYS`. */
 const CLOSED_PER_PAGE = 50;
 const MAX_CLOSED_PAGES = 4;
+/** At most this many repositories are read at a time, and within each, at most this many pipeline items. */
+export const PARALLEL = 4;
+
+/** `fn` over `xs`, at most `limit` at a time, its results in the order of `xs`. The first rejection rejects the
+ * whole: no call starts after it, and it rejects once the calls already started have settled. */
+export async function mapLimit<T, R>(xs: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(xs.length);
+  let next = 0;
+  let failed: { reason: unknown } | null = null;
+  const worker = async () => {
+    while (!failed && next < xs.length) {
+      const i = next++;
+      try {
+        out[i] = await fn(xs[i]);
+      } catch (e) {
+        failed ??= { reason: e };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, xs.length) }, worker));
+  if (failed) throw (failed as { reason: unknown }).reason;
+  return out;
+}
 
 export type Fetch = (url: string, init: { headers: Record<string, string> }) => Promise<Response>;
 
@@ -99,6 +123,7 @@ export class GitHubClient {
 interface GhRepo {
   full_name: string;
   archived: boolean;
+  private: boolean;
   pushed_at: string | null;
 }
 
@@ -110,7 +135,11 @@ export function createdFloor(now: Date): string {
 /** Polls GitHub. Call `read(now)` every 30 s; it rechecks the repository list every 15 minutes. */
 export class GitHubSource {
   private repos: string[] = [];
+  /** The ones of `repos` that are public: only those need an interaction limit. */
+  private publicRepos: string[] = [];
   private reposCheckedAt = -Infinity;
+  private limits: RepoLimit[] = [];
+  private limitsReadAt = -Infinity;
   private doneJobs = new Map<number, GhJob[]>();
   private agentChecks = new Map<string, AgentChecks>();
   private merges = new Map<string, string[]>();
@@ -158,14 +187,23 @@ export class GitHubSource {
     const res = await this.gh.get<GhRepo[]>('/user/repos?affiliation=owner&sort=pushed&per_page=100');
     const since = now.getTime() - ACTIVE_DAYS * DAY;
     const active = (res.body ?? []).filter((r) => !r.archived && r.pushed_at && Date.parse(r.pushed_at) >= since);
-    const found: string[] = [];
-    for (const r of active) {
-      const wf = await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`);
-      if (wf.status !== 404) found.push(r.full_name);
-    }
+    const has = await mapLimit(active, PARALLEL, async (r) => (await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent.yml`)).status !== 404);
+    const found = active.filter((_, i) => has[i]).map((r) => r.full_name);
     this.repos = found;
+    this.publicRepos = active.filter((r, i) => has[i] && !r.private).map((r) => r.full_name);
     this.reposCheckedAt = now.getTime();
     return found;
+  }
+
+  /** Each public agent-runner repository's interaction limit, read every 15 minutes (it changes in days). A
+   * repository whose limit cannot be read (404: the account is not an admin of it) is left out. */
+  async readLimits(now: Date): Promise<RepoLimit[]> {
+    await this.listRepos(now);
+    if (now.getTime() - this.limitsReadAt < REPO_RECHECK_MS) return this.limits;
+    const got = await mapLimit(this.publicRepos, PARALLEL, async (repo) => ({ repo, res: await this.gh.get<GhInteractionLimit>(`/repos/${repo}/interaction-limits`) }));
+    this.limits = got.filter((g) => g.res.status !== 404).map((g) => ({ repo: g.repo, limit: g.res.body ?? {} }));
+    this.limitsReadAt = now.getTime();
+    return this.limits;
   }
 
   private async readRepo(repo: string, now: Date, seen: Set<number>, jobOf: Map<string, GhJob>): Promise<AgentRun[]> {
@@ -213,7 +251,7 @@ export class GitHubSource {
   async readPipeline(now: Date): Promise<PipelineItem[]> {
     const out: PipelineItem[] = [];
     const checksOf = new Map<string, GhCheckRun[]>();
-    for (const repo of this.repos) out.push(...(await this.readRepoPipeline(repo, now, checksOf)));
+    for (const items of await mapLimit(this.repos, PARALLEL, (repo) => this.readRepoPipeline(repo, now, checksOf))) out.push(...items);
     this.checksOf = checksOf;
     for (const repo of this.merges.keys()) if (!this.repos.includes(repo)) this.merges.delete(repo);
     return out;
@@ -346,15 +384,20 @@ export class GitHubSource {
     for (const p of [...merged, ...open]) {
       for (const n of new Set([...linkedIssues(p.body), ...partOfIssues(p.body)])) pullsOf.set(n, [...(pullsOf.get(n) ?? []), p]);
     }
-    for (const n of pullsOf.keys()) {
-      if (issues.has(n)) continue;
-      const i = await this.issue(repo, n);
+    const missing = [...pullsOf.keys()].filter((n) => !issues.has(n));
+    const found = await mapLimit(missing, PARALLEL, (n) => this.issue(repo, n));
+    missing.forEach((n, k) => {
+      const i = found[k];
       if (i && !i.pull_request) issues.set(n, i);
-    }
+    });
     const agent = this.agentChecks.get(repo) ?? { suites: new Set<number>(), jobs: new Set<number>(), live: [] };
     const isAgent = (r: GhCheckRun) => agent.jobs.has(r.id) || (r.check_suite ? agent.suites.has(r.check_suite.id) : false);
-    const out: PipelineItem[] = [];
-    for (const issue of [...issues.values()].sort((a, b) => a.number - b.number)) {
+    // A closed issue is only ever `merged` (see `toItem`): one that no pull request merged in the last 24 hours closes
+    // is left out before its events, checks and blockers are asked for.
+    const sorted = [...issues.values()]
+      .filter((i) => i.state !== 'closed' || pickPulls(i.number, pullsOf.get(i.number) ?? [], now).closing)
+      .sort((a, b) => a.number - b.number);
+    const items = await mapLimit(sorted, PARALLEL, async (issue) => {
       const pulls = pullsOf.get(issue.number) ?? [];
       const { pr } = pickPulls(issue.number, pulls, now);
       const issueEvents = (await this.gh.get<GhEvent[]>(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)).body ?? [];
@@ -366,10 +409,9 @@ export class GitHubSource {
         checksOf.set(`${repo}#${issue.number}`, (res.body?.check_runs ?? []).filter((r) => !isAgent(r)));
       }
       const blockedBy = await this.blockers(repo, issue);
-      const item = toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
-      if (item) out.push(item);
-    }
-    return out;
+      return toItem({ repo, issue, issueEvents, pulls, prEvents, rollup: roll, blockedBy, runs: agent.live }, now);
+    });
+    return items.filter((i): i is PipelineItem => i !== null);
   }
 
   async read(now: Date): Promise<AgentRun[]> {
@@ -378,7 +420,7 @@ export class GitHubSource {
     const all: AgentRun[] = [];
     const seen = new Set<number>();
     const jobOf = new Map<string, GhJob>();
-    for (const repo of repos) all.push(...(await this.readRepo(repo, now, seen, jobOf)));
+    for (const runs of await mapLimit(repos, PARALLEL, (repo) => this.readRepo(repo, now, seen, jobOf))) all.push(...runs);
     this.jobOf = jobOf;
     // A run that left the 24-hour window is never asked for again: forget its jobs.
     for (const id of this.doneJobs.keys()) if (!seen.has(id)) this.doneJobs.delete(id);

@@ -36,6 +36,26 @@ _Avoid_: card, ticket, job
 A pipeline item that will not move without the owner: either a nudge would move it (a label, a runner) or it needs the owner's decision (held for the owner, parked).
 _Avoid_: blocked (an issue waiting on another issue), stalled
 
+**Proof**:
+A machine-run demonstration that one behaviour works, on one commit: a test, a journey driven with the app's verify skill, or an agent's check of a deployed environment. A proof names the commit it ran on.
+_Avoid_: test (only one kind of proof), check by hand, QA
+
+**Verified**:
+A pull request where every behaviour it adds or fixes that a User or the owner would notice has a passing proof on the commit being merged.
+_Avoid_: tested, green (green means the required checks passed, which is less)
+
+**Verification setup**:
+What lets an app's agents prove its changes without the owner: a verify skill that runs in the agent runner and passes its own Doctor there, plus a login of its own when the app needs one. An app without it does not merge without the owner.
+_Avoid_: test harness, test infra
+
+**Promotion**:
+Moving a commit into prod after every one of its proofs has passed on dev. Prod receives nothing else: it never deploys straight from `main`.
+_Avoid_: release, deploy to prod, ship
+
+**Hold**:
+A rule that stops a pull request merging without the owner. A hold stays only where no machine can stand in for the owner: their real accounts or hardware, a one-way door, judgement of taste, or a change to what checks the pull request (a runner's workflows, a loosened check). Anything a machine can prove is a proof the pull request needs, not a hold.
+_Avoid_: block, gate, approval
+
 **Doc map**:
 The maintained list of a repository's docs that describe the running system, each paired with the source it must agree with and how to check it.
 _Avoid_: doc index, doc registry

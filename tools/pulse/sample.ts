@@ -85,7 +85,7 @@ export function sampleState(now: Date, seed = 4313): PulseState {
   ];
   const items = sampleItems(now, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === 'merged').length];
-  return makeState({ sample: true, ready: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now);
+  return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now);
 }
 
 const say = (who: Entry['who'], text: string): Entry => ({ who, text });

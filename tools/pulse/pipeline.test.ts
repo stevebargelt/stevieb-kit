@@ -98,6 +98,32 @@ describe('stage', () => {
     expect(item({ issue: issue({ state: 'closed', labels: labels('ready-for-human') }), pr: merged })).toMatchObject({ stage: 'merged', since: ago(3 * 60 * MIN), pr: 52, checks: null });
     expect(item({ issue: issue({ state: 'closed', labels: [] }), pr: pull({ state: 'closed', merged_at: ago(25 * 60 * MIN) }) })).toBeNull();
   });
+});
+
+describe('a closed issue (#81)', () => {
+  // The runner leaves ready-for-agent on an issue when it closes.
+  const closed = issue({ state: 'closed', state_reason: 'completed', labels: labels('ready-for-agent') });
+  const back = [labelled('ready-for-agent', 3 * 24 * 60 * MIN), { event: 'unlabeled', created_at: ago(2 * 24 * 60 * MIN), label: { name: 'agent-working' } }];
+
+  it('with ready-for-agent and a merged Part of PR is not in the pipeline (not queued, not stuck)', () => {
+    const partial = pull({ body: 'Part of #39', state: 'closed', merged_at: ago(2 * 60 * MIN) });
+    expect(item({ issue: closed, issueEvents: back, pr: partial })).toBeNull();
+  });
+
+  it('with a PR merged 2 hours ago that says Closes it is merged', () => {
+    const closing = pull({ body: 'Closes #39', state: 'closed', merged_at: ago(2 * 60 * MIN) });
+    expect(item({ issue: closed, issueEvents: back, pr: closing })).toMatchObject({ stage: 'merged', since: ago(2 * 60 * MIN), stuck: null });
+  });
+
+  it('with no PR is not in the pipeline, whatever its labels', () => {
+    expect(item({ issue: closed, issueEvents: back })).toBeNull();
+    expect(item({ issue: { ...closed, labels: labels('agent-working') } })).toBeNull();
+    expect(item({ issue: { ...closed, labels: labels('ready-for-human') } })).toBeNull();
+  });
+
+  it('with only an open PR is not in the pipeline', () => {
+    expect(item({ issue: closed, pr: pull() })).toBeNull();
+  });
 
   it('keeps the label and PR events, oldest first, for the trail', () => {
     const it = item({ issueEvents: [labelled('agent-working', 20 * MIN), labelled('ready-for-agent', 60 * MIN), { event: 'commented', created_at: ago(30 * MIN) }], pr: pull({ created_at: ago(10 * MIN) }), prEvents: [labelled('agent-review', 5 * MIN)] });

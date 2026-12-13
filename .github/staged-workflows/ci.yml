@@ -6,11 +6,19 @@ name: CI
 #   - the GitHub Actions runner's installer dry runs match their golden files, and the templates,
 #     the baseline, the skills and the golden files name models by alias only, never by full model ID
 #     (runners/github-actions/bin/test-install-dry-run);
+#   - the runner's repo-lockdown, against a stand-in `gh` that keeps state, makes a public repository
+#     collaborators-only, never replaces an account-wide interaction limit or shortens one, leaves a
+#     private repository alone, and fails when a setting does not take
+#     (runners/github-actions/bin/test-repo-lockdown);
 #   - the runner's install-workflows move step passes its test
 #     (runners/github-actions/bin/test-install-workflows);
 #   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
 #     protection can't be read, still uses the required checks it can read, and its installed
 #     copy matches the template (runners/github-actions/bin/test-wait-checks);
+#   - the runner's owner-checks.py, against a stand-in `gh`, refuses an owner check with no
+#     `Why not automated:` line (adds it failed, says why, prints it), adds one with the line as
+#     before, its --help puts the automate-first rule first, and its installed copy matches the
+#     template (runners/github-actions/bin/test-owner-checks);
 #   - the runner's request-review.sh, against a stand-in `gh`, adds agent-review only when no
 #     agent-review run for the pull request is queued or in progress, its installed copy matches
 #     the template, and the installer and the agent workflows call it
@@ -59,10 +67,14 @@ jobs:
           if (( ${#scripts[@]} )); then shellcheck --severity=warning "${scripts[@]}"; fi
       - name: Installer dry runs match their golden files
         run: runners/github-actions/bin/test-install-dry-run
+      - name: repo-lockdown test
+        run: runners/github-actions/bin/test-repo-lockdown
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
       - name: wait-checks test
         run: runners/github-actions/bin/test-wait-checks
+      - name: owner-checks test
+        run: runners/github-actions/bin/test-owner-checks
       - name: request-review test
         run: runners/github-actions/bin/test-request-review
       - name: setup-kit script test

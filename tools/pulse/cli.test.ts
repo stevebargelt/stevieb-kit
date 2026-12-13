@@ -71,6 +71,26 @@ describe('pulse', () => {
     }
   });
 
+  it('logs, once, how long its first reading took (#81)', async () => {
+    const port = await freePort();
+    const nowhere = path.join(dir, 'none');
+    const child = spawn(process.execPath, [BUNDLE], { env: env({ PULSE_PORT: String(port), XDG_CACHE_HOME: path.join(dir, 'cache'), CLAUDE_CONFIG_DIR: nowhere, PULSE_CODE_ROOT: nowhere }) });
+    try {
+      let out = '';
+      await new Promise<void>((resolve, reject) => {
+        child.stdout.on('data', (d: Buffer) => {
+          out += d.toString();
+          if (out.includes(`on http://127.0.0.1:${port}`) && out.includes('first reading')) resolve();
+        });
+        child.on('exit', (code) => reject(new Error(`pulse exited ${code}`)));
+      });
+      expect(out).toMatch(/^pulse: first reading \(sessions, agent runs and pipeline\) in \d+\.\d s$/m);
+      expect(out.match(/first reading/g)).toHaveLength(1);
+    } finally {
+      child.kill();
+    }
+  });
+
   it('serves the runs in the history store (~/Library/Caches/pulse on macOS, else $XDG_CACHE_HOME/pulse), read before anything is fetched', async () => {
     const port = await freePort();
     const cache = path.join(dir, 'cache');

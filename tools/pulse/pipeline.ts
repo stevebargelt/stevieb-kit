@@ -245,6 +245,9 @@ export function toItem(input: ItemInput, now: Date): PipelineItem | null {
   const { repo, issue, pulls, rollup: roll } = input;
   // A merged `Part of` pull request does not make the item merged: the issue is still open, and the runner starts it again.
   const { open, closing: merged, pr: thePr } = pickPulls(issue.number, pulls, now);
+  // A closed issue is merged when a pull request merged in the last 24 hours closes it, and otherwise not in the pipeline:
+  // the runner leaves `ready-for-agent` on an issue that closes, and it must not show as queued or stuck.
+  if (issue.state === 'closed' && !merged) return null;
   const reviewRun = open
     ? input.runs.find((r) => r.workflow === 'Agent review' && (r.prs.includes(open.number) || r.title === open.title))
     : undefined;
