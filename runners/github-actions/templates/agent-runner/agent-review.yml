@@ -84,6 +84,7 @@ jobs:
               runner=$MACOS_RUNNER   # the diff is too large to list: assume iOS
             fi
           fi
+          @@MACOS_ALWAYS@@
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "Runner for #$PR: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
 

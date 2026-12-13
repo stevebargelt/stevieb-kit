@@ -479,6 +479,13 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
 fi
 
+# macOS for all of an app's agent work, where the app opts in with AGENT_RUNNER=macos (Kit #133):
+# on, refused for a private repository and for an unknown value (bin/test-macos-runner). Off is the
+# golden files above, unchanged.
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-macos-runner" || FAILED=1
+fi
+
 # The Claude login for the app (docs/adr/0007): off by default, so no golden file has it. With the
 # repository variable AGENT_CLAUDE_LOGIN at true the installer gives every job that runs Claude
 # the login step before Claude starts, gated on the same variable at run time, and a step that
