@@ -396,7 +396,24 @@ skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"LGTM\"}]"
   && grep -q '^Code-review skill: skipped (1 reviews this run posted, no Standards/Spec sections; the pull request is MERGED' "$T/summary" \
   && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/summary")"
 
+CASE="agent-review holds a run whose second review posted no Standards/Spec sections of its own"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}, {$bot, \"submitted_at\": \"2026-12-10T10:40:00Z\", \"body\": \"LGTM\"}]" SECOND_SINCE=2026-12-10T10:30:00Z
+held "the second review posted no Standards/Spec sections" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+
+CASE="agent-review counts a run whose first and second reviews both have Standards and Spec"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}, {$bot, \"submitted_at\": \"2026-12-10T10:40:00Z\", \"body\": \"$both\"}]" SECOND_SINCE=2026-12-10T10:30:00Z
+[[ -z "$reason" && ! -e "$T/skill-skipped" ]] && grep -q '^Code-review skill: used (2 of 2 ' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+
 # --- The wiring: the steps around the check ---
+
+CASE="agent-review's fixes step sets SECOND_SINCE, and the second reviewer must post Standards and Spec before auto-merge"
+step_run fixes > "$T/fixes-step.sh"
+awk '/You are the second reviewer/ {on=1} on && /@@TRANSCRIPT@second/ {exit} on' "$HOME_REPO/templates/agent-runner/agent-review.yml" \
+  | tr -s ' \n' ' ' > "$T/second.txt"
+grep -qF 'echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/fixes-step.sh" \
+  && ! grep -q 'Post nothing' "$T/second.txt" && grep -qF 'Post the review, always' "$T/second.txt" \
+  && grep -qF 'the review you posted in step 2 has both `### Standards` and `### Spec` headings' "$T/second.txt" \
+  && ok || no "$(cat "$T/fixes-step.sh" "$T/second.txt")"
 
 CASE="agent-review's hold step sets REVIEW_SINCE, and \"Check the result\" runs the check"
 grep -qF 'echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/hold-step.sh" \
@@ -410,13 +427,14 @@ awk '/^ *5\. When the review is clean/ {on=1} on && /^ *$/ {exit} on' "$HOME_REP
 grep -qF 'the review you posted in step 2 has both `### Standards` and `### Spec` headings' "$T/step5.txt" \
   && grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
 
-# enforce <skill-skipped reason or ""> <view json>: runs the "Enforce the holds" step on a pull
-# request whose body says it merges itself, with fresh logs. AUTOMERGE=true, nothing else held.
+# enforce <skill-skipped reason or ""> <view json> [changed file]: runs the "Enforce the holds" step
+# on a pull request whose body says it merges itself, with fresh logs. AUTOMERGE=true; nothing else
+# held unless the changed file (default src/app.ts) holds it.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped" "$T/body.md"
   [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-    GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" \
+    GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \
     bash "$T/enforce.sh" >/dev/null 2>>"$T/step.log")
 }
@@ -433,5 +451,11 @@ CASE="agent-review's Enforce step, on a review that used the skill and nothing h
 enforce "" '{"autoMergeRequest": {}, "isDraft": false}'
 ! grep -qE 'disable-auto|needs-owner|pr comment|body-file' "$T/gh.log" && grep -q '^Auto-merge after review: allowed' "$T/summary" \
   && ok || no "$(cat "$T/gh.log" "$T/summary")"
+
+CASE="agent-review's Enforce step, on a review that skipped the skill and another hold: both reasons, and the hold comment"
+enforce "no Standards/Spec sections" '{"autoMergeRequest": null, "isDraft": false}' "$ST/ci.yml"
+grep -q '^Auto-merge after review: the review skipped the code-review skill (no Standards/Spec sections); it changes ' "$T/summary" \
+  && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $ST/ci.yml" "$T/hold.md" \
+  && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
 exit $FAILED

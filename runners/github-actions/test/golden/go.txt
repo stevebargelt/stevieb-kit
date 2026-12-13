@@ -801,8 +801,9 @@ jobs:
           EOF
           # Whether the review used the code-review skill: a review this run posted (claude[bot]'s, since
           # REVIEW_SINCE) has both of its sections, a "Standards" heading and a "Spec" heading. Half
-          # the reviews skipped the skill, every one that missed something among them (R16:
-          # meatgeekv2 #720, #731, #743). A run without one is not a review: auto-merge off,
+          # the reviews skipped the skill, every one that missed something among them (retro R16).
+          # When a second review ran (SECOND_SINCE), it must post one of its own too: the first
+          # review's sections do not cover it. A run without one is not a review: auto-merge off,
           # needs-owner, a comment. The job summary says which, for bin/agent-logs and retros, even
           # when the pull request is no longer open (the reviewer merged it): then nothing is held.
           # Prints the reason, or nothing when the skill was used or nothing is left to hold.
@@ -810,11 +811,14 @@ jobs:
           set -euo pipefail
           if [[ -z "${REVIEW_SINCE:-}" ]]; then
             posted=0 sections=0 reason="the review never started"
-          elif reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate) && counts=$(jq -rs --arg since "$REVIEW_SINCE" '
-              [.[][] | select(.submitted_at >= $since and .user.login == "claude[bot]") | .body // "" | split("\n")]
-              | "\(length) \(map(select(any(.[]; test("^#+ *Standards\\b")) and any(.[]; test("^#+ *Spec\\b")))) | length)"' <<<"$reviews"); then
-            read -r posted sections <<<"$counts"
+          elif reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate) && counts=$(jq -rs --arg since "$REVIEW_SINCE" --arg second "${SECOND_SINCE:-}" '
+              [.[][] | select(.submitted_at >= $since and .user.login == "claude[bot]")
+                | {at: .submitted_at, lines: (.body // "" | split("\n"))}]
+              | (map(select(any(.lines[]; test("^#+ *Standards\\b")) and any(.lines[]; test("^#+ *Spec\\b"))))) as $with
+              | "\(length) \($with | length) \($with | map(select(.at >= $second)) | length)"' <<<"$reviews"); then
+            read -r posted sections second <<<"$counts"
             reason="no Standards/Spec sections"
+            if (( sections > 0 && second == 0 )); then sections=0 reason="the second review posted no Standards/Spec sections"; fi
           else
             posted=0 sections=0 reason="its reviews could not be read"
           fi
@@ -1175,6 +1179,8 @@ jobs:
           git reset -q --hard FETCH_HEAD
           bash "$RUNNER_TEMP/base-docs.sh" use
           echo "SECOND_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # The second review's own review is the one submitted after now.
+          echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           echo "fixed=$fixed" >> "$GITHUB_OUTPUT"
           echo "second=true" >> "$GITHUB_OUTPUT"
 
@@ -1206,10 +1212,12 @@ jobs:
                pull request changes, hidden from git: never commit them. They are listed, NUL-separated, in
                `${{ runner.temp }}/base-docs.list`; a fix to a listed file is never committed: say it as a finding.
                Read the first review's comments on the pull request.
-            2. Post the findings as one review with inline comments: write the review as JSON
+            2. Post the review, always, even with no findings, as one review with inline comments: write it as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
-               Post nothing if there are no findings.
+               Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
+               each saying `No findings.` when it has none. The workflow checks for both headings in your own review:
+               the first review's do not count for you, and without them the pull request waits for the owner.
             3. Fix every real finding on this branch, run the checks AGENTS.md lists for CI, commit following AGENTS.md's
                conventions and push. Wait for checks only with `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}`.
                Never run `az` itself, `terraform apply` or `supabase`, and never deploy. Keep the pull request body's
@@ -1218,8 +1226,8 @@ jobs:
                review (`gh pr ready ${{ github.event.pull_request.number }}`), and run
                `gh pr merge ${{ github.event.pull_request.number }} --auto --squash` only if the body's owner section says
                "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Merge Danger is not
-               one-way, nothing loosens its checks (as the first review's step 1 lists them), and the repository's
-               auto-merge rule allows it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). When they are not clean,
+               one-way, nothing loosens its checks (as the first review's step 1 lists them), the review you posted in
+               step 2 has both `### Standards` and `### Spec` headings, and the repository's auto-merge rule allows it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). When they are not clean,
                leave auto-merge off and comment on the pull request with what is left and why.
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
@@ -1327,9 +1335,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0
-          # A review that skipped the code-review skill holds it, and has its own comment already.
+          # A review that skipped the code-review skill holds it, and has its own comment already;
+          # the other holds still count, and still get theirs.
           skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
-          if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)"; else reason=$(bash "$RUNNER_TEMP/hold.sh"); fi
+          held=$(bash "$RUNNER_TEMP/hold.sh")
+          reason=$held
+          if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
           auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
           echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -1346,7 +1357,7 @@ jobs:
             printf '%s\n' "$fixed" > "$RUNNER_TEMP/body.md"
             gh pr edit "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/body.md"
           fi
-          [[ -z "$skipped" ]] || exit 0
+          [[ -z "$skipped" || -n "$held" ]] || exit 0
           {
             echo "## 🙋 Needs the owner before merging"; echo
             echo "Why: $reason.$note"

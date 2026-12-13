@@ -149,8 +149,8 @@ jobs:
           EOF
           # Whether the review used the code-review skill: a review this run posted (claude[bot]'s, since
           # REVIEW_SINCE) has both of its sections, a "Standards" heading and a "Spec" heading. Half
-          # the reviews skipped the skill, every one that missed something among them (R16:
-          # meatgeekv2 #720, #731, #743). A run without one is not a review: auto-merge off,
+          # the reviews skipped the skill, every one that missed something among them (retro R16).
+          # A run without one is not a review: auto-merge off,
           # needs-owner, a comment. The job summary says which, for bin/agent-logs and retros, even
           # when the pull request is no longer open (the reviewer merged it): then nothing is held.
           # Prints the reason, or nothing when the skill was used or nothing is left to hold.
@@ -441,9 +441,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0
-          # A review that skipped the code-review skill holds it, and has its own comment already.
+          # A review that skipped the code-review skill holds it, and has its own comment already;
+          # the other holds still count, and still get theirs.
           skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
-          if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)"; else reason=$(bash "$RUNNER_TEMP/hold.sh"); fi
+          held=$(bash "$RUNNER_TEMP/hold.sh")
+          reason=$held
+          if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
           auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
           echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -460,7 +463,7 @@ jobs:
             printf '%s\n' "$fixed" > "$RUNNER_TEMP/body.md"
             gh pr edit "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/body.md"
           fi
-          [[ -z "$skipped" ]] || exit 0
+          [[ -z "$skipped" || -n "$held" ]] || exit 0
           {
             echo "## 🙋 Needs the owner before merging"; echo
             echo "Why: $reason.$note"
