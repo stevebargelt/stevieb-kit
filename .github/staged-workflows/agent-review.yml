@@ -378,11 +378,15 @@ jobs:
           next="Add the \`agent-review\` label to run it again."
           # The base branch moved under the review: agent-update-branch (dispatched with this run's
           # token, which may start workflow_dispatch) resolves it and asks for the review again.
-          # It waits for this run's lock on the pull request.
+          # It waits for this run's lock on the pull request. A failed dispatch still leaves the comment.
           if [[ "$m" == CONFLICTING ]]; then
-            gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR"
-            next="It conflicts with \`$BASE\`, so agent-update-branch is resolving that and will ask for the review again."
-            echo "#$PR conflicts: dispatched agent-update-branch" | tee -a "$GITHUB_STEP_SUMMARY"
+            if gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR"; then
+              next="It conflicts with \`$BASE\`, so agent-update-branch is resolving that and will ask for the review again."
+              echo "#$PR conflicts: dispatched agent-update-branch" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning title=No update dispatched::#$PR conflicts, but starting agent-update-branch failed"
+              next="It conflicts with \`$BASE\` and starting agent-update-branch failed: run it (Actions → Agent update branch → **Run workflow**, pr $PR), then add the \`agent-review\` label."
+            fi
           fi
           {
             echo "The review run ended with this pull request still a draft: $RUN_URL. $next"

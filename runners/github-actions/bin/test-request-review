@@ -126,5 +126,9 @@ check=$(sed -n '/name: Check the result/,/^      - name: Enforce/p' "$TEMPLATES/
 if [[ "$check" == *CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] && grep -qE '^  actions: write' "$TEMPLATES/agent-review.yml"; then pass "$case"
 else fail "$case" "agent-review.yml's Check the result does not dispatch agent-update-branch on CONFLICTING, or lacks actions: write"; fi
 
+case="a failed dispatch still leaves the draft comment (set -e does not end the step)"
+if [[ "$check" == *"if gh workflow run agent-update-branch.yml"*"else"*"starting agent-update-branch failed"*"gh pr comment"* ]]; then pass "$case"
+else fail "$case" "agent-review.yml's Check the result runs the dispatch unguarded: a failure skips the comment"; fi
+
 (( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
