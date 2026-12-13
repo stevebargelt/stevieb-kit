@@ -12,7 +12,9 @@
 #      agent resolves conflicts in the agent's open PRs), agent-mention.yml (an @claude comment starts a
 #      run) and agent-install-workflows.yml (merging a pull request moves the workflows an agent
 #      staged under .github/staged-workflows/ into place on main; a stale staged copy fails the
-#      pull request's check) from
+#      pull request's check) and agent-verify-doctor.yml (an agent runs the app's verify skill's
+#      Doctor in the runner; agent-review's auto-merge rule, .github/agent-runner/automerge-rule.sh,
+#      follows its result once it has passed) from
 #      templates/agent-runner/,
 #      with toolchain setup steps for what it finds on the app's main: Node (package.json;
 #      version from .nvmrc, .node-version or CI's NODE_VERSION) and Go (go.mod). An app with
@@ -26,8 +28,10 @@
 #      docs/agents/coding-standards.md, which the agent and the reviewer read.
 #   2. commits them in a worktree under <clone root>/worktrees/<app>/ci-agent-runner and opens a
 #      pull request. The owner merges it; GitHub runs issue workflows only from main.
-#   3. creates the ready-for-agent, ready-for-human, agent-working, agent-review, needs-owner
-#      and checks-by-hand labels if missing.
+#   3. sets the repository settings the runner needs, from templates/agent-runner/agent-settings.py:
+#      its labels, auto-merge allowed, the default branch protected and requiring the jobs of
+#      main's ci.yml, and names any verify variable that is missing (the weekly
+#      agent-settings-check.yml compares the same settings and files an issue on drift).
 #   3b. warns when main has no verification skill (.claude/skills/verify-*/SKILL.md), and files a
 #      ready-for-human issue titled "Create the verification skill" unless an open one has that
 #      title. With --dry-run it only prints the warning and the issue.
@@ -232,14 +236,13 @@ EOF
 fi
 
 # Paths whose changes always wait for the owner (agent-review.yml): workflows and staged
-# workflows (agent-install-workflows.yml), plus any Terraform roots and database migrations
-# the app has.
+# workflows (agent-install-workflows.yml). Terraform and migrations are not held by path: the
+# review holds them only on a one-way door, from the plan JSON and the SQL
+# (templates/agent-runner/holds.py, the Kit's docs/adr/0006).
 HOLD='^\.github/workflows/|^\.github/staged-workflows/'
-for d in $(grep -E '\.tf$' <<<"$FILES" | awk -F/ 'NF>2{print $1"/"$2} NF<=2{print $1}' | sort -u); do
-  HOLD+="|^${d//./\\.}/"
-done
-has '(^|/)migrations/' && HOLD+='|(^|/)migrations/'
-has '(^|/)supabase/' && HOLD+='|(^|/)supabase/'
+# The app's Terraform roots, which the review plans when a pull request changes them: every
+# folder with a .tf file that is not a module (under modules/), "." for the repository's top.
+TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | grep -vE '(^|/)modules/' | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u | paste -sd' ' - || true)"
 # Mutation testing (wiki/mutation-testing.md): its config decides what is reported, so the owner reviews it.
 has '(^|/)stryker\.(conf|config)\.' && HOLD+='|(^|/)stryker\.'
 has '^tools/mutation/' && HOLD+='|^tools/mutation/'
@@ -382,12 +385,14 @@ APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 # age key (repository variable AGENT_LOG_KEY, set below), saved as a 30-day artifact named
 # agent-transcript-<issue or PR number>-<workflow>-<run>-<attempt>. A public repository's
 # artifacts are public, so the transcript never leaves the runner unencrypted. bin/agent-logs
-# fetches and decrypts them. "@@TRANSCRIPT <label>@@" in a template becomes these steps.
+# fetches and decrypts them. "@@TRANSCRIPT <label>@@" in a template becomes these steps, for
+# the Claude step with id `claude`; "@@TRANSCRIPT@<id> <label>@@", for the one with id <id>.
 # First, the run's usage: templates/agent-runner/agent-usage.py, inlined, prints one
 # `::notice title=agent-usage::{"turns":…,"costUsd":…,"input":…,"output":…,"durationMs":…}`
 # annotation from the execution file's result message, which the Kit's pulse reads. It never
 # fails the job and names no model. With the Claude login on, the redact step goes first, unless
-# the template already placed it with @@REDACT@@ (before its result check): see render().
+# the template already placed it with @@REDACT@@ (before its result check): see render(). A
+# @@TRANSCRIPT@<id>@@ always gets its own, for step <id>'s execution file.
 usage_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-usage.py")"
 TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
       - name: Report the usage
@@ -460,18 +465,27 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 "
 
 render() { # template -> stdout
-  # The redact step runs once per job: where the template puts @@REDACT@@, else before the transcript steps.
-  local transcript="$TRANSCRIPT"
-  grep -q '^@@REDACT@@$' "$1" || transcript="$REDACT$TRANSCRIPT"
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" RAN_V="$AGENT_RAN" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+  # The redact step runs once per Claude run. For the step with id `claude`: where the template puts
+  # @@REDACT@@, else before its transcript steps. A @@TRANSCRIPT@<id>@@ always brings its own,
+  # for that step's execution file.
+  local placed=""
+  if grep -q '^@@REDACT@@$' "$1"; then placed=1; fi
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" PLACED_V="$placed" \
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
-              s/^\@\@TRANSCRIPT (.+?)\@\@\n/my $l = $1; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t/e' "$1"
+              s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e' "$1"
 }
 
-AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)
+AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml)
+
+# The repository settings the runner needs (templates/agent-runner/agent-settings.py, which the
+# weekly agent-settings-check.yml compares with the repository): auto-merge allowed, the default
+# branch protected and requiring the jobs of main's ci.yml, the labels, and the verify variables.
+CI_FILE="$(mktemp)"; trap 'rm -f "$CI_FILE"' EXIT
+printf '%s\n' "$CI" > "$CI_FILE"
+settings() { python3 -I "$TEMPLATES/agent-settings.py" "$@" --repo "$REPO" --ci "$CI_FILE"; }
 
 # The app's verification skill (pstack's /create-verification-skill), read from main. A runner
 # agent cannot write under .claude/, so it cannot make one: until the owner does, an open
@@ -490,6 +504,7 @@ VERIFY_WARNING="warning: no verification skill (.claude/skills/verify-*/SKILL.md
 
 if (( DRY )); then
   for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
+  echo "===== settings"; settings want
   "$RUNNER_DIR/bin/repo-lockdown" "$REPO" --dry-run
   for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "note: $n"; done
   if (( ! HAS_VERIFY )); then
@@ -520,8 +535,14 @@ mkdir -p "$WT/docs/agents"
 # The tool that keeps the Owner checks issue (agent-checks.yml).
 mkdir -p "$WT/.github/agent-runner"
 cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
+# The settings the weekly agent-settings-check.yml compares with the repository.
+install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
+# The hold rules agent-review.yml reads from main (holds.py --help).
+cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+# Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
+install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The newer agent workflows join the agent entries already there: tag pins like the
 # others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).
@@ -529,7 +550,7 @@ if [[ -f "$WT/.github/zizmor.yml" ]]; then
   python3 - "$WT/.github/zizmor.yml" <<'PY'
 import re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml"],
+want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml"],
         "dangerous-triggers": ["agent-checks.yml"]}
 why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action)."}
 for rule, files in want.items():
@@ -574,6 +595,8 @@ else
 - \`agent-checks.yml\`: keeps the one \`Owner checks\` issue: a merged pull request's checks after merge join it, an agent proves the dev checks after each deploy to dev, and a \`fail <id>: ...\` comment becomes a bug.
 - \`agent-architecture.yml\`: where the variable \`AGENT_ARCHITECTURE_REVIEW\` is \`true\`, each weekday an agent proposes one deepening opportunity as a \`grill-ready\` spec, up to 10 open.
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
+- \`agent-verify-doctor.yml\`: when the app's verify skill (\`.claude/skills/verify-*/\`) changes on main, or by hand, an agent runs its Doctor in the runner. Until a Doctor run passes, the variable \`AGENT_AUTOMERGE\` decides whether agent-review turns on auto-merge; from then on, only a passing Doctor run no older than the skill does.
+- \`agent-settings-check.yml\`: each Monday, compares this repository's settings (auto-merge allowed, branch protection and its required checks, the runner's labels, the verify variables) with what the installer sets, and files or updates one \`ready-for-human\` issue, \`Agent runner settings drifted\`, listing each difference and the command that fixes it.
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\`, so it stages a workflow under \`.github/staged-workflows/\`. Such a pull request is held for the owner; merging it moves the workflow into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
@@ -583,20 +606,8 @@ The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub 
   fi
 fi
 
-# --- 3. labels -----------------------------------------------------------------
-labels="$(gh label list --repo "$REPO" --limit 200 --json name -q '.[].name')"
-for spec in "ready-for-agent|0e8a16|Fully specified, ready for an AFK agent" \
-            "ready-for-human|d93f0b|Requires human implementation" \
-            "agent-working|fbca04|The agent is working on this now" \
-            "agent-review|5319e7|Run the review agent on this pull request" \
-            "needs-owner|b60205|Reviewed by the agent, but merging needs the owner" \
-            "owner-checks|c5def5|The one issue that lists every check after a merge" \
-            "grill-ready|bfd4f2|Discovery written down: grill it with /grill-with-docs before anyone builds it" \
-            "source:architecture-review|5319e7|Proposed by the weekday architecture review (agent-architecture.yml)"; do
-  IFS='|' read -r name color desc <<<"$spec"
-  if grep -qx "$name" <<<"$labels"; then echo "label $name: exists"
-  else gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" >/dev/null && echo "label $name: created"; fi
-done
+# --- 3. settings: labels, auto-merge, branch protection, verify variables ------------
+settings apply
 
 # --- 3b. verification skill --------------------------------------------------------
 if (( HAS_VERIFY )); then

@@ -1,0 +1,10 @@
+diff --git a/src/cook.test.ts b/src/cook.test.ts
+index 6666666..7777777 100644
+--- a/src/cook.test.ts
++++ b/src/cook.test.ts
+@@ -1,4 +1,4 @@
+ import { describe, it, expect } from "vitest";
+-describe("cook", () => {
++describe.only("cook", () => {
+   it("starts", () => expect(start()).toBe(true));
+ });
