@@ -352,7 +352,6 @@ if (( ! UPDATE )); then
 #!/bin/sh
 case "$1 $2 $3" in
   "repo view"*) echo PRIVATE ;;
-  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   "variable get AGENT_CLAUDE_LOGIN") echo true ;;
   "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   *) exit 1 ;;

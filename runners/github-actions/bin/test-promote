@@ -70,8 +70,8 @@ check "red for 3h59m: still frozen, no revert yet" "2026-12-11T13:59:00Z" \
   'd["action"] == "freeze" and d["red_since"] == "2026-12-11T10:00:00Z"'
 
 check "red for 4 hours: open the revert of the offending merge" "2026-12-11T14:00:00Z" \
-  "[$(c c3 failure),$(c c2 failure),$(c c1 success '"promoted":true')]" \
-  'd["action"] == "revert" and d["offending"] == "c2" and d["pr"] == 2'
+  "[$(c c3 failure '"proven_at":"2026-12-11T13:00:00Z"'),$(c c2 failure),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "revert" and d["offending"] == "c2" and d["pr"] == 2 and d["red_since"] == "2026-12-11T10:00:00Z"'
 
 # far <extra JSON of the newest commit> <extra JSON of the oldest>: 50 commits, none promoted,
 # the newest and the oldest green
@@ -158,16 +158,25 @@ api state commits_a1_pulls "[$(pr 1 '"2026-12-11"' '**Door:** two-way' '')]"
 CASE="$T/state" fn "state: the newest status per context, the merged pull request, Door: one-way or its label" \
   "(lambda s: [(c['sha'], c['proven'], c['promoted'], c['one_way'], c['approved'], c['pr']) for c in s] == [('a3', None, False, True, False, 3), ('a2', 'success', False, True, True, 2), ('a1', None, True, False, False, 1)] and s[1]['proven_at'] == '2026-12-11T09:00:00Z')(m.state('example/app', 'main'))"
 
-# record r3: r2's proof is pending, so its pull request is judged again; r1's is decided, so not.
-api record commits '[{"sha":"r3"},{"sha":"r2"},{"sha":"r1"},{"sha":"r0"}]'
-api record commits_r2_statuses "[$(st dev-proven pending 2026-12-11T11:00:00Z)]"
-api record commits_r1_statuses "[$(st dev-proven failure 2026-12-11T10:00:00Z)]"
-api record commits_r3_pulls "[$(pr 30 '"2026-12-11"' '' '')]"
-api record commits_r2_pulls "[$(pr 20 '"2026-12-11"' '' '')]"
-api record commits_r1_pulls "[$(pr 10 '"2026-12-11"' '' '')]"
-printf '%s\n' '{"id":"20.1","kind":"dev","state":"open","pr":20}' '{"id":"10.1","kind":"dev","state":"failed","pr":10}' '{"id":"30.1","kind":"dev","state":"done","pr":30}' > "$T/record/items.jsonl"
-CASE="$T/record" fn "record: judges the pull requests since the last decided proof, a pending one included, and posts dev-proven" \
-  "m.record('example/app', 'r3', 'success', '$T/record/items.jsonl', 'https://run') is None and open('$T/record/posted').read() == 'repos/example/app/statuses/r3 -f state=pending -f context=dev-proven -f description=[dev] check not proven yet: 20.1 -f target_url=https://run\n'"
+# record b3: every pull request since b0, the newest green proof, is judged: b2's pending proof
+# and b1c2d3e's failed one included, so b1c2d3e's failed item fails b3 too; b0's is not judged.
+# record-revert: the same, but b3 reverts b1c2d3e, so b1c2d3e's pull request no longer counts.
+for k in record record-revert; do
+  msg=""; [[ "$k" == record-revert ]] && msg='Revert \"b1c2d3e\"\n\nThis reverts commit b1c2d3e.'
+  api "$k" commits "[{\"sha\":\"b3\",\"commit\":{\"message\":\"$msg\"}},{\"sha\":\"b2\"},{\"sha\":\"b1c2d3e\"},{\"sha\":\"b0\"}]"
+  api "$k" commits_b2_statuses "[$(st dev-proven pending 2026-12-11T11:00:00Z)]"
+  api "$k" commits_b1c2d3e_statuses "[$(st dev-proven failure 2026-12-11T10:00:00Z)]"
+  api "$k" commits_b0_statuses "[$(st dev-proven success 2026-12-11T09:00:00Z)]"
+  api "$k" commits_b3_pulls "[$(pr 30 '"2026-12-11"' '' '')]"
+  api "$k" commits_b2_pulls "[$(pr 20 '"2026-12-11"' '' '')]"
+  api "$k" commits_b1c2d3e_pulls "[$(pr 10 '"2026-12-11"' '' '')]"
+  api "$k" commits_b0_pulls "[$(pr 5 '"2026-12-11"' '' '')]"
+  printf '%s\n' '{"id":"20.1","kind":"dev","state":"open","pr":20}' '{"id":"10.1","kind":"dev","state":"failed","pr":10}' '{"id":"30.1","kind":"dev","state":"done","pr":30}' '{"id":"5.1","kind":"dev","state":"failed","pr":5}' > "$T/$k/items.jsonl"
+done
+CASE="$T/record" fn "record: judges every pull request since the last green proof, so an earlier failed [dev] item fails the newer commit, and posts dev-proven" \
+  "m.record('example/app', 'b3', 'success', '$T/record/items.jsonl', 'https://run') is None and open('$T/record/posted').read() == 'repos/example/app/statuses/b3 -f state=failure -f context=dev-proven -f description=[dev] check failed: 10.1 -f target_url=https://run\n'"
+CASE="$T/record-revert" fn "record: a pull request a later commit reverts is not judged, so the merged revert lifts its failed item" \
+  "m.record('example/app', 'b3', 'success', '$T/record-revert/items.jsonl', 'https://run') is None and open('$T/record-revert/posted').read() == 'repos/example/app/statuses/b3 -f state=pending -f context=dev-proven -f description=[dev] check not proven yet: 20.1 -f target_url=https://run\n'"
 
 # tell revert against a local origin: main is base, then the offending commit, then a later one.
 # The revert branch must hold exactly the revert of the offending commit on main, pushed to

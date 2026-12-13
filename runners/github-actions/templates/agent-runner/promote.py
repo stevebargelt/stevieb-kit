@@ -141,6 +141,9 @@ def tell_plan(d, issues, prs):
                 f"Promotion is frozen: prod stays on its last promoted commit until dev is green again. If dev is "
                 f"still red 4 hours after the failure, a revert pull request of {pr} opens.\n\n"
                 f"Last green commit: {d.get('last_green') or 'none in reach'}. Commits since:\n{since}\n\n"
+                f"A failed `[dev]` check of {pr} fails every later commit's proof until a fix forward marks it "
+                f"covered by its own check (`owner-checks.py set <id> covered --note \"<new id>\"`); merging the "
+                f"revert lifts it by itself.\n\n"
                 f"## Done when\n\n- [ ] dev's newest commit is `dev-proven` success again (fix forward, or merge the revert).\n",
                 ["promotion-frozen", "ready-for-agent"])
     if a == "revert":
@@ -166,14 +169,18 @@ def run(*args):
 
 def record(repo, sha, suite, items_path, url):
     """Post dev-proven on sha, judging the [dev] items of every pull request merged since the
-    newest commit whose dev proof is decided (success or failure; a pending one is judged again)."""
-    prs = set()
+    newest commit proven green: sha carries them all (ADR 0006 rule 4), so a failed item holds
+    every later commit until a fix forward marks it covered. A pull request whose merge a later
+    commit in that range reverts (git revert's "This reverts commit <sha>") is not carried."""
+    prs, reverted = {}, set()
     for c in gh(f"repos/{repo}/commits?sha={sha}&per_page={DEPTH}"):
         if c["sha"] != sha:
             mine = [s for s in gh(f"repos/{repo}/commits/{c['sha']}/statuses?per_page=100") if s["context"] == STATUS_PROVEN]
-            if mine and mine[0]["state"] in ("success", "failure"):  # newest first
+            if mine and mine[0]["state"] == "success":  # newest first
                 break
-        prs |= {p["number"] for p in gh(f"repos/{repo}/commits/{c['sha']}/pulls") if p.get("merged_at")}
+        reverted |= set(re.findall(r"This reverts commit ([0-9a-f]{7,40})", (c.get("commit") or {}).get("message", "")))
+        prs[c["sha"]] = {p["number"] for p in gh(f"repos/{repo}/commits/{c['sha']}/pulls") if p.get("merged_at")}
+    prs = set().union(*(n for s, n in prs.items() if not any(s.startswith(r) for r in reverted)))
     items = [json.loads(l) for l in open(items_path) if l.strip()]
     state_, desc = proof(suite, items, prs)
     run("gh", "api", f"repos/{repo}/statuses/{sha}", "-f", f"state={state_}", "-f", f"context={STATUS_PROVEN}",
