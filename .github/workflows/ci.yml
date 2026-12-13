@@ -58,6 +58,11 @@ name: CI
 #     Playwright and prints an `ok` line per check, then `PASS pulse live proof` (tools/pulse/live-proof);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
+#   - the plugin's duplicate-issue hook, fed PreToolUse JSON with a stand-in `gh`, refuses a
+#     `gh issue create` like an open issue, an issue closed in the last 90 days or an open pull
+#     request (the #128/#130 case among them), lets one through with no match or with every
+#     candidate named on a `Not a duplicate of:` line, refuses when `gh` fails, and leaves other
+#     commands alone (hooks/test-check-duplicate-issue);
 on:
   push:
     branches: [main]
@@ -118,6 +123,8 @@ jobs:
         run: skills/leave-forge/scripts/test-leave-forge
       - name: pin-bedrock-models script test (the committed bundle, before any npm install)
         run: skills/pin-bedrock-models/scripts/test-pin-bedrock-models
+      - name: duplicate-issue hook test
+        run: hooks/test-check-duplicate-issue
       - name: model-verify tests, type-check and bundle is current
         working-directory: tools/model-verify
         run: |
