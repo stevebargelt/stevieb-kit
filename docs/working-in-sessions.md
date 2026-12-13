@@ -58,6 +58,41 @@ that carries the baseline gets it. `setup-kit` writes it into `CODING_STANDARDS.
 between `kit-baseline` markers, and the runner's installer, `install-agent-action`, also copies
 it to `docs/agents/coding-standards.md`.
 
+## Filing an issue
+
+Every machine that installs the Kit gets a `PreToolUse` hook on Bash
+(`hooks/check-duplicate-issue`, declared in `hooks/hooks.json`) that checks `gh issue create` for
+duplicates before the issue exists. Checking later is too late: an issue filed is an issue queued,
+and the runner builds it. On 2026-12-13 a second issue asked for a fix an open one already asked
+for, and two agent runs built it twice.
+
+The hook reads the command's `--repo`/`-R`, `--title`/`-t` and `--body`/`--body-file` (a heredoc
+body too), and runs at most three searches in that repository: issues matching the title's longest
+significant words, issues matching the file, workflow or command names in the title (else the
+body's first), and open pull requests matching the title's words. A result is a candidate when its
+title shares at least half of the new title's significant words (two or more), because GitHub's
+search alone returns loose matches for almost any title. An issue counts while it is open, or for
+90 days after it closes.
+
+- **Something like it exists:** the call is refused, with each candidate as `#n state title url`.
+  Comment on or extend that issue instead. If the new one really is different, file it again with
+  a body line naming every candidate listed and why: `Not a duplicate of: #128, #77 (<why>)`. A
+  line that leaves one out is refused again.
+- **Nothing like it:** the issue is filed, and the searches the hook ran are printed so the
+  transcript shows the check happened.
+- **`gh` missing, or a search failing:** refused, with the error. Fix `gh` (sign in, network, the
+  repository name) and file again. A command with no `--title`, a title the shell expands
+  (`--title "$TITLE"`), or one the hook cannot read, is refused too: write the title out, put the
+  body in a file and use `--body-file`. The hook itself failing refuses as well.
+
+It checks `gh issue new` (gh's alias) and a `gh` called by path the same way. It runs `gh` in the
+session's working directory, so a create without `--repo` is checked against the repository it
+files in, and a relative `--body-file` is read from there. It does not follow a `cd` earlier in
+the same command, and does not see a `gh issue create` inside `bash -c "..."`: file issues with a
+plain `gh issue create` and `--repo`.
+
+Its test, `hooks/test-check-duplicate-issue`, runs in CI's `check` against a stand-in `gh`.
+
 ## Working with a reference repo
 
 A **reference repo** is one the owner reads to understand and never changes. Its work starts in
