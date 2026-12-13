@@ -382,9 +382,8 @@ APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 # `::notice title=agent-usage::{"turns":…,"costUsd":…,"input":…,"output":…,"durationMs":…}`
 # annotation from the execution file's result message, which the Kit's pulse reads. It never
 # fails the job and names no model. With the Claude login on, the redact step goes first, unless
-# the template already placed it with @@REDACT@@ (before its result check): see render().
-# agent-review.yml has no @@REDACT@@: its two Claude steps (the review, the second review) each
-# get the redact step before their own transcript, and its result check comes after both.
+# the template already placed it with @@REDACT@@ (before its result check): see render(). A
+# @@TRANSCRIPT@<id>@@ always gets its own, for step <id>'s execution file.
 usage_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-usage.py")"
 TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
       - name: Report the usage
@@ -457,16 +456,17 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 "
 
 render() { # template -> stdout
-  # The redact step runs once per Claude step: where the template puts @@REDACT@@, else before
-  # each Claude step's transcript steps (for @@TRANSCRIPT@<id>@@, redacting step <id>'s file).
-  local transcript="$TRANSCRIPT"
-  grep -q '^@@REDACT@@$' "$1" || transcript="$REDACT$TRANSCRIPT"
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$transcript" RAN_V="$AGENT_RAN" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" \
+  # The redact step runs once per Claude run. For the step with id `claude`: where the template puts
+  # @@REDACT@@, else before its transcript steps. A @@TRANSCRIPT@<id>@@ always brings its own,
+  # for that step's execution file.
+  local placed=""
+  if grep -q '^@@REDACT@@$' "$1"; then placed=1; fi
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" PLACED_V="$placed" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
-              s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; (my $t = $ENV{TRANSCRIPT_V}) =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e' "$1"
+              s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e' "$1"
 }
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml)

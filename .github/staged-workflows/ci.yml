@@ -23,7 +23,7 @@ name: CI
 #     a 60-line reviewer fix gets a second review, not a hold; a Terraform plan holds only when it
 #     destroys or replaces a stateful resource; a migration only when destructive; a deleted or
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
-#     review reads its rules, and the AGENTS.md and CLAUDE.md the pull request changes, from main
+#     review reads its rules, and the instruction files the pull request changes, from main
 #     (runners/github-actions/bin/test-holds);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
