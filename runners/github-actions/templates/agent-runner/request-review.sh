@@ -12,7 +12,7 @@
 # is not run again by anything else.
 #
 # Exits 0 when the review is requested or already due, or the pull request is closed;
-# 2 on a usage error. Installed by the Kit's runners/github-actions/bin/install-agent-action.
+# 1 when it still conflicts after 2 minutes (no label added); 2 on a usage error. Installed by the Kit's runners/github-actions/bin/install-agent-action.
 
 set -euo pipefail
 
@@ -21,6 +21,8 @@ pr="${1:-}"
 repo="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
 # How long to wait for a just-queued run to list its jobs.
 poll="${REQUEST_REVIEW_POLL_SECONDS:-5}"
+# How long to wait between asks whether the pull request merges cleanly (12 asks).
+merge_wait="${REQUEST_REVIEW_MERGE_WAIT_SECONDS:-10}"
 
 view=$(gh pr view "$pr" --repo "$repo" --json state,headRefName,labels)
 state=$(jq -r .state <<<"$view")
@@ -45,6 +47,21 @@ for id in $runs; do
     exit 0
   fi
 done
+
+# A label added while GitHub still counts the pull request as conflicting starts no run, and
+# the label then sits there with nothing behind it (riffbook #47). GitHub works mergeability out
+# lazily after a push, and may still give the old answer for a moment: ask until it merges.
+mergeable=UNKNOWN
+for _ in $(seq 1 12); do
+  mergeable=$(gh pr view "$pr" --repo "$repo" --json mergeable --jq .mergeable) || mergeable=UNKNOWN
+  [[ "$mergeable" == MERGEABLE ]] && break
+  sleep "$merge_wait"
+done
+if [[ "$mergeable" == CONFLICTING ]]; then
+  echo "#$pr still conflicts with its base branch: no label added, since GitHub would start no review for it" >&2
+  exit 1
+fi
+[[ "$mergeable" == MERGEABLE ]] || echo "#$pr: GitHub had not worked out whether it merges after 2 minutes; adding the label anyway" >&2
 
 # Adding a label the pull request already has fires no event, so a stale one comes off first.
 if jq -e '[.labels[].name] | index("agent-review")' <<<"$view" >/dev/null; then

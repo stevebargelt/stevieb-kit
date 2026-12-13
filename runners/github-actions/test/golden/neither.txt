@@ -1268,7 +1268,7 @@ jobs:
           fi
           # GitHub computes mergeability lazily after a push; ask until it answers.
           for _ in $(seq 1 12); do
-            m=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable)
+            m=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable) || m=UNKNOWN
             [[ "$m" != UNKNOWN ]] && break; sleep 10
           done
           next="Add the \`agent-review\` label to run it again."
