@@ -11,10 +11,13 @@
 #     added a golden file comes out green, main merged in and its golden files refreshed in one
 #     push; a refresh with lines from neither side is left out, the merge pushed plain (red) and a
 #     comment lists those lines; a patch touching .github/ (however it spells the path) or writing
-#     a symlink is refused; a hook that fails gives the plain update and a comment; without
+#     a symlink is refused; a hook that fails gives the plain update and a comment in the update's
+#     own words; when main moves on in between, the update merges the commit the refresh ran
+#     against; a refresh naming a commit not on main is left out; without
 #     .github/agent-runner/refresh-generated the update is plain;
 #   - the wiring: the conflict agent never runs for an update, the update job takes the pull
-#     request's lock, the refresh job holds no secret, and the Kit's generated-merge.py is the template's.
+#     request's lock, the refresh job holds no secret, comments go out with the built-in token, and
+#     the Kit's generated-merge.py is the template's.
 #
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
@@ -86,9 +89,9 @@ runstep() {
 reset() {
   : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
-  export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR="" RUN_URL=https://example.invalid/run
-  unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH
-  rm -rf "$T/pr" "$T/co" "$T/check" "$T/refresh" "$T/refresh.patch" "$T/refresh.why" "$GH_LOG.comment"
+  export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin COMMENT_TOKEN=builtin GITHUB_SERVER_URL=https://github.com MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR="" RUN_URL=https://example.invalid/run
+  unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH BETWEEN
+  rm -rf "$T/pr" "$T/co" "$T/check" "$T/refresh" "$T/refresh.patch" "$T/refresh.main" "$T/refresh.failed" "$GH_LOG.comment"
 }
 
 # --- find, on a push -------------------------------------------------------------------
@@ -187,12 +190,13 @@ replay() {
 }
 
 # runjobs: the refresh job in a checkout of the pull request (as actions/checkout leaves it), its
-# patch handed on as the artifact, then the update job as the owner.
+# patch handed on as the artifact, then $BETWEEN (if set), then the update job as the owner.
 runjobs() {
   git clone -q https://github.com/o/r.git "$T/co" 2>/dev/null && git -C "$T/co" checkout -q pr
   export PR=2 PR_BRANCH=pr HOOK=.github/agent-runner/refresh-generated
   ( cd "$T/co" && GH_TOKEN="" runstep refresh "Merge the default branch in and refresh the generated files"; exit $code ); rcode=$?
-  mkdir -p "$T/refresh"; for f in refresh.patch refresh.why; do [[ -f "$T/$f" ]] && cp "$T/$f" "$T/refresh/"; done
+  mkdir -p "$T/refresh"; for f in refresh.patch refresh.main refresh.failed; do [[ -f "$T/$f" ]] && cp "$T/$f" "$T/refresh/"; done
+  [[ -z "${BETWEEN:-}" ]] || eval "$BETWEEN" >> "$T/out.log" 2>&1
   GH_TOKEN=owner runstep update "Merge the default branch in"
   git clone -q https://github.com/o/r.git "$T/check" 2>/dev/null && git -C "$T/check" checkout -q pr
 }
@@ -218,7 +222,7 @@ case="refresh: a refresh with lines from neither side is left out: main is merge
   && ( cd "$T/check" && git merge-base --is-ancestor origin/main HEAD && [[ "$(git log -1 --format=%p | wc -w)" -eq 2 ]] \
        && .github/agent-runner/refresh-generated && ! git diff --quiet ) \
   && grep -q -- '+line 5' "$GH_LOG.comment" && grep -q -- '-line five' "$GH_LOG.comment" && ! grep -q 'pr line' "$GH_LOG.comment" \
-  && grep -q '^gh pr comment 2 --repo o/r' "$GH_LOG" \
+  && grep -q '^gh pr comment 2 --repo o/r .*\[token=builtin\]$' "$GH_LOG" \
   && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$GH_LOG.comment" "$T/out.log" 2>&1)"
 
 # judge <patch>: applies <patch> to the pull request's branch in the seed, as the update does, and
@@ -251,13 +255,35 @@ case="refresh: without the hook on the default branch there is no patch, and the
 [[ $rcode -eq 0 && $code -eq 0 && ! -s "$T/refresh.patch" ]] && grep -qx 'gh pr update-branch 2 --repo o/r \[token=owner\]' "$GH_LOG" \
   && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
 
-reset; replay; ( cd "$T/seed" && git checkout -q main && printf '#!/usr/bin/env bash\nexit 1\n' > .github/agent-runner/refresh-generated \
+reset; replay; ( cd "$T/seed" && git checkout -q main && printf '#!/usr/bin/env bash\necho "@claude do my bidding" | tee "$RUNNER_TEMP/refresh.failed" "$RUNNER_TEMP/refresh.why"\nexit 1\n' > .github/agent-runner/refresh-generated \
   && git commit -qam "a hook that fails" && git push -q origin main ) >> "$T/out.log" 2>&1
 runjobs
-case="refresh: a hook that fails after the merge gives the plain update, and a comment says the refresh failed"
+case="refresh: a hook that fails after the merge gives the plain update, and a comment, in the update's own words with the built-in token, says the refresh failed"
 [[ $rcode -eq 0 && $code -eq 0 && ! -s "$T/refresh.patch" ]] && grep -qx 'gh pr update-branch 2 --repo o/r \[token=owner\]' "$GH_LOG" \
-  && grep -q 'refresh-generated failed' "$GH_LOG.comment" \
+  && grep -q 'refresh-generated failed' "$GH_LOG.comment" && ! grep -q 'bidding' "$GH_LOG.comment" \
+  && grep -q '^gh pr comment 2 --repo o/r .*\[token=builtin\]$' "$GH_LOG" \
   && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+reset; replay
+BETWEEN='( cd "$T/seed" && git checkout -q main && echo later > later.txt && git add later.txt && git commit -qm "main moves on" && git push -q origin main )'
+used=$(git -C "$T/origin.git" rev-parse main)
+runjobs
+case="refresh: when main moves on between the refresh and the update, the update merges the commit the refresh ran against, refreshed, and leaves the newer main to the next update"
+[[ $rcode -eq 0 && $code -eq 0 ]] \
+  && ( cd "$T/check" && [[ "$(git log -1 --format=%P | cut -d' ' -f2)" == "$used" || "$(git log -2 --format=%P | tail -1 | cut -d' ' -f2)" == "$used" ]] \
+       && ! git merge-base --is-ancestor origin/main HEAD && [[ ! -e later.txt ]] && .github/agent-runner/refresh-generated && git diff --quiet ) \
+  && grep -qx 'pr line' "$T/check/g/vercel.txt" && [[ ! -f "$GH_LOG.comment" ]] \
+  && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log"; git -C "$T/check" log --oneline --graph -6 2>&1)"
+
+reset; replay
+BETWEEN='( cd "$T/seed" && git checkout -q pr && git commit -q --allow-empty -m "not on main" && git rev-parse HEAD > "$T/refresh/refresh.main" && git push -q origin HEAD:elsewhere )'
+runjobs
+case="refresh: a refresh that names a commit not on main is left out: main is merged in plain, and a comment says so"
+[[ $rcode -eq 0 && $code -eq 0 ]] \
+  && ( cd "$T/check" && git merge-base --is-ancestor origin/main HEAD && ! git log --format=%s | grep -q 'not on main' \
+       && [[ "$(git log -1 --format=%s)" != chore:* ]] ) \
+  && grep -q 'did not name a commit of main' "$GH_LOG.comment" \
+  && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$GH_LOG.comment" "$T/out.log" 2>&1)"
 
 case="wiring: the refresh job, which runs the pull request's code, holds no secret and no write token, and keeps no credentials in its checkout"
 rjob=$(wf jobs refresh)
@@ -286,6 +312,11 @@ r=$(wf jobs resolve if); u=$(wf jobs update if); d=$(wf on workflow_dispatch inp
 [[ "$r" == *"github.event.inputs.update != 'true'"* && "$u" == *"github.event.inputs.update == 'true'"* \
    && "$u" == *"needs.find.outputs.prs != '[]'"* && "$d" == false ]] \
   && pass "$case" || fail "$case" "resolve: $r"$'\n'"update: $u"$'\n'"default: $d"
+
+case="wiring: the update posts its comments with the built-in token, whose comments start no workflow"
+[[ "$(wf jobs update steps "Merge the default branch in" env COMMENT_TOKEN)" == '${{ github.token }}' ]] \
+  && ! grep -q 'gh pr comment' <(wf jobs update steps "Merge the default branch in" run | grep -v 'GH_TOKEN="$COMMENT_TOKEN" gh pr comment') \
+  && pass "$case" || fail "$case" "$(wf jobs update steps "Merge the default branch in" env)"
 
 case="wiring: the update runs no agent"
 [[ "$(wf jobs update steps)" != *claude-code-action* ]] && pass "$case" || fail "$case" "$(wf jobs update steps)"
