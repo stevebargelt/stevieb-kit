@@ -541,6 +541,12 @@ VERIFY_SKILLS=""
 for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || true); do
   n="${s#.claude/skills/}"; n="${n%/SKILL.md}"
   VERIFY_SKILLS+="${VERIFY_SKILLS:+ and }\`$n\` ($s)"
+  # The prompts load the skill with the Skill tool only, and the Skill tool leaves out a skill
+  # whose frontmatter sets disable-model-invocation: true, so the installer names such a skill.
+  if git -C "$CLONE" show "$BASE:$s" | awk 'NR == 1 && $0 != "---" {exit} NR > 1 && $0 == "---" {exit} NR > 1' \
+     | grep -qE '^disable-model-invocation:[[:space:]]*true[[:space:]]*$'; then
+    NOTES+=("$s sets disable-model-invocation: true, so the Skill tool cannot load it and runner agents will write \`verify: not run\`. Remove that line from its frontmatter on the default branch.")
+  fi
 done
 
 render() { # template -> stdout
