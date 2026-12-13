@@ -1,0 +1,51 @@
+{
+  "repo": {
+    "default_branch": "main",
+    "allow_auto_merge": false
+  },
+  "branch": {
+    "name": "main",
+    "protected": true,
+    "protection": {
+      "enabled": true,
+      "required_status_checks": {
+        "contexts": [
+          "check"
+        ]
+      }
+    }
+  },
+  "rules": [],
+  "labels": [
+    {
+      "name": "ready-for-agent"
+    },
+    {
+      "name": "ready-for-human"
+    },
+    {
+      "name": "agent-working"
+    },
+    {
+      "name": "agent-review"
+    },
+    {
+      "name": "needs-owner"
+    },
+    {
+      "name": "owner-checks"
+    },
+    {
+      "name": "grill-ready"
+    },
+    {
+      "name": "source:architecture-review"
+    },
+    {
+      "name": "bug"
+    }
+  ],
+  "variables": {
+    "AGENT_LOG_KEY": "age1example"
+  }
+}

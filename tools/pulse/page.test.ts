@@ -225,8 +225,19 @@ describe('renderBody', () => {
     expect(html).toContain('<p class="quiet">Nothing in the pipeline.</p>');
   });
 
+  it('shows each repository row with the rule that decides its auto-merge (#107)', () => {
+    const s = makeState({ sample: false, ready: true, pipelineReady: true, repoCount: 2, rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [],
+      repos: [{ repo: 'owner/acorn', rule: 'old' }, { repo: 'owner/birch', rule: 'verification' }] }, now);
+    const html = renderBody(s, now.getTime());
+    expect(html).toContain('<section id="repos"><h2>Repositories');
+    expect(html).toContain('<li data-rule="old"><b>owner/acorn</b> old rule (AGENT_AUTOMERGE)</li>');
+    expect(html).toContain('<li data-rule="verification"><b>owner/birch</b> follows Verification setup');
+    const none = renderBody(makeState({ sample: false, ready: true, pipelineReady: true, repoCount: 0, repos: [], rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [] }, now), now.getTime());
+    expect(none).not.toContain('id="repos"');
+  });
+
   it('shows a reading message, not zeros, before the first reading', () => {
-    const html = renderBody(makeState({ sample: false, ready: false, pipelineReady: false, repoCount: 0, rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [] }, now), now.getTime());
+    const html = renderBody(makeState({ sample: false, ready: false, pipelineReady: false, repoCount: 0, repos: [], rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [] }, now), now.getTime());
     expect(html).toContain("Reading GitHub and this machine's sessions…");
     expect(html).not.toContain('working now');
   });

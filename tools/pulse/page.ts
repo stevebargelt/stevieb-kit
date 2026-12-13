@@ -296,7 +296,15 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
       ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last ${span}">${svg}</svg>`
       : `<p class="quiet">No activity in the last ${span}.</p>`) +
     `</section>`;
-  return header + hero + needs + pipeline + now + chart;
+  // Each repository and the rule that decides its auto-merge (agent-review's automerge-rule.sh).
+  const repos = state.repos;
+  const repoRows = repos.length
+    ? `<section id="repos"><h2>Repositories <small>what lets agent-review turn on auto-merge</small></h2><ul>` +
+      repos.map((r) => `<li data-rule="${esc(r.rule)}"><b>${esc(r.repo)}</b> ` +
+        (r.rule === 'verification' ? 'follows Verification setup (its verify skill’s Doctor)' : 'old rule (AGENT_AUTOMERGE)') + `</li>`).join('') +
+      `</ul></section>`
+    : '';
+  return header + hero + needs + pipeline + now + chart + repoRows;
 }
 
 /** The page's interactions, on one listener each for the whole document, so they survive every re-render:

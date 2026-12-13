@@ -24,6 +24,13 @@ name: CI
 #     destroys or replaces a stateful resource; a migration only when destructive; a deleted or
 #     skipped test, a lowered threshold or an edited review prompt holds; and the review reads its
 #     rules from main (runners/github-actions/bin/test-holds);
+#   - the runner's automerge-rule.sh, against a stand-in `gh` and throwaway repositories, lets
+#     AGENT_AUTOMERGE decide until the Verification setup's Doctor first passes, then merges only on
+#     a passing, current Doctor run and holds with the reason otherwise
+#     (runners/github-actions/bin/test-automerge-rule);
+#   - the runner's agent-settings.py, against fixture repository descriptions, finds no drift in a
+#     repository in step, and in dry run files the "Agent runner settings drifted" issue listing a
+#     drifted setting and the command that fixes it (runners/github-actions/bin/test-agent-settings);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
 #     was not accepted (skills/create-home/scripts/test-create-home);
@@ -34,6 +41,8 @@ name: CI
 #   - tools/pulse's tests and type-check pass, its committed bundle matches a fresh build
 #     (tools/pulse/build-bundle --check), and its launchd plist is what install-login-agent promises
 #     (tools/pulse/test-login-agent);
+#   - pulse's live proof drives its page (`pulse --sample`, the committed bundle) in headless Chromium with
+#     Playwright and prints an `ok` line per check, then `PASS pulse live proof` (tools/pulse/live-proof);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
 on:
@@ -47,7 +56,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -78,6 +87,10 @@ jobs:
         run: runners/github-actions/bin/test-owner-checks
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
+      - name: automerge-rule test
+        run: runners/github-actions/bin/test-automerge-rule
+      - name: agent-settings test
+        run: runners/github-actions/bin/test-agent-settings
       - name: setup-kit script test
         run: skills/setup-kit/scripts/test-setup-kit
       - name: create-home proof runs
@@ -101,3 +114,8 @@ jobs:
           npm run typecheck
           ./build-bundle --check
           ./test-login-agent
+      - name: pulse live proof (Playwright, headless Chromium)
+        working-directory: tools/pulse
+        run: |
+          npx playwright install --with-deps chromium
+          ./live-proof
