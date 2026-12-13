@@ -112,6 +112,36 @@ for job in "  call: {uses: o/r/.github/workflows/x.yml@v1, secrets: inherit}" $'
 done
 [[ -z "$missed" ]] && ok || no "passed:$missed"
 
+CASE="the policy counts the whole secrets context passed to any function, in a run or an if"
+missed=""
+for step in '      - run: echo "${{ toJSON(secrets || github) }}"' "      - run: echo \"\${{ join(secrets, ',') }}\"" \
+            "      - if: contains(secrets, 'x')"$'\n        run: "true"'; do
+  { cat "$FIX/workflow-installed.yml"; printf '%s\n' "$step"; } > "$T/s.yml"
+  [[ "$(against "$T/s.yml" "$FIX/workflow-installed.yml")" == "it references a new secret (ci.yml: secrets as a whole)" ]] || missed+=" [$step]"
+done
+[[ -z "$missed" ]] && ok || no "passed:$missed"
+
+CASE="the policy does not count the word secrets outside an expression (a step name, a comment)"
+{ cat "$FIX/workflow-installed.yml"; printf '      # no secrets (here)\n      - name: Check secrets are unset\n        run: "true"\n'; } > "$T/s.yml"
+out=$(against "$T/s.yml" "$FIX/workflow-installed.yml"); [[ -z "$out" ]] && ok || no "$out"
+
+CASE="the policy fails a docker image on latest, a branch or no tag, and passes a version or digest"
+missed=""
+for ref in docker://alpine:latest docker://ghcr.io/o/i:main docker://alpine; do
+  { cat "$FIX/workflow-installed.yml"; printf '      - uses: %s\n' "$ref"; } > "$T/s.yml"
+  [[ "$(against "$T/s.yml" "$FIX/workflow-installed.yml")" == "it uses an action not pinned"* ]] || missed+=" [$ref passed]"
+done
+for ref in docker://alpine:3.19 docker://node:20-alpine "docker://alpine@sha256:$(printf '%064d' 0)"; do
+  { cat "$FIX/workflow-installed.yml"; printf '      - uses: %s\n' "$ref"; } > "$T/s.yml"
+  [[ -z "$(against "$T/s.yml" "$FIX/workflow-installed.yml")" ]] || missed+=" [$ref held]"
+done
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="the policy reads the triggers of both on: and \"on\": in one file"
+{ sed 's#^  pull_request:#  pull_request_target:#' "$FIX/workflow-installed.yml"; printf '"on": [pull_request, push]\n'; } > "$T/s.yml"
+out=$(against "$T/s.yml" "$FIX/workflow-installed.yml")
+[[ "$out" == "it adds a trigger that runs with secrets on others' input (ci.yml: pull_request_target)" ]] && ok || no "$out"
+
 CASE="the policy does not count a secret the installed copy already read in another case"
 { cat "$FIX/workflow-installed.yml"; printf '      - run: echo "${{ secrets.NPM_TOKEN }}"\n'; } > "$T/i.yml"
 sed 's#secrets.NPM_TOKEN#SECRETS.npm_token#' "$T/i.yml" > "$T/s.yml"

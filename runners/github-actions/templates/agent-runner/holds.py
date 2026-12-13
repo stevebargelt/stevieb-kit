@@ -21,7 +21,8 @@ must wait for the owner, or nothing when none applies:
   holds.py staged-workflow --name <file name> --staged <file> [--installed <file>]
       the policy a workflow staged under .github/staged-workflows/ must pass to merge without the
       owner (the Kit's docs/adr/0004), read against the copy it replaces on main: no new
-      secrets.*, permissions not widened and no job's beyond the workflow's, no new
+      secrets.*, permissions not widened and no job's beyond the workflow's (or beyond what
+      that job already had on main), no new
       pull_request_target, workflow_run, issue_comment or repository_dispatch trigger, every
       uses: pinned to a tag or SHA, and no agent workflow (agent*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
@@ -274,6 +275,10 @@ LEVEL_NAME = {lvl: name for name, lvl in LEVEL.items()}
 # secrets.NAME, secrets['NAME'], or secrets as a whole (secrets.*, toJSON(secrets), secrets[expr]).
 # Expressions ignore case, so this does too.
 SECRET_REF = re.compile(r"\bsecrets\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\]|(\.\s*\*|\[|\)|\s*\}\}))", re.I)
+# Inside an expression, any `secrets` that is not secrets.NAME or secrets['NAME'] passes the
+# whole context somewhere: toJSON(secrets || github), join(secrets, ','), contains(secrets, 'x').
+SECRET_WHOLE = re.compile(r"\bsecrets\b(?!\s*(?:\.\s*[A-Za-z_]|\[\s*['\"]))", re.I)
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # A tag (v4, v1.2.3, 1.2) or a full commit SHA. A branch name (main, master, a feature branch) is neither.
 PINNED = re.compile(r"^(v?\d+(\.\d+)*([-+][\w.]+)?|[0-9a-f]{40})$")
 AGENT_WORKFLOW = re.compile(r"^agent[^/]*\.ya?ml$", re.I)
@@ -288,8 +293,10 @@ def load_workflow(text):
         return None
     if not isinstance(data, dict):
         return None
-    if True in data and "on" not in data:
-        data["on"] = data.pop(True)
+    if True in data:
+        # Both `on:` and `"on":` in one file: read the triggers of each.
+        unquoted = data.pop(True)
+        data["on"] = sorted(triggers(unquoted) | triggers(data["on"])) if "on" in data else unquoted
     return data
 
 
@@ -340,6 +347,22 @@ def yaml_strings(node):
         yield node
 
 
+def expressions(node, key=None):
+    """Every expression in the parsed workflow: each ${{ }} in a key or string, and each `if:`
+    value (an expression with or without ${{ }})."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from expressions(str(k))
+            yield from expressions(v, str(k).lower())
+    elif isinstance(node, list):
+        for v in node:
+            yield from expressions(v)
+    elif isinstance(node, str):
+        yield from EXPRESSION.findall(node)
+        if key == "if":
+            yield node
+
+
 def inherits_secrets(node):
     """Whether any job passes `secrets: inherit`, however it is quoted or written."""
     if isinstance(node, dict):
@@ -356,6 +379,8 @@ def secret_names(text, data):
     for chunk in [text, *yaml_strings(data)]:
         for m in SECRET_REF.finditer(chunk):
             names.add((m.group(1) or m.group(2) or "").upper() or "secrets as a whole")
+    if any(SECRET_WHOLE.search(e) for e in expressions(data)):
+        names.add("secrets as a whole")
     if inherits_secrets(data):
         names.add("secrets: inherit")
     return names
@@ -379,8 +404,13 @@ def unpinned(ref):
     if ref.startswith("./"):
         return False  # this repository's own action, at this commit
     if ref.startswith("docker://"):
+        # A digest, or a tag held to the same rule as an action's (alpine:3.19, node:20-alpine):
+        # latest, main or a missing tag moves.
         image = ref[len("docker://"):]
-        return not ("@sha256:" in image or re.search(r":[\w.-]+$", image.split("/")[-1]))
+        if "@sha256:" in image:
+            return False
+        last = image.split("/")[-1]
+        return ":" not in last or not PINNED.match(last.rsplit(":", 1)[1])
     return "@" not in ref or not PINNED.match(ref.rsplit("@", 1)[1])
 
 
