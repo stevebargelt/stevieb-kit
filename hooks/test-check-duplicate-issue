@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Tests hooks/check-duplicate-issue: feeds it PreToolUse JSON for Bash commands, with a stand-in
+# `gh` on PATH that searches a fixture of issues and pull requests the way GitHub does (every term,
+# in title or body) and logs its calls.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+HOOK="$HERE/check-duplicate-issue"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+PY=$(command -v python3)
+cat > "$T/bin/gh" <<GH
+#!$PY
+import datetime, json, os, sys
+a = sys.argv[1:]
+open(os.environ["GH_LOG"], "a").write(" ".join(a) + "\n")
+open(os.environ["GH_LOG"] + ".cwd", "a").write(os.getcwd() + "\n")
+if os.environ.get("GH_FAIL"):
+    sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+if os.environ.get("GH_OBJECT"):
+    print(json.dumps({"message": "API rate limit exceeded"})); sys.exit(0)
+fx = json.load(open(os.environ["GH_FIXTURE"]))
+q = a[a.index("--search") + 1]
+terms = [t.lower() for t in q.split() if ":" not in t]
+now = datetime.datetime.now(datetime.timezone.utc)
+kind = "prs" if a[0] == "pr" else "issues"
+out = []
+for it in fx.get(kind, []):
+    text = (it["title"] + " " + it.get("body", "")).lower()
+    if kind == "prs" and it["state"] != "OPEN":
+        continue
+    if all(t in text for t in terms):
+        r = {"number": it["number"], "title": it["title"], "state": it["state"],
+             "url": "https://github.com/o/r/issues/%d" % it["number"]}
+        if kind == "issues":
+            d = it.get("closedDaysAgo")
+            r["closedAt"] = None if d is None else (now - datetime.timedelta(days=d)).isoformat().replace("+00:00", "Z")
+        out.append(r)
+print(json.dumps(out))
+GH
+chmod +x "$T/bin/gh"
+
+cat > "$T/fixture.json" <<'JSON'
+{
+  "issues": [
+    {"number": 128, "state": "OPEN",
+     "title": "update-branch: with strict up-to-date branches on, update BEHIND agent PRs too (only CONFLICTING ones are handled), so auto-merge doesn't stall",
+     "body": "agent-update-branch.yml's find job dispatches only for mergeable == CONFLICTING pull requests. A pull request in the BEHIND merge state gets nothing, so every agent pull request with auto-merge on now stalls. Evidence: two agent pull requests merged back to back."},
+    {"number": 40, "state": "CLOSED", "closedDaysAgo": 30,
+     "title": "Pulse dashboard shows stale sessions after sleep", "body": "The dashboard keeps sessions from before the laptop slept."},
+    {"number": 8, "state": "CLOSED", "closedDaysAgo": 10,
+     "title": "`create-home`: set up a home repo for a context", "body": "create-home writes the pointers file."},
+    {"number": 12, "state": "CLOSED", "closedDaysAgo": 200,
+     "title": "Owner checks issue lists duplicates", "body": "The owner checks issue repeats an item."}
+  ],
+  "prs": [
+    {"number": 77, "state": "OPEN", "title": "feat(model-verify): retry throttled Bedrock calls", "body": "Retries ThrottlingException from Bedrock."},
+    {"number": 78, "state": "MERGED", "title": "feat(pulse): sleep-aware sessions", "body": "dashboard sessions sleep"}
+  ]
+}
+JSON
+
+pass=0; fail=0
+ok() { echo "ok   $1"; pass=$((pass + 1)); }
+no() { echo "FAIL $1: $2"; echo "--- output:"; cat "$T/out"; echo "--- gh calls:"; cat "$T/gh.log" 2>/dev/null; fail=$((fail + 1)); }
+
+# run <command> [cwd]: the hook's output in $T/out, its gh calls in $T/gh.log (their directory in
+# $T/gh.log.cwd). The cwd, when given, is the input's `cwd`: the session's working directory.
+run() {
+  : > "$T/gh.log"; : > "$T/gh.log.cwd"
+  "$PY" -c 'import json,sys; d={"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}
+if len(sys.argv) > 2: d["cwd"] = sys.argv[2]
+print(json.dumps(d))' "$@" \
+    | PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_FIXTURE="$T/fixture.json" "$HOOK" > "$T/out"
+  echo $?
+}
+decision() { "$PY" -c 'import json,sys; s=open(sys.argv[1]).read().strip(); print(json.loads(s).get("hookSpecificOutput",{}).get("permissionDecision","none") if s else "silent")' "$T/out"; }
+denied() { [[ $(decision) == deny ]]; }
+allowed() { [[ $(decision) == none ]] && grep -q 'Duplicate check searched' "$T/out" && grep -q 'gh issue list' "$T/out"; }
+
+t="the #128/#130 case: filing #130's title while #128 is open"
+rc=$(run 'gh issue create --repo stevebargelt/stevieb-kit --title "agent-update-branch: bring held pull requests that are only behind main up to date, not just conflicting ones" --body "agent-update-branch.yml updates only CONFLICTING pull requests."')
+if [[ $rc -ne 0 ]]; then no "$t" "exit $rc"
+elif ! denied; then no "$t" "not denied"
+elif ! grep -q '#128 open update-branch: with strict' "$T/out"; then no "$t" "#128 not listed"
+elif ! grep -q 'Not a duplicate of: #128' "$T/out"; then no "$t" "the way out is not given"
+elif ! grep -q -- '-R stevebargelt/stevieb-kit' "$T/gh.log"; then no "$t" "did not search the --repo"
+elif (( $(wc -l < "$T/gh.log") > 3 )); then no "$t" "more than three gh calls"
+else ok "$t"; fi
+
+t="a title matching an open issue (-R, --body-file)"
+printf 'The update branch job skips pull requests that are behind.\n' > "$T/body.md"
+rc=$(run "gh issue create -R o/r -t 'Update agent pull requests that are behind, not only conflicting' --body-file $T/body.md")
+if ! denied; then no "$t" "not denied"
+elif ! grep -q '#128' "$T/out"; then no "$t" "#128 not listed"
+elif ! grep -q -- '-R o/r' "$T/gh.log"; then no "$t" "did not search -R o/r"
+else ok "$t"; fi
+
+t="a title matching an issue closed last month"
+run 'gh issue create --title "Pulse dashboard keeps stale sessions after sleep" --body "Seen again."' >/dev/null
+if ! denied; then no "$t" "not denied"
+elif ! grep -q '#40 closed Pulse dashboard' "$T/out"; then no "$t" "#40 not listed"
+else ok "$t"; fi
+
+t="an issue closed 200 days ago is not a candidate"
+run 'gh issue create --title "Owner checks issue lists duplicates again" --body "x"' >/dev/null
+if allowed; then ok "$t"; else no "$t" "not allowed"; fi
+
+t="a title matching an open pull request"
+run 'gh issue create --title "Retry throttled Bedrock calls in model verify" --body "x"' >/dev/null
+if ! denied; then no "$t" "not denied"
+elif ! grep -q '#77 open feat(model-verify)' "$T/out"; then no "$t" "#77 not listed"
+elif ! grep -q 'pr list .*--state open' "$T/gh.log"; then no "$t" "did not search open pull requests"
+else ok "$t"; fi
+
+t="no matches: allowed, the searches printed"
+rc=$(run 'gh issue create --repo o/r --title "Teach create-home to write a Brewfile" --body "So a new machine installs its tools."')
+if [[ $rc -ne 0 ]]; then no "$t" "exit $rc"
+elif ! allowed; then no "$t" "not allowed with the searches printed"
+elif ! grep -q 'gh pr list' "$T/out"; then no "$t" "the pull request search is not printed"
+else ok "$t"; fi
+
+t="a search hit whose title is about something else (#8 mentions create-home) is not a candidate"
+if grep -q 'issue list.*--search create-home' "$T/gh.log" && allowed; then ok "$t"; else no "$t" "not searched by name, or not allowed"; fi
+
+t="a Not a duplicate of: line naming every candidate (heredoc body)"
+run "gh issue create --title 'Update agent pull requests that are behind, not only conflicting' --body-file - <<'EOF'
+Held pull requests aren't updated.
+
+Not a duplicate of: #128 (that one is about auto-merge, this about held pull requests)
+EOF" >/dev/null
+if allowed && grep -q 'Every candidate is named' "$T/out"; then ok "$t"; else no "$t" "not allowed"; fi
+
+t="a Not a duplicate of: line naming only some candidates"
+cat > "$T/fixture2.json" <<'JSON'
+{"issues": [{"number": 1, "state": "OPEN", "title": "Pulse dashboard sessions", "body": "stale"},
+            {"number": 2, "state": "OPEN", "title": "Pulse dashboard stale sessions again", "body": ""}], "prs": []}
+JSON
+cp "$T/fixture.json" "$T/fixture1.json"; cp "$T/fixture2.json" "$T/fixture.json"
+run 'gh issue create --title "Pulse dashboard stale sessions" --body "Not a duplicate of: #1 (other)"' >/dev/null
+if ! denied; then no "$t" "not denied"
+elif ! grep -q 'Still unnamed: #2' "$T/out"; then no "$t" "#2 not named as missing"
+else ok "$t"; fi
+run 'gh issue create --title "Pulse dashboard stale sessions" --body "Not a duplicate of: #1, #2 (other)"' >/dev/null
+if allowed; then ok "$t: naming both is allowed"; else no "$t: naming both is allowed" "not allowed"; fi
+cp "$T/fixture1.json" "$T/fixture.json"
+
+t="a failing gh is denied"
+: > "$T/gh.log"
+"$PY" -c 'import json; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh issue create --title \"Teach create-home to write a Brewfile\" --body x"}}))' \
+  | PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_FIXTURE="$T/fixture.json" GH_FAIL=1 "$HOOK" > "$T/out"
+if denied && grep -q 'HTTP 502' "$T/out"; then ok "$t"; else no "$t" "not denied with the error"; fi
+
+t="gh printing an object, not a list, is denied (a crash would let the call through)"
+: > "$T/gh.log"
+"$PY" -c 'import json; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh issue create --title \"Teach create-home to write a Brewfile\" --body x"}}))' \
+  | PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_FIXTURE="$T/fixture.json" GH_OBJECT=1 "$HOOK" > "$T/out"; rc=$?
+if [[ $rc -eq 0 ]] && denied && grep -q 'Duplicate check failed' "$T/out"; then ok "$t"; else no "$t" "exit $rc, or not denied"; fi
+
+t="gh missing from PATH is denied"
+mkdir -p "$T/nogh"; ln -sf "$PY" "$T/nogh/python3"
+"$PY" -c 'import json; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh issue create --title \"Teach create-home to write a Brewfile\" --body x"}}))' \
+  | PATH="$T/nogh" "$PY" "$HOOK" > "$T/out"
+if denied && grep -q 'not on PATH' "$T/out"; then ok "$t"; else no "$t" "not denied"; fi
+
+t="a create with no --title is denied"
+run 'gh issue create --body "x"' >/dev/null
+if denied && grep -q 'no --title' "$T/out"; then ok "$t"; else no "$t" "not denied"; fi
+
+t="gh issue new (gh's alias) and a gh by path are checked"
+run '/usr/local/bin/gh issue new --title "Retry throttled Bedrock calls in model verify" --body x' >/dev/null
+if denied && grep -q '#77' "$T/out"; then ok "$t"; else no "$t" "not denied"; fi
+
+t="a title the shell expands is denied, not searched as written"
+run 'gh issue create --title "$TITLE" --body x' >/dev/null
+if denied && grep -q 'shell expansion' "$T/out" && [[ ! -s "$T/gh.log" ]]; then ok "$t"; else no "$t" "not denied"; fi
+
+t="a single-quoted title with a backticked name is searched, not refused as an expansion"
+run "gh issue create --title '\`model-verify\`: retry throttled Bedrock calls' --body x" >/dev/null
+if denied && grep -q '#77' "$T/out" && [[ -s "$T/gh.log" ]]; then ok "$t"; else no "$t" "refused before searching, or #77 not listed"; fi
+run 'gh issue create --title "`model-verify`: retry throttled Bedrock calls" --body x' >/dev/null
+if denied && grep -q 'shell expansion' "$T/out" && [[ ! -s "$T/gh.log" ]]; then ok "$t: double-quoted still refused"; else no "$t: double-quoted still refused" "not refused as an expansion"; fi
+
+t="the session's cwd: gh runs there, and a relative --body-file is read from there"
+mkdir -p "$T/session"
+printf 'Not a duplicate of: #77 (about issues, not the pull request)\n' > "$T/session/body.md"
+run 'gh issue create --title "Retry throttled Bedrock calls in model verify" --body-file body.md' "$T/session" >/dev/null
+if ! allowed; then no "$t" "not allowed: body.md not read from the session's cwd"
+elif ! grep -qx "$T/session" "$T/gh.log.cwd"; then no "$t" "gh did not run in the session's cwd"
+else ok "$t"; fi
+
+t="a create after another command, with --title=, is checked"
+run 'cd /tmp && gh issue create --title="Retry throttled Bedrock calls in model verify" --body x' >/dev/null
+if denied && grep -q '#77' "$T/out"; then ok "$t"; else no "$t" "not denied"; fi
+
+for cmd in 'gh issue list --search "behind"' 'gh pr create --title "agent-update-branch behind conflicting"' 'git status' 'echo "gh issue create is how"'; do
+  t="untouched: $cmd"
+  rc=$(run "$cmd")
+  if [[ $rc -eq 0 && ! -s "$T/out" && ! -s "$T/gh.log" ]]; then ok "$t"; else no "$t" "exit $rc, or it printed or called gh"; fi
+done
+
+t="hooks.json declares the hook on Bash, PreToolUse"
+if "$PY" - "$HERE/hooks.json" <<'PYEOF'
+import json, sys
+h = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+assert any(e["matcher"] == "Bash" and any("hooks/check-duplicate-issue" in x["command"] and "${CLAUDE_PLUGIN_ROOT}" in x["command"] for x in e["hooks"]) for e in h)
+PYEOF
+then ok "$t"; else no "$t" "not declared"; fi
+
+t="hooks.json's timeout outlasts the hook's three searches (a killed hook lets the call through)"
+if "$PY" - "$HERE/hooks.json" "$HOOK" <<'PYEOF'
+import json, re, sys
+h = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+limit = min(x["timeout"] for e in h for x in e["hooks"] if "check-duplicate-issue" in x["command"])
+per = int(re.search(r"^GH_TIMEOUT = (\d+)", open(sys.argv[2]).read(), re.M).group(1))
+assert 3 * per + 10 <= limit, (per, limit)
+PYEOF
+then ok "$t"; else no "$t" "not declared"; fi
+
+echo "$pass passed, $fail failed"
+[[ $fail -eq 0 ]]

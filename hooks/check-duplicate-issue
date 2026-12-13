@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""PreToolUse hook on Bash: refuse `gh issue create` until duplicates are ruled out.
+
+Reads the hook's JSON input on stdin. For a Bash command that runs `gh issue create`, it searches
+the target repository for issues (open, or closed in the last 90 days) and open pull requests like
+the new one, in at most three `gh` calls:
+
+  1. issues matching the title's significant words, in title or body;
+  2. issues matching the file, workflow or command names in the title or body (when there are any);
+  3. open pull requests matching the title's significant words.
+
+A result is a candidate when its title shares at least half of the new title's significant words
+(two or more): GitHub's search alone returns ten loose matches for almost any title.
+
+Candidates found: the call is denied, listing them, unless the command's body has a line
+`Not a duplicate of: #n, #m (<why>)` naming every one. No candidates: the call goes on, and the
+searches run are printed. `gh` missing or a search failing: denied with the error, never allowed
+by default. Any other Bash command is left alone.
+"""
+import datetime
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+CLOSED_WITHIN_DAYS = 90
+# Issues closed more than 90 days ago come back too and are dropped after: a roomy limit keeps
+# them from crowding out a recent one. A bigger page costs no extra call.
+LIMIT = 30
+WORDS_PER_SEARCH = 3
+# GitHub's search returns loose matches. A result is a candidate only when its title shares at
+# least this share of the new title's significant words, and at least MIN_SHARED of them.
+MIN_SHARE = 0.5
+MIN_SHARED = 2
+NAMES_PER_SEARCH = 2
+# Each search's limit. hooks.json gives the hook 60 seconds and up to three searches run: a hook
+# Claude Code kills for running long lets the call through, so the three must end well inside it.
+GH_TIMEOUT = 15
+
+STOP = set("""
+a about above after again against all also am an and any are as at be because been before being
+below between both but by can could did do does doing done down during each else even ever every
+few for from further get gets got had has have having he her here hers him his how i if in into
+is isn't it its itself just let like make makes more most much must my no nor not now of off on
+once one ones only or other our out over own same she should so some still such than that the
+their them then there these they this those through to too under until up upon us very via was we
+were what when where which while who whom why will with without would yet you your
+""".split())
+
+OPERATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
+
+
+def emit(obj):
+    print(json.dumps(obj))
+    sys.exit(0)
+
+
+def deny(reason):
+    emit({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                 "permissionDecision": "deny",
+                                 "permissionDecisionReason": reason}})
+
+
+def strip_heredocs(command):
+    """Return the command without its heredoc bodies, and the bodies' text."""
+    lines = command.split("\n")
+    kept, bodies, i = [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        delims = re.findall(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
+        i += 1
+        for _, delim in delims:
+            body = []
+            while i < len(lines) and lines[i].strip() != delim:
+                body.append(lines[i])
+                i += 1
+            bodies.append("\n".join(body))
+            if i < len(lines):
+                kept.append(lines[i])
+                i += 1
+    return "\n".join(kept), "\n".join(bodies)
+
+
+def tokens(command):
+    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    return list(lex)
+
+
+def issue_creates(command):
+    """Yield each `gh issue create`'s flags as a dict: title, body, body_file, repo."""
+    toks = tokens(command)
+    for i in range(len(toks) - 2):
+        # `/usr/local/bin/gh` is gh too, and `gh issue new` is gh's own alias of create.
+        if toks[i].rsplit("/", 1)[-1] == "gh" and toks[i + 1] == "issue" and toks[i + 2] in ("create", "new"):
+            flags = {}
+            j = i + 3
+            while j < len(toks) and toks[j] not in OPERATORS:
+                t = toks[j]
+                key, val = t, None
+                if t.startswith("--") and "=" in t:
+                    key, val = t.split("=", 1)
+                name = {"-t": "title", "--title": "title", "-b": "body", "--body": "body",
+                        "-F": "body_file", "--body-file": "body_file",
+                        "-R": "repo", "--repo": "repo"}.get(key)
+                if name:
+                    if val is None:
+                        j += 1
+                        val = toks[j] if j < len(toks) else ""
+                    flags[name] = val
+                j += 1
+            yield flags
+
+
+def significant_words(text, names):
+    seen, words = set(), []
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9']*", text):
+        lw = w.lower().strip("'")
+        if len(lw) < 3 or lw in STOP or lw in seen or any(lw in n.lower() for n in names):
+            continue
+        seen.add(lw)
+        words.append(lw)
+    # The longest words say most about what the issue is.
+    return sorted(words, key=lambda w: -len(w))[:WORDS_PER_SEARCH]
+
+
+def names_in(text):
+    """File, workflow and command names: backticked, or a word joining parts with `.`, `/`, `-` or `_`."""
+    found = re.findall(r"`([^`\s]+)`", text)
+    found += re.findall(r"(?<![\w./-])([A-Za-z0-9_]+(?:[./_-][A-Za-z0-9_]+)+)", text)
+    out = []
+    for n in found:
+        n = n.strip(".,:;()'\"")
+        if len(n) < 4 or not re.search(r"[A-Za-z]", n):
+            continue
+        if any(n.lower() in o.lower() or o.lower() in n.lower() for o in out):
+            continue
+        out.append(n)
+    return out
+
+
+def run_gh(args, cwd):
+    try:
+        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=GH_TIMEOUT, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"`gh {' '.join(args)}` failed: {e}")
+    if p.returncode != 0:
+        raise RuntimeError(f"`gh {' '.join(shlex.quote(a) for a in args)}` failed "
+                           f"(exit {p.returncode}): {(p.stderr or p.stdout).strip()}")
+    try:
+        return json.loads(p.stdout or "[]")
+    except ValueError:
+        raise RuntimeError(f"`gh {' '.join(args)}` printed something that is not JSON: {p.stdout[:200]}")
+
+
+def title_words(text):
+    """A title's significant words, names split into their parts, plurals folded."""
+    out = set()
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9]*", text):
+        w = w.lower()
+        if len(w) < 3 or w in STOP:
+            continue
+        out.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return out
+
+
+def alike(new_title, other_title):
+    mine = title_words(new_title)
+    shared = mine & title_words(other_title)
+    return bool(mine) and len(shared) >= MIN_SHARED and len(shared) >= MIN_SHARE * len(mine)
+
+
+def recent(item, cutoff):
+    if item.get("state", "").upper() == "OPEN":
+        return True
+    closed = item.get("closedAt")
+    if not closed:
+        return False
+    when = datetime.datetime.fromisoformat(closed.replace("Z", "+00:00"))
+    return when >= cutoff
+
+
+def check(flags, extra_body, now, cwd, command):
+    """Deny (exit) when this create may duplicate an issue or pull request; else return what it searched.
+
+    cwd is the session's working directory: where the command runs, so where gh finds the
+    repository and a relative --body-file. command is the command as written, quotes and all."""
+    title = flags.get("title", "").strip()
+    if not title:
+        deny("Duplicate check: this `gh issue create` has no --title, so it can't be checked for "
+             "duplicates. File it with --title \"...\" (and --body or --body-file).")
+    # Tokens have lost their quotes: `$` or a backtick is literal only when the title was single-quoted.
+    if ("$" in title or "`" in title) and f"'{flags.get('title', '')}'" not in command:
+        deny("Duplicate check: the title is a shell expansion, which the hook can't read before the "
+             "shell runs it. File it with the title written out: --title \"...\".")
+    body = flags.get("body", "")
+    bf = flags.get("body_file")
+    if bf and bf != "-":
+        try:
+            with open(os.path.join(cwd, os.path.expanduser(bf)), encoding="utf-8") as f:
+                body += "\n" + f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            deny(f"Duplicate check: could not read --body-file {bf}: {e}")
+    body += "\n" + extra_body
+
+    repo_args = ["-R", flags["repo"]] if flags.get("repo") else []
+    where = flags.get("repo") or "the current repository"
+    # The title's names, or else the body's first: names are ANDed, so few of them.
+    names = names_in(title)[:NAMES_PER_SEARCH] or names_in(body)[:1]
+    words = significant_words(title, names)
+
+    searches = []
+    if words:
+        searches.append(("issue", " ".join(words)))
+    if names:
+        searches.append(("issue", " ".join(names)))
+    if words or names:
+        searches.append(("pr", " ".join(words or names)))
+    if not searches:
+        deny(f"Duplicate check: the title \"{title}\" has no words to search for. Give it a title "
+             "that says what the issue is.")
+
+    if not shutil.which("gh"):
+        deny("Duplicate check: `gh` is not on PATH, so this issue can't be checked for duplicates. "
+             "Install or fix `gh`, then file it again.")
+
+    cutoff = now - datetime.timedelta(days=CLOSED_WITHIN_DAYS)
+    candidates, ran = {}, []
+    try:
+        for kind, terms in searches:
+            q = f"{terms} in:title,body"
+            if kind == "issue":
+                args = ["issue", "list"] + repo_args + ["--state", "all", "--search", q, "--limit", str(LIMIT),
+                                                        "--json", "number,title,state,url,closedAt"]
+            else:
+                args = ["pr", "list"] + repo_args + ["--state", "open", "--search", q, "--limit", str(LIMIT),
+                                                     "--json", "number,title,state,url"]
+            items = run_gh(args, cwd)
+            ran.append(f"gh {' '.join(shlex.quote(a) for a in args)}")
+            for it in items:
+                if (kind == "pr" or recent(it, cutoff)) and alike(title, it.get("title", "")):
+                    candidates.setdefault(int(it["number"]), it)
+    except RuntimeError as e:
+        deny(f"Duplicate check failed, so the issue was not filed: {e}. Fix `gh` (auth, network, "
+             "the repository name), then file it again.")
+
+    searched = "Duplicate check searched " + where + ":\n" + "\n".join(f"  {r}" for r in ran)
+    if not candidates:
+        return searched + "\nNo issue or pull request like it: filing."
+
+    named = set()
+    for line in re.findall(r"Not a duplicate of:([^\n]*)", body + "\n" + flags.get("title", "")):
+        named.update(int(n) for n in re.findall(r"#(\d+)", line))
+    missing = sorted(set(candidates) - named)
+    if not missing:
+        return searched + "\nEvery candidate is named on the body's `Not a duplicate of:` line: filing."
+
+    listed = "\n".join(f"  #{n} {candidates[n].get('state', '').lower()} {candidates[n].get('title', '')} "
+                       f"{candidates[n].get('url', '')}" for n in sorted(candidates))
+    deny("Duplicate check: not filed. These may already cover it:\n" + listed + "\n\n"
+         "Comment on or extend the existing issue instead of filing a new one. If it really is not "
+         "a duplicate, file it again with a body line naming every candidate above:\n"
+         f"  Not a duplicate of: {', '.join('#' + str(n) for n in sorted(candidates))} (<why>)\n"
+         + ("Still unnamed: " + ", ".join(f"#{n}" for n in missing) + "\n" if named else "")
+         + "\n" + searched)
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        sys.exit(0)
+    if not isinstance(data, dict) or data.get("tool_name") != "Bash":
+        sys.exit(0)
+    command = (data.get("tool_input") or {}).get("command") or ""
+    if not re.search(r"\bgh\b.*\bissue\b.*\b(create|new)\b", command, re.S):
+        sys.exit(0)
+    cwd = data.get("cwd") or os.getcwd()
+    try:
+        check_command(command, cwd)
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001 - a crash exits 1, which Claude Code lets through
+        deny(f"Duplicate check failed, so the issue was not filed: {type(e).__name__}: {e}. "
+             "File it again; if it fails the same way, the hook needs fixing.")
+
+
+def check_command(command, cwd):
+    rest, heredoc = strip_heredocs(command)
+    try:
+        creates = list(issue_creates(rest))
+    except ValueError as e:
+        deny(f"Duplicate check: could not read this command to check it for duplicates ({e}). "
+             "Write the body to a file and use `gh issue create --title \"...\" --body-file <file>`.")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    # check() denies (and exits) on the first create that may be a duplicate.
+    checked = [check(flags, heredoc, now, cwd, rest) for flags in creates]
+    if checked:
+        msg = "\n".join(checked)
+        emit({"systemMessage": msg,
+              "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}})
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

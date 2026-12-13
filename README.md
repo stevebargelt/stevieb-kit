@@ -11,6 +11,10 @@ The Kit: what every home repo installs and none owns. Skills, agent runners, the
 | `leave-forge` | Move one project off Forge, in its repository: its open Forge tickets become local-markdown tickets (`scripts/forge-to-scratch`), the owner confirms their blockers as one table, and what Forge left in the repository is listed and removed only as confirmed, as a second commit. `skills/leave-forge/scripts/test-leave-forge` is its test |
 | `pin-bedrock-models` | On Amazon Bedrock, verify which Claude models this machine's AWS role can call (one real 1-token call per route, after the owner confirms the plan) and pin Claude Code's aliases (`opus`, `fable`, `sonnet`, `haiku`) to the newest usable ones. Refuses to write unless Claude Code is on Bedrock. Runs a committed bundle with plain `node`; `skills/pin-bedrock-models/scripts/test-pin-bedrock-models` is its test |
 
+The plugin also carries one hook: `hooks/check-duplicate-issue` refuses `gh issue create` while an
+issue or pull request like it exists, and lists them
+([docs/working-in-sessions.md](docs/working-in-sessions.md#filing-an-issue)).
+
 ## Install
 
 Interactive:
