@@ -3241,3 +3241,12 @@ environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or V
   and in Vercel, point the project's Preview environment variables at the dev API.
 note: No Node or Go found: the workflows set up no toolchain.
 note: Vercel app (web/vercel.json): agent-vercel-preview.yml deploys a preview of each pull request that changes web/. Owner, once: create the GitHub environment vercel-preview with the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID (install-agent-action prints the commands), and point the Vercel project's Preview environment variables at the dev API.
+warning: no verification skill (.claude/skills/verify-*/SKILL.md) on origin/main. Make one with /create-verification-skill in a session in the app, and prove it end to end before merging it.
+issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:
+  | This repository has no verification skill (`.claude/skills/verify-<app>/SKILL.md`).
+  |
+  | - **Why:** the agent runner proves a user-facing change in the real app with it, and puts that evidence in its pull request (stevebargelt/stevieb-kit#85). A runner agent cannot write under `.claude/`, so it cannot make one itself: this is owner-session work.
+  | - **How:** run `/create-verification-skill` (pstack) in a Claude Code session in this repository.
+  | - **Before merging:** prove the new skill end to end, as the skill's own step 4 says: run it against the real app and see it pass.
+  |
+  | Close this issue when the skill is on `main`.
