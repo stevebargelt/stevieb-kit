@@ -1,0 +1,8 @@
+diff --git a/supabase/migrations/20261213_drop_email.sql b/supabase/migrations/20261213_drop_email.sql
+new file mode 100644
+index 0000000..5555555
+--- /dev/null
++++ b/supabase/migrations/20261213_drop_email.sql
+@@ -0,0 +1,2 @@
++ALTER TABLE cooks ALTER COLUMN notes DROP NOT NULL;
++ALTER TABLE cooks DROP email;
