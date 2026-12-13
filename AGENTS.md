@@ -11,6 +11,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | `.claude-plugin/` | The plugin and its marketplace (`stevieb-kit@stevieb-kit`) |
 | `skills/<name>/SKILL.md` | The Kit's own skills. A skill another plugin ships (Matt Pocock's, pstack) is never copied here |
 | `skills/<name>/scripts/` | A skill's scripts and their tests (`test-<name>`), run by CI. Not a root `bin/`: a plugin's `bin/` ships as commands |
+| `hooks/` | The plugin's hooks (`hooks.json`), their scripts and tests (`test-<name>`), run by CI |
 | `tools/model-verify/` | The Bedrock model verifier and alias sync (TypeScript, tests, `build-bundle`). The `pin-bedrock-models` skill runs its committed bundle |
 | `tools/pulse/` | The local dashboard of agent runs and sessions, now and over 24 hours (TypeScript, tests, `build-bundle`, launchd installer, Playwright `live-proof`). Runs from its committed bundle `pulse.cjs` |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
@@ -48,6 +49,12 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
   `.claude-plugin/plugin.json` and the marketplace entry carry no `version`: Claude Code then takes
   the plugin's version from its commit, and a `version` would hold every machine on its cached copy
   until the string changed (<https://code.claude.com/docs/en/plugins/loading.md#how-claude-code-computes-the-version>).
+- An issue is checked for duplicates before it is filed. The plugin's `PreToolUse` hook
+  (`hooks/check-duplicate-issue`) refuses `gh issue create` while issues (open, or closed in the
+  last 90 days) or open pull requests like it exist, and lists them: comment on or extend the
+  existing issue instead. When it really is new, file it again with a body line
+  `Not a duplicate of: #n, #m (<why>)` naming every candidate listed. A failing `gh` refuses too.
+  See [docs/working-in-sessions.md](docs/working-in-sessions.md#filing-an-issue).
 - `claude plugin validate .` passes before every push.
 
 ## Agent skills
