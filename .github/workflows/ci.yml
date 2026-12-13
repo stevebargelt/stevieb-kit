@@ -10,8 +10,10 @@ name: CI
 #     collaborators-only, never replaces an account-wide interaction limit or shortens one, leaves a
 #     private repository alone, and fails when a setting does not take
 #     (runners/github-actions/bin/test-repo-lockdown);
-#   - the runner's install-workflows move step passes its test
-#     (runners/github-actions/bin/test-install-workflows);
+#   - the runner's install-workflows move step, for staged workflows and staged skills, passes its
+#     test (runners/github-actions/bin/test-install-workflows);
+#   - the runner's verify upkeep plan skips and runs when it should, on the right runner
+#     (runners/github-actions/bin/test-verify-upkeep);
 #   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
 #     protection can't be read, still uses the required checks it can read, and its installed
 #     copy matches the template (runners/github-actions/bin/test-wait-checks);
@@ -92,6 +94,8 @@ jobs:
         run: runners/github-actions/bin/test-repo-lockdown
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
+      - name: Verify upkeep plan test
+        run: runners/github-actions/bin/test-verify-upkeep
       - name: wait-checks test
         run: runners/github-actions/bin/test-wait-checks
       - name: owner-checks test

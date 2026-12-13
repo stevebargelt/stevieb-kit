@@ -127,8 +127,8 @@ describe('toAgentRuns', () => {
 
 describe('jobLabel', () => {
   it('names each Agent workflow', () => {
-    expect(['Agent', 'Agent review', 'Agent mention', 'Agent checks', 'Agent docs pass', 'Agent architecture review', 'Agent update branch'].map(jobLabel)).toEqual([
-      'build', 'review', '@claude reply', 'dev checks', 'docs pass', 'architecture', 'branch update',
+    expect(['Agent', 'Agent review', 'Agent mention', 'Agent checks', 'Agent docs pass', 'Agent architecture review', 'Agent update branch', 'Agent verify upkeep'].map(jobLabel)).toEqual([
+      'build', 'review', '@claude reply', 'dev checks', 'docs pass', 'architecture', 'branch update', 'verify upkeep',
     ]);
     expect(jobLabel('Agent Something New')).toBe('something new');
   });
