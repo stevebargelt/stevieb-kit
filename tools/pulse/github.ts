@@ -20,6 +20,7 @@ import {
 } from './pipeline.js';
 import { KEEP_MS } from './history.js';
 import type { RepoRule } from './state.js';
+import type { GhInteractionLimit, RepoLimit } from './lockdown.js';
 import { isAgentWorkflowRun, parseUsage, toAgentRuns, toStep, type AgentRun, type GhAnnotation, type GhJob, type GhRun, type Step, type Usage } from './runs.js';
 
 /** The issue lists the pipeline starts from. `agent-working` too: an issue the runner is building keeps its
@@ -124,6 +125,7 @@ interface GhRepo {
   full_name: string;
   archived: boolean;
   default_branch?: string;
+  private: boolean;
   pushed_at: string | null;
 }
 
@@ -135,8 +137,12 @@ export function createdFloor(now: Date): string {
 /** Polls GitHub. Call `read(now)` every 30 s; it rechecks the repository list every 15 minutes. */
 export class GitHubSource {
   private repos: string[] = [];
+  /** The ones of `repos` that are public: only those need an interaction limit. */
+  private publicRepos: string[] = [];
   private reposCheckedAt = -Infinity;
   private rules = new Map<string, RepoRule['rule']>();
+  private limits: RepoLimit[] = [];
+  private limitsReadAt = -Infinity;
   private doneJobs = new Map<number, GhJob[]>();
   private agentChecks = new Map<string, AgentChecks>();
   private merges = new Map<string, string[]>();
@@ -204,8 +210,20 @@ export class GitHubSource {
     });
     this.rules = new Map(found.map((repo, i): [string, RepoRule['rule']] => [repo, passed[i] === undefined ? (this.rules.get(repo) ?? 'old') : passed[i] ? 'verification' : 'old']));
     this.repos = found;
+    this.publicRepos = active.filter((r, i) => has[i] && !r.private).map((r) => r.full_name);
     this.reposCheckedAt = now.getTime();
     return found;
+  }
+
+  /** Each public agent-runner repository's interaction limit, read every 15 minutes (it changes in days). A
+   * repository whose limit cannot be read (404: the account is not an admin of it) is left out. */
+  async readLimits(now: Date): Promise<RepoLimit[]> {
+    await this.listRepos(now);
+    if (now.getTime() - this.limitsReadAt < REPO_RECHECK_MS) return this.limits;
+    const got = await mapLimit(this.publicRepos, PARALLEL, async (repo) => ({ repo, res: await this.gh.get<GhInteractionLimit>(`/repos/${repo}/interaction-limits`) }));
+    this.limits = got.filter((g) => g.res.status !== 404).map((g) => ({ repo: g.repo, limit: g.res.body ?? {} }));
+    this.limitsReadAt = now.getTime();
+    return this.limits;
   }
 
   private async readRepo(repo: string, now: Date, seen: Set<number>, jobOf: Map<string, GhJob>): Promise<AgentRun[]> {
