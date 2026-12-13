@@ -209,6 +209,21 @@ grep -B3 'bash "$RUNNER_TEMP/base-docs.sh" use' "$REVIEW" | grep -q 'id: base-do
   && [[ $(grep -c 'runner.temp }}/base-docs.list`; a fix to a listed file is never committed\|runner.temp }}/base-docs.list` (`tr' "$REVIEW") == 2 ]] \
   && ok || no "agent-review.yml does not swap in main's instruction files before each review (uses: $use)"
 
+CASE="a submodule an instruction file names with @ is neither read nor swapped, and the review still runs"
+# git show cannot print a submodule (a gitlink, not a file), and a file written over its path
+# would break the checkout: either stopped base-docs.sh, and with it every review in the repo.
+O="$T/sub-origin.git"; W="$T/sub-work"; git init -q --bare "$O"; git clone -q "$O" "$W" 2>/dev/null
+(cd "$W" && printf 'See @vendor/sdk and @docs/a.md.\n' > CLAUDE.md && mkdir docs && printf 'x\n' > docs/a.md \
+  && git add . && git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,vendor/sdk \
+  && git commit -qm main && git push -q origin main \
+  && git checkout -qb feat && git update-index --cacheinfo 160000,2222222222222222222222222222222222222222,vendor/sdk \
+  && printf 'y\n' > docs/a.md && git add docs/a.md && git commit -qm feat && git push -q origin feat)
+rm -rf "$T/rt"; mkdir -p "$T/rt"
+(cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash -e "$T/base-docs.sh" use) >"$T/sub.log" 2>&1; rc=$?
+seen=$(cat "$W/docs/a.md" 2>/dev/null); list=$(tr '\0' ',' < "$T/rt/base-docs.list" 2>/dev/null)
+[[ $rc == 0 && "$seen" == x && "$list" == docs/a.md, ]] \
+  && ok || no "exit: $rc seen: '$seen' list: '$list' $(cat "$T/sub.log")"
+
 CASE="large fixes from a first review that no second review followed hold"
 grep -q 'fix-lines "$REVIEW_START" FETCH_HEAD)' <<<"$(sed -n '/^ *elif \[\[ -n "\${REVIEW_START:-}" \]\]/,/^ *fi$/p' "$REVIEW")" \
   && grep -q 'and no second review ran' "$REVIEW" && ok || no "hold.sh does not check the first review's fixes when no second review ran"

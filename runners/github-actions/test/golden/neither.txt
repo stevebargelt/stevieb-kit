@@ -625,7 +625,10 @@ jobs:
               return [os.fsdecode(p) for p in out.split(b"\0") if p]
           instruction = re.compile(r"(^|/)((AGENTS|CLAUDE|CLAUDE\.local)\.md|\.mcp\.json)$|(^|/)\.claude/")
           markdown = re.compile(r"(^|/)(AGENTS|CLAUDE|CLAUDE\.local)\.md$|(^|/)\.claude/(rules/.*|CLAUDE)\.md$")
-          base = set(paths(git("ls-tree", "-r", "-z", "--name-only", ref)))
+          # Files only: a submodule (a gitlink) cannot be shown, nor a file written over its path.
+          tree = [e.split(b"\t", 1) for e in git("ls-tree", "-r", "-z", ref).split(b"\0") if e]
+          base = {os.fsdecode(p) for m, p in tree if m.split()[1] == b"blob"}
+          links = {os.fsdecode(p) for m, p in tree if m.split()[1] == b"commit"}
           todo = sorted(p for p in base if markdown.search(p))
           imports, read = set(), set(todo)
           while todo:
@@ -639,7 +642,7 @@ jobs:
                       if not name or name.startswith(("/", "~")):
                           continue
                       p = posixpath.normpath(posixpath.join(posixpath.dirname(f), name))
-                      if p.startswith("../") or p == "..":
+                      if p.startswith("../") or p == ".." or p in links:
                           continue
                       imports.add(p)
                       if p in base and p not in read:
