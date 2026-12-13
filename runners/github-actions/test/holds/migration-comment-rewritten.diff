@@ -1,0 +1,7 @@
+diff --git a/supabase/migrations/20261101_init.sql b/supabase/migrations/20261101_init.sql
+index 1111111..2222222 100644
+--- a/supabase/migrations/20261101_init.sql
++++ b/supabase/migrations/20261101_init.sql
+@@ -1 +1 @@
+--- the cooks table
++-- the cooks table, renamed in a comment only
