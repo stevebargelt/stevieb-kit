@@ -5,7 +5,7 @@
 #
 #   test-promote        prints one line per case; exits 1 if any case fails
 #
-# It also runs proof, tell_plan, state, record and tell's revert against a stand-in `gh` and a
+# It also runs proof, tell_plan, thaw_plan, state, record, thaw and tell's revert against a stand-in `gh` and a
 # local git origin. Nothing leaves this machine.
 
 set -uo pipefail
@@ -120,6 +120,21 @@ fn "revert opens one pull request, reviewed like any other" \
   "(lambda p: p[0] == 'revert' and p[3] == ['agent-review'])(m.tell_plan({'action':'revert','offending':'$S','pr':4}, [], [])) and m.tell_plan({'action':'revert','offending':'$S'}, [], ['promote/revert-${S:0:12}']) is None"
 fn "prod out of reach: one open ready-for-human issue at a time, naming the commit for the owner's approve" \
   "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2])(m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'CLOSED'}], [])) and m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'OPEN'}], []) is None"
+fn "revert names the frozen issue of its commit, Part of: the issue closes on dev's green proof, not on the merge" \
+  "(lambda b: b.startswith('Part of #12.') and 'Closes' not in b)(m.tell_plan({'action':'revert','offending':'$S','pr':4}, [{'number':11,'body':'<!-- promotion-frozen: c0 -->','state':'OPEN'},{'number':12,'body':'<!-- promotion-frozen: $S -->','state':'OPEN'}], [])[2])"
+fn "revert with no frozen issue in reach still opens, naming none" \
+  "m.tell_plan({'action':'revert','offending':'$S','pr':4}, [], [])[2].startswith('Part of the frozen promotion.')"
+# thaw_plan(commits, issues): the open promotion-frozen issues to close, once a commit newer than
+# their offending one is dev-proven success.
+FROZEN="{'number':7,'state':'OPEN','body':'<!-- promotion-frozen: c2 -->'}"
+fn "thaw: a newer commit proven green closes the open frozen issue, naming the green commit" \
+  "m.thaw_plan([{'sha':'c4','proven':None},{'sha':'c3','proven':'success'},{'sha':'c2','proven':'failure'},{'sha':'c1','proven':'success'}], [$FROZEN]) == [(7, 'Dev is green again: c3 is \`dev-proven\` success, newer than c2, so promotion goes on.')]"
+fn "thaw: dev still red keeps the frozen issue open, even with an older green commit" \
+  "m.thaw_plan([{'sha':'c3','proven':'failure'},{'sha':'c2','proven':'failure'},{'sha':'c1','proven':'success'}], [$FROZEN]) == []"
+fn "thaw: a newer commit not yet proven, or pending, keeps it open" \
+  "m.thaw_plan([{'sha':'c3','proven':None},{'sha':'c2','proven':'failure'}], [$FROZEN]) == []"
+fn "thaw: a closed frozen issue, a hold issue and an offending commit out of reach" \
+  "m.thaw_plan([{'sha':'c3','proven':'success'},{'sha':'c2','proven':'failure'}], [{'number':7,'state':'CLOSED','body':'<!-- promotion-frozen: c2 -->'},{'number':8,'state':'OPEN','body':'<!-- promotion-hold: c2 -->'},{'number':9,'state':'OPEN','body':'<!-- promotion-frozen: old -->'}]) == [(9, 'Dev is green again: c3 is \`dev-proven\` success, newer than old, so promotion goes on.')]"
 fn "promote and nothing file nothing" \
   "m.tell_plan({'action':'promote','sha':'$S'}, [], []) is None and m.tell_plan({'action':'nothing'}, [], []) is None"
 
@@ -133,7 +148,8 @@ cat > "$T/bin/gh" <<'GH'
 # Not api (tell's issue list, pr list, pr create): logged to $CASE/calls; a list prints [].
 if [[ "$1" != api ]]; then
   printf '%s\n' "$*" >> "$CASE/calls"
-  if [[ "$2" == list ]]; then echo '[]'; else echo "https://github.com/example/app/pull/99"; fi
+  if [[ "$1 $2" == "issue list" && -f "$CASE/issues" ]]; then cat "$CASE/issues"
+  elif [[ "$2" == list ]]; then echo '[]'; else echo "https://github.com/example/app/pull/99"; fi
   exit 0
 fi
 path="$2"; shift 2
@@ -177,6 +193,33 @@ CASE="$T/record" fn "record: judges every pull request since the last green proo
   "m.record('example/app', 'b3', 'success', '$T/record/items.jsonl', 'https://run') is None and open('$T/record/posted').read() == 'repos/example/app/statuses/b3 -f state=failure -f context=dev-proven -f description=[dev] check failed: 10.1 -f target_url=https://run\n'"
 CASE="$T/record-revert" fn "record: a pull request a later commit reverts is not judged, so the merged revert lifts its failed item" \
   "m.record('example/app', 'b3', 'success', '$T/record-revert/items.jsonl', 'https://run') is None and open('$T/record-revert/posted').read() == 'repos/example/app/statuses/b3 -f state=pending -f context=dev-proven -f description=[dev] check not proven yet: 20.1 -f target_url=https://run\n'"
+
+# thaw: `promote.py thaw` reads the state on stdin, lists the promotion issues and closes the
+# frozen one dev's green proof lifted, through the stand-in gh; the still-red one stays open.
+mkdir -p "$T/thaw"
+printf '%s' '[{"number":7,"state":"OPEN","body":"<!-- promotion-frozen: c2 -->"},{"number":8,"state":"OPEN","body":"<!-- promotion-frozen: c4 -->"}]' > "$T/thaw/issues"
+printf '%s' '[{"sha":"c4","proven":"failure"},{"sha":"c3","proven":"success"},{"sha":"c2","proven":"failure"}]' \
+  | CASE="$T/thaw" python3 "$SCRIPT" thaw > /dev/null
+if [[ "$(grep -c '^issue close' "$T/thaw/calls")" == 1 ]] && grep -qx 'issue close 7 -R example/app --reason completed --comment Dev is green again: c3 is `dev-proven` success, newer than c2, so promotion goes on.' "$T/thaw/calls"; then
+  echo "ok    thaw: closes the frozen issue a newer green proof lifted, with a comment naming the green commit"
+else
+  echo "FAIL  thaw: closes the frozen issue a newer green proof lifted"; cat "$T/thaw/calls"; fails=$((fails + 1))
+fi
+
+# The wiring: agent-promote.yml's decide job runs thaw on the state it decided from, whatever the
+# decision, with the issues: write it needs to close an issue.
+WF="$RUNNER_DIR/templates/agent-runner/agent-promote.yml"
+if python3 - "$WF" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+decide = re.search(r"\n  decide:\n(.*?)\n  promote:\n", text, re.S).group(1)
+steps = decide.split("\n      - ")
+thaw = [s for s in steps if "promote.py thaw < \"$RUNNER_TEMP/state.json\"" in s]
+sys.exit(0 if len(thaw) == 1 and "if:" not in thaw[0] and "continue-on-error: true" in thaw[0]
+         and "issues: write" in decide and 'promote.py state > "$RUNNER_TEMP/state.json"' in decide else 1)
+PY
+then echo "ok    agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"
+else echo "FAIL  agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"; fails=$((fails + 1)); fi
 
 # tell revert against a local origin: main is base, then the offending commit, then a later one.
 # The revert branch must hold exactly the revert of the offending commit on main, pushed to
