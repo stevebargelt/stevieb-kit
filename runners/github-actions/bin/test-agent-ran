@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# test-agent-ran — claude-code-action can end green without running Claude (workflow validation:
+# the run's copy of the workflow is not the default branch's, Kit #103). This runs the steps the
+# installer renders after the action, from test/golden/node.txt, the way GitHub runs them
+# (bash -eo pipefail, the step's env, $GITHUB_OUTPUT), against a stand-in `gh`, and checks that
+# such a run ends red and says so where it was asked, instead of passing.
+#
+#   test-agent-ran        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine. The stand-in `gh` answers from variables: the workflow file's blob
+# sha on the default branch (main) and on the run's ref (WF_HERE), the pull request's files
+# (PR_FILES), its mergeability (MERGEABLE), its comments (COMMENTS), and whether a dispatch works
+# (DISPATCH_EXIT). It logs every call, and the body of every comment, to $T/gh.log.
+# Run by test-install-dry-run, which CI runs, after the golden files are checked.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+GOLDEN="$RUNNER_DIR/test/golden/node.txt"
+SCRIPT="$RUNNER_DIR/templates/agent-runner/agent-ran.sh"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "gh $*" >> "$GH_LOG"
+case "$1 $2" in
+  "api repos/"*"/contents/"*)
+    case "$2" in *"?ref=main") echo "${WF_MAIN:-aaa}" ;; *) echo "${WF_HERE:-aaa}" ;; esac ;;
+  "api repos/"*"/comments") printf '%s\n' "${COMMENTS:-}" ;;
+  "pr view")
+    case "$*" in *files*) printf '%s\n' "${PR_FILES:-}" ;; *mergeable*) echo "${MERGEABLE:-MERGEABLE}" ;; esac ;;
+  "workflow run") exit "${DISPATCH_EXIT:-0}" ;;
+  "pr comment"|"issue comment")
+    for ((i = 1; i <= $#; i++)); do
+      [[ "${!i}" == --body-file ]] && { j=$((i + 1)); cat "${!j}" >> "$GH_LOG"; }
+      [[ "${!i}" == --body ]] && { j=$((i + 1)); echo "${!j}" >> "$GH_LOG"; }
+    done ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log"
+
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# step <workflow> <job> <step id or name> <field>: prints the step's run script or its if.
+step() {
+  python3 - "$GOLDEN" "$@" <<'PY'
+import sys, yaml
+golden, wf, job, want, field = sys.argv[1:]
+text, on = [], False
+for line in open(golden):
+    if line.startswith("===== "):
+        on = line.split()[1] == f".github/workflows/{wf}"
+    elif on and not line.startswith("note: "):
+        text.append(line)
+steps = yaml.safe_load("".join(text))["jobs"][job]["steps"]
+s = [s for s in steps if want in (s.get("id"), s.get("name"))]
+print(s[0].get(field, "") if s else "")
+PY
+}
+
+# runstep <workflow> <job> <step>: runs it as GitHub does, in env set by the caller; sets $code.
+runstep() {
+  step "$1" "$2" "$3" run > "$T/step.sh"
+  [[ -s "$T/step.sh" ]] || { code=99; echo "no step $3 in $1" >> "$GH_LOG"; return; }
+  bash --noprofile --norc -eo pipefail "$T/step.sh" >> "$T/out.log" 2>&1; code=$?
+}
+
+reset() {
+  : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"; rm -f "$T"/*.md "$T/ran.txt"
+  export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
+  export REPO=o/r DEFAULT_BRANCH=main GITHUB_WORKFLOW_SHA=f00 EXECUTION_FILE=""
+  unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY
+}
+out() { sed -n "s/^$1=//p" "$T/output" | tail -1; }
+
+printf '[{"type":"system"},{"type":"result","result":"done"}]' > "$T/result.json"
+printf '[{"type":"system"}]' > "$T/no-result.json"
+
+# --- agent-ran.sh on its own -------------------------------------------------------------
+# ran <workflow file> <pr>: runs the template with the caller's env; sets $cause and $why.
+ran() {
+  GITHUB_WORKFLOW_REF="o/r/.github/workflows/$1@refs/pull/7/merge" PR="$2" bash "$SCRIPT" > "$T/ran.out" 2>&1
+  code=$?; cause=$(sed -n 's/^cause=//p' "$T/ran.out"); why=$(sed -n 's/^why=//p' "$T/ran.out")
+}
+
+reset; EXECUTION_FILE="$T/result.json" WF_HERE=bbb ran agent-review.yml 7
+case="ran: a transcript with a result is a run, whatever the workflow copy"
+[[ $code -eq 0 && "$cause" == ran && -z "$why" ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
+reset; WF_HERE=bbb PR_FILES=$'src/a.ts\nREADME.md' ran agent-review.yml 7
+case="ran: no transcript and an older copy of the workflow is behind"
+[[ $code -eq 0 && "$cause" == behind && "$why" == *"workflow validation"* && "$why" == *".github/workflows/agent-review.yml"* ]] \
+  && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
+reset; WF_HERE=bbb PR_FILES=$'src/a.ts\n.github/workflows/agent-review.yml' ran agent-review.yml 7
+case="ran: a pull request that changes the workflow itself is changes-workflow"
+[[ "$cause" == changes-workflow && "$why" == *"this pull request changes"* ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
+reset; WF_HERE=bbb ran agent.yml ""
+case="ran: with no pull request, an older copy is behind (no files asked for)"
+[[ "$cause" == behind ]] && ! grep -q "pr view" "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$T/ran.out" "$GH_LOG")"
+
+reset; ran agent-review.yml 7
+case="ran: no transcript with the default branch's copy is no-result"
+[[ "$cause" == no-result && "$why" == *"without a transcript"* ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
+reset; EXECUTION_FILE="$T/no-result.json" ran agent-review.yml 7
+case="ran: a transcript without a result is no-result"
+[[ "$cause" == no-result && "$why" == *"without a result"* ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
+# Claude ran for most of an hour and ended without a result while main changed the workflow: the
+# action did not skip, so this must not read as behind (which re-dispatches the run or the update).
+reset; EXECUTION_FILE="$T/no-result.json" WF_HERE=bbb PR_FILES=src/a.ts ran agent-review.yml 7
+case="ran: a transcript without a result is no-result, even when the workflow changed since"
+[[ "$cause" == no-result && "$why" == *"without a result"* ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
+reset; WF_HERE="" ran agent-review.yml 7
+case="ran: a failed lookup reads as no-result, and the script still exits 0"
+[[ $code -eq 0 && "$cause" == no-result ]] && pass "$case" || fail "$case" "$(cat "$T/ran.out")"
+
+# --- the rendered workflows ------------------------------------------------------------
+# What GitHub sets from each step's env expressions, for a review of pull request 7.
+review_env() {
+  export GH_TOKEN=x PR=7 BASE=main HEAD_SHA=abc123 \
+    GITHUB_WORKFLOW_REF="o/r/.github/workflows/agent-review.yml@refs/pull/7/merge" \
+    RUN_URL=https://example.invalid/run UPDATE_URL=https://example.invalid/update
+}
+
+# A review whose action skipped for workflow validation: the acceptance case of Kit #103.
+reset; review_env; export WF_HERE=bbb PR_FILES=src/a.ts
+runstep agent-review.yml review ran; ran_code=$code
+CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: skipped for workflow validation ends red, comments, and sends the branch for an update"
+if [[ $ran_code -eq 0 && "$CAUSE" == behind && $code -eq 1 ]] &&
+   grep -q '^gh pr comment 7 ' "$GH_LOG" && grep -q '^## Not reviewed' "$GH_LOG" &&
+   grep -q 'workflow validation' "$GH_LOG" &&
+   grep -q '^gh workflow run agent-update-branch.yml --repo o/r --ref main -f pr=7 -f review=true' "$GH_LOG" &&
+   grep -q 'Claude did not run: ' "$T/summary"; then pass "$case"
+else fail "$case" "ran exit $ran_code, cause $CAUSE, fail exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"; fi
+
+reset; review_env; export WF_HERE=bbb PR_FILES=src/a.ts MERGEABLE=CONFLICTING CAUSE=behind WHY="w."
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: a branch that conflicts says so in the comment"
+[[ $code -eq 1 ]] && grep -q 'conflicts with `main`' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; review_env; export CAUSE=behind WHY="w."
+runstep agent-review.yml review "Fail when Claude did not review"
+marker=$(grep -o '<!-- agent-review-skipped [^>]*-->' "$GH_LOG")
+reset; review_env; export CAUSE=behind WHY="w." COMMENTS=$'old\n'"$marker"$'\n## Not reviewed'
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: a second skip at the same head does not dispatch again, and asks the owner"
+[[ $code -eq 1 && -n "$marker" ]] && ! grep -q 'workflow run' "$GH_LOG" && grep -q 'gh pr update-branch 7' "$GH_LOG" \
+  && pass "$case" || fail "$case" "marker: $marker"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+reset; review_env; export CAUSE=no-result WHY="w."
+runstep agent-review.yml review "Fail when Claude did not review"
+marker=$(grep -o '<!-- agent-review-skipped [^>]*-->' "$GH_LOG")
+reset; review_env; export CAUSE=behind WHY="w." COMMENTS=$'old\n'"$marker"$'\n## Not reviewed'
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: an earlier skip at the same head for another cause still sends the branch for an update"
+[[ $code -eq 1 && -n "$marker" ]] && grep -q '^gh workflow run agent-update-branch.yml' "$GH_LOG" \
+  && pass "$case" || fail "$case" "marker: $marker"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+reset; review_env; export CAUSE=behind WHY="w." DISPATCH_EXIT=1
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: a dispatch that fails says to update the branch by hand"
+[[ $code -eq 1 ]] && grep -q 'could not be started' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; review_env; export CAUSE=changes-workflow WHY="w."
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: a pull request that changes the workflow is told to stage it, and nothing is dispatched"
+[[ $code -eq 1 ]] && grep -q 'staged-workflows' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; review_env; export CAUSE="" WHY=""
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: a check that never set a cause still fails the run"
+[[ $code -eq 1 ]] && grep -q '^## Not reviewed' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+case="review: the result and hold steps run only when Claude ran; the failure step only when not"
+r=$(step agent-review.yml review "Check the result" if); h=$(step agent-review.yml review "Enforce the holds" if)
+f=$(step agent-review.yml review "Fail when Claude did not review" if); a=$(step agent-review.yml review ran if)
+if [[ "$r" == "always() && steps.ran.outputs.cause == 'ran'" && "$h" == "$r" &&
+      "$f" == "always() && steps.ran.outputs.cause != 'ran'" && "$a" == "always()" ]]; then pass "$case"
+else fail "$case" "check: $r"$'\n'"holds: $h"$'\n'"fail: $f"$'\n'"ran: $a"; fi
+
+case="update-branch: review=true has the agent add agent-review after the merge"
+p=$(step agent-update-branch.yml resolve claude with)
+[[ "$p" == *"github.event.inputs.review == 'true' && format('Its review is due again. Only once the merge is pushed"*"--add-label agent-review"* ]] \
+  && pass "$case" || fail "$case" "$p"
+
+# @claude on a pull request whose branch is behind.
+mention_env() {
+  export GH_TOKEN=x NUMBER=9 PR=9 GITHUB_WORKFLOW_REF="o/r/.github/workflows/agent-mention.yml@refs/pull/9/merge" \
+    RUN_URL=https://example.invalid/run UPDATE_URL=https://example.invalid/update
+}
+reset; mention_env; export WF_HERE=bbb PR_FILES=src/a.ts
+runstep agent-mention.yml respond ran; ran_code=$code
+CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: skipped for workflow validation ends red, comments, and updates the branch"
+if [[ $ran_code -eq 0 && "$CAUSE" == behind && $code -eq 1 ]] && grep -q '^gh issue comment 9 ' "$GH_LOG" &&
+   grep -q 'Claude did not answer this' "$GH_LOG" && grep -q '^gh workflow run agent-update-branch.yml --repo o/r --ref main -f pr=9$' "$GH_LOG"
+then pass "$case"; else fail "$case" "ran exit $ran_code, cause $CAUSE, fail exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"; fi
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w."
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: on an issue, no result ends red with a comment and no dispatch"
+[[ $code -eq 1 ]] && grep -q 'Ask again' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=behind WHY="w."
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: behind with no pull request named says ask again, and dispatches nothing"
+[[ $code -eq 1 ]] && grep -q 'Ask again' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+# An @claude in a pull request's conversation is an issue_comment, which runs the default
+# branch's copy: only a review's pull request may be named, or a behind run would merge a
+# branch that was never the cause.
+case="mention: only a pull request review names the pull request, not a conversation comment"
+p1=$(step agent-mention.yml respond ran env); p2=$(step agent-mention.yml respond "Fail when Claude did not run" env)
+want="'PR': \"\${{ github.event.pull_request.number || '' }}\""
+[[ "$p1" == *"$want"* && "$p2" == *"$want"* ]] \
+  && pass "$case" || fail "$case" "ran: $p1"$'\n'"fail: $p2"
+
+case="mention: the failure step runs only when Claude did not run"
+f=$(step agent-mention.yml respond "Fail when Claude did not run" if)
+[[ "$f" == "always() && steps.ran.outputs.cause != 'ran'" ]] && pass "$case" || fail "$case" "$f"
+
+# agent.yml: the issue's run. Its Check the result reads the cause.
+agent_env() { export GH_TOKEN=x ISSUE=5 RUN_URL=https://example.invalid/run GITHUB_RUN_ID=1; }
+reset; agent_env; export CAUSE=behind WHY="w."
+runstep agent.yml implement "Check the result"
+case="agent: a run whose copy was behind ends red, comments, and starts again from main"
+[[ $code -eq 1 ]] && grep -q '^gh workflow run agent.yml --repo o/r --ref main -f issue=5' "$GH_LOG" &&
+  grep -q 'The agent did not run: w.' "$GH_LOG" && ! grep -q 'ready-for-human' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+case="agent: the ran step comes before Check the result, for no pull request"
+names=$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent.yml"
+    elif on: text.append(line)
+steps = yaml.safe_load("".join(text))["jobs"]["implement"]["steps"]
+ids = [s.get("id") or s.get("name") for s in steps]
+print(ids.index("ran") < ids.index("Check the result"), steps[ids.index("ran")]["env"]["PR"] == "")
+PY
+)
+[[ "$names" == "True True" ]] && pass "$case" || fail "$case" "$names"
+
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }
