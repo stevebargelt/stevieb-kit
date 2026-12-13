@@ -1362,6 +1362,16 @@ name: Agent update branch
 # one and resolve the conflicts. Tickets can't reliably predict which files they will
 # share, so collisions are fixed when they happen instead.
 #
+# A pull request that is only behind the default branch (mergeStateStatus BEHIND: it merges
+# cleanly, but branch rules require it to be up to date) gets a plain `gh pr update-branch`
+# instead, no agent: the update job. Each merge puts every pull request held for the owner
+# behind, and without this the owner updates each one by hand before merging it. The update
+# is made with the owner's WORKFLOW_INSTALL_TOKEN, because a push made with the built-in token
+# starts no checks, and the required checks must run on the new head. It adds no label and
+# removes none: a held pull request stays held, and agent-review, which runs only when a pull
+# request opens or gets the agent-review label, does not run again, because a clean merge brings
+# in only what was already reviewed on the default branch.
+#
 # A pull request that had already passed review goes back through it: the agent turns
 # auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
 # before anything merges. "Run workflow" with a pull request number does one by hand.
@@ -1382,13 +1392,17 @@ on:
         description: Add agent-review once the merge is pushed (its review skipped because the branch was behind)
         required: false
         default: 'false'
+      update:
+        description: Only merge the default branch in, with no agent (the pull request is behind, not conflicting)
+        required: false
+        default: 'false'
 
 permissions:
   contents: write
   pull-requests: write
   issues: write
   id-token: write
-  # write: a push run dispatches one run per conflicting pull request (see find).
+  # write: a push run dispatches one run per conflicting or behind pull request (see find).
   actions: write
 
 jobs:
@@ -1432,23 +1446,68 @@ jobs:
           fi
           # GitHub computes mergeability lazily after a push; ask until it answers.
           for _ in $(seq 1 12); do
-            list=$(gh pr list --repo "$REPO" --state open --author "app/claude" --limit 100 --json number,mergeable)
-            jq -e 'all(.mergeable != "UNKNOWN")' <<<"$list" >/dev/null && break
+            list=$(gh pr list --repo "$REPO" --state open --author "app/claude" --limit 100 --json number,mergeable,mergeStateStatus)
+            jq -e 'all(.mergeable != "UNKNOWN" and .mergeStateStatus != "UNKNOWN")' <<<"$list" >/dev/null && break
             sleep 15
           done
+          # Still not computed after 3 minutes: say which, so a pull request left behind is not skipped
+          # silently. The next push to the default branch asks again.
+          unknown=$(jq -c '[.[] | select(.mergeable == "UNKNOWN" or .mergeStateStatus == "UNKNOWN") | .number]' <<<"$list")
+          [[ "$unknown" == "[]" ]] || echo "::warning::GitHub had not computed the merge state of $unknown after 3 minutes, so they are neither resolved nor updated this time" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Conflicting: the agent resolves it. Behind (merges cleanly, but the branch rules want it
+          # up to date): a plain update, no agent. A draft reads DRAFT, never BEHIND, so a pull
+          # request an agent is still working on is left alone.
           prs=$(jq -c '[.[] | select(.mergeable == "CONFLICTING") | .number]' <<<"$list")
+          behind=$(jq -c '[.[] | select(.mergeable != "CONFLICTING" and .mergeStateStatus == "BEHIND") | .number]' <<<"$list")
           echo "Conflicting agent pull requests: $prs" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Behind agent pull requests: $behind" | tee -a "$GITHUB_STEP_SUMMARY"
           # claude-code-action refuses a push event ("Unsupported event type: push"), so a
-          # push only finds the pull requests and starts one dispatched run for each.
+          # push only finds the pull requests and starts one dispatched run for each. A behind one's
+          # run is dispatched too, so it waits its turn on the pull request's lock.
           for n in $(jq -r '.[]' <<<"$prs"); do
             gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$n"
             echo "Dispatched a run for #$n" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+          for n in $(jq -r '.[]' <<<"$behind"); do
+            gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$n" -f update=true
+            echo "Dispatched an update for #$n" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
           echo "prs=[]" >> "$GITHUB_OUTPUT"
+
+  # A behind pull request: merge the default branch in, no agent (see the top of this file).
+  update:
+    needs: find
+    if: github.event.inputs.update == 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    concurrency:
+      group: agent-pr-${{ github.event.inputs.pr }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.inputs.pr }}
+    steps:
+      # The only step given the owner's token.
+      - name: Merge the default branch in
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::warning::the WORKFLOW_INSTALL_TOKEN secret is not set, so #$PR is left behind: an update made with the built-in token would start none of its checks"
+            exit 0
+          fi
+          state=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
+          [[ "$state" == OPEN ]] || { echo "#$PR is $state: nothing to update"; exit 0; }
+          if ! gh pr update-branch "$PR" --repo "$REPO"; then
+            echo "::error::GitHub refused to update #$PR's branch; the next push to the default branch finds it again (conflicting, it goes to the agent)"
+            exit 1
+          fi
+          echo "Merged the default branch into #$PR; its checks run on the new head" | tee -a "$GITHUB_STEP_SUMMARY"
 
   resolve:
     needs: find
-    if: needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    if: github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
     strategy:
       fail-fast: false
       matrix:
