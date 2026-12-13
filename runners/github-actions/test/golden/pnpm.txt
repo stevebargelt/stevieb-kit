@@ -1380,6 +1380,10 @@ jobs:
             jq -e 'all(.mergeable != "UNKNOWN" and .mergeStateStatus != "UNKNOWN")' <<<"$list" >/dev/null && break
             sleep 15
           done
+          # Still not computed after 3 minutes: say which, so a pull request left behind is not skipped
+          # silently. The next push to the default branch asks again.
+          unknown=$(jq -c '[.[] | select(.mergeable == "UNKNOWN" or .mergeStateStatus == "UNKNOWN") | .number]' <<<"$list")
+          [[ "$unknown" == "[]" ]] || echo "::warning::GitHub had not computed the merge state of $unknown after 3 minutes, so they are neither resolved nor updated this time" | tee -a "$GITHUB_STEP_SUMMARY"
           # Conflicting: the agent resolves it. Behind (merges cleanly, but the branch rules want it
           # up to date): a plain update, no agent. A draft reads DRAFT, never BEHIND, so a pull
           # request an agent is still working on is left alone.

@@ -100,8 +100,9 @@ reset
 export PR_LIST='[{"number":4,"mergeable":"MERGEABLE","mergeStateStatus":"UNKNOWN"}]'
 sed 's/sleep 15/: sleep/' > "$T/fast.sh" < <(wf jobs find steps find run)
 bash --noprofile --norc -eo pipefail "$T/fast.sh" >> "$T/out.log" 2>&1; code=$?
-case="find: waits while GitHub has not computed a pull request's merge state, then updates nothing it does not know"
+case="find: waits while GitHub has not computed a pull request's merge state, then updates nothing it does not know and warns which it skipped"
 [[ $code -eq 0 && $(grep -c '^gh pr list' "$GH_LOG") -eq 12 ]] && ! grep -q '^gh workflow run' "$GH_LOG" \
+  && grep -q '::warning::.*\[4\]' "$T/out.log" \
   && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
 
 # --- find, dispatched for one pull request -----------------------------------------------
