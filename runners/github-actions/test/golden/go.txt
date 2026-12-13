@@ -17,6 +17,8 @@ name: Agent
 # - A merged pull request that says "Part of #n" starts the agent on #n again, when #n is
 #   still open and ready-for-agent, and at most 3 partial pull requests have merged for it.
 #   Before this, the rest of a partly done issue waited for someone to notice (meatgeekv2 #599, #297).
+#   Past 3 it leaves #n for the owner: a comment listing the merged partial pull requests and the
+#   last one's "Left for the next run", needs-owner on, ready-for-agent off.
 # - Setting the repository variable AGENT_PAUSED to true stops all of it.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
@@ -96,10 +98,26 @@ jobs:
             labels=$(gh api "repos/$REPO/issues/$n" --jq 'select(.state=="open") | ",\([.labels[].name]|join(",")),"')
             [[ "$labels" == *",ready-for-agent,"* && "$labels" != *",agent-working,"* && "$labels" != *",ready-for-human,"* ]] \
               || { echo "#$PR merged; #$n is closed, not ready-for-agent, or already being worked"; continue; }
-            parts=$(gh pr list --repo "$REPO" --state merged --limit 200 --json body \
-              --jq "[.[] | select(.body // \"\" | test(\"(?i)\\\\bpart of #$n\\\\b\"))] | length")
+            merged=$(gh pr list --repo "$REPO" --state merged --limit 200 --json number,body \
+              --jq ".[] | select(.body // \"\" | test(\"(?i)\\\\bpart of #$n\\\\b\")) | .number")
+            merged=$(printf '%s\n' $merged "$PR" | sort -un)
+            parts=$(wc -l <<<"$merged" | tr -d ' ')
             if (( parts > 3 )); then
+              # At the cap the issue goes to the owner where they look: a comment and needs-owner,
+              # and off ready-for-agent, so re-adding that label runs the agent once more.
               echo "#$n has $parts partial pull requests merged: leaving it for the owner" | tee -a "$GITHUB_STEP_SUMMARY"
+              # The list ends at the next heading or at the body's closing "🤖 Generated with" line.
+              left=$(tr -d '\r' <<<"$BODY" | awk '/^##[[:space:]]+Left for the next run/ {on = 1; next} on && (/^##?[[:space:]]/ || index($0, "🤖") == 1) {exit} on')
+              [[ -n "${left//[[:space:]]/}" ]] || left="#$PR has no Left for the next run list."
+              {
+                printf 'The agent stopped restarting on this issue: %s partial pull requests have merged for it (%s), more than the 3 it restarts on by itself.\n\n' \
+                  "$parts" "$(sed 's/^/#/' <<<"$merged" | paste -sd ' ' - | sed 's/ /, /g')"
+                printf 'Left for the next run, from #%s:\n\n%s\n\n' "$PR" "$left"
+                printf 'Two ways on:\n\n'
+                printf -- '- Add `ready-for-agent` again to run the agent once more on what is left.\n'
+                printf -- '- Split what is left into new issues, then close this one as completed, which releases the issues it blocks.\n'
+              } | gh issue comment "$n" --repo "$REPO" --body-file -
+              gh issue edit "$n" --repo "$REPO" --remove-label ready-for-agent --add-label needs-owner >/dev/null
               continue
             fi
             echo "#$PR merged as part of #$n: starting the agent on the rest" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -176,6 +194,11 @@ jobs:
           # Visible while the agent works: the label (in lists, searches, and on hover in a
           # parent's sub-issue list) and a comment linking the live run.
           gh issue edit "$ISSUE" --repo "$REPO" --add-label agent-working >/dev/null
+          # The owner answered an issue the restart job left at the partial-PR cap by adding
+          # ready-for-agent again: it no longer waits on them.
+          if [[ "$labels" == *",needs-owner,"* ]]; then
+            gh issue edit "$ISSUE" --repo "$REPO" --remove-label needs-owner >/dev/null
+          fi
           gh issue comment "$ISSUE" --repo "$REPO" --body "Agent started: $RUN_URL" >/dev/null
 
   implement:
@@ -504,6 +527,8 @@ name: Agent review
 # The review reads holds.py, the auto-merge rule and the coding standards from the base branch,
 # never from the pull request. When the review's own fixes change more than REVIEW_FIX_LINES
 # lines of code, a second review runs on the new head, and auto-merge follows only when it passes.
+# Also held, with its own comment: a run that posted no review with the code-review skill's
+# "Standards" and "Spec" sections.
 # "Checks after merge" items do not hold; after the merge they join the one "Owner checks"
 # issue (agent-checks.yml), where an agent proves the [dev] ones.
 #
@@ -811,6 +836,45 @@ jobs:
             (( fixed <= REVIEW_FIX_LINES )) || echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"
           fi
           EOF
+          # Whether the review used the code-review skill: a review this run posted (claude[bot]'s, since
+          # REVIEW_SINCE) has both of its sections, a "Standards" heading and a "Spec" heading. Half
+          # the reviews skipped the skill, every one that missed something among them (retro R16).
+          # When a second review ran (SECOND_SINCE), it must post one of its own too: the first
+          # review's sections do not cover it. A run without one is not a review: auto-merge off,
+          # needs-owner, a comment. The job summary says which, for bin/agent-logs and retros, even
+          # when the pull request is no longer open (the reviewer merged it): then nothing is held.
+          # Prints the reason, or nothing when the skill was used or nothing is left to hold.
+          cat > "$RUNNER_TEMP/review-skill.sh" <<'EOF'
+          set -euo pipefail
+          if [[ -z "${REVIEW_SINCE:-}" ]]; then
+            posted=0 sections=0 reason="the review never started"
+          elif reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate) && counts=$(jq -rs --arg since "$REVIEW_SINCE" --arg second "${SECOND_SINCE:-}" '
+              [.[][] | select(.submitted_at >= $since and .user.login == "claude[bot]")
+                | {at: .submitted_at, lines: (.body // "" | split("\n"))}]
+              | (map(select(any(.lines[]; test("^#+ *Standards\\b")) and any(.lines[]; test("^#+ *Spec\\b"))))) as $with
+              | "\(length) \($with | length) \($with | map(select(.at >= $second)) | length)"' <<<"$reviews"); then
+            read -r posted sections second <<<"$counts"
+            reason="no Standards/Spec sections"
+            if (( sections > 0 && second == 0 )); then sections=0 reason="the second review posted no Standards/Spec sections"; fi
+          else
+            posted=0 sections=0 reason="its reviews could not be read"
+          fi
+          if (( sections > 0 )); then
+            echo "Code-review skill: used ($sections of $posted reviews this run posted have Standards and Spec)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          state=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
+          if [[ "$state" != OPEN ]]; then
+            echo "Code-review skill: skipped ($posted reviews this run posted, $reason; the pull request is $state, so nothing held)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Code-review skill: skipped ($posted reviews this run posted, $reason)" >> "$GITHUB_STEP_SUMMARY"
+          echo "$reason" > "$RUNNER_TEMP/skill-skipped"
+          gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true
+          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null
+          gh pr comment "$PR" --repo "$REPO" --body "The review skipped the code-review skill ($reason). Add \`agent-review\` to run it again." >/dev/null
+          echo "the review skipped the code-review skill ($reason)"
+          EOF
 
       - id: hold
         run: |
@@ -823,6 +887,8 @@ jobs:
           # change too much.
           reason=$(bash "$RUNNER_TEMP/hold.sh")
           echo "REVIEW_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # The reviews this run posts are the ones submitted after now.
+          echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           echo "automerge=$(head -1 "$RUNNER_TEMP/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
           echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -893,10 +959,12 @@ jobs:
                suite can show it): add the automated step on this branch, or, when that does not fit in this run,
                file a `ready-for-agent` issue for the automation, link it in Evidence, and remove the owner item
                (the issue replaces it).
-            2. Post the findings as one review with inline comments: write the review as JSON
+            2. Post the review, always, even with no findings, as one review with inline comments: write it as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
-               Post nothing if there are no findings.
+               Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
+               each saying `No findings.` when it has none. The workflow checks for both headings: a run whose reviews
+               lack them does not count as a review, and the pull request waits for the owner.
             3. Fix every real finding on this branch. Run the checks AGENTS.md lists for CI; they must pass.
                Commit following AGENTS.md's conventions and push. Wait for checks only with
                `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}` (see the rules on waiting): never
@@ -937,7 +1005,8 @@ jobs:
                Then run `gh pr merge ${{ github.event.pull_request.number }} --auto --squash`, so it merges itself once the
                required checks pass, only if all of these hold for the body as it now stands: the owner section says
                "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Merge Danger is not
-               one-way, nothing above loosens its checks, and the repository's auto-merge rule allows it (it says
+               one-way, nothing above loosens its checks, the review you posted in step 2 has both `### Standards` and
+               `### Spec` headings, and the repository's auto-merge rule allows it (it says
                `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). Otherwise leave it: the workflow adds
                `needs-owner` and comments the owner's steps. Before turning auto-merge on, run
                `git fetch -q origin ${{ github.event.pull_request.head.ref }} && python3 ${{ runner.temp }}/holds.py fix-lines ${{ env.REVIEW_START }} FETCH_HEAD`:
@@ -1150,6 +1219,8 @@ jobs:
           git reset -q --hard FETCH_HEAD
           bash "$RUNNER_TEMP/base-docs.sh" use
           echo "SECOND_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # The second review's own review is the one submitted after now.
+          echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           echo "fixed=$fixed" >> "$GITHUB_OUTPUT"
           echo "second=true" >> "$GITHUB_OUTPUT"
 
@@ -1181,10 +1252,12 @@ jobs:
                pull request changes, hidden from git: never commit them. They are listed, NUL-separated, in
                `${{ runner.temp }}/base-docs.list`; a fix to a listed file is never committed: say it as a finding.
                Read the first review's comments on the pull request.
-            2. Post the findings as one review with inline comments: write the review as JSON
+            2. Post the review, always, even with no findings, as one review with inline comments: write it as JSON
                (`{"event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": N, "body": "..."}]}`)
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
-               Post nothing if there are no findings.
+               Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
+               each saying `No findings.` when it has none. The workflow checks for both headings in your own review:
+               the first review's do not count for you, and without them the pull request waits for the owner.
             3. Fix every real finding on this branch, run the checks AGENTS.md lists for CI, commit following AGENTS.md's
                conventions and push. Wait for checks only with `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}`.
                Never run `az` itself, `terraform apply` or `supabase`, and never deploy. Keep the pull request body's
@@ -1193,8 +1266,8 @@ jobs:
                review (`gh pr ready ${{ github.event.pull_request.number }}`), and run
                `gh pr merge ${{ github.event.pull_request.number }} --auto --squash` only if the body's owner section says
                "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Merge Danger is not
-               one-way, nothing loosens its checks (as the first review's step 1 lists them), and the repository's
-               auto-merge rule allows it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). When they are not clean,
+               one-way, nothing loosens its checks (as the first review's step 1 lists them), the review you posted in
+               step 2 has both `### Standards` and `### Spec` headings, and the repository's auto-merge rule allows it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). When they are not clean,
                leave auto-merge off and comment on the pull request with what is left and why.
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
@@ -1276,6 +1349,9 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
+          # A run whose reviews lack the code-review skill's sections is held for the owner, while the
+          # pull request is open; the job summary records it either way.
+          bash "$RUNNER_TEMP/review-skill.sh"
           draft=$(gh pr view "$PR" --repo "$REPO" --json isDraft --jq .isDraft)
           if [[ "$draft" == false ]]; then echo "#$PR is ready for review" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           said="(no transcript)"
@@ -1299,7 +1375,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0
-          reason=$(bash "$RUNNER_TEMP/hold.sh")
+          # A review that skipped the code-review skill holds it, and has its own comment already;
+          # the other holds still count, and still get theirs.
+          skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
+          held=$(bash "$RUNNER_TEMP/hold.sh")
+          reason=$held
+          if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
           auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
           echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -1316,6 +1397,7 @@ jobs:
             printf '%s\n' "$fixed" > "$RUNNER_TEMP/body.md"
             gh pr edit "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/body.md"
           fi
+          [[ -z "$skipped" || -n "$held" ]] || exit 0
           {
             echo "## 🙋 Needs the owner before merging"; echo
             echo "Why: $reason.$note"
@@ -3313,6 +3395,227 @@ jobs:
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore
+===== .github/workflows/agent-promote.yml
+name: Agent promote
+
+# Prod receives only commits proven on dev (the Kit's ADR 0006, rules 4 and 5).
+# - prove: after the dev deploy and the agent's proof of the [dev] items that follow it (the
+#   "Agent checks" run the deploy started), run the app's standing suite against dev, and record
+#   the result as the commit status `dev-proven` on the commit dev runs: the head of the newest
+#   run of Deploy to dev that deployed (not main's head, which may not have reached dev). Success
+#   when the suite passes and every [dev] item of the pull requests since the last green proof
+#   (less any a later commit reverts) is proven; pending while one is still open; failure when
+#   the suite or one of them failed, so a failed item fails every later commit until it is covered.
+# - decide: .github/agent-runner/promote.py next reads main's newest commits and says what to do:
+#   promote the newest dev-proven commit; wait, with a ready-for-human issue, for the owner on a
+#   one-way door; or, when dev's newest proof failed, freeze (prod stays put) with a
+#   ready-for-agent issue, and after 4 hours of red open a revert pull request of the offending merge.
+# - promote: the only job with the prod environment's secrets. It runs the app's PROMOTE_COMMAND
+#   (a variable of the prod environment) with SHA and PROMOTE_SECRET (a secret of the prod
+#   environment) set, reusing the build dev ran, and records
+#   `prod-promoted` on that commit. No agent runs in it.
+# - approve: the owner's `approve` comment on a waiting issue records `promotion-approved`.
+# Issues and the revert pull request are made with the owner's WORKFLOW_INSTALL_TOKEN, so they start
+# the agent and CI, which ones made with the built-in token would not.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+on:
+  workflow_run:
+    workflows: ['Agent checks']
+    types: [completed]
+  schedule:
+    - cron: '17 * * * *'
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions: {}
+
+# No workflow-level concurrency: a group keeps one pending run, so every issue comment or hourly
+# run would cancel a queued proof. decide and promote share a group of their own instead.
+
+jobs:
+  prove:
+    # Only the Agent checks run a dev deploy started, once it has settled the [dev] items.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    concurrency:
+      group: agent-promote-prove
+      cancel-in-progress: false
+    steps:
+      # The commit dev runs: the newest successful deploy whose acceptance (or verify, smoke, test)
+      # job ran, the test agent-checks.yml uses, as a deploy also ends "success" when it skips. A
+      # commit whose proof is already decided is not proved again: that would move its red_since.
+      - name: The commit dev runs
+        id: dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_WF: 'Deploy to dev'
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          sha=""
+          for run in $(gh run list -R "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WF" --branch "$BRANCH" --status success \
+                         --limit 10 --json databaseId,headSha -q '.[] | "\(.databaseId):\(.headSha)"'); do
+            ran=$(gh run view "${run%%:*}" -R "$GITHUB_REPOSITORY" --json jobs --jq '
+              [.jobs[] | select(.name | test("accept|verif|smoke|test"; "i"))] as $a
+              | (if ($a | length) > 0 then $a else .jobs end)
+              | map(select(.conclusion != "skipped")) | length')
+            if (( ran > 0 )); then sha="${run#*:}"; break; fi
+          done
+          [[ -n "$sha" ]] || { echo "no deploy of $BRANCH that deployed: nothing to prove"; exit 0; }
+          decided=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" \
+            -q '[.[] | select(.context == "dev-proven")][0].state // ""')
+          if [[ "$decided" == success || "$decided" == failure ]]; then echo "$sha is already dev-proven $decided"; exit 0; fi
+          echo "dev runs $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # Checked out even with nothing to prove, so the app's setup steps below find their files.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.dev.outputs.sha || github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Standing suite against dev
+        id: suite
+        if: steps.dev.outputs.sha != ''
+        continue-on-error: true
+        # A job sees its environment's secrets only as mapped here: DEV_PROOF_SECRET, a secret of
+        # the dev environment, is the one the suite gets (several can go in it as JSON or dotenv).
+        env:
+          DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
+          DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEV_PROOF_COMMAND" ]]; then echo "::warning::no DEV_PROOF_COMMAND variable: only the [dev] items prove this commit"; exit 0; fi
+          bash -c "$DEV_PROOF_COMMAND"
+      - name: Record dev-proven
+        if: steps.dev.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.dev.outputs.sha }}
+          SUITE: ${{ steps.suite.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 .github/agent-runner/owner-checks.py list --kind dev > "$RUNNER_TEMP/items.jsonl"
+          python3 .github/agent-runner/promote.py record "$SHA" "$SUITE" "$RUNNER_TEMP/items.jsonl" "$RUN_URL"
+
+  approve:
+    if: >-
+      github.event_name == 'issue_comment' && contains(github.event.issue.labels.*.name, 'promotion-hold') &&
+      github.event.comment.user.login == github.repository_owner && startsWith(github.event.comment.body, 'approve')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ github.event.issue.body }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          sha="$(sed -nE 's/.*<!-- promotion-hold: ([0-9a-f]{40}) -->.*/\1/p' <<<"$BODY" | head -1)"
+          [[ -n "$sha" ]] || { echo "::error::issue #$ISSUE names no commit"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=success -f context=promotion-approved \
+            -f description="The owner approved promoting this one-way door (#$ISSUE)" >/dev/null
+          gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" --reason completed --comment "Approved: promotion goes on."
+
+  decide:
+    needs: [prove, approve]
+    if: >-
+      always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      (github.event_name != 'issue_comment' || needs.approve.result == 'success') &&
+      (github.event_name != 'workflow_run' || needs.prove.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      action: ${{ steps.next.outputs.action }}
+      sha: ${{ steps.next.outputs.sha }}
+    steps:
+      # All of main: a revert is made from it.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          d="$(python3 .github/agent-runner/promote.py next)"
+          echo "$d"
+          echo "action=$(jq -r .action <<<"$d")" >> "$GITHUB_OUTPUT"
+          echo "sha=$(jq -r '.sha // .offending // ""' <<<"$d")" >> "$GITHUB_OUTPUT"
+          echo "decision=$(jq -c . <<<"$d")" >> "$GITHUB_OUTPUT"
+      # Freeze, wait and revert each file at most one issue or pull request per commit.
+      - name: Tell the owner and the agent
+        if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait' || steps.next.outputs.action == 'revert'
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          DECISION: ${{ steps.next.outputs.decision }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ -n "${GH_TOKEN:-}" ]] || { echo "::error::the WORKFLOW_INSTALL_TOKEN secret is not set"; exit 1; }
+          python3 .github/agent-runner/promote.py tell "$DECISION"
+
+  promote:
+    needs: decide
+    if: needs.decide.outputs.action == 'promote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      statuses: write
+      deployments: read
+    steps:
+      # A job sees its environment's secrets only as mapped here: PROMOTE_SECRET, a secret of the
+      # prod environment, is the one the command gets (several can go in it as JSON or dotenv).
+      - name: Promote the commit dev proved
+        env:
+          SHA: ${{ needs.decide.outputs.sha }}
+          PROMOTE_COMMAND: ${{ vars.PROMOTE_COMMAND }}
+          PROMOTE_SECRET: ${{ secrets.PROMOTE_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -n "$PROMOTE_COMMAND" ]] || { echo "::error::the prod environment has no PROMOTE_COMMAND variable"; exit 1; }
+          bash -c "$PROMOTE_COMMAND"
+      - name: Record prod-promoted
+        env:
+          SHA: ${{ needs.decide.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=prod-promoted \
+            -f target_url="$RUN_URL" -f description="Promoted to prod" >/dev/null
 ===== settings
 {
   "allow_auto_merge": true,
@@ -3326,7 +3629,9 @@ jobs:
     "needs-owner",
     "owner-checks",
     "grill-ready",
-    "source:architecture-review"
+    "source:architecture-review",
+    "promotion-hold",
+    "promotion-frozen"
   ],
   "variables": []
 }
