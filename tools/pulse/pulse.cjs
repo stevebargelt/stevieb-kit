@@ -1417,6 +1417,9 @@ function sampleState(now2, seed = 4313) {
   const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? "old" : "verification" }));
   return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, repos, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
 }
+function sampleBeforePipeline(now2, seed = 4313) {
+  return { ...sampleState(now2, seed), pipelineReady: false, items: [] };
+}
 var say = (who, text) => ({ who, text });
 var TX = {
   s1: [
@@ -2092,7 +2095,9 @@ async function main() {
   }
   const port = Number(env.PULSE_PORT || 4313);
   if (sample) {
-    await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
+    const pipelineAt = Date.now() + (Number(env.PULSE_SAMPLE_PIPELINE_DELAY_MS) || 0);
+    const state = () => Date.now() < pipelineAt ? sampleBeforePipeline(now()) : sampleState(now());
+    await listen({ state, nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
     const pulse = new Pulse(sources(true));
     const started = Date.now();
