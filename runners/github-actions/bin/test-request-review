@@ -73,6 +73,13 @@ run "$draft" "$(runs '{"id":12,"status":"in_progress","head_branch":"agent/7-thi
 if [[ $code -eq 0 && -z "$edits" ]]; then pass "$case"
 else fail "$case" "exit $code: $out / edits: $edits"; fi
 
+case="the only open run's pick failed or was cancelled, so it reviews nothing: adds agent-review"
+jobs 17 '{"name":"pick","status":"completed","conclusion":"failure"},{"name":"review","status":"completed","conclusion":"skipped"}'
+jobs 18 '{"name":"pick","status":"completed","conclusion":"cancelled"}'
+run "$draft" "$(runs '{"id":17,"status":"in_progress","head_branch":"agent/7-thing"},{"id":18,"status":"in_progress","head_branch":"agent/7-thing"}')"
+if [[ $code -eq 0 && "$edits" == *"--add-label agent-review"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out / edits: $edits"; fi
+
 case="a run just queued, listing no jobs yet: adds nothing"
 jobs 16 ''
 run "$draft" "$(runs '{"id":16,"status":"queued","head_branch":"agent/7-thing"}')"
@@ -144,6 +151,12 @@ case="a review that ends a draft on a conflict starts agent-update-branch, and i
 check=$(sed -n '/name: Check the result/,/^      - name: Enforce/p' "$TEMPLATES/agent-review.yml")
 if [[ "$check" == *CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] && grep -qE '^  actions: write' "$TEMPLATES/agent-review.yml"; then pass "$case"
 else fail "$case" "agent-review.yml's Check the result does not dispatch agent-update-branch on CONFLICTING, or lacks actions: write"; fi
+
+case="the dispatch names the pull request and the default branch, and agent-update-branch takes a pr input"
+if [[ "$check" == *'DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}'* \
+   && "$check" == *'gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR"'* ]] \
+  && sed -n '/workflow_dispatch:/,/^jobs:/p' "$TEMPLATES/agent-update-branch.yml" | grep -qE '^      pr:$'; then pass "$case"
+else fail "$case" "Check the result's dispatch lacks --ref \"\$DEFAULT_BRANCH\" -f pr=\"\$PR\" or its DEFAULT_BRANCH env, or agent-update-branch.yml has no pr input"; fi
 
 case="a failed dispatch still leaves the draft comment (set -e does not end the step)"
 if [[ "$check" == *"if gh workflow run agent-update-branch.yml"*"else"*"starting agent-update-branch failed"*"gh pr comment"* ]]; then pass "$case"
