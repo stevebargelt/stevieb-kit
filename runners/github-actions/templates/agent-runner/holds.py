@@ -131,8 +131,8 @@ NUMBER = re.compile(r"\d+(?:\.\d+)?")
 # `threshold: 1%  # drop`, a YAML list item `- lines: 90`), and the keys that name a threshold:
 # the whole key, so "highlight.js" is not "high", and "minimist" or "minReplicas" is not a
 # minimum. Not read: a key inside an inline object (`{ lines: 90 }`) or a flag
-# (`--cov-fail-under=90`); those are left to the reviewer, whose prompt makes any lowered
-# threshold a finding.
+# (`--cov-fail-under=90`); those are left to the reviewer, whose prompt makes a lowered or
+# removed threshold, in an inline object or a flag too, a finding (test-holds reads it there).
 KEY_NUMBER = re.compile(
     r"""^\s*(?:-\s+)?["']?([\w.-]+)["']?\s*[:=]\s*["']?\d+(?:\.\d+)?%?["']?\s*,?\s*(?:(?://|#).*)?$""")
 THRESHOLD_KEY = re.compile(

@@ -245,13 +245,22 @@ CASE="when the branch cannot be compared with main, the swap fails instead of re
 # would leave the branch's instruction files in place, so the step must fail (and Claude never runs, so
 # "Fail when Claude did not review" fails the run and comments).
 (cd "$W" && git checkout -q --orphan unrelated && git rm -rqf . && printf 'z\n' > z.txt && git add z.txt \
-  && git commit -qm unrelated && git push -q origin unrelated && git checkout -q feat)
+  && git commit -qm unrelated && git push -q origin unrelated && git checkout -q feat) 2>>"$T/docs2.log" \
+  || no "could not set up the unrelated base"
 rm -rf "$T/rt2"; mkdir -p "$T/rt2"
-if (cd "$W" && BASE=unrelated RUNNER_TEMP="$T/rt2" bash -e "$T/base-docs.sh" use) >"$T/docs2.log" 2>&1; then
+if (cd "$W" && BASE=unrelated RUNNER_TEMP="$T/rt2" bash -e "$T/base-docs.sh" use) >>"$T/docs2.log" 2>&1; then
   no "use exited 0: $(cat "$T/docs2.log")"
-else
+elif grep -qF "'origin/unrelated...HEAD']' returned non-zero" "$T/docs2.log" && [[ ! -s "$T/rt2/base-docs.list" ]] \
+  && [[ -z "$(cd "$W" && git status --porcelain)" ]]; then
   ok
+else
+  no "use failed for another reason, or swapped a file: $(cat "$T/docs2.log")"
 fi
+
+CASE="the reviewer is told a removed threshold, in an inline object or a flag too, is a finding"
+# holds.py leaves these to the reviewer; the prompt is what catches them.
+grep -A1 'lowers or removes a coverage, mutation or other threshold (in an inline object or a$' "$REVIEW" \
+  | grep -q 'command-line flag too)' && ok || no "agent-review.yml's prompt does not name a removed threshold"
 
 CASE="a submodule an instruction file names with @ is neither read nor swapped, and the review still runs"
 # git show cannot print a submodule (a gitlink, not a file), and a file written over its path
