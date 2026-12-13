@@ -7,13 +7,17 @@
 #     the plain update, and leaves a CLEAN one alone;
 #   - the plain update merges the default branch in with `gh pr update-branch`, as the owner
 #     (WORKFLOW_INSTALL_TOKEN, whose push starts the pull request's checks), and touches no label;
-#   - the wiring: the conflict agent never runs for an update, and the update job takes the
-#     pull request's lock.
+#   - the refresh (Kit #136), replayed on throwaway repositories: a branch from before a merge that
+#     added a golden file comes out green, main merged in and its golden files refreshed in one
+#     push; a refresh with lines from neither side is left out, the merge pushed plain (red) and a
+#     comment lists those lines; a patch touching .github/ is refused; without .github/agent-runner/refresh-generated the update is plain;
+#   - the wiring: the conflict agent never runs for an update, the update job takes the pull
+#     request's lock, the refresh job holds no secret, and the Kit's generated-merge.py is the template's.
 #
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
 # Nothing leaves this machine. The stand-in `gh` answers `pr list` with $PR_LIST and `pr view`
-# with $PR_STATE, fails `pr update-branch` when UPDATE_EXIT is set, and logs every call, with the
+# with $PR_STATE (and $PR_BRANCH for its branch), keeps the last comment's body in $T/gh.log.comment, fails `pr update-branch` when UPDATE_EXIT is set, and logs every call, with the
 # token it was given, to $T/gh.log.
 # Run by test-install-dry-run, which CI runs, after the golden files are checked.
 
@@ -31,8 +35,14 @@ cat > "$T/bin/gh" <<'GH'
 echo "gh $* [token=${GH_TOKEN:-}]" >> "$GH_LOG"
 case "$1 $2" in
   "pr list") printf '%s\n' "$PR_LIST" ;;
-  "pr view") echo "${PR_STATE:-OPEN}" ;;
+  "pr view")
+    case "$*" in
+      *headRefName,state*) printf 'branch=%s\nstate=%s\n' "${PR_BRANCH:-}" "${PR_STATE:-OPEN}" ;;
+      *headRefName*) echo "${PR_BRANCH:-}" ;;
+      *) echo "${PR_STATE:-OPEN}" ;;
+    esac ;;
   "pr update-branch") exit "${UPDATE_EXIT:-0}" ;;
+  "pr comment") while [[ $# -gt 0 ]]; do [[ "$1" == --body-file ]] && cp "$2" "$GH_LOG.comment"; shift; done ;;
 esac
 exit 0
 GH
@@ -74,8 +84,9 @@ runstep() {
 reset() {
   : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
-  export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR=""
-  unset PR_LIST PR_STATE UPDATE_EXIT
+  export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR="" RUN_URL=https://example.invalid/run
+  unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH
+  rm -rf "$T/pr" "$T/co" "$T/check" "$T/refresh" "$T/refresh.patch" "$GH_LOG.comment"
 }
 
 # --- find, on a push -------------------------------------------------------------------
@@ -135,6 +146,106 @@ reset; export PR=2 GH_TOKEN=owner UPDATE_EXIT=1
 runstep update "Merge the default branch in"
 case="update: an update GitHub refuses fails the job"
 [[ $code -ne 0 ]] && grep -q '::error::' "$T/out.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/out.log")"
+
+# --- the refresh of generated files (Kit #136) -------------------------------------------
+# A replay of #112: main adds a golden file (g/vercel.txt) after a pull request changed the template
+# every golden file is rendered from. The pull request's branch predates it, so a plain merge leaves
+# vercel.txt without the pull request's line, and the checks fail. Each repository is a bare
+# origin standing in for github.com/o/r; its hook renders g/<app>.txt from template.txt for each
+# app in apps.
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+git config --global advice.detachedHead false
+git config --global url."$T/origin.git".insteadOf https://github.com/o/r.git
+
+# replay [stale]: builds the origin. With stale, main also changes the template without refreshing
+# its golden files, so a refresh after the merge brings lines from neither side.
+replay() {
+  rm -rf "$T/origin.git" "$T/seed"
+  git init -q --bare "$T/origin.git"
+  git clone -q https://github.com/o/r.git "$T/seed" 2>/dev/null
+  (
+    set -e; cd "$T/seed"
+    mkdir -p .github/agent-runner g
+    cp "$RUNNER_DIR/templates/agent-runner/generated-merge.py" .github/agent-runner/
+    printf '#!/usr/bin/env bash\ncd "$(dirname "$0")/../.."\nwhile read -r app; do { echo "app: $app"; cat template.txt; } > "g/$app.txt"; done < apps\n' \
+      > .github/agent-runner/refresh-generated
+    chmod +x .github/agent-runner/refresh-generated
+    printf 'line one\nline two\nline three\nline four\nline five\n' > template.txt; echo node > apps
+    .github/agent-runner/refresh-generated; git add -A; git commit -qm base; git push -q origin main
+    git checkout -qb pr; printf 'line one\npr line\nline two\nline three\nline four\nline five\n' > template.txt
+    .github/agent-runner/refresh-generated; git commit -qam "the pull request's template change"; git push -q origin pr
+    git checkout -q main; echo vercel >> apps
+    .github/agent-runner/refresh-generated; git add -A; git commit -qm "add the vercel golden file"
+    if [[ "${1:-}" == stale ]]; then sed -i.bak 's/line five/line 5/' template.txt; rm template.txt.bak; git commit -qam "a template change, golden files not refreshed"; fi
+    git push -q origin main
+  ) >> "$T/out.log" 2>&1
+}
+
+# runjobs: the refresh job in a checkout of the pull request (as actions/checkout leaves it), its
+# patch handed on as the artifact, then the update job as the owner.
+runjobs() {
+  git clone -q https://github.com/o/r.git "$T/co" 2>/dev/null && git -C "$T/co" checkout -q pr
+  export PR=2 PR_BRANCH=pr HOOK=.github/agent-runner/refresh-generated
+  ( cd "$T/co" && GH_TOKEN="" runstep refresh "Merge the default branch in and refresh the generated files"; exit $code ); rcode=$?
+  mkdir -p "$T/refresh"; [[ -f "$T/refresh.patch" ]] && cp "$T/refresh.patch" "$T/refresh/"
+  GH_TOKEN=owner runstep update "Merge the default branch in"
+  git clone -q https://github.com/o/r.git "$T/check" 2>/dev/null && git -C "$T/check" checkout -q pr
+}
+
+reset; replay
+case="refresh: before the fix, a plain merge of main leaves the new golden file without the pull request's change (the red #112 caused)"
+( cd "$T/seed" && git checkout -q pr && git merge -q --no-edit main && .github/agent-runner/refresh-generated && ! git diff --quiet ) \
+  >> "$T/out.log" 2>&1 && pass "$case" || fail "$case" "$(cat "$T/out.log")"
+
+reset; replay; runjobs
+case="refresh: a branch from before a golden-adding merge is brought up to date with its golden files refreshed, green, in one push, no comment"
+[[ $rcode -eq 0 && $code -eq 0 ]] \
+  && ( cd "$T/check" && git merge-base --is-ancestor origin/main HEAD && .github/agent-runner/refresh-generated && git diff --quiet ) \
+  && grep -qx 'pr line' "$T/check/g/vercel.txt" && grep -qx 'app: vercel' "$T/check/g/vercel.txt" \
+  && [[ "$(git -C "$T/check" log -1 --format=%s)" == "chore: refresh the generated files after merging main" ]] \
+  && [[ "$(git -C "$T/check" log -1 --format=%an)" == "github-actions[bot]" ]] \
+  && ! grep -q '^gh pr update-branch' "$GH_LOG" && [[ ! -f "$GH_LOG.comment" ]] \
+  && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log"; git -C "$T/check" log --oneline -4 2>&1)"
+
+reset; replay stale; runjobs
+case="refresh: a refresh with lines from neither side is left out: main is merged in plain, so the checks go red, and a comment says which lines"
+[[ $rcode -eq 0 && $code -eq 0 ]] \
+  && ( cd "$T/check" && git merge-base --is-ancestor origin/main HEAD && [[ "$(git log -1 --format=%p | wc -w)" -eq 2 ]] \
+       && .github/agent-runner/refresh-generated && ! git diff --quiet ) \
+  && grep -q -- '+line 5' "$GH_LOG.comment" && grep -q -- '-line five' "$GH_LOG.comment" && ! grep -q 'pr line' "$GH_LOG.comment" \
+  && grep -q '^gh pr comment 2 --repo o/r' "$GH_LOG" \
+  && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$GH_LOG.comment" "$T/out.log" 2>&1)"
+
+reset; replay
+case="refresh: a patch that touches .github/ is refused, even with only the pull request's lines (the update pushes with a token that can write workflows)"
+out=$( cd "$T/seed" && git checkout -q pr && base=$(git merge-base pr main) \
+  && printf 'diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/x.yml\n@@ -0,0 +1 @@\n+pr line\n' > "$T/evil.patch" \
+  && python3 .github/agent-runner/generated-merge.py "$base" pr "$T/evil.patch" 2>&1 ); rc=$?
+[[ $rc -eq 1 && "$out" == *".github/workflows/x.yml"* ]] && pass "$case" || fail "$case" "exit $rc: $out"
+
+reset; replay; ( cd "$T/seed" && git checkout -q main && git rm -q .github/agent-runner/refresh-generated && git commit -qm "no hook" && git push -q origin main ) >> "$T/out.log" 2>&1
+runjobs
+case="refresh: without the hook on the default branch there is no patch, and the update is the plain gh pr update-branch"
+[[ $rcode -eq 0 && $code -eq 0 && ! -s "$T/refresh.patch" ]] && grep -qx 'gh pr update-branch 2 --repo o/r \[token=owner\]' "$GH_LOG" \
+  && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+case="wiring: the refresh job, which runs the pull request's code, holds no secret and no write token, and keeps no credentials in its checkout"
+rjob=$(wf jobs refresh)
+[[ "$rjob" != *secrets.* && "$(wf jobs refresh permissions contents)" == read && "$(wf jobs refresh permissions)" != *write* ]] \
+  && python3 -c 'import json,sys; j=json.loads(sys.argv[1]); c=[s for s in j["steps"] if s.get("uses","").startswith("actions/checkout")]; assert c and all(s["with"]["persist-credentials"] is False for s in c)' "$rjob" \
+  && pass "$case" || fail "$case" "$rjob"
+
+case="wiring: the Kit's .github/agent-runner/generated-merge.py is the template's"
+cmp -s "$RUNNER_DIR/templates/agent-runner/generated-merge.py" "$RUNNER_DIR/../../.github/agent-runner/generated-merge.py" \
+  && pass "$case" || fail "$case" "copy templates/agent-runner/generated-merge.py to .github/agent-runner/"
+
+case="wiring: the update waits for the refresh but runs when it fails, and reads generated-merge.py from the default branch"
+needs=$(wf jobs update needs); uif=$(wf jobs update if); urun=$(wf jobs update steps "Merge the default branch in" run)
+[[ "$needs" == *refresh* && "$uif" == *'!cancelled()'* && "$urun" == *'git show "origin/$DEFAULT_BRANCH:.github/agent-runner/generated-merge.py"'* ]] \
+  && pass "$case" || fail "$case" "needs: $needs"$'\n'"if: $uif"
 
 # --- the wiring ---------------------------------------------------------------------------
 case="wiring: the update's only step with the owner's token is the merge, and the job holds the pull request's lock"

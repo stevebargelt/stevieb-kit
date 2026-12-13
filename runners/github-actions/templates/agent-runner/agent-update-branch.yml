@@ -15,6 +15,14 @@ name: Agent update branch
 # request opens or gets the agent-review label, does not run again, because a clean merge brings
 # in only what was already reviewed on the default branch.
 #
+# A repository whose files are generated from its sources (golden files, snapshots) commits an
+# executable .github/agent-runner/refresh-generated that writes them again. Then the refresh job
+# merges the default branch in and runs it, with no secret, and the update pushes the merge and
+# the refreshed files together, but only when the refresh is exactly the merge of both sides: every
+# line it adds or removes is one the pull request itself added or removed
+# (.github/agent-runner/generated-merge.py). Anything else is left out and the pull request is
+# commented on, so it goes red with the reason instead of waiting for an @claude to refresh it.
+#
 # A pull request that had already passed review goes back through it: the agent turns
 # auto-merge off and adds agent-review, so a fresh reviewer checks the resolution
 # before anything merges. "Run workflow" with a pull request number does one by hand.
@@ -117,10 +125,75 @@ jobs:
           done
           echo "prs=[]" >> "$GITHUB_OUTPUT"
 
-  # A behind pull request: merge the default branch in, no agent (see the top of this file).
-  update:
+  # A behind pull request, in a repository that regenerates files from its sources: merge the
+  # default branch in on a runner that holds no secret and no write token, run the repository's
+  # .github/agent-runner/refresh-generated (the pull request's code, so nothing here can be
+  # leaked), and hand the update job what it changed (Kit #136). Without the hook on the default
+  # branch, or when the merge or the hook fails, the patch is empty and the update is plain.
+  refresh:
     needs: find
     if: github.event.inputs.update == 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.inputs.pr }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      HOOK: .github/agent-runner/refresh-generated
+    steps:
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh pr view "$PR" --repo "$REPO" --json headRefName,state \
+            --jq '"branch=\(.headRefName)\nstate=\(.state)"' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        if: steps.pr.outputs.state == 'OPEN'
+        with:
+          ref: ${{ steps.pr.outputs.branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge the default branch in and refresh the generated files
+        if: steps.pr.outputs.state == 'OPEN'
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/refresh.patch"
+          if ! git cat-file -e "origin/$DEFAULT_BRANCH:$HOOK" 2>/dev/null; then
+            echo "No $HOOK on $DEFAULT_BRANCH: nothing to refresh"; exit 0
+          fi
+          if ! git -c user.name=agent-update-branch -c user.email=agent-update-branch@users.noreply.github.com \
+               merge -q --no-edit "origin/$DEFAULT_BRANCH"; then
+            echo "::warning::#$PR does not merge cleanly with $DEFAULT_BRANCH, so nothing is refreshed"; exit 0
+          fi
+          if ! "./$HOOK"; then
+            echo "::warning::$HOOK failed after the merge, so nothing is refreshed and the update is plain"; exit 0
+          fi
+          git add -A
+          git diff --cached --no-color --no-ext-diff --binary > "$RUNNER_TEMP/refresh.patch"
+          echo "The refresh changed: $(git diff --cached --name-only | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.pr.outputs.state == 'OPEN'
+        with:
+          name: refresh-${{ github.run_id }}
+          path: ${{ runner.temp }}/refresh.patch
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # A behind pull request: merge the default branch in, no agent (see the top of this file). With a
+  # refresh patch, the merge is made in a fresh clone, the patch is taken only when it is exactly
+  # the merge of both sides (generated-merge.py, read from the default branch), and both are pushed
+  # at once; a patch with anything beyond both sides is left out, so the pull request goes red,
+  # and a comment says why.
+  update:
+    needs: [find, refresh]
+    if: "!cancelled() && github.event.inputs.update == 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''"
     concurrency:
       group: agent-pr-${{ github.event.inputs.pr }}
       cancel-in-progress: false
@@ -129,11 +202,19 @@ jobs:
     env:
       REPO: ${{ github.repository }}
       PR: ${{ github.event.inputs.pr }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: refresh-${{ github.run_id }}
+          path: ${{ runner.temp }}/refresh
+
       # The only step given the owner's token.
       - name: Merge the default branch in
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           if [[ -z "${GH_TOKEN:-}" ]]; then
@@ -142,11 +223,42 @@ jobs:
           fi
           state=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
           [[ "$state" == OPEN ]] || { echo "#$PR is $state: nothing to update"; exit 0; }
-          if ! gh pr update-branch "$PR" --repo "$REPO"; then
-            echo "::error::GitHub refused to update #$PR's branch; the next push to the default branch finds it again (conflicting, it goes to the agent)"
+          patch="$RUNNER_TEMP/refresh/refresh.patch"
+          if [[ ! -s "$patch" ]]; then
+            if ! gh pr update-branch "$PR" --repo "$REPO"; then
+              echo "::error::GitHub refused to update #$PR's branch; the next push to the default branch finds it again (conflicting, it goes to the agent)"
+              exit 1
+            fi
+            echo "Merged the default branch into #$PR; its checks run on the new head" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The refresh changed generated files: merge here, so the merge and the refresh go up together.
+          branch=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)
+          gh auth setup-git
+          git clone -q --no-tags "https://github.com/$REPO.git" "$RUNNER_TEMP/pr"
+          cd "$RUNNER_TEMP/pr"
+          git checkout -q "$branch"
+          export GIT_AUTHOR_NAME="github-actions[bot]" GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          head=$(git rev-parse HEAD)
+          base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
+          if ! git merge -q --no-edit "origin/$DEFAULT_BRANCH"; then
+            echo "::error::#$PR no longer merges cleanly with $DEFAULT_BRANCH; the next push to the default branch sends it to the agent"
             exit 1
           fi
-          echo "Merged the default branch into #$PR; its checks run on the new head" | tee -a "$GITHUB_STEP_SUMMARY"
+          git show "origin/$DEFAULT_BRANCH:.github/agent-runner/generated-merge.py" > "$RUNNER_TEMP/generated-merge.py"
+          if why=$(python3 "$RUNNER_TEMP/generated-merge.py" "$base" "$head" "$patch" 2>&1) && git apply --index "$patch"; then
+            git commit -q -m "chore: refresh the generated files after merging $DEFAULT_BRANCH"
+            git push -q origin "HEAD:$branch"
+            echo "Merged the default branch into #$PR and refreshed its generated files; its checks run on the new head" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git push -q origin "HEAD:$branch"
+          [[ -n "$why" ]] || why="The refresh no longer applies to the branch, which moved after it ran."
+          printf 'Merged %s in, but left its generated files as the merge made them, so the checks may fail: the refresh (%s) is not only the merge of both sides.\n\n```\n%s\n```\n\nRun the refresh here, read what it changes, and commit it if it is meant. %s\n' \
+            "$DEFAULT_BRANCH" '.github/agent-runner/refresh-generated' "$why" "$RUN_URL" > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
+          echo "::warning::Merged the default branch into #$PR without the refresh: it is beyond both sides" | tee -a "$GITHUB_STEP_SUMMARY"
 
   resolve:
     needs: find
@@ -204,7 +316,7 @@ jobs:
             1. `git fetch origin` and merge `origin/${{ github.event.repository.default_branch }}` into this branch.
             2. Resolve every conflict so both sides keep working: what the default branch gained, and what this
                pull request adds (`gh pr view ${{ matrix.pr }}` says what that is). Never drop either side's change.
-            3. Run the checks AGENTS.md lists for CI and fix what fails. Commit the merge and push.
+            3. When `.github/agent-runner/refresh-generated` exists, run it and read what it changes. Run the checks AGENTS.md lists for CI and fix what fails. Commit the merge and push.
             4. Comment on the pull request: which files conflicted and how you resolved each.
             5. ${{ github.event.inputs.review == 'true' && format('Its review is due again. Only once the merge is pushed, run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `gh pr edit {0} --add-label agent-review`.', matrix.pr) || steps.pr.outputs.draft == 'false' && format('It had already passed review, so send it back: run `gh pr merge {0} --disable-auto` (ignore an error if auto-merge was off), then `gh pr edit {0} --add-label agent-review`.', matrix.pr) || 'It is still a draft; the review that is due will see the merge.' }}
 

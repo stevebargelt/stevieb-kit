@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# refresh-generated — writes the Kit's generated files again from their sources: the installer's
+# golden files (runners/github-actions/test/golden/). agent-update-branch.yml runs it after merging
+# main into a pull request that is behind, and takes what it changes only when that is exactly
+# the merge of both sides (.github/agent-runner/generated-merge.py).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+runners/github-actions/bin/test-install-dry-run --update > /dev/null
