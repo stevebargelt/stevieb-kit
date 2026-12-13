@@ -317,7 +317,7 @@ reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comme
 IOS_PATHS='^ios/|^api-spec/'
 ios_hold() { # <MACOS_PATHS> <files> <body> -> the hold reason
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-    PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" MACOS_PATHS="$1" FILES="$2" BODY="$3" bash "$T/hold.sh" 2>>"$T/step.log")
+    PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" MACOS_PATHS="$1" FILES="$2" BODY="$3" bash "$T/hold.sh" 2>>"$T/step.log")
 }
 EV=$'Closes #1\n\n## Evidence\n'
 CASE="the iOS hold holds an iOS source change with no verify line"
