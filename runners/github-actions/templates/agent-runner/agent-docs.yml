@@ -24,6 +24,10 @@ jobs:
       pull-requests: write
       id-token: write
       actions: read
+      # wait-checks.sh reads checks with this token (CHECKS_TOKEN): the Claude App's gets 403 on a private repository.
+      # `gh pr checks` reads check runs and commit statuses, so it needs both.
+      checks: read
+      statuses: read
     concurrency:
       group: agent-docs
       cancel-in-progress: false
@@ -47,6 +51,8 @@ jobs:
       - id: claude
         if: steps.map.outputs.present == 'true'
         uses: anthropics/claude-code-action@v1
+        env:
+          CHECKS_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           plugin_marketplaces: |
