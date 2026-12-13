@@ -606,7 +606,8 @@ jobs:
           # CLAUDE.local.md, everything under .claude/ (rules, skills that could shadow
           # code-review, settings.json and its hooks, agents, commands), .mcp.json, and every file
           # those Markdown files import with @path (relative to the importing file, followed on
-          # through what it imports, never inside a code span or block). Each review runs with
+          # through what it imports, never inside a code span or fenced block; an indented block
+          # or an HTML comment still counts, the safe side to err on). Each review runs with
           # the base branch's copies of the ones the pull request changes ("use"): written over
           # the branch's (or removed, where the base has none), and hidden from git (skip-worktree,
           # or info/exclude for one the base has and the branch deleted), so the reviewer's commits
