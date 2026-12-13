@@ -27,6 +27,10 @@ name: CI
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
 #     review reads its rules, and the instruction files the pull request changes, from main
 #     (runners/github-actions/bin/test-holds);
+#   - the runner's request-review.sh, against a stand-in `gh`, adds agent-review only when no
+#     agent-review run for the pull request is queued or in progress, its installed copy matches
+#     the template, and the installer and the agent workflows call it
+#     (runners/github-actions/bin/test-request-review);
 #   - the runner's automerge-rule.sh, against a stand-in `gh` and throwaway repositories, lets
 #     AGENT_AUTOMERGE decide until the Verification setup's Doctor first passes, then merges only on
 #     a passing, current Doctor run and holds with the reason otherwise
@@ -98,6 +102,8 @@ jobs:
         run: runners/github-actions/bin/test-owner-checks
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
+      - name: request-review test
+        run: runners/github-actions/bin/test-request-review
       - name: automerge-rule test
         run: runners/github-actions/bin/test-automerge-rule
       - name: agent-settings test
