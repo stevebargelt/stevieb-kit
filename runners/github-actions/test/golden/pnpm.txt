@@ -622,9 +622,10 @@ jobs:
           set -euo pipefail
           list="$RUNNER_TEMP/base-docs.list"
           exclude="$(git rev-parse --git-path info/exclude)"
-          # The path as an info/exclude pattern: glob characters escaped, so "d[1]/AGENTS.md"
-          # matches itself only and never lets git see the base copy as a change.
-          pattern() { printf '/%s\n' "$(printf '%s' "$1" | sed 's/[][*?\\]/\\&/g')"; }
+          # The path as an info/exclude pattern: glob characters and a trailing space escaped
+          # (git drops an unescaped one), so "d[1]/AGENTS.md" or ".claude/notes " matches itself
+          # only and never lets git see the base copy as a change.
+          exclude_pattern() { printf '/%s\n' "$(printf '%s' "$1" | sed 's/[][*?\\]/\\&/g; s/ $/\\ /')"; }
           case "$1" in
             use)
               git fetch -q origin "$BASE"
@@ -670,7 +671,7 @@ jobs:
                 if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
                   git update-index --skip-worktree -- "$f"
                 else
-                  pattern "$f" >> "$exclude"
+                  exclude_pattern "$f" >> "$exclude"
                 fi
                 if git cat-file -e "origin/$BASE:$f" 2>/dev/null; then
                   mkdir -p "$(dirname "$f")"; git show "origin/$BASE:$f" > "$f"
@@ -686,7 +687,7 @@ jobs:
                 git update-index --no-skip-worktree -- "$f" 2>/dev/null || true
                 git checkout -q HEAD -- "$f" 2>/dev/null || rm -f "$f"
                 if [[ -f "$exclude" ]]; then
-                  grep -vxF -- "$(pattern "$f")" "$exclude" > "$exclude.tmp" || true; mv "$exclude.tmp" "$exclude"
+                  grep -vxF -- "$(exclude_pattern "$f")" "$exclude" > "$exclude.tmp" || true; mv "$exclude.tmp" "$exclude"
                 fi
               done < "$list"
               rm -f "$list"
