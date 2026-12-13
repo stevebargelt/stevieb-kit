@@ -1320,6 +1320,8 @@ name: Agent update branch
 # hold and no review queued or running):
 # a plain `gh pr update-branch`, no agent run, made with the Claude GitHub App's token,
 # because a push made with GITHUB_TOKEN starts no CI and its required check would never run.
+# When main brings in workflow changes (an install commit), which GitHub refuses the App,
+# the owner's WORKFLOW_INSTALL_TOKEN makes the update instead.
 # One that changes .github/workflows/ is left behind and the run says so: its review would
 # skip on the updated branch (Kit #103).
 #
@@ -1392,6 +1394,9 @@ jobs:
       - id: find
         env:
           APP_TOKEN: ${{ steps.app.outputs.token }}
+          # The owner's token, for an update the App is refused (see the loop below). Only this
+          # step gets it.
+          INSTALL_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
         run: |
           set -euo pipefail
           if [[ -n "${ONE:-}" ]]; then
@@ -1433,16 +1438,21 @@ jobs:
             if [[ "$(jq -r .workflows <<<"$b")" == true ]]; then
               echo "::notice::#$n is behind but changes .github/workflows/, so it is not updated: its review would skip on the updated branch (Kit #103). Stage the workflow under .github/staged-workflows/ instead, or update it by hand."
               echo "Not updated #$n: it changes .github/workflows/" >> "$GITHUB_STEP_SUMMARY"
-            elif [[ -z "${APP_TOKEN:-}" ]]; then
-              echo "Not updated #$n: no Claude GitHub App token" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [[ -z "${APP_TOKEN:-}${INSTALL_TOKEN:-}" ]]; then
+              echo "Not updated #$n: no Claude GitHub App token and no WORKFLOW_INSTALL_TOKEN" | tee -a "$GITHUB_STEP_SUMMARY"
             elif [[ "$(jq -r .automerge <<<"$b")" != true ]] \
               && [[ "$(gh run list --repo "$REPO" --workflow agent-review.yml --branch "$(jq -r .headRefName <<<"$b")" --limit 20 \
                        --json status --jq 'map(select(.status != "completed")) | length' 2>/dev/null || echo unknown)" != 0 ]]; then
               # The label is gone once its review starts; an update mid-review would collide with
               # the reviewer's push, and its hold rule would count main's commits as review fixes.
               echo "Not updated #$n: its review is running or queued" | tee -a "$GITHUB_STEP_SUMMARY"
-            elif GH_TOKEN="$APP_TOKEN" gh pr update-branch "$n" --repo "$REPO"; then
+            elif [[ -n "${APP_TOKEN:-}" ]] && GH_TOKEN="$APP_TOKEN" gh pr update-branch "$n" --repo "$REPO"; then
               echo "Updated #$n with $DEFAULT_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
+            # GitHub refuses the App a merge that brings main's .github/workflows/ changes (an
+            # install commit) into the branch, and every later update would carry them too, so the
+            # owner's token (Workflows: write; its push starts CI) makes that one.
+            elif [[ -n "${INSTALL_TOKEN:-}" ]] && GH_TOKEN="$INSTALL_TOKEN" gh pr update-branch "$n" --repo "$REPO"; then
+              echo "Updated #$n with $DEFAULT_BRANCH, with WORKFLOW_INSTALL_TOKEN (the App was refused)" | tee -a "$GITHUB_STEP_SUMMARY"
             else
               echo "::warning::Could not update #$n with $DEFAULT_BRANCH (gh pr update-branch $n)"
               echo "Could not update #$n" >> "$GITHUB_STEP_SUMMARY"

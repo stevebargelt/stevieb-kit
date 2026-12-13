@@ -11,11 +11,13 @@
 #   a draft                       nothing
 #   changes .github/workflows/    not updated, and the run says so
 #   no auto-merge, review due     nothing: an update mid-review collides with the reviewer
+#   the App's update refused      updated with the owner's WORKFLOW_INSTALL_TOKEN
 #
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
 # Nothing leaves this machine. The stand-in `gh` answers `pr list` with $PR_LIST and fails
-# `pr update-branch` when UPDATE_EXIT is set; `run list` prints $RUNS (the --jq count of
+# `pr update-branch` when UPDATE_EXIT is set, or when it runs with the token in REFUSE_TOKEN (GitHub
+# refusing the App a merge that brings main's workflow changes); `run list` prints $RUNS (the --jq count of
 # unfinished reviews, 0 by default) or fails when RUNS_FAIL is set. It logs each call with the
 # GH_TOKEN it ran with.
 # The stand-in `curl` answers the OIDC request and the token exchange (no token when NO_APP is
@@ -34,7 +36,7 @@ cat > "$T/bin/gh" <<'GH'
 echo "GH_TOKEN=$GH_TOKEN gh $*" >> "$GH_LOG"
 case "$1 $2" in
   "pr list") printf '%s\n' "$PR_LIST" ;;
-  "pr update-branch") exit "${UPDATE_EXIT:-0}" ;;
+  "pr update-branch") [[ -n "${REFUSE_TOKEN:-}" && "$GH_TOKEN" == "$REFUSE_TOKEN" ]] && exit 1; exit "${UPDATE_EXIT:-0}" ;;
   "run list") [[ -n "${RUNS_FAIL:-}" ]] && exit 1; echo "${RUNS:-0}" ;;
 esac
 exit 0
@@ -85,7 +87,8 @@ for line in open(sys.argv[1]):
     elif on and not line.startswith("note: "):
         text.append(line)
 steps = yaml.safe_load("".join(text))["jobs"]["find"]["steps"]
-print([s for s in steps if s.get("id") == "find"][0].get("env", {}).get("APP_TOKEN", ""))
+env = [s for s in steps if s.get("id") == "find"][0].get("env", {})
+print(env.get("APP_TOKEN", ""), env.get("INSTALL_TOKEN", ""))
 PY
 )"
 
@@ -96,7 +99,7 @@ push() {
   export GH_TOKEN=workflow-token REPO=o/r DEFAULT_BRANCH=main ONE="" MACOS_RUNNER="" MACOS_PATHS=""
   export ACTIONS_ID_TOKEN_REQUEST_URL="https://oidc.invalid/token?x=1" ACTIONS_ID_TOKEN_REQUEST_TOKEN=req
   bash --noprofile --norc -eo pipefail "$T/app.sh" >> "$T/out.log" 2>&1
-  APP_TOKEN="$(sed -n 's/^token=//p' "$T/output")" bash --noprofile --norc -eo pipefail "$T/find.sh" >> "$T/out.log" 2>&1
+  APP_TOKEN="$(sed -n 's/^token=//p' "$T/output")" INSTALL_TOKEN="${OWNER_TOKEN:-}" bash --noprofile --norc -eo pipefail "$T/find.sh" >> "$T/out.log" 2>&1
   code=$?
 }
 pr() { # number mergeable mergeStateStatus isDraft autoMerge(true|false) [labels csv] [file]
@@ -108,9 +111,9 @@ pr() { # number mergeable mergeStateStatus isDraft autoMerge(true|false) [labels
 }
 show() { cat "$T/out.log" "$GH_LOG" "$T/summary"; }
 
-case="wiring: the token step runs on a push, and find gets its token"
-[[ "$app_if" == "github.event_name == 'push'" && "$find_token" == '${{ steps.app.outputs.token }}' && -s "$T/app.sh" && -s "$T/find.sh" ]] \
-  && pass "$case" || fail "$case" "if: $app_if, APP_TOKEN: $find_token"
+case="wiring: the token step runs on a push, and find gets its token and the owner's"
+[[ "$app_if" == "github.event_name == 'push'" && "$find_token" == '${{ steps.app.outputs.token }} ${{ secrets.WORKFLOW_INSTALL_TOKEN }}' && -s "$T/app.sh" && -s "$T/find.sh" ]] \
+  && pass "$case" || fail "$case" "if: $app_if, APP_TOKEN INSTALL_TOKEN: $find_token"
 
 push "[$(pr 5 MERGEABLE BEHIND false true)]"
 case="a BEHIND pull request with auto-merge on is updated with the App's token"
@@ -170,5 +173,21 @@ case="without the App's token, behind ones wait with a warning and conflicting o
 [[ $code -eq 0 ]] && ! grep -q 'pr update-branch' "$GH_LOG" && grep -q "::warning::Could not get the Claude GitHub App's token" "$T/out.log" \
   && grep -q 'Not updated #15: no Claude GitHub App token' "$T/summary" && grep -q 'workflow run .* -f pr=16' "$GH_LOG" \
   && ! grep -q 'token=' "$T/output" && pass "$case" || fail "$case" "$(show)"
+
+REFUSE_TOKEN=app-token OWNER_TOKEN=owner-token push "[$(pr 20 MERGEABLE BEHIND false true)]"
+case="when GitHub refuses the App's update (main brought workflow changes), the owner's token makes it"
+[[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=app-token gh pr update-branch 20 --repo o/r' "$GH_LOG" \
+  && grep -qx 'GH_TOKEN=owner-token gh pr update-branch 20 --repo o/r' "$GH_LOG" \
+  && grep -q 'Updated #20 with main, with WORKFLOW_INSTALL_TOKEN' "$T/summary" && ! grep -q '::warning::Could not update' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(show)"
+
+REFUSE_TOKEN=app-token push "[$(pr 21 MERGEABLE BEHIND false true)]"
+case="when GitHub refuses the App's update and there is no owner's token, the run warns"
+[[ $code -eq 0 ]] && grep -q '::warning::Could not update #21' "$T/out.log" && ! grep -q 'GH_TOKEN= gh pr update-branch' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(show)"
+
+NO_APP=1 OWNER_TOKEN=owner-token push "[$(pr 22 MERGEABLE BEHIND false true)]"
+case="without the App's token, the owner's token updates a behind pull request"
+[[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=owner-token gh pr update-branch 22 --repo o/r' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
 
 exit $(( fails > 0 ))
