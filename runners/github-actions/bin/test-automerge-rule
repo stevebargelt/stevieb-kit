@@ -59,6 +59,15 @@ check "Doctor passed once, the skill removed: holds naming the missing skill" ba
 check "a run still in progress does not count as the latest" skill "" \
   "[{\"status\":\"in_progress\",\"conclusion\":\"\",\"createdAt\":\"2026-12-11T10:00:00Z\"},$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" ""
 check "gh fails: holds, never the old rule" skill true fail "unknown" "could not be read"
+# The skill changed on BASE (origin/main) after this branch was cut, and the Doctor has not run since.
+git clone -q "$T/skill" "$T/behind"
+( cd "$T/behind" && echo doctor2 > .claude/skills/verify-app/SKILL.md && git add -A \
+  && GIT_COMMITTER_DATE="2026-12-11T06:00:00Z" GIT_AUTHOR_DATE="2026-12-11T06:00:00Z" git commit -q -m skill2 \
+  && git update-ref refs/remotes/origin/main HEAD && git reset -q --hard HEAD~1 )
+check "the skill changed on the base branch after the last pass: holds as stale" behind "" \
+  "[$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "changed after its last passing Doctor"
+check "a pass after the base branch's change: merges" behind "" \
+  "[$(run_ok 2026-12-11T07:00:00Z)]" "Verification setup" ""
 fifty=$(for _ in $(seq 50); do printf '%s,' "$(run_failed 2026-12-11T09:00:00Z)"; done)
 check "a pass older than the last 50 runs still switches the rule over" skill true \
   "[${fifty}$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "did not pass \(failure\)"

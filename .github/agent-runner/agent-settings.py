@@ -91,6 +91,15 @@ def gh_json(*args):
 def describe(repo, variables):
     """The repository's description, the same shape a --have file holds."""
     r = gh_json("api", f"repos/{repo}") or {}
+    if r.get("allow_auto_merge") is None:
+        # REST can leave allow_auto_merge out for a token without admin rights; GraphQL's
+        # autoMergeAllowed needs read access alone, so the weekly check's GITHUB_TOKEN can compare it.
+        owner, _, name = repo.partition("/")
+        q = gh_json("api", "graphql", "-f", "query=query($o:String!,$n:String!){repository(owner:$o,name:$n){autoMergeAllowed}}",
+                    "-f", f"o={owner}", "-f", f"n={name}")
+        allowed = ((q or {}).get("data") or {}).get("repository") or {}
+        if isinstance(allowed.get("autoMergeAllowed"), bool):
+            r = {**r, "allow_auto_merge": allowed["autoMergeAllowed"]}
     branch = r.get("default_branch", "main")
     b = gh_json("api", f"repos/{repo}/branches/{branch}")
     rules = gh_json("api", f"repos/{repo}/rules/branches/{branch}")
@@ -142,11 +151,17 @@ def differences(repo, w, h):
             args = " ".join(f"-f 'contexts[]={c}'" for c in missing)
             out.append((f"{branch} does not require the check{'s' if len(missing) > 1 else ''} {', '.join(missing)}",
                         f"gh api -X POST repos/{repo}/branches/{branch}/protection/required_status_checks/contexts {args}"))
-    if h["labels"] is not None:
+    if not w["required_checks"]:
+        out.append(("ci.yml has no jobs to require (the default branch's .github/workflows/ci.yml is missing or empty)", None))
+    if h["labels"] is None:
+        out.append(("labels: could not be read with this token", None))
+    else:
         for name, color, desc in LABELS:
             if name not in h["labels"]:
                 out.append((f"label {name} is missing", f"gh label create {name} --repo {repo} --color {color} --description \"{desc}\""))
-    if h["variables"] is not None:
+    if h["variables"] is None:
+        out.append(("variables: could not be read with this token", None))
+    else:
         for var in w["variables"]:
             if not h["variables"].get(var):
                 out.append((f"variable {var} is not set (the verify identity needs it)", f"gh variable set {var} --repo {repo} --body <value>"))
@@ -164,21 +179,34 @@ def issue_body(repo, diffs):
     return "\n".join(lines) + "\n"
 
 
-def file_issue(repo, body, dry):
+def open_drift_issues(repo):
+    """The numbers of the open drift issues, or None when they could not be read."""
     found = gh_json("issue", "list", "--repo", repo, "--state", "open", "--search", f'"{TITLE}" in:title',
-                    "--json", "number,title") if not dry else None
-    number = next((i["number"] for i in found or [] if i["title"] == TITLE), None)
+                    "--json", "number,title")
+    return None if found is None else [i["number"] for i in found if i["title"] == TITLE]
+
+
+def file_issue(repo, body, dry):
     if dry:
         print(f"would file or update the issue \"{TITLE}\" (ready-for-human):\n")
         print(body)
         return True
-    # A failed write fails the run: a green check that filed nothing hides the drift.
+    # A failed read or write fails the run: a green check that filed nothing hides the drift, and
+    # an unread list would file a second issue beside the open one.
+    found = open_drift_issues(repo)
+    if found is None:
+        print(f"could not read the open issues titled \"{TITLE}\"")
+        return False
+    number = found[0] if found else None
     if number:
         if gh("issue", "edit", str(number), "--repo", repo, "--body", body) is None:
             print(f"could not update #{number}")
             return False
         print(f"updated #{number}")
     else:
+        # The label may be one of the drifted settings: create it first, or the issue cannot be filed.
+        name, color, desc = next(l for l in LABELS if l[0] == "ready-for-human")
+        gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc)
         url = gh("issue", "create", "--repo", repo, "--title", TITLE, "--label", "ready-for-human", "--body", body)
         if url is None:
             print(f"could not file the issue \"{TITLE}\"")
@@ -216,8 +244,9 @@ def main():
             elif a.dry_run:
                 print(f"settings: {what}; would run: {fix}")
             else:
-                ok = subprocess.run(fix, shell=True, capture_output=True).returncode == 0
-                print(f"settings: {what}; {'fixed' if ok else 'could not fix, run: ' + fix}")
+                p = subprocess.run(fix, shell=True, capture_output=True, text=True)
+                why = (p.stderr.strip().splitlines() or ["no error output"])[-1]
+                print(f"settings: {what}; {'fixed' if p.returncode == 0 else f'could not fix ({why}), run: ' + fix}")
         if not diffs:
             print("settings: as the runner needs them")
         return 0
@@ -231,11 +260,15 @@ def main():
         elif a.dry_run:
             print(f"would close the issue \"{TITLE}\" if one is open")
         else:
-            for i in gh_json("issue", "list", "--repo", a.repo, "--state", "open", "--search", f'"{TITLE}" in:title',
-                             "--json", "number,title") or []:
-                if i["title"] == TITLE:
-                    gh("issue", "close", str(i["number"]), "--repo", a.repo, "--comment", "The weekly settings check found no drift.")
-                    print(f"closed #{i['number']}")
+            found = open_drift_issues(a.repo)
+            if found is None:
+                print(f"could not read the open issues titled \"{TITLE}\", so none was closed")
+                return 1
+            for n in found:
+                if gh("issue", "close", str(n), "--repo", a.repo, "--comment", "The weekly settings check found no drift.") is None:
+                    print(f"could not close #{n}")
+                    return 1
+                print(f"closed #{n}")
         return 0
     return 0 if file_issue(a.repo, issue_body(a.repo, diffs), a.dry_run) else 1
 
