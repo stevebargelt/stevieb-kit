@@ -13,7 +13,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 # The stand-in: reads and writes $S/<setting>, logs every write to $S/calls. A file $S/stuck makes the
 # writes do nothing, as when a setting does not take; a file $S/refuse makes them fail, as GitHub does for a
-# token that is not an admin.
+# token that is not an admin. A file $S/unreadable makes the read fail; $S/garbled makes it answer with no JSON.
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 S="$GH_STATE"
@@ -27,6 +27,8 @@ if [[ "$1 $2" == "api graphql" ]]; then
     [[ -f "$S/stuck" ]] || { echo COLLABORATORS_ONLY > "$S/issues"; echo COLLABORATORS_ONLY > "$S/pulls"; }
     echo '{"data":{"updateRepository":{"repository":{"id":"R_1"}}}}'
   else
+    [[ -f "$S/unreadable" ]] && { echo "gh: Could not resolve to a Repository with the name 'owner/app'. (HTTP 404)" >&2; exit 1; }
+    [[ -f "$S/garbled" ]] && { echo '<html>502 Bad Gateway</html>'; exit 0; }
     ability=null
     [[ "$(g limit)" != NO_LIMIT ]] && ability="{\"limit\":\"$(g limit)\",\"expiresAt\":$(j "$(g expires)"),\"origin\":\"$(g origin)\"}"
     echo "{\"data\":{\"repository\":{\"id\":\"R_1\",\"visibility\":\"$(g vis)\",\"issueCreationPolicy\":\"$(g issues)\",\"pullRequestCreationPolicy\":\"$(g pulls)\",\"interactionAbility\":$ability}}}"
@@ -45,8 +47,8 @@ chmod +x "$T/bin/gh"
 FAILED=0
 n=0
 # A case: its name, the starting settings (vis issues pulls limit expires origin), extra args, the
-# exit code wanted, and patterns: "calls:<text>" must equal the logged writes ("" for none), any
-# other pattern must be a line of the output.
+# exit code wanted, and patterns: "calls:<text>" must equal the logged writes ("" for none),
+# "lines:<n>" is how many lines it prints, any other pattern must be a line of the output.
 lockdown_case() {
   local name="$1" start="$2" args="$3" want_rc="$4"; shift 4
   local S="$T/state$((n++))" out rc p ok=1
@@ -56,11 +58,15 @@ lockdown_case() {
   echo "$limit" > "$S/limit"; echo "$expires" > "$S/expires"; echo "$origin" > "$S/origin"
   [[ "$name" == *"does not take"* ]] && touch "$S/stuck"
   [[ "$name" == *"refuses"* ]] && touch "$S/refuse"
+  [[ "$name" == *"cannot be read"* ]] && touch "$S/unreadable"
+  [[ "$name" == *"no JSON"* ]] && touch "$S/garbled"
   # shellcheck disable=SC2086  # $args is empty or --dry-run
   out="$(GH_STATE="$S" LOCKDOWN_NOW=2026-12-11T00:00:00Z PATH="$T/bin:$PATH" "$RUNNER_DIR/bin/repo-lockdown" owner/app $args 2>&1)"; rc=$?
   (( rc == want_rc )) || ok=0
+  grep -q Traceback <<<"$out" && ok=0
   for p in "$@"; do
     if [[ "$p" == calls:* ]]; then [[ "$(cat "$S/calls")" == "${p#calls:}" ]] || ok=0
+    elif [[ "$p" == lines:* ]]; then [[ "$(wc -l <<<"$out" | tr -d ' ')" == "${p#lines:}" ]] || ok=0
     else grep -qxF -- "$p" <<<"$out" || ok=0; fi
   done
   if (( ok )); then echo "ok    $name"
@@ -124,5 +130,13 @@ lockdown_case "a call GitHub refuses still tries the other, then the read back n
   "lockdown: FAILED: the interaction limit is NO_LIMIT, not COLLABORATORS_ONLY. Set it: gh api -X PUT repos/owner/app/interaction-limits -f limit=collaborators_only -f expiry=six_months" \
   "calls:$MUTATION
 $PUT"
+
+# A failed read (Kit #123): one line naming the repository and gh's error, no traceback, exit 1, no
+# writes. --dry-run fails too: a real run could not tell whether the repository is public.
+READ_FAIL="repo-lockdown: could not read owner/app's settings: gh: Could not resolve to a Repository with the name 'owner/app'. (HTTP 404)"
+lockdown_case "settings that cannot be read fail in one line" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 "$READ_FAIL" "lines:1" "calls:"
+lockdown_case "settings that cannot be read fail the dry run too" "PUBLIC ALL ALL NO_LIMIT - -" "--dry-run" 1 "$READ_FAIL" "lines:1" "calls:"
+lockdown_case "a read that answers with no JSON fails in one line" "PUBLIC ALL ALL NO_LIMIT - -" "" 1 \
+  "repo-lockdown: could not read owner/app's settings: gh's answer held none" "lines:1" "calls:"
 
 exit $FAILED
