@@ -81,8 +81,15 @@ search alone returns loose matches for almost any title. An issue counts while i
 - **Nothing like it:** the issue is filed, and the searches the hook ran are printed so the
   transcript shows the check happened.
 - **`gh` missing, or a search failing:** refused, with the error. Fix `gh` (sign in, network, the
-  repository name) and file again. A command with no `--title`, or one the hook cannot read, is
-  refused too: write the body to a file and use `--body-file`.
+  repository name) and file again. A command with no `--title`, a title the shell expands
+  (`--title "$TITLE"`), or one the hook cannot read, is refused too: write the title out, put the
+  body in a file and use `--body-file`. The hook itself failing refuses as well.
+
+It checks `gh issue new` (gh's alias) and a `gh` called by path the same way. It runs `gh` in the
+session's working directory, so a create without `--repo` is checked against the repository it
+files in, and a relative `--body-file` is read from there. It does not follow a `cd` earlier in
+the same command, and does not see a `gh issue create` inside `bash -c "..."`: file issues with a
+plain `gh issue create` and `--repo`.
 
 Its test, `hooks/test-check-duplicate-issue`, runs in CI's `check` against a stand-in `gh`.
 

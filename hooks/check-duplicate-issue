@@ -19,6 +19,7 @@ by default. Any other Bash command is left alone.
 """
 import datetime
 import json
+import os
 import re
 import shlex
 import shutil
@@ -26,13 +27,18 @@ import subprocess
 import sys
 
 CLOSED_WITHIN_DAYS = 90
-LIMIT = 10
+# Issues closed more than 90 days ago come back too and are dropped after: a roomy limit keeps
+# them from crowding out a recent one. A bigger page costs no extra call.
+LIMIT = 30
 WORDS_PER_SEARCH = 3
 # GitHub's search returns loose matches. A result is a candidate only when its title shares at
 # least this share of the new title's significant words, and at least MIN_SHARED of them.
 MIN_SHARE = 0.5
 MIN_SHARED = 2
 NAMES_PER_SEARCH = 2
+# Each search's limit. hooks.json gives the hook 60 seconds and up to three searches run: a hook
+# Claude Code kills for running long lets the call through, so the three must end well inside it.
+GH_TIMEOUT = 15
 
 STOP = set("""
 a about above after again against all also am an and any are as at be because been before being
@@ -90,7 +96,8 @@ def issue_creates(command):
     """Yield each `gh issue create`'s flags as a dict: title, body, body_file, repo."""
     toks = tokens(command)
     for i in range(len(toks) - 2):
-        if toks[i] == "gh" and toks[i + 1] == "issue" and toks[i + 2] == "create":
+        # `/usr/local/bin/gh` is gh too, and `gh issue new` is gh's own alias of create.
+        if toks[i].rsplit("/", 1)[-1] == "gh" and toks[i + 1] == "issue" and toks[i + 2] in ("create", "new"):
             flags = {}
             j = i + 3
             while j < len(toks) and toks[j] not in OPERATORS:
@@ -137,9 +144,9 @@ def names_in(text):
     return out
 
 
-def run_gh(args):
+def run_gh(args, cwd):
     try:
-        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=30)
+        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=GH_TIMEOUT, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise RuntimeError(f"`gh {' '.join(args)}` failed: {e}")
     if p.returncode != 0:
@@ -178,19 +185,25 @@ def recent(item, cutoff):
     return when >= cutoff
 
 
-def check(flags, extra_body, now):
-    """Deny (exit) when this create may duplicate an issue or pull request; else return what it searched."""
+def check(flags, extra_body, now, cwd):
+    """Deny (exit) when this create may duplicate an issue or pull request; else return what it searched.
+
+    cwd is the session's working directory: where the command runs, so where gh finds the
+    repository and a relative --body-file."""
     title = flags.get("title", "").strip()
     if not title:
         deny("Duplicate check: this `gh issue create` has no --title, so it can't be checked for "
              "duplicates. File it with --title \"...\" (and --body or --body-file).")
+    if "$" in title or "`" in title:
+        deny("Duplicate check: the title is a shell expansion, which the hook can't read before the "
+             "shell runs it. File it with the title written out: --title \"...\".")
     body = flags.get("body", "")
     bf = flags.get("body_file")
     if bf and bf != "-":
         try:
-            with open(bf, encoding="utf-8") as f:
+            with open(os.path.join(cwd, os.path.expanduser(bf)), encoding="utf-8") as f:
                 body += "\n" + f.read()
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             deny(f"Duplicate check: could not read --body-file {bf}: {e}")
     body += "\n" + extra_body
 
@@ -226,7 +239,7 @@ def check(flags, extra_body, now):
             else:
                 args = ["pr", "list"] + repo_args + ["--state", "open", "--search", q, "--limit", str(LIMIT),
                                                      "--json", "number,title,state,url"]
-            items = run_gh(args)
+            items = run_gh(args, cwd)
             ran.append(f"gh {' '.join(shlex.quote(a) for a in args)}")
             for it in items:
                 if (kind == "pr" or recent(it, cutoff)) and alike(title, it.get("title", "")):
@@ -261,11 +274,22 @@ def main():
         data = json.load(sys.stdin)
     except ValueError:
         sys.exit(0)
-    if data.get("tool_name") != "Bash":
+    if not isinstance(data, dict) or data.get("tool_name") != "Bash":
         sys.exit(0)
     command = (data.get("tool_input") or {}).get("command") or ""
-    if not re.search(r"\bgh\b.*\bissue\b.*\bcreate\b", command, re.S):
+    if not re.search(r"\bgh\b.*\bissue\b.*\b(create|new)\b", command, re.S):
         sys.exit(0)
+    cwd = data.get("cwd") or os.getcwd()
+    try:
+        check_command(command, cwd)
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001 - a crash exits 1, which Claude Code lets through
+        deny(f"Duplicate check failed, so the issue was not filed: {type(e).__name__}: {e}. "
+             "File it again; if it fails the same way, the hook needs fixing.")
+
+
+def check_command(command, cwd):
     rest, heredoc = strip_heredocs(command)
     try:
         creates = list(issue_creates(rest))
@@ -274,7 +298,7 @@ def main():
              "Write the body to a file and use `gh issue create --title \"...\" --body-file <file>`.")
     now = datetime.datetime.now(datetime.timezone.utc)
     # check() denies (and exits) on the first create that may be a duplicate.
-    checked = [check(flags, heredoc, now) for flags in creates]
+    checked = [check(flags, heredoc, now, cwd) for flags in creates]
     if checked:
         msg = "\n".join(checked)
         emit({"systemMessage": msg,

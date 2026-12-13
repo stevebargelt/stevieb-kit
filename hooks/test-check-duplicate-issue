@@ -13,8 +13,11 @@ cat > "$T/bin/gh" <<GH
 import datetime, json, os, sys
 a = sys.argv[1:]
 open(os.environ["GH_LOG"], "a").write(" ".join(a) + "\n")
+open(os.environ["GH_LOG"] + ".cwd", "a").write(os.getcwd() + "\n")
 if os.environ.get("GH_FAIL"):
     sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+if os.environ.get("GH_OBJECT"):
+    print(json.dumps({"message": "API rate limit exceeded"})); sys.exit(0)
 fx = json.load(open(os.environ["GH_FIXTURE"]))
 q = a[a.index("--search") + 1]
 terms = [t.lower() for t in q.split() if ":" not in t]
@@ -60,10 +63,13 @@ pass=0; fail=0
 ok() { echo "ok   $1"; pass=$((pass + 1)); }
 no() { echo "FAIL $1: $2"; echo "--- output:"; cat "$T/out"; echo "--- gh calls:"; cat "$T/gh.log" 2>/dev/null; fail=$((fail + 1)); }
 
-# run <command>: the hook's output in $T/out, its gh calls in $T/gh.log.
+# run <command> [cwd]: the hook's output in $T/out, its gh calls in $T/gh.log (their directory in
+# $T/gh.log.cwd). The cwd, when given, is the input's `cwd`: the session's working directory.
 run() {
-  : > "$T/gh.log"
-  "$PY" -c 'import json,sys; print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}))' "$1" \
+  : > "$T/gh.log"; : > "$T/gh.log.cwd"
+  "$PY" -c 'import json,sys; d={"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}
+if len(sys.argv) > 2: d["cwd"] = sys.argv[2]
+print(json.dumps(d))' "$@" \
     | PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_FIXTURE="$T/fixture.json" "$HOOK" > "$T/out"
   echo $?
 }
@@ -144,6 +150,12 @@ t="a failing gh is denied"
   | PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_FIXTURE="$T/fixture.json" GH_FAIL=1 "$HOOK" > "$T/out"
 if denied && grep -q 'HTTP 502' "$T/out"; then ok "$t"; else no "$t" "not denied with the error"; fi
 
+t="gh printing an object, not a list, is denied (a crash would let the call through)"
+: > "$T/gh.log"
+"$PY" -c 'import json; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh issue create --title \"Teach create-home to write a Brewfile\" --body x"}}))' \
+  | PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_FIXTURE="$T/fixture.json" GH_OBJECT=1 "$HOOK" > "$T/out"; rc=$?
+if [[ $rc -eq 0 ]] && denied && grep -q 'Duplicate check failed' "$T/out"; then ok "$t"; else no "$t" "exit $rc, or not denied"; fi
+
 t="gh missing from PATH is denied"
 mkdir -p "$T/nogh"; ln -sf "$PY" "$T/nogh/python3"
 "$PY" -c 'import json; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh issue create --title \"Teach create-home to write a Brewfile\" --body x"}}))' \
@@ -153,6 +165,22 @@ if denied && grep -q 'not on PATH' "$T/out"; then ok "$t"; else no "$t" "not den
 t="a create with no --title is denied"
 run 'gh issue create --body "x"' >/dev/null
 if denied && grep -q 'no --title' "$T/out"; then ok "$t"; else no "$t" "not denied"; fi
+
+t="gh issue new (gh's alias) and a gh by path are checked"
+run '/usr/local/bin/gh issue new --title "Retry throttled Bedrock calls in model verify" --body x' >/dev/null
+if denied && grep -q '#77' "$T/out"; then ok "$t"; else no "$t" "not denied"; fi
+
+t="a title the shell expands is denied, not searched as written"
+run 'gh issue create --title "$TITLE" --body x' >/dev/null
+if denied && grep -q 'shell expansion' "$T/out" && [[ ! -s "$T/gh.log" ]]; then ok "$t"; else no "$t" "not denied"; fi
+
+t="the session's cwd: gh runs there, and a relative --body-file is read from there"
+mkdir -p "$T/session"
+printf 'Not a duplicate of: #77 (about issues, not the pull request)\n' > "$T/session/body.md"
+run 'gh issue create --title "Retry throttled Bedrock calls in model verify" --body-file body.md' "$T/session" >/dev/null
+if ! allowed; then no "$t" "not allowed: body.md not read from the session's cwd"
+elif ! grep -qx "$T/session" "$T/gh.log.cwd"; then no "$t" "gh did not run in the session's cwd"
+else ok "$t"; fi
 
 t="a create after another command, with --title=, is checked"
 run 'cd /tmp && gh issue create --title="Retry throttled Bedrock calls in model verify" --body x' >/dev/null
@@ -169,6 +197,16 @@ if "$PY" - "$HERE/hooks.json" <<'PYEOF'
 import json, sys
 h = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
 assert any(e["matcher"] == "Bash" and any("hooks/check-duplicate-issue" in x["command"] and "${CLAUDE_PLUGIN_ROOT}" in x["command"] for x in e["hooks"]) for e in h)
+PYEOF
+then ok "$t"; else no "$t" "not declared"; fi
+
+t="hooks.json's timeout outlasts the hook's three searches (a killed hook lets the call through)"
+if "$PY" - "$HERE/hooks.json" "$HOOK" <<'PYEOF'
+import json, re, sys
+h = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+limit = min(x["timeout"] for e in h for x in e["hooks"] if "check-duplicate-issue" in x["command"])
+per = int(re.search(r"^GH_TIMEOUT = (\d+)", open(sys.argv[2]).read(), re.M).group(1))
+assert 3 * per + 10 <= limit, (per, limit)
 PYEOF
 then ok "$t"; else no "$t" "not declared"; fi
 
