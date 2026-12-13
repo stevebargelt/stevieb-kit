@@ -10,11 +10,14 @@
 #   CLEAN                         nothing
 #   a draft                       nothing
 #   changes .github/workflows/    not updated, and the run says so
+#   no auto-merge, review due     nothing: an update mid-review collides with the reviewer
 #
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
 # Nothing leaves this machine. The stand-in `gh` answers `pr list` with $PR_LIST and fails
-# `pr update-branch` when UPDATE_EXIT is set; it logs each call with the GH_TOKEN it ran with.
+# `pr update-branch` when UPDATE_EXIT is set; `run list` prints $RUNS (the --jq count of
+# unfinished reviews, 0 by default) or fails when RUNS_FAIL is set. It logs each call with the
+# GH_TOKEN it ran with.
 # The stand-in `curl` answers the OIDC request and the token exchange (no token when NO_APP is
 # set). Run by test-install-dry-run, which CI runs, after the golden files are checked.
 
@@ -32,6 +35,7 @@ echo "GH_TOKEN=$GH_TOKEN gh $*" >> "$GH_LOG"
 case "$1 $2" in
   "pr list") printf '%s\n' "$PR_LIST" ;;
   "pr update-branch") exit "${UPDATE_EXIT:-0}" ;;
+  "run list") [[ -n "${RUNS_FAIL:-}" ]] && exit 1; echo "${RUNS:-0}" ;;
 esac
 exit 0
 GH
@@ -99,8 +103,8 @@ pr() { # number mergeable mergeStateStatus isDraft autoMerge(true|false) [labels
   local labels="[]" am=null
   [[ "$5" == true ]] && am='{"enabledBy":{"login":"claude"}}'
   [[ -n "${6:-}" ]] && labels="[{\"name\":\"$6\"}]"
-  printf '{"number":%s,"mergeable":"%s","mergeStateStatus":"%s","isDraft":%s,"autoMergeRequest":%s,"labels":%s,"files":[{"path":"%s"}]}' \
-    "$1" "$2" "$3" "$4" "$am" "$labels" "${7:-src/a.ts}"
+  printf '{"number":%s,"headRefName":"agent/%s","mergeable":"%s","mergeStateStatus":"%s","isDraft":%s,"autoMergeRequest":%s,"labels":%s,"files":[{"path":"%s"}]}' \
+    "$1" "$1" "$2" "$3" "$4" "$am" "$labels" "${7:-src/a.ts}"
 }
 show() { cat "$T/out.log" "$GH_LOG" "$T/summary"; }
 
@@ -111,7 +115,10 @@ case="wiring: the token step runs on a push, and find gets its token"
 push "[$(pr 5 MERGEABLE BEHIND false true)]"
 case="a BEHIND pull request with auto-merge on is updated with the App's token"
 [[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=app-token gh pr update-branch 5 --repo o/r' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" \
-  && grep -q 'Updated #5' "$T/summary" && pass "$case" || fail "$case" "$(show)"
+  && grep -q 'Updated #5' "$T/summary" && ! grep -q 'run list' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+case="the App's token is revoked when find ends"
+grep -qx 'GH_TOKEN=app-token gh api --method DELETE installation/token' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
 
 push "[$(pr 6 CONFLICTING DIRTY false true)]"
 case="a CONFLICTING pull request dispatches the agent run, as before"
@@ -128,7 +135,21 @@ case="a draft is left alone"
 
 push "[$(pr 10 MERGEABLE BEHIND false false)]"
 case="a ready BEHIND pull request with no hold is updated"
-[[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=app-token gh pr update-branch 10 --repo o/r' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+[[ $code -eq 0 ]] && grep -qx 'GH_TOKEN=app-token gh pr update-branch 10 --repo o/r' "$GH_LOG" \
+  && grep -q 'gh run list --repo o/r --workflow agent-review.yml --branch agent/10 ' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+push "[$(pr 17 MERGEABLE BEHIND false false agent-review)]"
+case="a ready BEHIND pull request with its review queued (agent-review), auto-merge off, is left alone"
+[[ $code -eq 0 ]] && ! grep -q 'pr update-branch' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
+
+RUNS=1 push "[$(pr 18 MERGEABLE BEHIND false false)]"
+case="a ready BEHIND pull request whose review is running, auto-merge off, is left alone and the run says so"
+[[ $code -eq 0 ]] && ! grep -q 'pr update-branch' "$GH_LOG" && grep -q 'Not updated #18: its review is running or queued' "$T/summary" \
+  && pass "$case" || fail "$case" "$(show)"
+
+RUNS_FAIL=1 push "[$(pr 19 MERGEABLE BEHIND false false)]"
+case="when the review runs can't be listed, a ready BEHIND pull request without auto-merge is left alone"
+[[ $code -eq 0 ]] && ! grep -q 'pr update-branch' "$GH_LOG" && pass "$case" || fail "$case" "$(show)"
 
 push "[$(pr 11 MERGEABLE BEHIND false false needs-owner)]"
 case="a BEHIND pull request held for the owner, auto-merge off, is left alone"
