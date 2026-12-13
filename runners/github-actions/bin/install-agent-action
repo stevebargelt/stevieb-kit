@@ -10,7 +10,8 @@
 #      a draft PR), agent-review.yml (a fresh agent reviews that draft, marks it ready and,
 #      when allowed, turns on auto-merge), agent-update-branch.yml (after a merge to main, an
 #      agent resolves conflicts in the agent's open PRs, and one only behind main is updated with
-#      the WORKFLOW_INSTALL_TOKEN secret, no agent), agent-mention.yml (an @claude comment starts a
+#      the WORKFLOW_INSTALL_TOKEN secret, no agent, its generated files refreshed when the app
+#      commits .github/agent-runner/refresh-generated), agent-mention.yml (an @claude comment starts a
 #      run), agent-install-workflows.yml (merging a pull request moves the workflows an agent
 #      staged under .github/staged-workflows/, and the skills under .github/staged-skills/, into
 #      place on main; a stale staged copy fails the pull request's check), agent-verify-doctor.yml
@@ -660,6 +661,8 @@ install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks
 install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
 # Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
+# Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
+install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generated-merge.py"
 # The promotion decision agent-promote.yml runs.
 (( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
