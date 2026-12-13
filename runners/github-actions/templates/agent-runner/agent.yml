@@ -233,7 +233,9 @@ jobs:
 @@VERIFY{@@
                Then prove it in the real app, not only by its tests, with the repository's verify skill
                @@VERIFY_SKILLS@@.
-               Load it with the Skill tool, or read its SKILL.md when the Skill tool does not list it. Before you open the pull request, drive every behaviour the issue adds or fixes that a
+               Load it with the Skill tool, or read its SKILL.md when the Skill tool does not list it, and say
+               which of the two loaded it in the Evidence (`verify: skill loaded by the Skill tool`, or
+               `verify: skill loaded by reading SKILL.md`). Before you open the pull request, drive every behaviour the issue adds or fixes that a
                User would notice, following the skill's feature map, and only the features the diff touches.
                First install what the skill's Launch section says this runner needs, and only that (such as
                `npx playwright install --with-deps chromium`, or `xvfb-run` for Electron). Follow its Doctor,

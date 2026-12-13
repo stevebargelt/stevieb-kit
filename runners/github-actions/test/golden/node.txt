@@ -756,9 +756,11 @@ jobs:
           # after the screen, so a passing line's evidence may say "failed" ("shows 2 failed attempts").
           # Only the Evidence section counts, and a screen is a name, not the format's `<screen>`: a
           # Summary that quotes the format proves nothing. A `#` line inside a fenced block (a shell
-          # comment in pasted output) is not a heading, so it does not end the section.
-          evidence=$(awk '/^[[:space:]]*(```|~~~)/ {fence = !fence} !fence && tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; next}
-                          !fence && /^#/ {on=0} on' <<<"$body")
+          # comment in pasted output) is not a heading, so it does not end the section, and nor does a
+          # sub-heading inside it (`### iOS` under `## Evidence`): only one at its level or above.
+          evidence=$(awk '/^[[:space:]]*(```|~~~)/ {fence = !fence} !fence && /^#/ {match($0, /^#+/); d = RLENGTH}
+                          !fence && tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; level=d; next}
+                          !fence && /^#/ && d <= level {on=0} on' <<<"$body")
           if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . \
             && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
             echo "iOS change not verified on a simulator"; exit 0
@@ -836,7 +838,7 @@ jobs:
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
           # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
           # issue still has that issue as its spec, and its verify evidence is named for it.
-          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part of) #[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
+          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part of)[[:space:]]+#[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
           echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
           # Where the review starts: a second review runs when the review's own commits after it
           # change too much.

@@ -360,6 +360,14 @@ CASE="the iOS hold reads past a # comment inside a code block in the Evidence"
 reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass:"$'\n  ```\n# build log\nok\n  ```\n'"- verify: iOS Home: passed, list shows \"Item one\"")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
+CASE="the iOS hold reads a passing line under a sub-heading of the Evidence"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass"$'\n\n### iOS\n'"- verify: iOS Home: passed, list shows \"Item one\""$'\n\n## Merge Danger')
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold is not satisfied by a passing line in a section after the Evidence"
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass"$'\n\n## Checks after merge\n'"- verify: iOS Home: passed, list shows \"Item one\"")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
 CASE="the iOS hold is not satisfied by the line's format quoted as an example"
 reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- \`verify: iOS <screen>: passed, <what it showed>\` is the format")
 [[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
