@@ -6,6 +6,10 @@ name: CI
 #   - the GitHub Actions runner's installer dry runs match their golden files, and the templates,
 #     the baseline, the skills and the golden files name models by alias only, never by full model ID
 #     (runners/github-actions/bin/test-install-dry-run);
+#   - the runner's repo-lockdown, against a stand-in `gh` that keeps state, makes a public repository
+#     collaborators-only, never replaces an account-wide interaction limit or shortens one, leaves a
+#     private repository alone, and fails when a setting does not take
+#     (runners/github-actions/bin/test-repo-lockdown);
 #   - the runner's install-workflows move step, for staged workflows and staged skills, passes its
 #     test (runners/github-actions/bin/test-install-workflows);
 #   - the runner's verify upkeep plan skips and runs when it should, on the right runner
@@ -61,6 +65,8 @@ jobs:
           if (( ${#scripts[@]} )); then shellcheck --severity=warning "${scripts[@]}"; fi
       - name: Installer dry runs match their golden files
         run: runners/github-actions/bin/test-install-dry-run
+      - name: repo-lockdown test
+        run: runners/github-actions/bin/test-repo-lockdown
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
       - name: wait-checks test
