@@ -24,14 +24,14 @@ Every machine follows the Kit's `main` ([ADR 0005](../../../docs/adr/0005-every-
 
 ## What gets installed
 
-`bin/install-agent-action <app>` writes five workflows from `templates/agent-runner/`:
+`bin/install-agent-action <app>` writes its workflows from `templates/agent-runner/`:
 
 - **`agent.yml`.** Adding `ready-for-agent` to an issue starts a run, which ends in a **draft** PR. The body opens with `Closes #n` and a "🙋 Owner: do this before merging" section: numbered steps saying exactly what to edit or run and how to tell it worked, or "Nothing, merges itself when green." A gate job checks first: the issue is open, it is not `ready-for-human`, every blocker is closed as completed (GitHub's dependency links plus any `Blocked by: #n` line), and no open PR already closes it. A blocked issue is skipped in seconds, before Claude starts, and no comment is posted. Closing an issue as completed starts the issues it was blocking. A run ends in a PR or a parked issue (a comment and `ready-for-human`), and a result step enforces that.
 - **`agent-review.yml`.** Starts when the agent opens its draft PR, or when anyone adds the `agent-review` label to a PR.
   - A fresh agent, not the one that wrote the code, reviews the PR with `code-review` against the issue.
   - It posts its findings as inline review comments, pushes fixes, replies to each comment, and marks the PR ready for review.
   - Then it turns on auto-merge, so the PR merges itself when the required checks pass. Instead the workflow adds `needs-owner` and comments the reason, followed by the owner steps verbatim (so the notification carries them), when:
-    - the repository variable `AGENT_AUTOMERGE` is not `true`, or
+    - the auto-merge rule (`.github/agent-runner/automerge-rule.sh`) does not allow it. Until the app's **Verification setup** (its verify skill, `.claude/skills/verify-*/`) has passed its Doctor in the runner once (`agent-verify-doctor.yml`), the old rule decides: the repository variable `AGENT_AUTOMERGE` must be `true`. From the first pass on, `AGENT_AUTOMERGE` is ignored: the PR holds when there is no verify skill, when the PR itself changes the verify skill (the Doctor runs only on the base branch, so nothing has tested that change), when the latest finished Doctor run failed, or when the skill changed after that run. It also holds when the Doctor's runs cannot be read. The review runs the base branch's copy of the rule, so a pull request cannot change the rule that decides its own merge. The review's run summary names which rule decided, or
     - the owner section lists steps (only what merging needs first: a missing step, a secret, a staged workflow), or
     - its Merge Danger says `**Door:** one-way` (a migration, deleted or rewritten data, a destructive infrastructure change: anything a revert does not undo), or
     - the PR changes a held path: `.github/workflows/`, `.github/staged-workflows/`, or
@@ -46,11 +46,14 @@ Every machine follows the Kit's `main` ([ADR 0005](../../../docs/adr/0005-every-
   - If the review can't get clean, the PR stays a draft with a comment.
 - **`agent-update-branch.yml`.** Runs after every merge to `main`. It finds the agent's open PRs that no longer merge cleanly, and an agent merges `main` into each one, resolves the conflicts and runs the checks.
   - A PR that had already passed review gets auto-merge turned off and `agent-review` added, so a fresh reviewer checks the resolution before anything merges.
-  - "Run workflow" with a PR number does one by hand.
+  - A PR that only falls behind `main` (it merges cleanly, but the branch rules want it up to date, as every held PR does after each merge) gets a plain `gh pr update-branch` instead, no agent. It is made with the `WORKFLOW_INSTALL_TOKEN` secret, because a push with the built-in token starts no checks; without the secret it warns and leaves the PR behind. The required checks run again on the new head; labels stay as they were, so a held PR stays held and is not reviewed again.
+  - "Run workflow" with a PR number does one by hand (add `update=true` for the plain update).
   - Tickets can't reliably predict which files they'll share, so conflicts are fixed when they happen. Matt's Sandcastle does the same, with its merge agent.
 - **`.github/agent-runner/wait-checks.sh <pr>`.** How every run waits for a PR's checks: only the required ones (the branch's required status checks, else `check`), including an aggregate job that does not exist until the jobs it gathers finish, which made `gh pr checks --watch --required` exit at once in 11 of 13 MeatGeek runs. Exits 0 passed, 1 failed (listing the failing checks), 2 after 45 minutes. Runs never wait on optional workflows (an iOS build) or after a merge.
 - **A merged `Part of #n` PR restarts the agent on #n** (`agent.yml`'s restart job) when #n is still `ready-for-agent`, up to 3 partial PRs; the partial PR ends with a `## Left for the next run` list.
 - **`agent-mention.yml`.** An `@claude` comment on an issue or PR, or in a review, starts a run. On a PR, that run pushes to the PR's branch.
+- **`agent-verify-doctor.yml`.** When the app's verify skill (`.claude/skills/verify-*/SKILL.md`) changes on `main`, or by hand, an agent runs the Doctor section of every verify skill in the runner, and the job passes only when every Doctor did. agent-review's auto-merge rule reads its runs (see `agent-review.yml` above). A deleted skill fails the run.
+- **`agent-settings-check.yml`.** Each Monday (or by hand) it compares the repository's settings with what the installer sets: auto-merge allowed, the default branch protected and requiring the jobs of `ci.yml` (a matrix job, a reusable workflow or a name with `${{ }}` in it is left out: GitHub names its check only when it runs), the runner's labels, and the verify variables when the repository has them (`.github/agent-runner/agent-settings.py`). On drift it files or updates one `ready-for-human` issue, `Agent runner settings drifted`, listing each difference and the command that fixes it; a week with no drift closes it. A setting the workflow's token cannot read is noted in the run summary, not filed.
 - **`agent-install-workflows.yml`.** Merging a workflow change installs it ([ADR 0004](../../../docs/adr/0004-merge-installs-staged-workflows.md)).
   - GitHub refuses the Claude App anything under `.github/workflows/`, so an agent writes the whole file at `.github/staged-workflows/<name>.yml`. Such a PR is always held from auto-merge (a held path), and its owner step is always "Read the staged workflow in the diff, then merge." The merge is the approval.
   - On a push to `main` that leaves files under `.github/staged-workflows/`, the `install` job moves each into `.github/workflows/` and pushes that commit to `main` with the `WORKFLOW_INSTALL_TOKEN` secret. With nothing staged it does nothing, so its own push ends there. `main` moving between its fetch and its push makes it start again from `main`'s newest commit, three times at most. `main`'s branch rules must let the owner's token push.
@@ -98,15 +101,14 @@ The script does the steps marked (script). The owner does the others.
    1. Go to https://github.com/settings/personal-access-tokens/new.
    2. Name it `workflow-install` and give it an expiration of 1 year.
    3. Set Resource owner to `stevebargelt`, and Repository access to **All repositories**, or only the apps. The default, Public repositories, is read-only and shows no permissions.
-   4. Under Permissions, set Read and write for **Contents**, **Workflows**, **Pull requests** and **Issues**. With only the first two, the install's push works but its stale-copy issue and the PR's stale comment fail with "Resource not accessible by personal access token". A fine-grained token's permissions can be edited later without changing the secret.
+   4. Under Permissions, set Read and write for **Contents**, **Workflows**, **Pull requests** and **Issues**. The same token brings PRs that are only behind `main` up to date (`agent-update-branch.yml`). With only the first two, the install's push works but its stale-copy issue and the PR's stale comment fail with "Resource not accessible by personal access token". A fine-grained token's permissions can be edited later without changing the secret.
    5. Generate it and keep it in 1Password.
    6. Store it per app with `gh secret set WORKFLOW_INSTALL_TOKEN --repo stevebargelt/<app>`, pasting at the prompt (not from a Claude Code session; see step 3). Or run step 2 with `WORKFLOW_INSTALL_TOKEN` exported.
    7. When it expires, the install after a merge fails with a 401 in the run. Make a new one and set it again in each app.
 5. **Claude GitHub App** (owner): https://github.com/apps/claude → Configure → give it the repository. Its token is what lets the agent's PRs start CI.
 6. **Azure, for an app on Azure** (owner), from the home repo (`azure-reader` is not in the Kit): `bin/azure-reader trust stevebargelt/<app>`, `bin/azure-reader grant <resource-group>` for each resource group whose logs and metrics the agents may read, then reinstall (step 2).
 7. **Auto-merge** (owner, or Claude with the owner's go):
-   - Turn the repo setting on: `gh api -X PATCH repos/stevebargelt/<app> -F allow_auto_merge=true`.
-   - `main` needs a branch rule that requires the CI checks. Without one, "merge when green" merges straight away. Pocket requires `check`, and MeatGeek already required its checks.
+   - The installer (step 2) allows auto-merge and protects `main`, requiring the jobs of its `ci.yml`, and creates the labels. Without a required check, "merge when green" merges straight away. Its output's `settings:` lines say what it set, and anything it could not.
    - Opt the app in: `gh variable set AGENT_AUTOMERGE --body true --repo stevebargelt/<app>`.
 8. **Let owner sessions queue work** (owner, once per machine that runs owner sessions). In `~/.claude/settings.json`, add these two entries to the `permissions.allow` array:
    ```json
@@ -134,7 +136,8 @@ Changing the template later: edit `templates/agent-runner/`, then rerun the scri
 | See what's waiting on you | the `needs-owner` label on PRs (the comment says why); the pinned `Owner checks` issue for checks after merges; `ready-for-human` issues |
 | Report a failed check | comment `fail <id>: <what you saw>` on the `Owner checks` issue |
 | Read what an agent did | From home, `/retro on the last 20 agent runs` (or `on MeatGeek #450`). Behind it, `bin/agent-logs --last <n> [app...]` or `bin/agent-logs <app> <issue or PR>` fetches the transcripts into `agent-logs/<app>/<n>/` as JSON and Markdown and writes `agent-logs/index.md` (result, turns, time, cost, failed tool calls per run). Kept 30 days |
-| Stop auto-merge only | `gh variable set AGENT_AUTOMERGE --body false --repo stevebargelt/<app>` |
+| Stop auto-merge only | before the app's verify skill first passes its Doctor: `gh variable set AGENT_AUTOMERGE --body false --repo stevebargelt/<app>`. After that, `AGENT_AUTOMERGE` is ignored; `gh variable set AGENT_PAUSED --body true` stops every run |
+| Check the Verification setup | `gh workflow run agent-verify-doctor.yml --repo stevebargelt/<app>` runs each verify skill's Doctor in the runner; agent-review auto-merges only while its latest run passed |
 | Retry a parked issue | swap `ready-for-human` back to `ready-for-agent`; the label event starts it |
 | Renew the interaction limit | when pulse shows a `lockdown:` line, run the command it gives (see "Renewing the limit" above) |
 | Stop everything | `gh variable set AGENT_PAUSED --body true --repo stevebargelt/<app>` |

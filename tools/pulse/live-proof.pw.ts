@@ -63,12 +63,13 @@ test('63.1: sections in order, Copy copies the row command, a chip tooltip says 
   await expect(header).toContainText('GitHub API calls left');
   await expect(page.locator('#hero .verdict b')).toHaveText(/^(All moving|\d+ stuck)$/);
   const order = await page.locator('#root > *').evaluateAll((els) => els.map((e) => e.id || e.tagName.toLowerCase()));
-  expect(order).toEqual(['header', 'hero', 'needs', 'pipeline', 'now', 'day']);
+  expect(order).toEqual(['header', 'hero', 'needs', 'pipeline', 'now', 'day', 'repos']);
   await expect(page.locator('#needs h2')).toContainText('Needs you');
   await expect(page.locator('#pipeline h2')).toContainText('Pipeline');
   await expect(page.locator('#now h2')).toContainText('Now');
   await expect(page.locator('#day h2')).toContainText('Timeline');
-  ok('63.1 header, hero, Needs you, Pipeline, Now, Timeline in that order');
+  await expect(page.locator('#repos h2')).toContainText('Repositories');
+  ok('63.1 header, hero, Needs you, Pipeline, Now, Timeline, Repositories in that order');
 
   const row = page.locator('#needs .row').first();
   const command = await row.locator('code').innerText();
