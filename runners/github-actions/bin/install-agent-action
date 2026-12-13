@@ -630,6 +630,9 @@ install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-se
 cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+# What an agent run calls after merging the default branch into a pull request, so it gets
+# the review GitHub skipped while it conflicted (agent.yml, agent-update-branch.yml).
+install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
 # Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
 # The promotion decision agent-promote.yml runs.
