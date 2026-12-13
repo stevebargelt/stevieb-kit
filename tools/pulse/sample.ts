@@ -85,7 +85,9 @@ export function sampleState(now: Date, seed = 4313): PulseState {
   ];
   const items = sampleItems(now, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === 'merged').length];
-  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? ('old' as const) : ('verification' as const) }));
+  // acorn promotes (agent-promote.yml), 2 commits behind main; birch-app promotes, but prod is none of main's newest 50 commits.
+  const prods = [{ sha: '3f9c2e1a7b', at: new Date(now.getTime() - 95 * 60_000).toISOString(), behind: 2 }, { sha: null, at: null, behind: 50 }];
+  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? ('old' as const) : ('verification' as const), ...(prods[i] ? { prod: prods[i] } : {}) }));
   return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, repos, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now);
 }
 

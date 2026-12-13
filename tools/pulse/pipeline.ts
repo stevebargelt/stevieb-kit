@@ -301,7 +301,7 @@ export function toItem(input: ItemInput, now: Date): PipelineItem | null {
   const back = !input.issueEvents.some((e) => e.event === 'unlabeled' && e.label?.name === 'agent-working')
     ? null
     : pulls.some((p) => p.merged_at && !linkedIssues(p.body).includes(issue.number)) ? 'partial' : 'run';
-  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs, back }, now);
+  item.stuck = stuckOf(item, { rollupAt: roll?.at ?? null, prBody: open?.body ?? null, runs: input.runs, back, frozen: has(issue.labels, 'promotion-frozen') }, now);
   return item;
 }
 
@@ -312,6 +312,9 @@ export interface StuckContext {
   /** Why a queued item is back in the queue: a partial pull request merged, or an agent run ended; null when
    * it was never built. */
   back: 'partial' | 'run' | null;
+  /** The issue is a frozen promotion (`promotion-frozen`, filed by agent-promote.yml's promote.py): a dev proof
+   * failed, so prod stays on its last promoted commit until dev is green again. */
+  frozen?: boolean;
 }
 
 /** Whether an item will not move without the owner, why, and the command that unsticks it. First rule wins. */
@@ -320,6 +323,10 @@ export function stuckOf(item: PipelineItem, ctx: StuckContext, now: Date): Stuck
   const age = nowMs - Date.parse(item.since);
   const { repo, pr, issue } = item;
   // Any agent run (`Agent…` workflow), working or waiting, on the issue (by its title) or one of its pull requests.
+  // A frozen promotion holds prod, so the owner hears of it at once, whoever is working on the fix.
+  if (ctx.frozen && item.stage !== 'merged') {
+    return { sev: 'med', why: 'Promotion frozen: a dev proof failed, so prod stays on its last promoted commit', fix: `gh issue view ${issue} --repo ${repo} --web` };
+  }
   const onIt = (r: LiveAgentRun) => r.workflow.startsWith('Agent') && (r.title === item.title || r.prs.some((n) => item.prs.includes(n)));
   if (item.stage === 'queued' && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued && !ctx.runs.some(onIt)) {
     const why = ctx.back ? `Back in the queue for ${dur(age)} after ${ctx.back === 'partial' ? 'a partial PR' : 'an agent run'}` : `Queued ${dur(age)}; no runner has picked it up`;

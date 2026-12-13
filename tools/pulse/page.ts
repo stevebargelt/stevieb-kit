@@ -301,7 +301,12 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   const repoRows = repos.length
     ? `<section id="repos"><h2>Repositories <small>what lets agent-review turn on auto-merge</small></h2><ul>` +
       repos.map((r) => `<li data-rule="${esc(r.rule)}"><b>${esc(r.repo)}</b> ` +
-        (r.rule === 'verification' ? 'follows Verification setup (its verify skill’s Doctor)' : 'old rule (AGENT_AUTOMERGE)') + `</li>`).join('') +
+        (r.rule === 'verification' ? 'follows Verification setup (its verify skill’s Doctor)' : 'old rule (AGENT_AUTOMERGE)') +
+        // What prod runs, for a repository with promotion (agent-promote.yml): its last promoted commit.
+        (!r.prod ? '' : ` · <span class="prod">` + (r.prod.sha === null
+          ? `prod runs none of the newest ${esc(r.prod.behind)} commits`
+          : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur(ago(r.prod.at!)))} ago, ${esc(r.prod.behind)} ${r.prod.behind === 1 ? 'commit' : 'commits'} behind`) + `</span>`) +
+        `</li>`).join('') +
       `</ul></section>`
     : '';
   return header + hero + needs + pipeline + now + chart + repoRows;

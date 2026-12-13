@@ -19,7 +19,7 @@ import {
   type PipelineItem,
 } from './pipeline.js';
 import { KEEP_MS } from './history.js';
-import type { RepoRule } from './state.js';
+import type { Prod, RepoRule } from './state.js';
 import type { GhInteractionLimit, RepoLimit } from './lockdown.js';
 import { isAgentWorkflowRun, parseUsage, toAgentRuns, toStep, type AgentRun, type GhAnnotation, type GhJob, type GhRun, type Step, type Usage } from './runs.js';
 
@@ -48,6 +48,8 @@ const CLOSED_PER_PAGE = 50;
 const MAX_CLOSED_PAGES = 4;
 /** At most this many repositories are read at a time, and within each, at most this many pipeline items. */
 export const PARALLEL = 4;
+/** The default branch's newest commits read for the last promoted one: as many as agent-promote.yml's promote.py reads. */
+export const PROD_DEPTH = 50;
 
 /** `fn` over `xs`, at most `limit` at a time, its results in the order of `xs`. The first rejection rejects the
  * whole: no call starts after it, and it rejects once the calls already started have settled. */
@@ -141,6 +143,9 @@ export class GitHubSource {
   private publicRepos: string[] = [];
   private reposCheckedAt = -Infinity;
   private rules = new Map<string, RepoRule['rule']>();
+  /** The repositories with promotion (agent-promote.yml), each with its default branch. */
+  private promoting = new Map<string, string>();
+  private prod = new Map<string, Prod>();
   private limits: RepoLimit[] = [];
   private limitsReadAt = -Infinity;
   private doneJobs = new Map<number, GhJob[]>();
@@ -160,9 +165,13 @@ export class GitHubSource {
     return this.repos.length;
   }
 
-  /** Each repository's auto-merge rule, from the latest repository check. */
+  /** Each repository's auto-merge rule, from the latest repository check, and for one with promotion what prod runs,
+   * from the latest `readProd`. */
   get repoRules(): RepoRule[] {
-    return this.repos.map((repo) => ({ repo, rule: this.rules.get(repo) ?? 'old' }));
+    return this.repos.map((repo) => {
+      const prod = this.promoting.has(repo) ? this.prod.get(repo) : undefined;
+      return { repo, rule: this.rules.get(repo) ?? 'old', ...(prod ? { prod } : {}) };
+    });
   }
 
   /** Takes the usage of done runs that already carry it (the history store's), so their annotations are not
@@ -208,6 +217,15 @@ export class GitHubSource {
         return undefined; // a failed read keeps the rule last read
       }
     });
+    // Promotion (agent-promote.yml): a failed read keeps what the last check found.
+    const promotes = await mapLimit(kept, PARALLEL, async (r) => {
+      try {
+        return (await this.gh.get(`/repos/${r.full_name}/contents/.github/workflows/agent-promote.yml`)).status !== 404;
+      } catch {
+        return this.promoting.has(r.full_name);
+      }
+    });
+    this.promoting = new Map(kept.filter((_, i) => promotes[i]).map((r) => [r.full_name, r.default_branch ?? 'main']));
     this.rules = new Map(found.map((repo, i): [string, RepoRule['rule']] => [repo, passed[i] === undefined ? (this.rules.get(repo) ?? 'old') : passed[i] ? 'verification' : 'old']));
     this.repos = found;
     this.publicRepos = active.filter((r, i) => has[i] && !r.private).map((r) => r.full_name);
@@ -224,6 +242,23 @@ export class GitHubSource {
     this.limits = got.filter((g) => g.res.status !== 404).map((g) => ({ repo: g.repo, limit: g.res.body ?? {} }));
     this.limitsReadAt = now.getTime();
     return this.limits;
+  }
+
+  /** The last promoted commit of each repository with promotion: its default branch's commits, newest first, until
+   * one whose newest `prod-promoted` status is success, at most `PROD_DEPTH`. Call after `listRepos`; a commit's
+   * statuses rarely change, so most answers are 304s. */
+  async readProd(): Promise<void> {
+    const repos = [...this.promoting];
+    const got = await mapLimit(repos, PARALLEL, async ([repo, branch]): Promise<Prod> => {
+      const commits = (await this.gh.get<{ sha: string }[]>(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=${PROD_DEPTH}`)).body ?? [];
+      for (const [behind, c] of commits.entries()) {
+        const statuses = (await this.gh.get<{ context: string; state: string; updated_at: string }[]>(`/repos/${repo}/commits/${c.sha}/statuses?per_page=100`)).body ?? [];
+        const newest = statuses.find((s) => s.context === 'prod-promoted'); // newest first
+        if (newest?.state === 'success') return { sha: c.sha, at: newest.updated_at, behind };
+      }
+      return { sha: null, at: null, behind: commits.length };
+    });
+    this.prod = new Map(repos.map(([repo], i) => [repo, got[i]]));
   }
 
   private async readRepo(repo: string, now: Date, seen: Set<number>, jobOf: Map<string, GhJob>): Promise<AgentRun[]> {

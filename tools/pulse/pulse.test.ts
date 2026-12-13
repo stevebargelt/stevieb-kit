@@ -86,6 +86,28 @@ describe('Pulse', () => {
     expect(pipelineReads()).toBe(2);
   });
 
+  it('shows each promoting repository’s last promoted commit, and a failed read of it in its own line (#109)', async () => {
+    let down = false;
+    const client = new GitHubClient(async (url) => {
+      const p = new URL(url).pathname;
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (p === '/user/repos') return json([{ full_name: 'o/acorn', archived: false, private: true, pushed_at: now.toISOString() }]);
+      if (p.endsWith('/agent.yml') || p.endsWith('/agent-promote.yml')) return json({});
+      if (p.endsWith('/actions/runs')) return json({ workflow_runs: [] });
+      if (p === '/repos/o/acorn/commits') return down ? new Response(null, { status: 502 }) : json([{ sha: 'c2' }, { sha: 'c1' }]);
+      if (p === '/repos/o/acorn/commits/c1/statuses') return json([{ context: 'prod-promoted', state: 'success', updated_at: '2026-01-02T10:00:00Z' }]);
+      return json([]);
+    }, 't');
+    const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
+    await p.tick(now);
+    expect(p.state(now)).toMatchObject({ errors: [], repos: [{ repo: 'o/acorn', rule: 'old', prod: { sha: 'c1', at: '2026-01-02T10:00:00Z', behind: 1 } }] });
+    down = true;
+    await p.tick(new Date(now.getTime() + 60_000));
+    expect(p.state(now).errors).toEqual(['promotion: GitHub 502 for /repos/o/acorn/commits']);
+    // The last reading stays on the page.
+    expect(p.state(now).repos[0].prod).toEqual({ sha: 'c1', at: '2026-01-02T10:00:00Z', behind: 1 });
+  });
+
   it('warns in one line when a public repository’s interaction limit lapses within 30 days, with the command that renews it', async () => {
     const client = new GitHubClient(async (url) => {
       const p = new URL(url).pathname;
@@ -132,6 +154,7 @@ describe('Pulse with the history store', () => {
       backfill: async () => (asked.backfill++, await backGate, { failed: [], ...back }),
       readPipeline: async () => (asked.pipeline++, await pipeGate, [item]),
       readLimits: async () => [],
+      readProd: async () => {},
       job: (id: string) => (id === 'live-done' ? job(7) : undefined),
       steps: () => [],
       checkRuns: () => [],
