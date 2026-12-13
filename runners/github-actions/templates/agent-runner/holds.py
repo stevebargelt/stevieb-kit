@@ -117,10 +117,12 @@ SKIP = re.compile(
 THRESHOLD = re.compile(r"(threshold|coverage|fail[_-]under|break|minimum|min_?\w*|high|low|lines|branches|functions|statements|mutation\w*|score)", re.I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 # A setting whose whole value is a number (`lines: 90,`, `"break": 80`, `fail_under = 85`,
-# `threshold: 1%  # drop`), and the keys that name a threshold: the whole key, so "highlight.js"
-# is not "high", and "minimist" or "minReplicas" is not a minimum.
+# `threshold: 1%  # drop`, a YAML list item `- lines: 90`), and the keys that name a threshold:
+# the whole key, so "highlight.js" is not "high", and "minimist" or "minReplicas" is not a
+# minimum. Not read: a key inside an inline object (`{ lines: 90 }`) or a flag
+# (`--cov-fail-under=90`); the review prompt leaves those to the reviewer.
 KEY_NUMBER = re.compile(
-    r"""^\s*["']?([\w.-]+)["']?\s*[:=]\s*["']?\d+(?:\.\d+)?%?["']?\s*,?\s*(?:(?://|#).*)?$""")
+    r"""^\s*(?:-\s+)?["']?([\w.-]+)["']?\s*[:=]\s*["']?\d+(?:\.\d+)?%?["']?\s*,?\s*(?:(?://|#).*)?$""")
 THRESHOLD_KEY = re.compile(
     r"\w*threshold\w*|\w*coverage\w*|fail[_-]under|break|high|low|lines|branches|functions|statements|"
     r"minimum\w*|min[_-]?(?:lines|branches|functions|statements|score|percent)\w*|mutation\w*|\w*score", re.I)
