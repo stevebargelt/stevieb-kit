@@ -45,8 +45,9 @@
 #      environment vercel-preview, which alone holds VERCEL_TOKEN, deploy a preview of each
 #      pull request that changes the web app (vercel.json's folder), built in a job with no
 #      secrets, and comment its URL; the
-#      agent proves web changes against that URL (the Kit's ADR 0006, rule 1). The script lists
-#      the commands that create the environment, its secret and its variables (a note).
+#      agent proves web changes against that URL (the Kit's ADR 0006, rule 1). The script reads
+#      whether the environment, its secret and its variables are set (the dry run reads too),
+#      and when not, lists the commands that create them.
 #   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
 #      what lets the agent's pull requests start CI. The script cannot check it.
 # It exits 1 when the lockdown did not take (4d), after the other steps.
