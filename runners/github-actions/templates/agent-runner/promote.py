@@ -105,7 +105,7 @@ def proof(suite, items, prs):
 
 def tell_plan(d, issues, prs):
     """What to file for a decision, as (kind, title, body, labels); None when it is already filed.
-    issues are the promotion issues ({"body", "state"}, open or closed) and prs the head branches
+    issues are the promotion issues ({"number", "body", "state"}, open or closed) and prs the head branches
     of pull requests (open, closed or merged): each commit's issue or revert is filed once, so a
     closed issue or a merged revert is not filed again while the next proof is still to come."""
     a = d["action"]

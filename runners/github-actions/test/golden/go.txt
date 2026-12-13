@@ -3614,7 +3614,10 @@ jobs:
           echo "sha=$(jq -r '.sha // .offending // ""' <<<"$d")" >> "$GITHUB_OUTPUT"
           echo "decision=$(jq -c . <<<"$d")" >> "$GITHUB_OUTPUT"
       # Whatever the decision, a frozen issue closes once a newer commit is dev-proven success.
+      # Housekeeping: a failed close must not fail decide, which would skip promote; the next run
+      # closes it.
       - name: Close frozen issues dev's green proof lifted
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/agent-runner/promote.py thaw < "$RUNNER_TEMP/state.json"

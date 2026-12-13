@@ -215,11 +215,11 @@ text = open(sys.argv[1]).read()
 decide = re.search(r"\n  decide:\n(.*?)\n  promote:\n", text, re.S).group(1)
 steps = decide.split("\n      - ")
 thaw = [s for s in steps if "promote.py thaw < \"$RUNNER_TEMP/state.json\"" in s]
-sys.exit(0 if len(thaw) == 1 and "if:" not in thaw[0] and "issues: write" in decide
-         and 'promote.py state > "$RUNNER_TEMP/state.json"' in decide else 1)
+sys.exit(0 if len(thaw) == 1 and "if:" not in thaw[0] and "continue-on-error: true" in thaw[0]
+         and "issues: write" in decide and 'promote.py state > "$RUNNER_TEMP/state.json"' in decide else 1)
 PY
-then echo "ok    agent-promote.yml: decide runs thaw on every decision's state, with issues: write"
-else echo "FAIL  agent-promote.yml: decide runs thaw on every decision's state, with issues: write"; fails=$((fails + 1)); fi
+then echo "ok    agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"
+else echo "FAIL  agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"; fails=$((fails + 1)); fi
 
 # tell revert against a local origin: main is base, then the offending commit, then a later one.
 # The revert branch must hold exactly the revert of the offending commit on main, pushed to
