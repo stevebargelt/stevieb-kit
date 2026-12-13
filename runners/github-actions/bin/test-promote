@@ -73,6 +73,16 @@ check "red for 4 hours: open the revert of the offending merge" "2026-12-11T14:0
   "[$(c c3 failure),$(c c2 failure),$(c c1 success '"promoted":true')]" \
   'd["action"] == "revert" and d["offending"] == "c2" and d["pr"] == 2'
 
+# far <extra JSON of the newest commit> <extra JSON of the oldest>: 50 commits, none promoted,
+# the newest and the oldest green
+far() { local out i; out="[$(c f50 success "$1")"; for i in $(seq 49 -1 2); do out+=",$(c "f$i" null)"; done; printf '%s,%s]' "$out" "$(c f1 success "$2")"; }
+check "prod not among main's newest 50 commits: wait for the owner on the newest green one, not promote past an unseen one-way door" "$NOW" \
+  "$(far '' '')" \
+  'd["action"] == "wait" and d["why"] == "reach" and d["sha"] == "f50"'
+check "prod not among main's newest 50 commits: the newest green commit the owner approved is promoted" "$NOW" \
+  "$(far '' '"approved":true')" \
+  'd["action"] == "promote" and d["sha"] == "f1"'
+
 check "red with no green commit in reach: frozen, with no last green" "$NOW" \
   "[$(c c2 failure),$(c c1 null '"promoted":true')]" \
   'd["action"] == "freeze" and d["last_green"] is None'
@@ -102,12 +112,14 @@ fn "dev-proven: a [dev] item of the commit's pull requests still open leaves it 
 S=0123456789abcdef0123456789abcdef01234567
 fn "freeze files one ready-for-agent issue naming the commits since the last green one" \
   "(lambda p: p[0] == 'issue' and p[3] == ['promotion-frozen', 'ready-for-agent'] and '- c9' in p[2] and 'Last green commit: c1' in p[2])(m.tell_plan({'action':'freeze','offending':'$S','pr':4,'since':['c9','$S'],'last_green':'c1'}, [], []))"
-fn "freeze is filed once per offending commit" \
-  "m.tell_plan({'action':'freeze','offending':'$S','since':[]}, ['<!-- promotion-frozen: $S -->'], []) is None"
+fn "freeze is filed once per offending commit, not again once its issue is closed" \
+  "m.tell_plan({'action':'freeze','offending':'$S','since':[]}, [{'body':'<!-- promotion-frozen: $S -->','state':'CLOSED'}], []) is None"
 fn "wait files one ready-for-human issue that names the commit for the owner's approve" \
   "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2] and '\`approve\`' in p[2])(m.tell_plan({'action':'wait','sha':'$S','pr':4}, [], []))"
 fn "revert opens one pull request, reviewed like any other" \
   "(lambda p: p[0] == 'revert' and p[3] == ['agent-review'])(m.tell_plan({'action':'revert','offending':'$S','pr':4}, [], [])) and m.tell_plan({'action':'revert','offending':'$S'}, [], ['promote/revert-${S:0:12}']) is None"
+fn "prod out of reach: one open ready-for-human issue at a time, naming the commit for the owner's approve" \
+  "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2])(m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'CLOSED'}], [])) and m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'OPEN'}], []) is None"
 fn "promote and nothing file nothing" \
   "m.tell_plan({'action':'promote','sha':'$S'}, [], []) is None and m.tell_plan({'action':'nothing'}, [], []) is None"
 

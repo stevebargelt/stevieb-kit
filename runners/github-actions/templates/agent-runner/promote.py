@@ -24,7 +24,10 @@ The state is main's commits, newest first, each:
 The decision is one JSON object with an "action":
   nothing   dev has proven nothing newer than what prod runs
   promote   "sha": the newest commit dev proved, reusing the build dev ran
-  wait      "sha": a one-way door between prod and the newest proven commit: the owner decides
+  wait      "sha": a one-way door between prod and the newest proven commit: the owner decides.
+            With "why": "reach", prod runs none of the newest DEPTH commits (a one-way door may be
+            further back): "sha" is the newest proven commit, and the newest proven commit the
+            owner approved is promoted
   freeze    dev's newest proof failed: prod stays where it is; "since" lists the commits after
             the last green one, "offending" the oldest failing one, "red_since" when it failed
   revert    as freeze, red for REVERT_AFTER or more: open a revert of "offending"
@@ -40,7 +43,7 @@ REVERT_AFTER = timedelta(hours=4)
 STATUS_PROVEN = "dev-proven"
 STATUS_PROMOTED = "prod-promoted"
 STATUS_APPROVED = "promotion-approved"
-DEPTH = 50  # main's newest commits read: a promotion further behind than this waits for the owner
+DEPTH = 50  # main's newest commits read: when prod runs none of them, promotion waits for the owner
 
 
 def when(iso):
@@ -66,6 +69,13 @@ def decide(commits, now):
         if offending.get("proven_at") and now - when(offending["proven_at"]) >= REVERT_AFTER:
             out["action"] = "revert"
         return out
+    if top == len(commits) >= DEPTH:
+        # Prod runs none of the newest DEPTH commits, so a one-way door may sit further back
+        # unseen: the owner picks the commit, by approving it, rather than promoting past it.
+        ok = next((c for _, c in proven if c["proven"] == "success" and c.get("approved")), None)
+        if ok:
+            return {"action": "promote", "sha": ok["sha"], "pr": ok.get("pr")}
+        return {"action": "wait", "sha": newest["sha"], "pr": newest.get("pr"), "why": "reach"}
     for c in reversed(pending[i:]):  # oldest first, up to the newest proven commit
         if c.get("one_way") and not c.get("approved"):
             return {"action": "wait", "sha": c["sha"], "pr": c.get("pr")}
@@ -90,14 +100,27 @@ def proof(suite, items, prs):
     return "success", "Standing suite and [dev] checks passed on dev"
 
 
-def tell_plan(d, open_issues, open_prs):
+def tell_plan(d, issues, prs):
     """What to file for a decision, as (kind, title, body, labels); None when it is already filed.
-    open_issues and open_prs are the bodies and head branches already open."""
+    issues are the promotion issues ({"body", "state"}, open or closed) and prs the head branches
+    of pull requests (open, closed or merged): each commit's issue or revert is filed once, so a
+    closed issue or a merged revert is not filed again while the next proof is still to come."""
     a = d["action"]
+    if a == "wait" and d.get("why") == "reach":
+        marker = "<!-- promotion-reach -->"  # one open at a time, whichever commit is newest
+        if any(marker in i["body"] and i["state"] == "OPEN" for i in issues):
+            return None
+        sha = d["sha"]
+        return ("issue", "Promotion waits for the owner: prod is not among main's newest commits",
+                f"<!-- promotion-hold: {sha} -->\n{marker}\nProd runs none of main's newest {DEPTH} commits, so a "
+                f"one-way door may sit between it and {sha}, the newest commit proven on dev, unseen. Check the "
+                f"pull requests merged since prod's commit, then comment `approve` here to promote {sha}; after "
+                f"that promotion goes on by itself. Until then prod stays where it is.",
+                ["promotion-hold", "ready-for-human"])
     if a == "wait":
         sha = d["sha"]
         marker = f"<!-- promotion-hold: {sha} -->"
-        if any(marker in b for b in open_issues):
+        if any(marker in i["body"] for i in issues):
             return None
         pr = f"#{d['pr']}" if d.get("pr") else sha[:7]
         return ("issue", f"Promotion waits for the owner: {pr} is a one-way door",
@@ -108,7 +131,7 @@ def tell_plan(d, open_issues, open_prs):
     if a == "freeze":
         sha = d["offending"]
         marker = f"<!-- promotion-frozen: {sha} -->"
-        if any(marker in b for b in open_issues):
+        if any(marker in i["body"] for i in issues):
             return None
         pr = f"#{d['pr']}" if d.get("pr") else sha[:7]
         since = "\n".join(f"- {s}" for s in d["since"])
@@ -122,7 +145,7 @@ def tell_plan(d, open_issues, open_prs):
                 ["promotion-frozen", "ready-for-agent"])
     if a == "revert":
         sha = d["offending"]
-        if f"promote/revert-{sha[:12]}" in open_prs:
+        if f"promote/revert-{sha[:12]}" in prs:
             return None
         pr = f"#{d['pr']}" if d.get("pr") else sha[:7]
         return ("revert", f"revert: {pr}, red on dev for 4 hours",
@@ -159,10 +182,11 @@ def record(repo, sha, suite, items_path, url):
 
 
 def tell(repo, d):
-    issues = json.loads(run("gh", "issue", "list", "-R", repo, "--state", "open", "--limit", "100",
-                            "--search", "Promotion in:title", "--json", "body"))
-    prs = json.loads(run("gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "headRefName"))
-    plan = tell_plan(d, [i["body"] for i in issues], [p["headRefName"] for p in prs])
+    issues = json.loads(run("gh", "issue", "list", "-R", repo, "--state", "all", "--limit", "100",
+                            "--search", "Promotion in:title", "--json", "body,state"))
+    prs = json.loads(run("gh", "pr", "list", "-R", repo, "--state", "all", "--head",
+                         f"promote/revert-{d['offending'][:12]}", "--json", "headRefName")) if d["action"] == "revert" else []
+    plan = tell_plan(d, issues, [p["headRefName"] for p in prs])
     if plan is None:
         print("already filed")
         return 0

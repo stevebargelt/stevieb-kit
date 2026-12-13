@@ -520,7 +520,8 @@ p = sys.argv[1]; lines = open(p).read().split("\n")
 promote = sys.argv[2] == "1"
 want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml"] + (["agent-promote.yml"] if promote else []),
         "dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else [])}
-why = {"dangerous-triggers": "      # DESIGN: agent-checks.yml and agent-promote.yml run main's copy after the dev deploy (workflow_run) and\n      # act on issue comments only from the repository owner (install-agent-action)."}
+who = "agent-checks.yml and agent-promote.yml run" if promote else "agent-checks.yml runs"
+why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action)."}
 for rule, files in want.items():
     try:
         i = lines.index(f"  {rule}:")
