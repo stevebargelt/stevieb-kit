@@ -4,7 +4,7 @@ The Claude App may not push under `.github/workflows/`, so an agent stages a wor
 
 Now the merge installs it. `agent-install-workflows.yml` runs on every push to `main`: when `main` holds staged files, it moves each into `.github/workflows/` and pushes that commit to `main` with the owner's `WORKFLOW_INSTALL_TOKEN`. With nothing staged it does nothing, so its own push ends the loop. The label, the approval trigger and the `pull_request_target` Actions policy they needed are gone.
 
-The owner's merge is the approval. A pull request that stages a workflow is always held from auto-merge (`.github/staged-workflows/` is a held path in `agent-review.yml`), so no agent merges one; the held pull request's owner step is "Read the staged workflow in the diff, then merge."
+A machine check is the approval (Kit #139, 2026-12-13: "I do not want to keep anything for me"). Until then the owner's merge was, and every pull request that staged a workflow was held from auto-merge. Now the review reads each staged file against the copy it replaces on `main` (`holds.py staged-workflow`, run from the base branch's copy, so a pull request cannot loosen it) and a staged file that passes merges itself after review like any pull request. It passes when it references no new `secrets.*`, widens no `permissions` and gives no job more than the workflow's, adds none of the triggers `pull_request_target`, `workflow_run`, `issue_comment` or `repository_dispatch`, pins every `uses:` to a tag or SHA, and is no agent workflow (`agent*.yml`, which runs the agents and their review). One that fails is held for the owner with the failing rule named, and so is one the policy cannot read. The owner step stays "Read the staged workflow in the diff, then merge."; the review does not count it as an owner step, and when the policy fails, the owner's merge is still the approval.
 
 A staged copy is a whole file, so a copy written before `main` changed that workflow would undo the change. The refusal stays, earlier and later:
 
@@ -17,6 +17,8 @@ A staged copy is a whole file, so a copy written before `main` changed that work
 - **Install on the pull request's branch when it is marked ready**: the workflow would run on the pull request with the repository's secrets before the owner read it, which ADR 0001 rejected.
 
 ## Consequences
+
+- A staged workflow that passes the policy runs on `main` with nobody having read it. The policy holds what could reach a secret the workflow did not already reach, or run on someone else's input with one; a change inside those bounds (a new job, a new step) is the review's to judge, as code is.
 
 - An installed workflow first runs on `main`, not on the pull request, so a broken one shows as a red `main`. The pull request's own workflow linters still read the staged file.
 - The install pushes straight to `main`. `main`'s branch rules must let the owner's token push (an admin with branch protection that does not include administrators, or a ruleset bypass for the owner).
