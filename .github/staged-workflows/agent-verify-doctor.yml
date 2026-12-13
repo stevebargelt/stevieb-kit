@@ -1,8 +1,8 @@
 name: Agent verify doctor
 
 # Runs the app's Verification setup check in the runner: an agent follows the Doctor section of
-# the app's verify skill (.claude/skills/verify-*/SKILL.md) on main and reports pass or fail. The
-# job passes only when the Doctor passed. agent-review reads this workflow's runs on main
+# each of the app's verify skills (.claude/skills/verify-*/SKILL.md) on main and reports pass or
+# fail. The job passes only when every Doctor passed. agent-review reads this workflow's runs on main
 # (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE decides
 # auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
 # run passed and is no older than the last change to the skill.
@@ -37,9 +37,10 @@ jobs:
 
       - id: skill
         run: |
-          skill=$(find .claude/skills -mindepth 2 -maxdepth 2 -path '*/verify-*/SKILL.md' 2>/dev/null | sort | head -1)
-          [[ -n "$skill" ]] || { echo "Doctor: FAIL: no verify skill (.claude/skills/verify-*/SKILL.md)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
-          echo "path=$skill" >> "$GITHUB_OUTPUT"
+          # Every verify skill: agent-review's rule judges a change to any of them.
+          skills=$(find .claude/skills -mindepth 2 -maxdepth 2 -path '*/verify-*/SKILL.md' 2>/dev/null | sort | tr '\n' ' ')
+          [[ -n "$skills" ]] || { echo "Doctor: FAIL: no verify skill (.claude/skills/verify-*/SKILL.md)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "path=${skills% }" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v5
         with:
@@ -64,13 +65,13 @@ jobs:
             --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out. A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
           prompt: |
             You are checking the Verification setup of ${{ github.repository }} in the agent runner. Read
-            ${{ steps.skill.outputs.path }} and run its Doctor section exactly as written: nothing else in the
-            skill, no journey, no change to the repository, and never the owner's own instance. Never run `az`
-            itself, `terraform apply` or `supabase`, and never deploy.
+            each of these verify skills, ${{ steps.skill.outputs.path }}, and run each one's Doctor section exactly
+            as written: nothing else in the skill, no journey, no change to the repository, and never the owner's
+            own instance. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.
 
             Then write one line to the file "$RUNNER_TEMP/doctor.txt" (a path in the environment): `PASS` when
-            every Doctor check passed, or `FAIL: <each check that failed, and what it needs>`. Write the same
-            line, with one line per check, to "$GITHUB_STEP_SUMMARY", and say it in your reply.
+            every Doctor check of every skill passed, or `FAIL: <each check that failed, and what it needs>`.
+            Write the same line, with one line per check, to "$GITHUB_STEP_SUMMARY", and say it in your reply.
 
       # The job's conclusion is the Doctor's: agent-review reads it.
       - name: The Doctor's result

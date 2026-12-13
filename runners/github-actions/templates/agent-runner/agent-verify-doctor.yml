@@ -1,8 +1,8 @@
 name: Agent verify doctor
 
 # Runs the app's Verification setup check in the runner: an agent follows the Doctor section of
-# the app's verify skill (.claude/skills/verify-*/SKILL.md) on main and reports pass or fail. The
-# job passes only when the Doctor passed. agent-review reads this workflow's runs on main
+# each of the app's verify skills (.claude/skills/verify-*/SKILL.md) on main and reports pass or
+# fail. The job passes only when every Doctor passed. agent-review reads this workflow's runs on main
 # (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE decides
 # auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
 # run passed and is no older than the last change to the skill.
@@ -37,9 +37,10 @@ jobs:
 
       - id: skill
         run: |
-          skill=$(find .claude/skills -mindepth 2 -maxdepth 2 -path '*/verify-*/SKILL.md' 2>/dev/null | sort | head -1)
-          [[ -n "$skill" ]] || { echo "Doctor: FAIL: no verify skill (.claude/skills/verify-*/SKILL.md)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
-          echo "path=$skill" >> "$GITHUB_OUTPUT"
+          # Every verify skill: agent-review's rule judges a change to any of them.
+          skills=$(find .claude/skills -mindepth 2 -maxdepth 2 -path '*/verify-*/SKILL.md' 2>/dev/null | sort | tr '\n' ' ')
+          [[ -n "$skills" ]] || { echo "Doctor: FAIL: no verify skill (.claude/skills/verify-*/SKILL.md)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "path=${skills% }" >> "$GITHUB_OUTPUT"
 
 @@SETUP@@
       - id: start
@@ -59,13 +60,13 @@ jobs:
             --allowedTools "Read,Glob,Grep,Skill,TodoWrite,Bash"
 @@APPEND@@          prompt: |
             You are checking the Verification setup of ${{ github.repository }} in the agent runner. Read
-            ${{ steps.skill.outputs.path }} and run its Doctor section exactly as written: nothing else in the
-            skill, no journey, no change to the repository, and never the owner's own instance. Never run `az`
-            itself, `terraform apply` or `supabase`, and never deploy.
+            each of these verify skills, ${{ steps.skill.outputs.path }}, and run each one's Doctor section exactly
+            as written: nothing else in the skill, no journey, no change to the repository, and never the owner's
+            own instance. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.
 
             Then write one line to the file "$RUNNER_TEMP/doctor.txt" (a path in the environment): `PASS` when
-            every Doctor check passed, or `FAIL: <each check that failed, and what it needs>`. Write the same
-            line, with one line per check, to "$GITHUB_STEP_SUMMARY", and say it in your reply.
+            every Doctor check of every skill passed, or `FAIL: <each check that failed, and what it needs>`.
+            Write the same line, with one line per check, to "$GITHUB_STEP_SUMMARY", and say it in your reply.
 
       # The job's conclusion is the Doctor's: agent-review reads it.
       - name: The Doctor's result

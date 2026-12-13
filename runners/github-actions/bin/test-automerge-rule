@@ -31,7 +31,8 @@ git config --global user.email test@example.invalid
 git init -q "$T/bare"; ( cd "$T/bare" && echo app > README.md && git add -A && git commit -q -m app )
 git init -q "$T/skill"
 ( cd "$T/skill" && mkdir -p .claude/skills/verify-app && echo doctor > .claude/skills/verify-app/SKILL.md && git add -A \
-  && GIT_COMMITTER_DATE="2026-12-10T12:00:00Z" GIT_AUTHOR_DATE="2026-12-10T12:00:00Z" git commit -q -m skill )
+  && GIT_COMMITTER_DATE="2026-12-10T12:00:00Z" GIT_AUTHOR_DATE="2026-12-10T12:00:00Z" git commit -q -m skill \
+  && git update-ref refs/remotes/origin/main HEAD )
 
 run_ok() { printf '{"status":"completed","conclusion":"success","createdAt":"%s"}' "$1"; }
 run_failed() { printf '{"status":"completed","conclusion":"failure","createdAt":"%s"}' "$1"; }
@@ -68,6 +69,12 @@ check "the skill changed on the base branch after the last pass: holds as stale"
   "[$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "changed after its last passing Doctor"
 check "a pass after the base branch's change: merges" behind "" \
   "[$(run_ok 2026-12-11T07:00:00Z)]" "Verification setup" ""
+# The pull request changes the skill, and backdates the commit before a pass on main: still holds.
+git clone -q "$T/skill" "$T/changes"
+( cd "$T/changes" && git update-ref refs/remotes/origin/main HEAD && echo doctor3 > .claude/skills/verify-app/SKILL.md && git add -A \
+  && GIT_COMMITTER_DATE="2026-12-01T00:00:00Z" GIT_AUTHOR_DATE="2026-12-01T00:00:00Z" git commit -q -m skill3 )
+check "the pull request changes the skill: holds, whatever its commit dates" changes "" \
+  "[$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "pull request changes the verify skill"
 fifty=$(for _ in $(seq 50); do printf '%s,' "$(run_failed 2026-12-11T09:00:00Z)"; done)
 check "a pass older than the last 50 runs still switches the rule over" skill true \
   "[${fifty}$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "did not pass \(failure\)"

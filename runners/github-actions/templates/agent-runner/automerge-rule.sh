@@ -15,9 +15,10 @@
 #   - Until that Doctor has passed once, the old rule decides: AGENT_AUTOMERGE=true merges.
 #   - When the Doctor's runs cannot be read, it holds.
 #   - From its first pass on, AGENT_AUTOMERGE is ignored. A pull request merges only when a
-#     verify skill exists, and the latest finished Doctor run passed and started no earlier than
-#     the last commit that changed the skill, on the pull request's branch or on BASE. A pull
-#     request that changes the skill itself therefore holds until its own change has a Doctor run.
+#     verify skill exists, the pull request does not change it, and the latest finished Doctor run
+#     passed and started no earlier than the last commit that changed the skill on BASE.
+#     The Doctor runs only on BASE, so a pull request that changes the skill always holds for the
+#     owner: no run has tested its change, and its commit dates are whatever its author set.
 #     Otherwise it holds, naming the missing setup.
 # Times come as epoch seconds from git and jq, which behave the same on Linux and macOS.
 
@@ -56,12 +57,14 @@ if [[ "$result" != success ]]; then
   echo "the latest Doctor run of the verify skill ($doctor_wf) did not pass ($result), so its Verification setup is broken"
   exit 0
 fi
-# The skill's last change on the pull request's branch or on BASE, whichever is later: a change
-# that reached BASE after the branch was cut still waits for its own Doctor run.
-# shellcheck disable=SC2086 # one path per skill
-changed=$(git log -1 --format=%ct HEAD -- $skills 2>/dev/null || true)
-on_base=$(git log -1 --format=%ct "origin/$BASE" -- ':(glob).claude/skills/verify-*/**' 2>/dev/null || true)
-[[ -z "$on_base" ]] || (( on_base <= ${changed:-0} )) || changed=$on_base
+skill_paths=':(glob).claude/skills/verify-*/**'
+if ! git diff --quiet "origin/$BASE...HEAD" -- "$skill_paths" 2>/dev/null; then
+  echo "the pull request changes the verify skill, and its Doctor ($doctor_wf) runs only on $BASE, so no run has tested the change"
+  exit 0
+fi
+# The skill's last change on BASE: what is on the branch and not on BASE was ruled out above, so
+# a change that reached BASE after the branch was cut still waits for its own Doctor run.
+changed=$(git log -1 --format=%ct "origin/$BASE" -- "$skill_paths" 2>/dev/null || true)
 ran=$(jq -r '.createdAt | fromdateiso8601' <<<"$latest")
 if [[ -n "$changed" ]] && (( ran < changed )); then
   echo "the verify skill changed after its last passing Doctor run ($doctor_wf), so that pass is stale"

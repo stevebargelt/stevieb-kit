@@ -35,17 +35,25 @@ LABELS = [
     ("source:architecture-review", "5319e7", "Proposed by the weekday architecture review (agent-architecture.yml)"),
 ]
 
+# How a setting the token could not read is described: such a note keeps an open drift issue open.
+UNREAD = "could not be read with this token"
+
 # A verify variable that is set wants these set beside it.
 VERIFY_VARS = {"AZURE_AGENT_VERIFY_CLIENT_ID": ["AZURE_AGENT_VERIFY_TENANT_ID", "AZURE_AGENT_VERIFY_SCOPE"]}
 
 
 def ci_checks(path):
-    """The check names a ci.yml reports: each job's name, else its id. Empty without the file."""
+    """The check names a ci.yml reports: each job's name, else its id. Empty without the file.
+
+    A job whose check name is only known when it runs is left out: a matrix (GitHub names each
+    leg "job (value)"), a reusable workflow ("job / its job") or a name with ${{ }} in it.
+    Requiring a name no check reports would block every merge.
+    """
     try:
         text = open(path).read()
     except OSError:
         return []
-    checks, in_jobs, job = [], False, None
+    jobs, in_jobs, job = {}, False, None
     for line in text.split("\n"):
         if re.match(r"^jobs:\s*$", line):
             in_jobs = True
@@ -57,12 +65,16 @@ def ci_checks(path):
         m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
         if m:
             job = m.group(1)
-            checks.append(job)
+            jobs[job] = job
+            continue
+        if not job or jobs[job] is None:
             continue
         m = re.match(r"^    name:\s*['\"]?([^'\"#]*?)['\"]?\s*$", line)
-        if m and job and checks and checks[-1] == job and "${{" not in m.group(1):
-            checks[-1] = m.group(1)
-    return checks
+        if m:
+            jobs[job] = None if "${{" in m.group(1) else m.group(1)
+        elif re.match(r"^    (strategy|uses):", line):
+            jobs[job] = None
+    return [name for name in jobs.values() if name]
 
 
 def want(ci, variables):
@@ -113,19 +125,24 @@ def describe(repo, variables):
 def have(desc):
     """What the repository has, None for what could not be read."""
     repo, b, rules = desc.get("repo") or {}, desc.get("branch"), desc.get("rules")
+    # Rulesets that cannot be read leave the required checks unknown: a ruleset may require them.
     checks = None
-    if b is not None:
+    if b is not None and rules is not None:
         checks = set(((b.get("protection") or {}).get("required_status_checks") or {}).get("contexts") or [])
         for rule in rules or []:
             if rule.get("type") == "required_status_checks":
                 checks |= {c.get("context") for c in (rule.get("parameters") or {}).get("required_status_checks", [])}
-    protected = None
+    protected = classic = None
     if b is not None:
-        protected = bool(b.get("protected")) or any(r.get("type") == "required_status_checks" for r in rules or [])
+        classic = bool(b.get("protected"))
+        protected = classic or any(r.get("type") == "required_status_checks" for r in rules or [])
+        if rules is None and not classic:
+            protected = None
     labels = desc.get("labels")
     return {"default_branch": repo.get("default_branch", "main"),
             "allow_auto_merge": repo.get("allow_auto_merge"),
             "branch_protected": protected,
+            "classic_protection": classic,
             "required_checks": None if checks is None else sorted(checks),
             "labels": None if labels is None else [l["name"] for l in labels],
             "variables": desc.get("variables")}
@@ -135,32 +152,38 @@ def differences(repo, w, h):
     """[(what, fix command)] for each setting that differs; unreadable settings say so."""
     out, branch = [], h["default_branch"]
     if h["allow_auto_merge"] is None:
-        out.append(("auto-merge allowed: could not be read with this token", None))
+        out.append((f"auto-merge allowed: {UNREAD}", None))
     elif h["allow_auto_merge"] is not True:
         out.append(("auto-merge is not allowed (wanted: allowed)", f"gh api -X PATCH repos/{repo} -F allow_auto_merge=true"))
+    # Classic protection that requires every wanted check: the fix for an unprotected branch, and
+    # for a branch that only a ruleset protects (the contexts endpoint needs classic protection).
+    body = json.dumps({"required_status_checks": {"strict": False, "contexts": w["required_checks"]},
+                       "enforce_admins": False, "required_pull_request_reviews": None, "restrictions": None})
+    protect = f"echo '{body}' | gh api -X PUT repos/{repo}/branches/{branch}/protection --input -"
     if h["branch_protected"] is None:
-        out.append((f"branch protection on {branch}: could not be read with this token", None))
+        out.append((f"branch protection on {branch}: {UNREAD}", None))
     elif not h["branch_protected"]:
-        body = json.dumps({"required_status_checks": {"strict": False, "contexts": w["required_checks"]},
-                           "enforce_admins": False, "required_pull_request_reviews": None, "restrictions": None})
         out.append((f"{branch} has no branch protection (wanted: it requires {', '.join(w['required_checks']) or 'the CI checks'})",
-                    f"echo '{body}' | gh api -X PUT repos/{repo}/branches/{branch}/protection --input -"))
+                    protect))
+    if h["branch_protected"] and h["required_checks"] is None:
+        out.append((f"the checks {branch} requires (its rulesets): {UNREAD}", None))
     if h["branch_protected"] and h["required_checks"] is not None:
         missing = [c for c in w["required_checks"] if c not in h["required_checks"]]
         if missing:
             args = " ".join(f"-f 'contexts[]={c}'" for c in missing)
-            out.append((f"{branch} does not require the check{'s' if len(missing) > 1 else ''} {', '.join(missing)}",
-                        f"gh api -X POST repos/{repo}/branches/{branch}/protection/required_status_checks/contexts {args}"))
+            fix = (f"gh api -X POST repos/{repo}/branches/{branch}/protection/required_status_checks/contexts {args}"
+                   if h.get("classic_protection", True) else protect)
+            out.append((f"{branch} does not require the check{'s' if len(missing) > 1 else ''} {', '.join(missing)}", fix))
     if not w["required_checks"]:
         out.append(("ci.yml has no jobs to require (the default branch's .github/workflows/ci.yml is missing or empty)", None))
     if h["labels"] is None:
-        out.append(("labels: could not be read with this token", None))
+        out.append((f"labels: {UNREAD}", None))
     else:
         for name, color, desc in LABELS:
             if name not in h["labels"]:
                 out.append((f"label {name} is missing", f"gh label create {name} --repo {repo} --color {color} --description \"{desc}\""))
     if h["variables"] is None:
-        out.append(("variables: could not be read with this token", None))
+        out.append((f"variables: {UNREAD}", None))
     else:
         for var in w["variables"]:
             if not h["variables"].get(var):
@@ -255,7 +278,7 @@ def main():
     if not drift:
         print("settings: no drift")
         # Only a week that read every setting may close the issue: an unreadable one may still drift.
-        if any(not fix for _, fix in diffs):
+        if any(UNREAD in what for what, fix in diffs if not fix):
             print("settings: some could not be read, so an open drift issue stays open")
         elif a.dry_run:
             print(f"would close the issue \"{TITLE}\" if one is open")
