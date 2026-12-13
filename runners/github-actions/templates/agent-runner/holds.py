@@ -268,10 +268,15 @@ LEVEL = {"none": 0, "read": 1, "write": 2}
 SCOPES = ("actions", "attestations", "checks", "contents", "deployments", "discussions", "id-token",
           "issues", "models", "packages", "pages", "pull-requests", "repository-projects",
           "security-events", "statuses")
-SECRET_REF = re.compile(r"\bsecrets\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\]|(\[|\)|\s*\}\}))")
+READ_ALL = {s: LEVEL["read"] for s in SCOPES}
+WRITE_ALL = {s: LEVEL["write"] for s in SCOPES}
+LEVEL_NAME = {lvl: name for name, lvl in LEVEL.items()}
+# secrets.NAME, secrets['NAME'], or secrets as a whole (secrets.*, toJSON(secrets), secrets[expr]).
+# Expressions ignore case, so this does too.
+SECRET_REF = re.compile(r"\bsecrets\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\]|(\.\s*\*|\[|\)|\s*\}\}))", re.I)
 # A tag (v4, v1.2.3, 1.2) or a full commit SHA. A branch name (main, master, a feature branch) is neither.
 PINNED = re.compile(r"^(v?\d+(\.\d+)*([-+][\w.]+)?|[0-9a-f]{40})$")
-AGENT_WORKFLOW = re.compile(r"^agent[^/]*\.ya?ml$")
+AGENT_WORKFLOW = re.compile(r"^agent[^/]*\.ya?ml$", re.I)
 
 
 def load_workflow(text):
@@ -294,23 +299,24 @@ def permissions(value):
     if value is None:
         return None
     if value == "write-all":
-        return {s: 2 for s in SCOPES}
+        return dict(WRITE_ALL)
     if value == "read-all":
-        return {s: 1 for s in SCOPES}
+        return dict(READ_ALL)
     if value == {} or value == "":
         return {}
     if isinstance(value, dict):
-        return {str(k): LEVEL.get(str(v), 2) for k, v in value.items()}
-    return {s: 2 for s in SCOPES}
+        return {str(k): LEVEL.get(str(v), LEVEL["write"]) for k, v in value.items()}
+    return dict(WRITE_ALL)
 
 
 def wider(new, old):
-    """The scopes `new` grants above `old`. An absent block (the repository default) is widest."""
+    """The scopes `new` grants above `old`. Dropping a block for the repository default may widen
+    it (that default can be write-all); an old copy that had none is read as read-all (GitHub's
+    default for a new repository), so a write the new copy adds still counts."""
     if new is None:
         return [] if old is None else ["the repository default (no permissions block)"]
-    if old is None:
-        return []
-    return sorted(f"{s}: {['none', 'read', 'write'][lvl]}" for s, lvl in new.items() if lvl > old.get(s, 0))
+    old = READ_ALL if old is None else old
+    return sorted(f"{s}: {LEVEL_NAME[lvl]}" for s, lvl in new.items() if lvl > old.get(s, 0))
 
 
 def triggers(on):
@@ -321,11 +327,36 @@ def triggers(on):
     return set()
 
 
-def secret_names(text):
+def yaml_strings(node):
+    """Every key and string value in the parsed workflow, with YAML's quoting and escapes undone."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield str(k)
+            yield from yaml_strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from yaml_strings(v)
+    elif isinstance(node, str):
+        yield node
+
+
+def inherits_secrets(node):
+    """Whether any job passes `secrets: inherit`, however it is quoted or written."""
+    if isinstance(node, dict):
+        return any((str(k).lower() == "secrets" and str(v).strip().lower() == "inherit") or inherits_secrets(v)
+                   for k, v in node.items())
+    if isinstance(node, list):
+        return any(inherits_secrets(v) for v in node)
+    return False
+
+
+def secret_names(text, data):
+    """The secrets a workflow reads, from its text and its parsed strings (names ignore case)."""
     names = set()
-    for m in SECRET_REF.finditer(text):
-        names.add(m.group(1) or m.group(2) or "secrets as a whole")
-    if re.search(r"^\s*secrets\s*:\s*inherit\b", text, re.M):
+    for chunk in [text, *yaml_strings(data)]:
+        for m in SECRET_REF.finditer(chunk):
+            names.add((m.group(1) or m.group(2) or "").upper() or "secrets as a whole")
+    if inherits_secrets(data):
         names.add("secrets: inherit")
     return names
 
@@ -363,11 +394,11 @@ def workflow_policy(name, staged, installed):
     if new is None or old is None:
         return [f"its staged workflow {name} could not be read as a workflow, so the policy could not decide"]
     reasons = []
-    added = sorted(secret_names(staged) - (secret_names(installed) if installed is not None else set()))
+    added = sorted(secret_names(staged, new) - (secret_names(installed, old) if installed is not None else set()))
     if added:
         reasons.append(f"it references a new secret ({name}: {', '.join(added)})")
     # A new workflow is read against read-all: reading is what CI does, and only a write is new.
-    old_top = permissions(old.get("permissions")) if installed is not None else {s: 1 for s in SCOPES}
+    old_top = permissions(old.get("permissions")) if installed is not None else READ_ALL
     new_top = permissions(new.get("permissions"))
     grown = wider(new_top, old_top)
     if grown:
@@ -378,7 +409,8 @@ def workflow_policy(name, staged, installed):
             continue
         mine = permissions(job.get("permissions")) or {}
         # Beyond the workflow's own, unless the installed copy of the same job already had them.
-        allowed = dict(new_top if new_top is not None else {s: 2 for s in SCOPES})
+        # A workflow with no block of its own is read as read-all, as in wider().
+        allowed = dict(new_top if new_top is not None else READ_ALL)
         before = old_jobs.get(job_id) if isinstance(old_jobs.get(job_id), dict) else {}
         for s, lvl in (permissions(before.get("permissions")) or {}).items():
             allowed[s] = max(allowed.get(s, 0), lvl)

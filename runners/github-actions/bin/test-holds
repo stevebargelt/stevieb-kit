@@ -91,6 +91,46 @@ sed 's#      - run: npm run check#      - run: echo "${{ toJSON(secrets) }}"#' "
 out=$(python3 "$HOLDS" staged-workflow --name ci.yml --staged "$T/all.yml" --installed "$FIX/workflow-installed.yml" 2>&1)
 [[ "$out" == "it references a new secret (ci.yml: secrets as a whole)" ]] && ok || no "$out"
 
+# against <staged file> [installed file]: the policy on files written under $T, for ci.yml.
+against() {
+  local args=()
+  [[ -z "${2:-}" ]] || args=(--installed "$2")
+  python3 "$HOLDS" staged-workflow --name ci.yml --staged "$1" "${args[@]}" 2>&1
+}
+
+CASE="the policy counts a secret however it is spelt: any case, secrets.*, a YAML escape, quoted or flow-mapping inherit"
+grep -v '^permissions:\|^  contents: read' "$FIX/workflow-installed.yml" > "$T/noperm.yml"
+missed=""
+for step in '      - run: echo "${{ Secrets.DEPLOY_KEY }}"' "      - run: echo \"\${{ join(secrets.*, ' ') }}\"" \
+            '      - run: "echo ${{ \x73ecrets.DEPLOY_KEY }}"'; do
+  { cat "$FIX/workflow-installed.yml"; printf '%s\n' "$step"; } > "$T/s.yml"
+  [[ "$(against "$T/s.yml" "$FIX/workflow-installed.yml")" == "it references a new secret"* ]] || missed+=" [$step]"
+done
+for job in "  call: {uses: o/r/.github/workflows/x.yml@v1, secrets: inherit}" $'  call:\n    uses: o/r/.github/workflows/x.yml@v1\n    secrets: \'inherit\''; do
+  { cat "$FIX/workflow-installed.yml"; printf '%s\n' "$job"; } > "$T/s.yml"
+  [[ "$(against "$T/s.yml" "$FIX/workflow-installed.yml")" == *"secrets: inherit"* ]] || missed+=" [$job]"
+done
+[[ -z "$missed" ]] && ok || no "passed:$missed"
+
+CASE="the policy does not count a secret the installed copy already read in another case"
+{ cat "$FIX/workflow-installed.yml"; printf '      - run: echo "${{ secrets.NPM_TOKEN }}"\n'; } > "$T/i.yml"
+sed 's#secrets.NPM_TOKEN#SECRETS.npm_token#' "$T/i.yml" > "$T/s.yml"
+out=$(against "$T/s.yml" "$T/i.yml"); [[ -z "$out" ]] && ok || no "$out"
+
+CASE="the policy fails write-all against an installed copy with no permissions block"
+{ printf 'permissions: write-all\n'; cat "$T/noperm.yml"; } > "$T/s.yml"
+out=$(against "$T/s.yml" "$T/noperm.yml")
+[[ "$out" == "it widens the workflow's permissions (ci.yml: "*"contents: write"*")" ]] && ok || no "$out"
+
+CASE="the policy fails a job's write-all when the workflow has no permissions block of its own"
+sed 's#^    runs-on: ubuntu-latest#    runs-on: ubuntu-latest\n    permissions: write-all#' "$T/noperm.yml" > "$T/s.yml"
+out=$(against "$T/s.yml" "$T/noperm.yml")
+[[ "$out" == "its job check has permissions beyond the workflow's (ci.yml: "*"contents: write"*")" ]] && ok || no "$out"
+
+CASE="the policy treats an agent workflow's name without regard to case"
+out=$(policy workflow-installed.yml Agent-deploy.yml)
+[[ "$out" == "it changes an agent workflow (Agent-deploy.yml)"* ]] && ok || no "$out"
+
 # --- The review's own fixes: a second review, not a hold ---
 
 CASE="a 60-line reviewer fix counts as 60 lines of code, over the 40 that start a second review"
@@ -446,6 +486,11 @@ out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged-bad)
 
 CASE="hold.sh still holds any other owner step beside the staged one"
 printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Read the staged workflow in the diff, then merge.\n2. Set the FOO secret.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
+[[ "$out" == "the pull request has steps for the owner" ]] && ok || no "$out"
+
+CASE="hold.sh holds an owner step that only contains the staged step's words beside its own"
+printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Set the FOO secret, then read the staged workflow in the diff, then merge.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
 out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
 [[ "$out" == "the pull request has steps for the owner" ]] && ok || no "$out"
 printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"

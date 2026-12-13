@@ -266,8 +266,9 @@ jobs:
           printf '%s\n' "$automerge_hold" > "$RUNNER_TEMP/rule-hold.txt"
           [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
           # A staged workflow's own step ("Read the staged workflow in the diff, then merge.") is no
-          # owner step: the staged-workflow policy below reads the workflow in the owner's place.
-          grep -viE 'read the staged workflow in the diff, then merge' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" || true
+          # owner step: the staged-workflow policy below reads the workflow in the owner's place. Only a
+          # line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
+          grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" || true
           ! grep -qE '\w' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
           files=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path')
