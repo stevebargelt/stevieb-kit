@@ -205,7 +205,7 @@ function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
     };
     const prBody = o.held ? `Held for the owner: ${o.held}. Read it, then merge it yourself.` : null;
     const back = stage === 'queued' && partOf.length ? 'partial' : null;
-    item.stuck = stuckOf(item, { rollupAt: checks === 'red' || checks === 'green' ? since : null, prBody, runs: live, back }, now);
+    item.stuck = stuckOf(item, { rollupAt: checks === 'red' || checks === 'green' ? since : null, prBody, runs: live, back, frozen: false }, now);
     return item;
   };
   return [

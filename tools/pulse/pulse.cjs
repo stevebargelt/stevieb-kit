@@ -542,19 +542,34 @@ var GitHubSource = class {
   }
   /** The last promoted commit of each repository with promotion: its default branch's commits, newest first, until
    * one whose newest `prod-promoted` status is success, at most `PROD_DEPTH`. Call after `listRepos`; a commit's
-   * statuses rarely change, so most answers are 304s. */
+   * statuses rarely change, so most answers are 304s. A repository whose read fails keeps its last reading, the others
+   * still update, and then it rejects with each failure's message (joined by `; `). */
   async readProd() {
     const repos = [...this.promoting];
     const got = await mapLimit(repos, PARALLEL, async ([repo, branch]) => {
-      const commits = (await this.gh.get(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=${PROD_DEPTH}`)).body ?? [];
-      for (const [behind, c] of commits.entries()) {
-        const statuses = (await this.gh.get(`/repos/${repo}/commits/${c.sha}/statuses?per_page=100`)).body ?? [];
-        const newest = statuses.find((s) => s.context === "prod-promoted");
-        if (newest?.state === "success") return { sha: c.sha, at: newest.updated_at, behind };
+      try {
+        return await this.readProdOf(repo, branch);
+      } catch (e) {
+        return e instanceof Error ? e : new Error(String(e));
       }
-      return { sha: null, at: null, behind: commits.length };
     });
-    this.prod = new Map(repos.map(([repo], i) => [repo, got[i]]));
+    const failed = got.filter((g) => g instanceof Error);
+    this.prod = new Map(repos.flatMap(([repo], i) => {
+      const g = got[i];
+      if (!(g instanceof Error)) return [[repo, g]];
+      const last = this.prod.get(repo);
+      return last ? [[repo, last]] : [];
+    }));
+    if (failed.length) throw new Error(failed.map((e) => e.message).join("; "));
+  }
+  async readProdOf(repo, branch) {
+    const commits = (await this.gh.get(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=${PROD_DEPTH}`)).body ?? [];
+    for (const [behind, c] of commits.entries()) {
+      const statuses = (await this.gh.get(`/repos/${repo}/commits/${c.sha}/statuses?per_page=100`)).body ?? [];
+      const newest = statuses.find((s) => s.context === "prod-promoted");
+      if (newest?.state === "success") return { sha: c.sha, at: newest.updated_at, behind };
+    }
+    return { sha: null, at: null, behind: commits.length };
   }
   async readRepo(repo, now2, seen, jobOf) {
     const floor = createdFloor(now2);
@@ -1575,7 +1590,7 @@ function sampleItems(now2, runs) {
     };
     const prBody = o.held ? `Held for the owner: ${o.held}. Read it, then merge it yourself.` : null;
     const back = stage === "queued" && partOf.length ? "partial" : null;
-    item.stuck = stuckOf(item, { rollupAt: checks === "red" || checks === "green" ? since : null, prBody, runs: live, back }, now2);
+    item.stuck = stuckOf(item, { rollupAt: checks === "red" || checks === "green" ? since : null, prBody, runs: live, back, frozen: false }, now2);
     return item;
   };
   return [
@@ -1616,6 +1631,7 @@ function renderBody(state, nowMs, view) {
   };
   const hhmm = (iso) => new Date(iso).toTimeString().slice(0, 5);
   const ago = (iso) => nowMs - Date.parse(iso);
+  const commits = (n) => n === 1 ? "commit" : "commits";
   const sample = state.sample ? ' <span class="sample">SAMPLE DATA</span>' : "";
   const header = `<header><h1>pulse${sample}</h1><span>${esc(state.repoCount)} repos</span><span>updated ${esc(hhmm(state.updatedAt))}</span><span>GitHub API calls left: ${state.rateRemaining === null ? "\u2013" : esc(state.rateRemaining)}</span></header>` + (state.errors.length ? `<p class="errors">${esc(state.errors.join(" \xB7 "))}</p>` : "");
   if (!state.ready) return `${header}<p class="loading">Reading GitHub and this machine's sessions\u2026</p>`;
@@ -1793,7 +1809,7 @@ ${b.state}` + (b.failed ? "\n\u2715 failed" : "") + "\nclick for details";
   const chart = `<section id="day"><h2>Timeline</h2>${controls}` + (lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last ${span}">${svg}</svg>` : `<p class="quiet">No activity in the last ${span}.</p>`) + `</section>`;
   const repos = state.repos;
   const repoRows = repos.length ? `<section id="repos"><h2>Repositories <small>what lets agent-review turn on auto-merge</small></h2><ul>` + repos.map((r) => `<li data-rule="${esc(r.rule)}"><b>${esc(r.repo)}</b> ` + (r.rule === "verification" ? "follows Verification setup (its verify skill\u2019s Doctor)" : "old rule (AGENT_AUTOMERGE)") + // What prod runs, for a repository with promotion (agent-promote.yml): its last promoted commit.
-  (!r.prod ? "" : ` \xB7 <span class="prod">` + (r.prod.sha === null ? `prod runs none of the newest ${esc(r.prod.behind)} commits` : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur2(ago(r.prod.at)))} ago, ${esc(r.prod.behind)} ${r.prod.behind === 1 ? "commit" : "commits"} behind`) + `</span>`) + `</li>`).join("") + `</ul></section>` : "";
+  (!r.prod ? "" : ` \xB7 <span class="prod">` + (r.prod.sha === null ? `prod runs none of the newest ${esc(r.prod.behind)} ${commits(r.prod.behind)}` : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur2(ago(r.prod.at)))} ago, ${esc(r.prod.behind)} ${commits(r.prod.behind)} behind`) + `</span>`) + `</li>`).join("") + `</ul></section>` : "";
   return header + hero + needs + pipeline + now2 + chart + repoRows;
 }
 function wire(win) {

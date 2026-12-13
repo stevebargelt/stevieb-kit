@@ -246,19 +246,36 @@ export class GitHubSource {
 
   /** The last promoted commit of each repository with promotion: its default branch's commits, newest first, until
    * one whose newest `prod-promoted` status is success, at most `PROD_DEPTH`. Call after `listRepos`; a commit's
-   * statuses rarely change, so most answers are 304s. */
+   * statuses rarely change, so most answers are 304s. A repository whose read fails keeps its last reading, the others
+   * still update, and then it rejects with each failure's message (joined by `; `). */
   async readProd(): Promise<void> {
     const repos = [...this.promoting];
-    const got = await mapLimit(repos, PARALLEL, async ([repo, branch]): Promise<Prod> => {
-      const commits = (await this.gh.get<{ sha: string }[]>(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=${PROD_DEPTH}`)).body ?? [];
-      for (const [behind, c] of commits.entries()) {
-        const statuses = (await this.gh.get<{ context: string; state: string; updated_at: string }[]>(`/repos/${repo}/commits/${c.sha}/statuses?per_page=100`)).body ?? [];
-        const newest = statuses.find((s) => s.context === 'prod-promoted'); // newest first
-        if (newest?.state === 'success') return { sha: c.sha, at: newest.updated_at, behind };
+    const got = await mapLimit(repos, PARALLEL, async ([repo, branch]): Promise<Prod | Error> => {
+      try {
+        return await this.readProdOf(repo, branch);
+      } catch (e) {
+        return e instanceof Error ? e : new Error(String(e));
       }
-      return { sha: null, at: null, behind: commits.length };
     });
-    this.prod = new Map(repos.map(([repo], i) => [repo, got[i]]));
+    const failed = got.filter((g): g is Error => g instanceof Error);
+    this.prod = new Map(repos.flatMap(([repo], i): [string, Prod][] => {
+      const g = got[i];
+      if (!(g instanceof Error)) return [[repo, g]];
+      const last = this.prod.get(repo);
+      return last ? [[repo, last]] : [];
+    }));
+    if (failed.length) throw new Error(failed.map((e) => e.message).join('; '));
+  }
+
+  private async readProdOf(repo: string, branch: string): Promise<Prod> {
+    const commits = (await this.gh.get<{ sha: string }[]>(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=${PROD_DEPTH}`)).body ?? [];
+    for (const [behind, c] of commits.entries()) {
+      // GitHub lists a commit's statuses newest first, so the first of a context is its newest.
+      const statuses = (await this.gh.get<{ context: string; state: string; updated_at: string }[]>(`/repos/${repo}/commits/${c.sha}/statuses?per_page=100`)).body ?? [];
+      const newest = statuses.find((s) => s.context === 'prod-promoted');
+      if (newest?.state === 'success') return { sha: c.sha, at: newest.updated_at, behind };
+    }
+    return { sha: null, at: null, behind: commits.length };
   }
 
   private async readRepo(repo: string, now: Date, seen: Set<number>, jobOf: Map<string, GhJob>): Promise<AgentRun[]> {

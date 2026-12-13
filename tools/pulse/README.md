@@ -48,7 +48,8 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   50 commits (`/repos/{repo}/commits?sha=…&per_page=50`, as many as the runner's `promote.py` reads), newest
   first, and each one's statuses (`/repos/{repo}/commits/{sha}/statuses`) until one whose newest
   `prod-promoted` status is success (agent-promote.yml records it when it promotes). A failed read is one
-  `promotion:` line in `errors`, and the last reading stays.
+  `promotion:` line in `errors` (each failing repository's message, joined by `; `); that repository keeps its
+  last reading, and the others still update.
 - Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.

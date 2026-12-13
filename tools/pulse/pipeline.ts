@@ -314,7 +314,7 @@ export interface StuckContext {
   back: 'partial' | 'run' | null;
   /** The issue is a frozen promotion (`promotion-frozen`, filed by agent-promote.yml's promote.py): a dev proof
    * failed, so prod stays on its last promoted commit until dev is green again. */
-  frozen?: boolean;
+  frozen: boolean;
 }
 
 /** Whether an item will not move without the owner, why, and the command that unsticks it. First rule wins. */
@@ -322,11 +322,11 @@ export function stuckOf(item: PipelineItem, ctx: StuckContext, now: Date): Stuck
   const nowMs = now.getTime();
   const age = nowMs - Date.parse(item.since);
   const { repo, pr, issue } = item;
-  // Any agent run (`Agent…` workflow), working or waiting, on the issue (by its title) or one of its pull requests.
   // A frozen promotion holds prod, so the owner hears of it at once, whoever is working on the fix.
   if (ctx.frozen && item.stage !== 'merged') {
     return { sev: 'med', why: 'Promotion frozen: a dev proof failed, so prod stays on its last promoted commit', fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
+  // Any agent run (`Agent…` workflow), working or waiting, on the issue (by its title) or one of its pull requests.
   const onIt = (r: LiveAgentRun) => r.workflow.startsWith('Agent') && (r.title === item.title || r.prs.some((n) => item.prs.includes(n)));
   if (item.stage === 'queued' && item.blockedBy.length === 0 && age > STUCK_AFTER_MS.queued && !ctx.runs.some(onIt)) {
     const why = ctx.back ? `Back in the queue for ${dur(age)} after ${ctx.back === 'partial' ? 'a partial PR' : 'an agent run'}` : `Queued ${dur(age)}; no runner has picked it up`;

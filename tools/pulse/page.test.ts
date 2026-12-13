@@ -247,11 +247,14 @@ describe('renderBody', () => {
         { repo: 'owner/acorn', rule: 'old', prod: { sha: '0123456789abcdef', at: '2026-01-02T09:30:00Z', behind: 3 } },
         { repo: 'owner/birch', rule: 'old', prod: { sha: null, at: null, behind: 50 } },
         { repo: 'owner/cedar', rule: 'old', prod: { sha: 'fedcba9876543210', at: '2026-01-02T11:00:00Z', behind: 1 } },
+        { repo: 'owner/dogwood', rule: 'old', prod: { sha: null, at: null, behind: 1 } },
       ] }, now);
     const html = renderBody(s, now.getTime());
     expect(html).toContain('<li data-rule="old"><b>owner/acorn</b> old rule (AGENT_AUTOMERGE) · <span class="prod">prod runs <code>0123456</code>, promoted 2h 30m ago, 3 commits behind</span></li>');
     expect(html).toContain('<b>owner/birch</b> old rule (AGENT_AUTOMERGE) · <span class="prod">prod runs none of the newest 50 commits</span></li>');
     expect(html).toContain('<span class="prod">prod runs <code>fedcba9</code>, promoted 1h 0m ago, 1 commit behind</span>');
+    // A branch with a single commit, none of it promoted.
+    expect(html).toContain('<b>owner/dogwood</b> old rule (AGENT_AUTOMERGE) · <span class="prod">prod runs none of the newest 1 commit</span></li>');
     const needs = html.slice(html.indexOf('<section id="needs">'), html.indexOf('<section id="pipeline">'));
     expect(needs).toContain('<h2>Needs you <span class="count">1</span></h2>');
     expect(needs).toContain('<div class="why">Promotion frozen: a dev proof failed, so prod stays on its last promoted commit</div>');
