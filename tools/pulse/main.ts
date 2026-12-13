@@ -5,7 +5,8 @@
  *
  *   pulse              serve the dashboard on http://127.0.0.1:4313 ($PULSE_PORT overrides)
  *   pulse --json       print one reading as JSON, then exit
- *   pulse --sample     a made-up busy day: reads no credentials or files (with --json, prints it)
+ *   pulse --sample     a made-up busy day: reads no credentials or files (with --json, prints it);
+ *                      $PULSE_SAMPLE_PIPELINE_DELAY_MS holds back its pipeline that long, as a slow first read would
  */
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
@@ -13,7 +14,7 @@ import path from 'node:path';
 import { GitHubClient, GitHubSource } from './github.js';
 import { HistoryFile, historyPath } from './history.js';
 import { Pulse, SESSIONS_EVERY_MS, type Sources } from './pulse.js';
-import { sampleDetail, sampleState } from './sample.js';
+import { sampleBeforePipeline, sampleDetail, sampleState } from './sample.js';
 import { listen } from './server.js';
 import { SessionSource } from './sessions.js';
 
@@ -56,7 +57,11 @@ async function main(): Promise<void> {
   }
   const port = Number(env.PULSE_PORT || 4313);
   if (sample) {
-    await listen({ state: () => sampleState(now()), nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
+    // $PULSE_SAMPLE_PIPELINE_DELAY_MS: the sample's pipeline read is "in" that long after the start, so the page
+    // before it (the live proof's 81.1) can be seen. Unset or not a number: in at once.
+    const pipelineAt = Date.now() + (Number(env.PULSE_SAMPLE_PIPELINE_DELAY_MS) || 0);
+    const state = () => (Date.now() < pipelineAt ? sampleBeforePipeline(now()) : sampleState(now()));
+    await listen({ state, nowMs: () => Date.now(), item: (id) => sampleDetail(now(), id) }, port);
   } else {
     const pulse = new Pulse(sources(true));
     // Once per start, into ~/Library/Logs/pulse/pulse.log under the login agent: how long the page took to fill.

@@ -14,7 +14,15 @@ tools/pulse/pulse                    # serve on http://127.0.0.1:4313 ($PULSE_PO
 tools/pulse/pulse --json             # one reading on stdout, then exit (for sessions and skills)
 tools/pulse/pulse --sample           # a made-up busy day, marked SAMPLE DATA: reads no credentials or files
 tools/pulse/pulse --sample --json    # the same day as JSON
+PULSE_SAMPLE_PIPELINE_DELAY_MS=60000 tools/pulse/pulse --sample   # the sample, its pipeline held back a minute
 ```
+
+### The live proof
+
+`tools/pulse/live-proof` drives the page in headless Chromium with Playwright (`live-proof.pw.ts`): it starts
+`pulse --sample` (the committed bundle) on a free `PULSE_PORT`, prints an `ok` line per check, and ends with
+`PASS pulse live proof`. CI's `check` job runs it on every pull request and on `main`. Run it here after
+`npm ci` and, once, `npx playwright install chromium`.
 
 Started at login on macOS by a launchd agent that keeps it running and logs to
 `~/Library/Logs/pulse/pulse.log`, where each start logs, once, how long its first reading took (sessions,
@@ -32,7 +40,9 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 **GitHub**, as the account `gh` is signed in as (token from `gh auth token`; never logged or served):
 
 - Repositories: your own (`/user/repos?affiliation=owner`), not archived, pushed in the last 60 days, with
-  `.github/workflows/agent.yml`. Rechecked every 15 minutes.
+  `.github/workflows/agent.yml`. Rechecked every 15 minutes, with each one's auto-merge rule: whether
+  `agent-verify-doctor.yml` has a successful run on its default branch
+  (`/repos/{repo}/actions/workflows/agent-verify-doctor.yml/runs?branch=…&status=success&per_page=1`).
 - Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
@@ -147,6 +157,8 @@ that these keys are exactly the ones a reading has.
   "ready": true,                            // false until the first reading of the sessions and agent runs is in
   "pipelineReady": true,                    // false until the first pipeline read is in (items is empty until then)
   "repoCount": 3,                           // repositories with the agent runner
+  "repos": [{ "repo": "owner/acorn", "rule": "old" }], // each one's auto-merge rule: "old" (AGENT_AUTOMERGE) until its
+                                            // Verification setup's Doctor (agent-verify-doctor.yml) passed, then "verification"
   "rateRemaining": 4987,                    // GitHub's x-ratelimit-remaining, or null
   "errors": ["github: GitHub 502 for /user/repos"], // one line per failing source
   "runs": [{
@@ -154,7 +166,7 @@ that these keys are exactly the ones a reading has.
     "id": "owner/acorn#job70",
     "project": "acorn",
     "repo": "owner/acorn",
-    "job": "build",                         // build, review, @claude reply, dev checks, docs pass, architecture, branch update
+    "job": "build",                         // build, review, @claude reply, dev checks, docs pass, verify doctor, architecture, branch update
     "title": "Add CSV export",              // the run's display title
     "state": "working",                     // working | waiting | done
     "conclusion": null,                     // the job's conclusion when done (success, failure, cancelled...)
@@ -253,6 +265,9 @@ Top to bottom:
   run is outlined red, with a `✕` inside when the bar is at least 10 units wide. Hovering a bar shows the
   shared tooltip (project · job, title, `HH:MM–HH:MM`, dated at `7d`, duration, state, `✕ failed`, "click
   for details"); clicking it opens its drawer.
+- **Repositories**: a row per repository with the agent runner, saying which rule decides its auto-merge
+  (agent-review's `.github/agent-runner/automerge-rule.sh`): **old rule (AGENT_AUTOMERGE)** until the
+  repository's verify skill has passed its Doctor in the runner, then **follows Verification setup**.
 
 ### The drawer
 
