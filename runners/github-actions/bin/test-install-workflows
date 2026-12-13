@@ -44,7 +44,7 @@ step_run "Enforce the holds" > "$T/enforce.sh"; step_run "Check the result" > "$
 # $API_FAILS is set; `issue list`
 # prints $OPEN_ISSUE, the one open issue, titled $OPEN_TITLE (default: the one asked for), unless
 # its --jq keeps only issues titled $TITLE and that is another title;
-# `pr view --json files` prints $FILES, `--json state` OPEN, `--json autoMergeRequest,isDraft` $VIEW.
+# `pr view --json files` prints $FILES, `--json state` $STATE (default OPEN), `--json autoMergeRequest,isDraft` $VIEW.
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -55,7 +55,7 @@ case "$1 $2" in
     case "$*" in
       *comments*) cat "$GH_COMMENTS" ;;
       *files*) printf '%s\n' "${FILES:-}" ;;
-      *"--json state"*) echo OPEN ;;
+      *"--json state"*) echo "${STATE:-OPEN}" ;;
       *autoMergeRequest*) printf '%s\n' "${VIEW:-}" ;;
       *) printf '%s\n' "${BODY:-}" ;;
     esac ;;
@@ -387,6 +387,12 @@ held "its reviews could not be read" && ok || no "reason: '$reason'; $(cat "$T/g
 CASE="agent-review holds, saying so, when the review never started (no REVIEW_SINCE)"
 skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]" REVIEW_SINCE=
 held "the review never started" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+
+CASE="agent-review records a skipped skill on a pull request the reviewer already merged, and holds nothing"
+skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"LGTM\"}]" STATE=MERGED
+[[ -z "$reason" && ! -e "$T/skill-skipped" && ! -s "$T/comments" ]] && ! grep -qE 'needs-owner|disable-auto' "$T/gh.log" \
+  && grep -q '^Code-review skill: skipped (1 reviews this run posted, no Standards/Spec sections; the pull request is MERGED' "$T/summary" \
+  && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/summary")"
 
 # --- The wiring: the steps around the check ---
 

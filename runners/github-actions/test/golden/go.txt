@@ -616,8 +616,9 @@ jobs:
           # REVIEW_SINCE) has both of its sections, a "Standards" heading and a "Spec" heading. Half
           # the reviews skipped the skill, every one that missed something among them (R16:
           # meatgeekv2 #720, #731, #743). A run without one is not a review: auto-merge off,
-          # needs-owner, a comment. The job summary says which, for bin/agent-logs and retros.
-          # Prints the reason, or nothing when the skill was used.
+          # needs-owner, a comment. The job summary says which, for bin/agent-logs and retros, even
+          # when the pull request is no longer open (the reviewer merged it): then nothing is held.
+          # Prints the reason, or nothing when the skill was used or nothing is left to hold.
           cat > "$RUNNER_TEMP/review-skill.sh" <<'EOF'
           set -euo pipefail
           if [[ -z "${REVIEW_SINCE:-}" ]]; then
@@ -632,6 +633,11 @@ jobs:
           fi
           if (( sections > 0 )); then
             echo "Code-review skill: used ($sections of $posted reviews this run posted have Standards and Spec)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          state=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
+          if [[ "$state" != OPEN ]]; then
+            echo "Code-review skill: skipped ($posted reviews this run posted, $reason; the pull request is $state, so nothing held)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           echo "Code-review skill: skipped ($posted reviews this run posted, $reason)" >> "$GITHUB_STEP_SUMMARY"
@@ -874,8 +880,9 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
-          # A run whose reviews lack the code-review skill's sections is held for the owner.
-          [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" != OPEN ]] || bash "$RUNNER_TEMP/review-skill.sh"
+          # A run whose reviews lack the code-review skill's sections is held for the owner, while the
+          # pull request is open; the job summary records it either way.
+          bash "$RUNNER_TEMP/review-skill.sh"
           draft=$(gh pr view "$PR" --repo "$REPO" --json isDraft --jq .isDraft)
           if [[ "$draft" == false ]]; then echo "#$PR is ready for review" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           said="(no transcript)"
