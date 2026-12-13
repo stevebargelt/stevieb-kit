@@ -174,6 +174,12 @@ t="a title the shell expands is denied, not searched as written"
 run 'gh issue create --title "$TITLE" --body x' >/dev/null
 if denied && grep -q 'shell expansion' "$T/out" && [[ ! -s "$T/gh.log" ]]; then ok "$t"; else no "$t" "not denied"; fi
 
+t="a single-quoted title with a backticked name is searched, not refused as an expansion"
+run "gh issue create --title '\`model-verify\`: retry throttled Bedrock calls' --body x" >/dev/null
+if denied && grep -q '#77' "$T/out" && [[ -s "$T/gh.log" ]]; then ok "$t"; else no "$t" "refused before searching, or #77 not listed"; fi
+run 'gh issue create --title "`model-verify`: retry throttled Bedrock calls" --body x' >/dev/null
+if denied && grep -q 'shell expansion' "$T/out" && [[ ! -s "$T/gh.log" ]]; then ok "$t: double-quoted still refused"; else no "$t: double-quoted still refused" "not refused as an expansion"; fi
+
 t="the session's cwd: gh runs there, and a relative --body-file is read from there"
 mkdir -p "$T/session"
 printf 'Not a duplicate of: #77 (about issues, not the pull request)\n' > "$T/session/body.md"

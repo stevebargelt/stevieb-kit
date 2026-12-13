@@ -185,16 +185,17 @@ def recent(item, cutoff):
     return when >= cutoff
 
 
-def check(flags, extra_body, now, cwd):
+def check(flags, extra_body, now, cwd, command):
     """Deny (exit) when this create may duplicate an issue or pull request; else return what it searched.
 
     cwd is the session's working directory: where the command runs, so where gh finds the
-    repository and a relative --body-file."""
+    repository and a relative --body-file. command is the command as written, quotes and all."""
     title = flags.get("title", "").strip()
     if not title:
         deny("Duplicate check: this `gh issue create` has no --title, so it can't be checked for "
              "duplicates. File it with --title \"...\" (and --body or --body-file).")
-    if "$" in title or "`" in title:
+    # Tokens have lost their quotes: `$` or a backtick is literal only when the title was single-quoted.
+    if ("$" in title or "`" in title) and f"'{flags.get('title', '')}'" not in command:
         deny("Duplicate check: the title is a shell expansion, which the hook can't read before the "
              "shell runs it. File it with the title written out: --title \"...\".")
     body = flags.get("body", "")
@@ -298,7 +299,7 @@ def check_command(command, cwd):
              "Write the body to a file and use `gh issue create --title \"...\" --body-file <file>`.")
     now = datetime.datetime.now(datetime.timezone.utc)
     # check() denies (and exits) on the first create that may be a duplicate.
-    checked = [check(flags, heredoc, now, cwd) for flags in creates]
+    checked = [check(flags, heredoc, now, cwd, rest) for flags in creates]
     if checked:
         msg = "\n".join(checked)
         emit({"systemMessage": msg,
