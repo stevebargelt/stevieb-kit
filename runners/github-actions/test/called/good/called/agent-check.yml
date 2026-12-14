@@ -1,0 +1,11 @@
+name: Agent check (called)
+
+on: workflow_call
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-checks.sh"'
