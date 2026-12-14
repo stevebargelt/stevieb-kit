@@ -262,9 +262,8 @@ pcheck "promote.sh tell: without the owner's token it fails and tells nothing" \
 psh tell DECISION='{"action":"wait"}' GH_TOKEN=tok
 pcheck "promote.sh tell: with the token it hands promote.py tell the decision" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "tell {\"action\":\"wait\"}" ]]'
-wf="$RUNNER_DIR/templates/agent-runner/agent-promote.yml"
 pcheck "agent-promote.yml's suite, next and tell steps call promote.sh, and the installer copies it with promote.py" \
-  '(for s in suite next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$wf" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
+  '(for s in suite next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
 
 # tell revert against a local origin: main is base, then the offending commit, then a later one.
 # The revert branch must hold exactly the revert of the offending commit on main, pushed to
