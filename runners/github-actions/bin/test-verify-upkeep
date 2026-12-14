@@ -32,6 +32,13 @@ if [[ "$1 $2" == "pr list" ]]; then
   while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; [[ "$1" == --state ]] && state="$2"; shift; done
   if [[ "$state" == open ]]; then jq -r "$jqf" <<<"${OPEN_PRS:-[]}"; else jq -r "$jqf" <<<"${PRS:-[]}"; fi
 fi
+[[ "$1 $2" == "workflow run" ]] && exit "${DISPATCH_EXIT:-0}"
+if [[ "$1" == api ]]; then
+  [[ -n "${API_FAILS:-}" ]] && exit 1
+  case "$2" in */jobs) body="${JOBS:-}" ;; */annotations) body="${ANNOTATIONS:-}" ;; *) exit 1 ;; esac
+  jq -r "$4" <<<"$body"
+fi
+exit 0
 GH
 chmod +x "$T/bin/gh"
 
@@ -186,9 +193,10 @@ done
 
 # --- The verify Doctor (agent-verify-doctor.yml) ---
 
-doctor() { # <skills|result>: run in $R
-  : > "$T/out"; : > "$T/summary"
-  ( cd "$R" && GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T/rt" \
+doctor() { # <skills|result|dispatch>: run in $R
+  : > "$T/out"; : > "$T/summary"; : > "$T/gh.log"
+  ( cd "$R" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T/rt" \
+      REPO=o/r DEFAULT_BRANCH=main RUN_ID=7 RUN_ATTEMPT=1 \
       bash "$SCRIPTS/verify-doctor.sh" "$1" ) > "$T/step.log" 2>&1
   RC=$?
 }
@@ -220,6 +228,38 @@ CASE="the Doctor's result fails when the agent wrote no result"
 rm -f "$T/rt/doctor.txt"; doctor result
 [[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: the agent wrote no result' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
 
+export JOBS='{"jobs":[{"id":11,"name":"dispatch"},{"id":12,"name":"doctor"}]}'
+export ANNOTATIONS='[{"annotation_level":"warning","message":"Node.js 20 is deprecated."},{"annotation_level":"failure","message":"Process completed with exit code 1."},{"annotation_level":"failure","message":"Action failed with error: Unsupported event type: push"}]'
+
+CASE="the Doctor's result names the action's error when the agent step failed before Claude started"
+AGENT_OUTCOME=failure EXECUTION_FILE="" doctor result
+[[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: the agent step failed before Claude started: Unsupported event type: push' "$T/summary" \
+  && grep -q 'actions/runs/7/attempts/1/jobs' "$T/gh.log" && grep -q 'check-runs/12/annotations' "$T/gh.log" \
+  && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="the Doctor's result still fails, saying the step failed, when the action's error cannot be read"
+API_FAILS=1 AGENT_OUTCOME=failure EXECUTION_FILE="" doctor result
+[[ $RC -ne 0 ]] && grep -qx "Doctor: FAIL: the agent step failed before Claude started: its error could not be read, see the log of the agent step" "$T/summary" \
+  && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="the Doctor's result after Claude ran without writing one says the agent wrote no result"
+AGENT_OUTCOME=success EXECUTION_FILE="$T/rt/execution.json" doctor result
+[[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: the agent wrote no result' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="a push starts exactly one Doctor run, on the default branch"
+doctor dispatch
+[[ $RC -eq 0 && "$(grep -c '^gh workflow run' "$T/gh.log")" -eq 1 ]] \
+  && grep -qx 'gh workflow run agent-verify-doctor.yml --repo o/r --ref main' "$T/gh.log" \
+  && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="a push whose dispatch is refused fails, saying so"
+DISPATCH_EXIT=1 doctor dispatch
+[[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: the run on main could not be started' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="the Kit's own copy of verify-doctor.sh is the template's"
+: > "$T/step.log"; : > "$T/gh.log"
+cmp -s "$SCRIPTS/verify-doctor.sh" "$RUNNER_DIR/../../.github/agent-runner/verify-doctor.sh" && ok || no "differs from .github/agent-runner/verify-doctor.sh"
+
 CASE="agent-verify-doctor.yml's steps call verify-doctor.sh, the result always once there are skills"
 sed -e 's/^@@APPEND@@//' -e '/^@@/d' -e 's/runs-on: @@DOCTOR_RUNS_ON@@/runs-on: x/' \
   "$RUNNER_DIR/templates/agent-runner/agent-verify-doctor.yml" > "$T/doctor.yml"
@@ -228,7 +268,16 @@ wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); steps = y["jobs"]["doctor"]
   puts "skill runs #{sk["run"].inspect}" unless sk["run"].to_s.strip == "bash .github/agent-runner/verify-doctor.sh skills"
   r = steps.find { |s| s["name"] == "The Doctor'"'"'s result" } or abort "no result step"
   puts "result runs #{r["run"].inspect}" unless r["run"].to_s.strip == "bash .github/agent-runner/verify-doctor.sh result"
-  puts "result if: #{r["if"]}" unless r["if"] == "always() && steps.skill.outputs.path != '"''"'"' "$T/doctor.yml" 2>&1)
+  puts "result if: #{r["if"]}" unless r["if"] == "always() && steps.skill.outputs.path != '"''"'"
+  puts "result reads #{r["env"]}" unless r.dig("env", "AGENT_OUTCOME") == "${{ steps.claude.outcome }}" && r.dig("env", "EXECUTION_FILE") == "${{ steps.claude.outputs.execution_file }}"
+  puts "doctor job lacks checks: read" unless y["jobs"]["doctor"]["permissions"]["checks"] == "read"
+  puts "doctor runs on #{y["jobs"]["doctor"]["if"]}" unless y["jobs"]["doctor"]["if"].start_with?("github.event_name == '"'"'workflow_dispatch'"'"' && ")
+  d = y["jobs"]["dispatch"] or abort "no dispatch job"
+  puts "dispatch runs on #{d["if"]}" unless d["if"].start_with?("github.event_name == '"'"'push'"'"' && ")
+  puts "dispatch has #{d["permissions"]}" unless d["permissions"]["actions"] == "write"
+  puts "dispatch runs the agent" if d["steps"].any? { |s| s["uses"].to_s.include?("claude-code-action") }
+  ds = d["steps"].find { |s| s["run"].to_s.strip == "bash .github/agent-runner/verify-doctor.sh dispatch" } or abort "dispatch step does not call verify-doctor.sh dispatch"
+  puts "dispatch step env #{ds["env"]}" unless ds.dig("env", "DEFAULT_BRANCH") == "${{ github.event.repository.default_branch }}"' "$T/doctor.yml" 2>&1)
 [[ -z "$wrong" ]] && ok || { : > "$T/step.log"; no "$(paste -sd, - <<<"$wrong")"; }
 
 exit $FAILED
