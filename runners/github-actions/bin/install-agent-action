@@ -700,10 +700,17 @@ mkdir -p "$WT/docs/agents"
 # The tool that keeps the Owner checks issue (agent-checks.yml).
 mkdir -p "$WT/.github/agent-runner"
 cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
+# agent-checks.yml's steps around it (agent-checks.sh).
+install -m 755 "$TEMPLATES/agent-checks.sh" "$WT/.github/agent-runner/agent-checks.sh"
 # The settings the weekly agent-settings-check.yml compares with the repository.
 install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
 # The hold rules agent-review.yml reads from main (holds.py --help).
 cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
+# The stale check and the install agent-install-workflows.yml runs (staged-copies.sh).
+install -m 755 "$TEMPLATES/staged-copies.sh" "$WT/.github/agent-runner/staged-copies.sh"
+# The weekly upkeep's plan (agent-verify-upkeep.yml) and the Doctor's steps (agent-verify-doctor.yml).
+install -m 755 "$TEMPLATES/verify-upkeep.sh" "$WT/.github/agent-runner/verify-upkeep.sh"
+install -m 755 "$TEMPLATES/verify-doctor.sh" "$WT/.github/agent-runner/verify-doctor.sh"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
 # What an agent run calls after merging the default branch into a pull request, so it gets
@@ -715,6 +722,8 @@ install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerg
 install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generated-merge.py"
 # The promotion decision agent-promote.yml runs.
 (( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
+# Its steps around promote.py (promote.sh).
+(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The agent workflows join the agent entries already there: agent-checks' workflow_run
 # and issue_comment triggers (by design), and agent-vercel-preview.yml's global Vercel CLI
