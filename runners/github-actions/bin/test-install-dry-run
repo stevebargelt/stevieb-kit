@@ -525,11 +525,10 @@ if (( ! UPDATE )); then
 fi
 
 # Every job that runs Claude reports its usage: in each golden file, each claude-code-action step
-# is followed, before the next job, by a "Report the usage" step. That step and "Save the
-# transcript" read their scripts from the default branch. agent-usage.py is then run against the
-# execution files under test/usage/: a result message gives the one agent-usage line pulse reads,
-# and a missing, truncated or incomplete file gives no line and exit 0. save-transcript.sh is run
-# against a stand-in curl and age.
+# is followed, before the next job, by a "Report the usage" step. agent-usage.py is run against
+# the execution files under test/usage/: a result message gives the one agent-usage line pulse
+# reads, and a missing, truncated or incomplete file gives no line and exit 0. save-transcript.sh
+# is run against a stand-in curl and age.
 if (( ! UPDATE )); then
   for g in "$GOLDEN"/*.txt; do
     app="$(basename "$g" .txt)"
@@ -543,8 +542,6 @@ if (( ! UPDATE )); then
       echo "ok    $app: every job that runs Claude reports its usage ($(grep -c 'uses: anthropics/claude-code-action' "$g") jobs)"
     fi
   done
-  # The usage and transcript steps read their scripts from the default branch on GitHub after the
-  # agent has run, and inline none of them: in every golden file, every such step.
   bad="$(python3 - "$GOLDEN"/*.txt "$GOLDEN"/source-env/*.txt <<'PY'
 import sys, yaml
 want = {"Report the usage": ("agent-usage.py", 'python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true'),
@@ -589,8 +586,6 @@ PY
   usage_case "a result without num_turns gives nothing" "$USAGE/no-turns.json" ""
   usage_case "a cost that is not a finite number gives nothing" "$USAGE/nan.json" ""
 
-  # save-transcript.sh, against a stand-in curl that serves a stand-in age (which writes the
-  # recipient and the transcript into its output) and logs the URL it was asked for.
   st="$T/save"; mkdir -p "$st/bin" "$st/pkg/age" "$st/rt"
   printf '#!/bin/sh\n# -r KEY -o OUT IN\n{ echo "to $2"; cat "$5"; } > "$4"\n' > "$st/pkg/age/age"; chmod +x "$st/pkg/age/age"
   tar -czf "$st/age.tar.gz" -C "$st/pkg" age
@@ -1321,7 +1316,6 @@ if (( ! UPDATE )); then
   cat > "$T/login-bin/gh" <<'GH'
 #!/bin/sh
 case "$1 $2 $3" in
-  # The login step's read of redact-token.sh from the default branch; LOGIN_RAW_EXIT fails it.
   "api -H Accept: application/vnd.github.raw")
     [ "${LOGIN_RAW_EXIT:-0}" = 0 ] || exit "$LOGIN_RAW_EXIT"
     case "$4" in */contents/.github/agent-runner/redact-token.sh\?ref=refs/heads/main) cat "$LOGIN_TEMPLATES/redact-token.sh" ;; *) exit 1 ;; esac ;;
@@ -1384,10 +1378,11 @@ GH
     rt="$T/runner-temp"; mkdir -p "$rt"; : > "$T/github-env"
     rt_fail="$T/runner-temp-fail"; mkdir -p "$rt_fail"
     out="$(LOGIN_RAW_EXIT=1 PATH="$T/login-bin:$PATH" TOKEN="$tok" REPO=o/r DEFAULT_BRANCH=main RUNNER_TEMP="$rt_fail" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
-    if (( rc == 0 )) || [[ -e "$rt_fail/claude-login/token" || -s "$T/github-env" ]]; then
-      echo "FAIL  claude login: a failed read of redact-token.sh still handed out the token (exit $rc): $out"; FAILED=1
+    if (( rc == 0 )) || [[ -e "$rt_fail/claude-login/token" || -s "$T/github-env" ]] ||
+       ! grep -q '^::error::redact-token.sh cannot be read from main, so the app gets no Claude login' <<<"$out"; then
+      echo "FAIL  claude login: a failed read of redact-token.sh still handed out the token, or did not say why (exit $rc): $out"; FAILED=1
     else
-      echo "ok    claude login: a failed read of redact-token.sh fails the login step and hands out no token"
+      echo "ok    claude login: a failed read of redact-token.sh fails the login step, says why, and hands out no token"
     fi
     out="$(PATH="$T/login-bin:$PATH" TOKEN="$tok" REPO=o/r DEFAULT_BRANCH=main RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
     cmd="$(sed -n 's/^CLAUDE_LOGIN_COMMAND=//p' "$T/github-env")"

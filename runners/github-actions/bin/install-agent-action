@@ -455,7 +455,6 @@ if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == 
   heredoc login_step <<'YAML'
       # A Claude login for the app the agent runs (the Kit's docs/adr/0007): the runner's token,
       # in a mode-600 file that with-claude-login hands to the command it runs.
-      # A token only when redact-token.sh can be read from the default branch.
       - name: Claude login for the app
         id: claude-login
         if: vars.AGENT_CLAUDE_LOGIN == 'true'
@@ -469,7 +468,7 @@ if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == 
           set -euo pipefail
           d="$RUNNER_TEMP/claude-login"; mkdir -p "$d" "$RUNNER_TEMP/bin"; chmod 700 "$d"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/redact-token.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > /dev/null
+            > /dev/null || { echo "::error::redact-token.sh cannot be read from $DEFAULT_BRANCH, so the app gets no Claude login: nothing could keep the token out of the transcript"; exit 1; }
           [[ -n "$TOKEN" ]] || { echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set, so the app gets no Claude login"; exit 0; }
           (umask 077; printf '%s' "$TOKEN" > "$d/token")
           printf '#!/usr/bin/env bash\nCLAUDE_CODE_OAUTH_TOKEN="$(cat %q)"\nexport CLAUDE_CODE_OAUTH_TOKEN\nexec "$@"\n' "$d/token" > "$RUNNER_TEMP/bin/with-claude-login"
@@ -481,8 +480,7 @@ YAML
   REDACT=""
   heredoc REDACT <<'YAML'
       # The token the app was handed must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's docs/adr/0007),
-      # by redact-token.sh, read from the default branch after the agent ran.
+      # transcript before the result check reads it or it is saved (the Kit's docs/adr/0007).
       - name: Keep the Claude token out of the transcript
         if: always() && steps.claude.outputs.execution_file != '' && steps.claude-login.outcome != 'skipped'
         env:
@@ -504,20 +502,14 @@ fi
 APPEND="            --append-system-prompt \"$RULES$EXTRA\"
 "
 
-# The last steps of every job that runs Claude: its usage and its transcript. Each step reads its
-# script from the default branch on GitHub, after the agent has run, into a folder of its own:
-# the agent could change a copy made before it ran. First, the run's usage:
-# templates/agent-runner/agent-usage.py prints one
-# `::notice title=agent-usage::{"turns":…,"costUsd":…,"input":…,"output":…,"durationMs":…}`
-# annotation from the execution file's result message, which the Kit's pulse reads. It never
-# fails the job and names no model. Then the transcript, encrypted to the owner's age key
-# (repository variable AGENT_LOG_KEY, set below) by templates/agent-runner/save-transcript.sh and
-# saved as a 30-day artifact named agent-transcript-<issue or PR number>-<workflow>-<run>-<attempt>.
-# A public repository's artifacts are public, so the transcript never leaves the runner
-# unencrypted. bin/agent-logs fetches and decrypts them. "@@TRANSCRIPT <label>@@" in a template
-# becomes these steps, for the Claude step with id `claude`; "@@TRANSCRIPT@<id> <label>@@", for
-# the one with id <id>. With the Claude login on, the redact step goes first, unless the template
-# already placed it with @@REDACT@@ (before its result check): see render(). A
+# The last steps of every job that runs Claude, each running its script read from the default
+# branch after the agent ran: agent-usage.py prints the agent-usage annotation the Kit's pulse
+# reads, never failing the job; save-transcript.sh encrypts the transcript to the owner's age key
+# (AGENT_LOG_KEY, set below) for a 30-day artifact agent-transcript-<issue or PR
+# number>-<workflow>-<run>-<attempt>, which bin/agent-logs fetches and decrypts. "@@TRANSCRIPT
+# <label>@@" in a template becomes these steps, for the Claude step with id `claude`;
+# "@@TRANSCRIPT@<id> <label>@@", for the one with id <id>. With the Claude login on, the redact
+# step goes first, unless the template already placed it with @@REDACT@@: see render(). A
 # @@TRANSCRIPT@<id>@@ always gets its own, for step <id>'s execution file.
 TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; the Kit'"'"'s pulse reads it.
       - name: Report the usage
@@ -558,17 +550,13 @@ TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; 
           if-no-files-found: ignore
 '
 
-# Did Claude run? templates/agent-runner/agent-ran.sh, as the step with id `ran` right after the
-# action: claude-code-action ends green without running Claude when the run's copy of the workflow
-# differs from the default branch's, and the steps after it read `cause` and `why` to fail the job
-# instead of passing as if it had run (Kit #103). The step reads the script from the default branch
-# on GitHub, not from the checkout: the branch a stale run checks out may predate the script, and the
-# agent could change a copy made before it ran. A read that fails fails the step and sets no cause,
-# which every step after it reads as Claude not having run. "@@AGENT_RAN <pr>@@" in a template
-# becomes this step, <pr> being the expression for the pull request's number ('' when there is none).
+# Did Claude run? templates/agent-runner/agent-ran.sh, read from the default branch after the
+# agent ran, as the step with id `ran` right after the action: the steps after it read `cause` and
+# `why` to fail the job instead of passing as if Claude had run (Kit #103); a failed read sets no
+# cause, which reads as Claude not having run. "@@AGENT_RAN <pr>@@" in a template becomes this
+# step, <pr> being the expression for the pull request's number ('' when there is none).
 AGENT_RAN='      # Did Claude run? The action passes without running it when this run'"'"'s copy of the workflow
-      # differs from the default branch'"'"'s (workflow validation). The Kit'"'"'s agent-ran.sh, read
-      # from the default branch on GitHub.
+      # differs from the default branch'"'"'s (workflow validation). The Kit'"'"'s agent-ran.sh.
       - name: Check that Claude ran
         id: ran
         if: always()
@@ -759,12 +747,8 @@ install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerg
 # decision of its own: agent.yml's release of blocked issues, restart after a partial pull request,
 # gate, runner pick and result check (bin/test-agent-scripts); @claude's answer when Claude did not
 # run (bin/test-agent-ran); the branch update's find, refresh, plain update and result check
-# (bin/test-update-branch). agent-review.yml's runner pick (pick-runner.sh) and its failure when
-# Claude did not review (not-reviewed.sh, bin/test-agent-ran), outside review-rules.sh, which can
-# be what failed. After every Claude run: whether Claude ran (agent-ran.sh, bin/test-agent-ran),
-# the Claude token kept out of the transcript (redact-token.sh), the usage
-# report (agent-usage.py) and the encrypted transcript (save-transcript.sh, bin/test-install-dry-run).
-# Each job reads them from the default branch.
+# (bin/test-update-branch); agent-review.yml's runner pick and not-reviewed.sh; and the steps after
+# every Claude run (bin/test-agent-ran, bin/test-install-dry-run). Each job reads them from the default branch.
 for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh agent-ran.sh \
          redact-token.sh agent-usage.py save-transcript.sh; do

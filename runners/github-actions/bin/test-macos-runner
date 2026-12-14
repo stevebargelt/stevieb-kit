@@ -90,7 +90,6 @@ case "$*" in
   "api repos/o/r/issues/7 --jq \"\\(.state)"*) echo "open ,ready-for-agent," ;;
   "api repos/o/r/issues/7 --jq [.title"*) printf 'Fix the song list\nThe list drops a song.\n' ;;
   "pr diff"*) echo README.md ;;
-  # The login step's read of redact-token.sh from the default branch.
   "api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/agent-runner/redact-token.sh?ref=refs/heads/main")
     cat "$AGENT_RUNNER_TEMPLATES/redact-token.sh" ;;
 esac

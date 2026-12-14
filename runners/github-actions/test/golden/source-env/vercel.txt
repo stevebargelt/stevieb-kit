@@ -234,8 +234,7 @@ jobs:
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
-      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh, read
-      # from the default branch on GitHub.
+      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh.
       - name: Check that Claude ran
         id: ran
         if: always()
@@ -598,8 +597,7 @@ jobs:
             on it with what is left and why.
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
-      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh, read
-      # from the default branch on GitHub.
+      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh.
       - name: Check that Claude ran
         id: ran
         if: always()
@@ -1252,8 +1250,7 @@ jobs:
 
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
-      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh, read
-      # from the default branch on GitHub.
+      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh.
       - name: Check that Claude ran
         id: ran
         if: always()

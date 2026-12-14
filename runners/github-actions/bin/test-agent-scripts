@@ -309,7 +309,6 @@ PY
 )
 code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner" "$wiring"; else pass "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner"; fi
 
-# agent-review.yml's pick job: the runner comes from pick-runner.sh pr, from the default branch.
 wiring=$(python3 - "$GOLDEN" <<'PY'
 import sys, yaml
 text, on = [], False
@@ -379,8 +378,7 @@ rm -rf "$T/agent-runner"; export DEFAULT_BRANCH=nope; cd "$g" || exit 1; PATH="$
 check "refresh: a failed git archive fails the copy step, whatever tar makes of an empty archive"
 
 missing=""
-# Every script a rendered step calls, pick-runner.sh and dependencies.sh, which agent-gate.sh calls
-# beside it, and redact-token.sh, which only a login step calls (no golden file has the login on).
+# Every script a rendered step calls, and the scripts those call; redact-token.sh only with the login on.
 for f in $({ grep -ohE 'agent-runner/[a-z-]+\.(sh|py)' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; echo redact-token.sh; } | sort -u); do
   { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
     || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" \
