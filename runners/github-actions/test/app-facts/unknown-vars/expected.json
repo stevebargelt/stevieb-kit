@@ -32,5 +32,7 @@
   "rules": {
     "unknown": "no repository variables were given, and AGENT_RUNNER, AGENT_CLAUDE_LOGIN and the Azure variables decide it"
   },
-  "notes": []
+  "notes": {
+    "unknown": "no repository variables were given, and AGENT_RUNNER, AGENT_CLAUDE_LOGIN and the Azure variables decide it"
+  }
 }
