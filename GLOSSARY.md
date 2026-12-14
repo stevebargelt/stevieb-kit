@@ -28,6 +28,14 @@ _Avoid_: orchestrator, agent company, harness
 One time an agent runner drives a coding agent, on one issue or one pull request, for one job (build, review, a reply to `@claude`, a docs pass), from start to finish. On the GitHub Actions runner, one job that runs the Claude step.
 _Avoid_: session, workflow run
 
+**Called workflow**:
+One of the agent runner's workflows, kept in the Kit and run in an app's repository by that app's caller. An app holds no copy of it.
+_Avoid_: template, reusable workflow, shared workflow
+
+**Caller**:
+The small workflow file in an app's repository that runs one called workflow. It is the same file in every app, until the runner needs a new permission, secret or trigger.
+_Avoid_: stub, wrapper, shim
+
 **Pipeline item**:
 One issue on its way from `ready-for-agent` to a merged pull request, together with that pull request. pulse gives each one a stage (queued, building, checks, ready, review, merging, owner, parked, merged) and how long it has been there.
 _Avoid_: card, ticket, job
