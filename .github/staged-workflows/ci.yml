@@ -58,14 +58,16 @@ name: CI
 #     Playwright and prints an `ok` line per check, then `PASS pulse live proof` (tools/pulse/live-proof);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
-#   - (not part of `check`) the `app-facts-macos` job runs the app facts test on macOS, where the
-#     installer runs under BSD sed and a locale-ordered sort: the facts and the installer's dry run
-#     agree there as on Linux (runners/github-actions/bin/test-app-facts);
 #   - the plugin's duplicate-issue hook, fed PreToolUse JSON with a stand-in `gh`, refuses a
 #     `gh issue create` like an open issue, an issue closed in the last 90 days or an open pull
 #     request (the #128/#130 case among them), lets one through with no match or with every
 #     candidate named on a `Not a duplicate of:` line, refuses when `gh` fails, and leaves other
 #     commands alone (hooks/test-check-duplicate-issue);
+#
+# Not part of `check`: the `app-facts-macos` job runs the installer's dry runs on macOS, under BSD
+# sed and a locale-ordered sort: they match their golden files there, and the app facts agree with
+# what the installer renders (runners/github-actions/bin/test-install-dry-run, which runs
+# bin/test-app-facts).
 on:
   push:
     branches: [main]
@@ -149,8 +151,9 @@ jobs:
           npx playwright install --with-deps chromium
           ./live-proof
 
-  # The app facts test on macOS (the Kit's #192): the installer runs on the owner's Mac, under BSD
-  # sed and a locale-ordered sort, so app facts and the installer must agree there too. A job of
+  # The installer's dry runs and the app facts test on macOS (the Kit's #192): the installer runs on
+  # the owner's Mac, under BSD sed and a locale-ordered sort, so its output must match the golden
+  # files and agree with app facts there too. A job of
   # its own, so `check` stays the one required check.
   app-facts-macos:
     runs-on: macos-latest
@@ -163,7 +166,8 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pyyaml
-      - name: app facts test
+      # The dry runs on macOS, which run the app facts test (bin/test-app-facts) too.
+      - name: Installer dry runs and app facts test
         run: |
           export PATH="$RUNNER_TEMP/venv/bin:$PATH"
-          runners/github-actions/bin/test-app-facts
+          runners/github-actions/bin/test-install-dry-run

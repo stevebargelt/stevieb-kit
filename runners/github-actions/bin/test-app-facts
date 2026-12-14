@@ -20,7 +20,7 @@ For each case:
 Then input an app's repository controls (a regex metacharacter in the Xcode folder, a file name
 that is not UTF-8, an INTERNAL visibility, a symlink out of the checkout) must end in exit 0, JSON
 and the right fact. Nothing leaves this machine. Run by test-install-dry-run, which CI runs on
-Linux, and by CI's app-facts-macos job on macOS.
+Linux, and on macOS by CI's app-facts-macos job (through test-install-dry-run).
 """
 import json
 import os
