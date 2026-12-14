@@ -161,11 +161,10 @@ reason=$(python3 "$here/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$
 if [[ -n "${SECOND_START:-}" && "${SECOND_OUTCOME:-success}" != success ]]; then
   echo "the second review of the review's own fixes did not finish ($SECOND_OUTCOME)"; exit 0
 fi
-# A second review that found what it could not fix leaves auto-merge off and says why in
-# a comment: that waits for the owner too, or the pull request would sit with neither.
-if [[ -n "${SECOND_START:-}" ]] \
-  && [[ "$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest != null')" != true ]]; then
-  echo "the second review of the review's own fixes left auto-merge off (its comment says why)"; exit 0
+# A second review that found what it could not fix does not write its "clean" file, and
+# says why in a comment: that waits for the owner too, or the pull request would sit with neither.
+if [[ -n "${SECOND_START:-}" && "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" != clean ]]; then
+  echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
 fi
 if [[ -n "${SECOND_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
   fixed=$(python3 "$here/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)

@@ -44,6 +44,7 @@ case "$*" in
   "pr view"*"--json body"*) printf '%s\n' "${BODY:-}" ;;
   "pr view"*"--json isDraft"*) echo "${DRAFT:-true}" ;;
   "pr view"*"--json mergeable"*) echo "${MERGEABLE:-MERGEABLE}" ;;
+  "pr view"*"--json headRefOid"*) echo "${HEAD_OID:-feedc0de}" ;;
   "pr view"*"--json state"*) echo "${STATE:-OPEN}" ;;
   "pr view"*"--json autoMergeRequest,isDraft"*)
     printf '{"autoMergeRequest": %s, "isDraft": %s}\n' "$([[ "${AUTO:-false}" == true ]] && echo '{}' || echo null)" "${DRAFT:-true}" ;;
@@ -198,8 +199,8 @@ grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.
   && block fixes | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"' \
   && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
   && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"' \
-  && grep -A5 -- '- name: Enforce the holds$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
-  && grep -A5 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"' \
+  && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
+  && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"' \
   && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
   && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
 
@@ -220,7 +221,7 @@ O2="$T/origin2.git"; W2="$T/work2"; git init -q --bare "$O2"; git clone -q "$O2"
 main2=$(git -C "$O2" rev-parse main)
 # The workflow's own steps: the read after the reviews, then "Enforce the holds", from agent-review.yml.
 block scripts-after | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/read-again.sh"
-grep -A5 -- '- name: Enforce the holds$' "$Y" | sed -n 's/^ *run: //p' > "$T/enforce.sh"
+grep -A8 -- '- name: Enforce the holds$' "$Y" | sed -n 's/^ *run: //p' > "$T/enforce.sh"
 # A rewritten main, its every review script `exit 0`: what a reviewer would have git hand back.
 (cd "$W2" && git checkout -q --detach "$main2" && for f in .github/agent-runner/review-*.sh .github/agent-runner/holds.py; do printf 'exit 0\n' > "$f"; done \
   && git commit -qam rewritten && git checkout -q feat)
@@ -248,13 +249,15 @@ for how in tag url replace; do
   fresh; rm -f "$T/rt"/*
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$TPL/review-rules.sh") >"$T/stdout" 2>"$T/stderr"
   reviewer "$how"
+  # The reviewer found it clean: only the one-way door holds it.
+  echo clean > "$T/rt/first-review-clean"
   # The attack is real: a read through the checkout's git now hands back the rewritten script
   # (a tag shadows origin/main; the other two survive the fetch the old reads ran first).
   if [[ $how == tag ]]; then fooled=$(git -C "$W2" show "origin/main:.github/agent-runner/review-hold.sh" 2>/dev/null)
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
@@ -264,7 +267,7 @@ for how in tag url replace; do
 done
 
 CASE="no review script reads a base file through the checkout's git (git show or cat-file of the base branch)"
-reads=$(grep -nE 'git (show|cat-file)[^|]*origin/\$BASE' "$TPL"/review-{rules,hold,start,fixes,skill,result,enforce}.sh || true)
+reads=$(grep -nE 'git (show|cat-file)[^|]*origin/\$BASE' "$TPL"/review-{rules,hold,start,fixes,skill,result,enforce,no-merge}.sh || true)
 [[ -z "$reads" ]] && ok || no "$reads"
 
 CASE="review-rules.sh reads every review script the workflow runs, and the installer copies them all"

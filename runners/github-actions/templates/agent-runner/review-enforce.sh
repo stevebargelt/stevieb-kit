@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # review-enforce.sh — the same hold rules (review-hold.sh), on the body as the review left it.
-# When one applies: turn auto-merge off if the agent turned it on, and hand a ready pull request
-# to the owner with a comment that repeats the owner's steps, so the notification has them.
+# When one applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
+# with a comment that repeats the owner's steps, so the notification has them. When none applies
+# to a ready pull request whose review counts, it hands its head to the merge step.
 #
-#   bash "$RUNNER_TEMP/review-enforce.sh"      as the step "Enforce the holds"
+#   bash "$RUNNER_TEMP/review-enforce.sh"      as the step "Enforce the holds" (id enforce)
 #
-# Reads PR, REPO and SECOND_OUTCOME, and what review-hold.sh reads.
+# Reads PR, REPO, CLAUDE_OUTCOME and SECOND_OUTCOME, and what review-hold.sh reads. Outputs
+# (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
+# holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
@@ -17,17 +20,42 @@
 set -euo pipefail
 # The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0
+state=$(gh pr view "$PR" --repo "$REPO" --json state,mergedBy --jq '.state + " " + (.mergedBy.login // "")')
+by=${state#* }; state=${state%% *}
+if [[ "$state" == MERGED && ( "$by" == claude || "$by" == 'claude[bot]' || "$by" == app/claude ) ]]; then
+  # Only the merge step may merge: the agent got past the no-merge hook (the owner
+  # merging it by hand during the run is theirs to do).
+  echo "::error title=Merged by the agent::#$PR merged before the holds were enforced; only the workflow's merge step may merge"
+  echo "#$PR merged before the holds were enforced: the agent merged it, which only the workflow may do" >> "$GITHUB_STEP_SUMMARY"
+  exit 1
+fi
+[[ "$state" == OPEN ]] || exit 0
+# The head the holds are read on: the merge step merges this commit or nothing.
+head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
 # A review that skipped the code-review skill holds it, and has its own comment already;
 # the other holds still count, and still get theirs.
 skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
 held=$(bash "$here/review-hold.sh")
+# The first review's own word that it is clean: its "clean" file, from a review step that
+# finished. Going from draft to ready is no such word, since a pull request can be ready
+# before the review starts (a re-run by label, a branch update): findings left unfixed hold.
+if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
+  held="the review did not finish (${CLAUDE_OUTCOME:-not run})${held:+; $held}"
+elif [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
+  held="the review did not find it clean (its review says what is left)${held:+; $held}"
+fi
 reason=$held
 if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
 view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
 auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
 echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
-[[ -n "$reason" ]] || exit 0
+if [[ -z "$reason" ]]; then
+  # Nothing holds. The merge needs a ready pull request and a review that counts.
+  if [[ "$draft" == false && -e "$RUNNER_TEMP/skill-used" ]]; then
+    echo "merge=true" >> "$GITHUB_OUTPUT"; echo "head=$head" >> "$GITHUB_OUTPUT"
+  fi
+  exit 0
+fi
 note=""
 if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi
 [[ "$draft" == false ]] || exit 0

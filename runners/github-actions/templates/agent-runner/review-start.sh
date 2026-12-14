@@ -16,6 +16,11 @@ set -euo pipefail
 # The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
+# An earlier run's merge step may have left auto-merge on: off until this run's holds are
+# enforced, so green checks cannot merge the pull request mid-review.
+gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true
+# Only the first review itself may say the pull request is clean (review-enforce.sh).
+rm -f "$RUNNER_TEMP/first-review-clean"
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
 # issue still has that issue as its spec, and its verify evidence is named for it.

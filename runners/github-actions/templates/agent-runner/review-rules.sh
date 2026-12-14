@@ -46,6 +46,6 @@ for f in docs/agents/coding-standards.md CODING_STANDARDS.md; do
   optional "$f" "$here/rules/${f##*/}"
 done
 # The review's own scripts. Every one must come from the base branch: one it lacks fails here.
-for s in review-base-docs.sh review-hold.sh review-start.sh review-fixes.sh review-skill.sh review-result.sh review-enforce.sh; do
+for s in review-base-docs.sh review-hold.sh review-start.sh review-fixes.sh review-skill.sh review-result.sh review-enforce.sh review-no-merge.sh; do
   base_file ".github/agent-runner/$s" > "$here/$s"
 done

@@ -10,7 +10,9 @@
 # one of its own too: the first review's sections do not cover it. A run without one is not a
 # review: auto-merge off, needs-owner, a comment (and RUNNER_TEMP/skill-skipped, which
 # review-enforce.sh reads). The job summary says which, for bin/agent-logs and retros, even when
-# the pull request is no longer open (the reviewer merged it): then nothing is held.
+# the pull request is no longer open: then nothing is held. Only a review that used the skill
+# writes RUNNER_TEMP/skill-used, which the workflow's merge needs: a run where this check failed
+# or never ran cannot merge.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
@@ -20,6 +22,7 @@
 # Tested by the Kit's runners/github-actions/bin/test-install-workflows.
 
 set -euo pipefail
+rm -f "$RUNNER_TEMP/skill-used"
 if [[ -z "${REVIEW_SINCE:-}" ]]; then
   posted=0 sections=0 reason="the review never started"
 elif reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate) && counts=$(jq -rs --arg since "$REVIEW_SINCE" --arg second "${SECOND_SINCE:-}" '
@@ -35,6 +38,7 @@ else
 fi
 if (( sections > 0 )); then
   echo "Code-review skill: used ($sections of $posted reviews this run posted have Standards and Spec)" >> "$GITHUB_STEP_SUMMARY"
+  : > "$RUNNER_TEMP/skill-used"
   exit 0
 fi
 state=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
