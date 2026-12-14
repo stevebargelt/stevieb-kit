@@ -91,6 +91,13 @@ reset() {
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
   export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin COMMENT_TOKEN=builtin GITHUB_SERVER_URL=https://github.com MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR="" RUN_URL=https://example.invalid/run
   unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH BETWEEN
+  # The scripts the steps call: in the checkout for find and update, which check out the default
+  # branch's .github/agent-runner, in $RUNNER_TEMP/agent-runner for the refresh, and in
+  # $RUNNER_TEMP/after-agent for resolve's result check.
+  rm -rf "$T/ws" "$T/agent-runner" "$T/after-agent"; mkdir -p "$T/ws/.github"
+  cp -R "$RUNNER_DIR/templates/agent-runner" "$T/ws/.github/agent-runner"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/agent-runner"
+  cp -R "$RUNNER_DIR/templates/agent-runner" "$T/after-agent"
+  cd "$T/ws" || exit 1
   rm -rf "$T/pr" "$T/co" "$T/check" "$T/refresh" "$T/refresh.patch" "$T/refresh.main" "$T/refresh.failed" "$GH_LOG.comment"
 }
 
@@ -114,8 +121,7 @@ grep -q 'pr list .*--json number,mergeable,mergeStateStatus' "$GH_LOG" \
 
 reset
 export PR_LIST='[{"number":4,"mergeable":"MERGEABLE","mergeStateStatus":"UNKNOWN"}]'
-sed 's/sleep 15/: sleep/' > "$T/fast.sh" < <(wf jobs find steps find run)
-bash --noprofile --norc -eo pipefail "$T/fast.sh" >> "$T/out.log" 2>&1; code=$?
+UPDATE_FIND_WAIT_SECONDS=0 runstep find find
 case="find: waits while GitHub has not computed a pull request's merge state, then updates nothing it does not know and warns which it skipped"
 [[ $code -eq 0 && $(grep -c '^gh pr list' "$GH_LOG") -eq 12 ]] && ! grep -q '^gh workflow run' "$GH_LOG" \
   && grep -q '::warning::.*\[4\]' "$T/out.log" \
@@ -297,10 +303,63 @@ cmp -s "$RUNNER_DIR/templates/agent-runner/generated-merge.py" "$RUNNER_DIR/../.
 
 case="wiring: the update waits for the refresh but runs when it fails, and reads generated-merge.py from the default branch"
 needs=$(wf jobs update needs); uif=$(wf jobs update if); urun=$(wf jobs update steps "Merge the default branch in" run)
-[[ "$needs" == *refresh* && "$uif" == *'!cancelled()'* && "$urun" == *'git show "origin/$DEFAULT_BRANCH:.github/agent-runner/generated-merge.py"'* ]] \
+[[ "$needs" == *refresh* && "$uif" == *'!cancelled()'* && "$urun" == .github/agent-runner/update-merge.sh ]] \
+  && grep -qF 'git show "origin/$DEFAULT_BRANCH:.github/agent-runner/generated-merge.py"' "$RUNNER_DIR/templates/agent-runner/update-merge.sh" \
   && pass "$case" || fail "$case" "needs: $needs"$'\n'"if: $uif"
 
+# --- the result check after the conflict agent ------------------------------------------------
+reset; export PR=3 PR_STATE=CONFLICTING
+runstep resolve "Check the result"
+case="result: a pull request that still conflicts after the agent's attempt gets a comment saying so"
+[[ $code -eq 0 ]] && grep -q '^gh pr comment 3 --repo o/r --body This pull request still conflicts' "$GH_LOG" \
+  && grep -q '#3 mergeable: CONFLICTING' "$T/summary" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+reset; export PR=3 PR_STATE=MERGEABLE
+runstep resolve "Check the result"
+case="result: a pull request that merges now gets no comment"
+[[ $code -eq 0 ]] && ! grep -q '^gh pr comment' "$GH_LOG" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
 # --- the wiring ---------------------------------------------------------------------------
+case="wiring: every step runs a script from the default branch's .github/agent-runner, none holds a decision"
+got=$(python3 - "$GOLDEN" "$WF" <<'PY2'
+import sys, yaml
+golden, wf = sys.argv[1:]
+text, on = [], False
+for line in open(golden):
+    if line.startswith("===== "): on = line.split()[1] == f".github/workflows/{wf}"
+    elif on and not line.startswith("note: "): text.append(line)
+jobs = yaml.safe_load("".join(text))["jobs"]
+bad = []
+def ids(steps): return [s.get("id") or s.get("name") or s.get("uses") for s in steps]
+def sparse_before(job, step):
+    steps = jobs[job]["steps"]; i = ids(steps).index(step)
+    if not any(s.get("with", {}).get("sparse-checkout") == ".github/agent-runner" and s["with"].get("ref") == "${{ github.event.repository.default_branch }}"
+               and s["with"].get("persist-credentials") is False for s in steps[:i]):
+        bad.append(f"{job}: no sparse checkout of the default branch's .github/agent-runner before {step}")
+def copied_before(job, step):
+    steps = jobs[job]["steps"]; n = ids(steps)
+    if "The runner's scripts" not in n or n.index("The runner's scripts") > n.index(step) \
+       or 'git archive "refs/remotes/origin/$DEFAULT_BRANCH" .github/agent-runner' not in steps[n.index("The runner's scripts")]["run"]:
+        bad.append(f"{job}: the scripts are not copied from the default branch before {step}")
+def read_after(job, step):
+    steps = jobs[job]["steps"]; n = ids(steps); a = "The runner's scripts after the agent"
+    if a not in n or not n.index("claude") < n.index(a) < n.index(step) or steps[n.index(a)].get("if") != "always()" \
+       or "The runner's scripts" in n:
+        bad.append(f"{job}: the script for {step} is not read from the default branch after the agent, and only then")
+want = {("find", "find"): ".github/agent-runner/update-find.sh",
+        ("refresh", "Merge the default branch in and refresh the generated files"): 'bash "$RUNNER_TEMP/agent-runner/update-refresh.sh"',
+        ("update", "Merge the default branch in"): ".github/agent-runner/update-merge.sh",
+        ("resolve", "Check the result"): 'bash "$RUNNER_TEMP/after-agent/update-result.sh"'}
+for (job, step), run in want.items():
+    s = [x for x in jobs[job]["steps"] if step in (x.get("id"), x.get("name"))]
+    if not s or s[0].get("run") != run: bad.append(f"{job}: {step} runs {s[0].get('run') if s else None!r}")
+sparse_before("find", "find"); sparse_before("update", "Merge the default branch in")
+copied_before("refresh", "Merge the default branch in and refresh the generated files"); read_after("resolve", "Check the result")
+if "MACOS_ALWAYS" not in jobs["find"]["env"]: bad.append("find: no MACOS_ALWAYS")
+print("\n".join(bad))
+PY2
+)
+[[ -z "$got" ]] && pass "$case" || fail "$case" "$got"
+
 case="wiring: the update's only step with the owner's token is the merge, and the job holds the pull request's lock"
 tok=$(wf jobs update steps "Merge the default branch in" env GH_TOKEN); grp=$(wf jobs update concurrency group)
 jobtok=$(wf jobs update env GH_TOKEN)
@@ -315,7 +374,7 @@ r=$(wf jobs resolve if); u=$(wf jobs update if); d=$(wf on workflow_dispatch inp
 
 case="wiring: the update posts its comments with the built-in token, whose comments start no workflow"
 [[ "$(wf jobs update steps "Merge the default branch in" env COMMENT_TOKEN)" == '${{ github.token }}' ]] \
-  && ! grep -q 'gh pr comment' <(wf jobs update steps "Merge the default branch in" run | grep -v 'GH_TOKEN="$COMMENT_TOKEN" gh pr comment') \
+  && ! grep -q 'gh pr comment' <(grep -v 'GH_TOKEN="$COMMENT_TOKEN" gh pr comment' "$RUNNER_DIR/templates/agent-runner/update-merge.sh") \
   && pass "$case" || fail "$case" "$(wf jobs update steps "Merge the default branch in" env)"
 
 case="wiring: the update runs no agent"
