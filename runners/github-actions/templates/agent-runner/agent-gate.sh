@@ -7,15 +7,27 @@
 #
 #   .github/agent-runner/agent-gate.sh
 #
-# Environment: REPO, ISSUE, RUN_URL, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, and pick-runner.sh's.
-# Writes issue=, ready=true|false and, when ready, runner= to $GITHUB_OUTPUT. Exits 0 whether or
-# not the issue is ready; 1 when ISSUE is not a number or its blockers could not be read.
+# Blockers that cannot be read (dependencies.sh fails: an error or a hung read, 3 tries each) are
+# never "nothing blocks it". The gate comments on the issue and starts this workflow again for it
+# with attempt=ATTEMPT+1, which waits RETRY_DELAY seconds (default 120) before it reads. After
+# the last of MAX_ATTEMPTS (default 3) the issue gets ready-for-human in place of
+# ready-for-agent, which pulse shows as stuck, and a comment saying what to do. A blocker that
+# answers 404 (another repository's, without access) holds the issue, and a comment names it.
+#
+# Environment: REPO, ISSUE, RUN_URL, DEFAULT_BRANCH, ATTEMPT (default 1), GITHUB_OUTPUT,
+# GITHUB_STEP_SUMMARY, and pick-runner.sh's. Writes issue=, ready=true|false and, when ready,
+# runner= to $GITHUB_OUTPUT. Exits 0 whether or not the issue is ready; 1 when ISSUE is not a
+# number or its blockers could not be read on the last try.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 
 [[ "${ISSUE:-}" =~ ^[0-9]+$ ]] || { echo "::error::issue must be a number"; exit 1; }
 echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
+attempt="${ATTEMPT:-1}" max="${MAX_ATTEMPTS:-3}"
+[[ "$attempt" =~ ^[0-9]+$ ]] || attempt=1
+# A retry: give whatever failed time to come back before reading again.
+(( attempt > 1 )) && sleep "${RETRY_DELAY:-120}"
 skip() { echo "Not starting #$ISSUE: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
 read -r state labels < <(gh api "repos/$REPO/issues/$ISSUE" --jq '"\(.state) ,\([.labels[].name]|join(",")),"')
@@ -28,18 +40,25 @@ fi
 [[ "$labels" == *",ready-for-agent,"* ]] || skip "it is not labelled ready-for-agent"
 [[ "$labels" != *",ready-for-human,"* ]] || skip "it is labelled ready-for-human"
 
-# A failed read is never "nothing blocks it": the gate stops, red, and says so.
-blockers=$("$(dirname "$0")/dependencies.sh" blocked-by "$ISSUE") || {
-  echo "Not starting #$ISSUE: its blockers could not be read (the log says which read failed). Re-run this job, or take ready-for-agent off and add it again, to retry." | tee -a "$GITHUB_STEP_SUMMARY"
+# A failed read is never "nothing blocks it": the issue is told, and the read is tried again.
+open=$("$(dirname "$0")/dependencies.sh" open-blockers "$ISSUE") || {
+  now=$(date -u '+%Y-%m-%d %H:%M UTC')
+  if (( attempt < max )); then
+    gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not start: this issue's blockers could not be read at $now (try $attempt of $max, $RUN_URL). It tries again by itself in a few minutes." >/dev/null
+    gh workflow run agent.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f issue="$ISSUE" -f attempt="$((attempt + 1))"
+    skip "its blockers could not be read (the log says which read failed): try $((attempt + 1)) of $max started"
+  fi
+  gh issue edit "$ISSUE" --repo "$REPO" --remove-label ready-for-agent --add-label ready-for-human >/dev/null
+  gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not start: this issue's blockers could not be read at $now, on the last of $max tries ($RUN_URL says which read failed). It is now ready-for-human. When GitHub answers again, take ready-for-human off and add ready-for-agent to start it." >/dev/null
+  echo "Not starting #$ISSUE: its blockers could not be read on the last of $max tries: now ready-for-human" | tee -a "$GITHUB_STEP_SUMMARY"
+  echo "ready=false" >> "$GITHUB_OUTPUT"
   echo "::error::could not read #$ISSUE's blockers"
   exit 1
 }
-open=""
-for b in $blockers; do
-  read -r bs reason < <(gh api "repos/$REPO/issues/$b" --jq '"\(.state) \(.state_reason // "none")"')
-  [[ "$bs" == closed && "$reason" == completed ]] || open+=" #$b($bs${reason:+, $reason})"
-done
-[[ -z "$open" ]] || skip "blocked by$open"
+if [[ "$open" == *"(unreadable)"* ]]; then
+  gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not start: $(grep -F '(unreadable)' <<<"$open" | sed 's/(unreadable)$//' | paste -sd ' ' -) blocks this issue, and this repository's token cannot read it (no access, or not found). Close the blocker as completed, or remove it from the Blocked by line, then add ready-for-agent again." >/dev/null
+fi
+[[ -z "$open" ]] || skip "blocked by $(paste -sd ' ' - <<<"$open")"
 
 # Not --search: the search index lags new pull requests by seconds to minutes.
 pr=$(gh pr list --repo "$REPO" --state open --limit 200 --json number,body \

@@ -8,9 +8,17 @@ name: Agent
 #
 # - Adding ready-for-agent starts a run, but only when every issue blocking it is
 #   closed as completed: GitHub's blocked-by links, plus any "Blocked by: #n" line
-#   in the body. A blocked issue is skipped before Claude starts, without a comment.
+#   in the body. A blocked issue is skipped before Claude starts, without a comment unless
+#   a blocker cannot be read (below).
 # - Closing an issue as completed releases the ready-for-agent issues it was
 #   blocking: each is re-checked and started if nothing else blocks it.
+# - Blockers that cannot be read (GitHub erring or hanging, 3 tries of 20 seconds each) never count
+#   as "nothing blocks it". The gate comments on the issue and starts this workflow again for it
+#   (attempt=2, then 3, each after 2 minutes); after the third it swaps ready-for-agent for
+#   ready-for-human and says what to do. The release does the same with release=<closed issue>,
+#   and after the third comments on the closed issue. A blocker in another repository
+#   ("Blocked by: owner/name#3") is read from there; one this token cannot read holds the issue,
+#   and a comment names it.
 # - "Run workflow" (or `gh workflow run agent.yml -f issue=N`) starts one by hand,
 #   through the same checks.
 # - While the agent works the issue carries the agent-working label and a comment
@@ -31,7 +39,14 @@ on:
     inputs:
       issue:
         description: Issue number
-        required: true
+        required: false
+      release:
+        description: Start the agent on the issues this closed issue blocks (a retried release)
+        required: false
+      attempt:
+        description: Which try this is, when a failed read of blockers started it again
+        required: false
+        default: '1'
 
 permissions:
   actions: write
@@ -46,22 +61,25 @@ permissions:
 
 # One run per issue; a second start while one is going waits, then re-checks.
 concurrency:
-  group: agent-issue-${{ github.event.inputs.issue || github.event.issue.number || format('pr-{0}', github.event.pull_request.number) }}
+  group: agent-issue-${{ github.event.inputs.issue || (github.event.inputs.release && format('release-{0}', github.event.inputs.release)) || github.event.issue.number || format('pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: false
 
 jobs:
   # An issue closed as completed: start the agent on the ready-for-agent issues it was blocking.
   release:
     if: >-
-      vars.AGENT_PAUSED != 'true' && github.event_name == 'issues' &&
-      github.event.action == 'closed' && github.event.issue.state_reason == 'completed'
+      vars.AGENT_PAUSED != 'true' && ((github.event_name == 'issues' &&
+      github.event.action == 'closed' && github.event.issue.state_reason == 'completed') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.release != ''))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      CLOSED: ${{ github.event.issue.number }}
+      CLOSED: ${{ github.event.inputs.release || github.event.issue.number }}
+      ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       # The runner's scripts, from the default branch.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -97,10 +115,10 @@ jobs:
   # blocker, and no open pull request already closing it.
   gate:
     if: >-
-      vars.AGENT_PAUSED != 'true' && (github.event_name == 'workflow_dispatch' ||
+      vars.AGENT_PAUSED != 'true' && ((github.event_name == 'workflow_dispatch' && github.event.inputs.issue != '') ||
       (github.event.action == 'labeled' && github.event.label.name == 'ready-for-agent'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       issue: ${{ steps.check.outputs.issue }}
       ready: ${{ steps.check.outputs.ready }}
@@ -109,6 +127,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.inputs.issue || github.event.issue.number }}
+      ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: '@@MACOS_RUNNER@@'
       MACOS_PATHS: '@@MACOS_PATHS@@'
