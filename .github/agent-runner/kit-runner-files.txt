@@ -33,6 +33,7 @@ held runners/github-actions/bin/publish-called
 held runners/github-actions/bin/check-called
 held runners/github-actions/bin/test-publish-called
 held runners/github-actions/bin/test-check-called
+held runners/github-actions/bin/test-called-grammar
 
 # --- The installer (renders every template, the Claude login step and the reviewer's prompt), the
 # baseline standards it copies into every app, and the script that sets each app's repository ---
