@@ -445,8 +445,7 @@ if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == 
   login_step="$(cat <<'YAML'
       # A Claude login for the app the agent runs (the Kit's docs/adr/0007): the runner's token,
       # in a mode-600 file that with-claude-login hands to the command it runs.
-      # First the script that keeps the token out of the transcript (redact-token.sh), from the
-      # default branch: a read that fails hands out no token, and the redact step then skips.
+      # A token only when redact-token.sh can be read from the default branch.
       - name: Claude login for the app
         id: claude-login
         if: vars.AGENT_CLAUDE_LOGIN == 'true'
@@ -460,7 +459,7 @@ if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == 
           set -euo pipefail
           d="$RUNNER_TEMP/claude-login"; mkdir -p "$d" "$RUNNER_TEMP/bin"; chmod 700 "$d"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/redact-token.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$d/redact-token.sh"
+            > /dev/null
           [[ -n "$TOKEN" ]] || { echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set, so the app gets no Claude login"; exit 0; }
           (umask 077; printf '%s' "$TOKEN" > "$d/token")
           printf '#!/usr/bin/env bash\nCLAUDE_CODE_OAUTH_TOKEN="$(cat %q)"\nexport CLAUDE_CODE_OAUTH_TOKEN\nexec "$@"\n' "$d/token" > "$RUNNER_TEMP/bin/with-claude-login"
@@ -473,12 +472,20 @@ YAML
   REDACT="$(cat <<'YAML'
       # The token the app was handed must not leave the runner: it is replaced with *** in the
       # transcript before the result check reads it or it is saved (the Kit's docs/adr/0007),
-      # by redact-token.sh, which the login step read before it wrote the token.
+      # by redact-token.sh, read from the default branch after the agent ran.
       - name: Keep the Claude token out of the transcript
-        if: always() && steps.claude.outputs.execution_file != '' && steps.claude-login.outcome == 'success'
+        if: always() && steps.claude.outputs.execution_file != '' && steps.claude-login.outcome != 'skipped'
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-        run: bash "$RUNNER_TEMP/claude-login/redact-token.sh"
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/redact-script"; mkdir "$RUNNER_TEMP/redact-script"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/redact-token.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$RUNNER_TEMP/redact-script/redact-token.sh"
+          bash "$RUNNER_TEMP/redact-script/redact-token.sh"
 YAML
 )"$'\n'
   RULES+=" The app may call Claude, and you can run it end to end: run the app, its tests, or any command that needs a Claude login (claude itself, the app's dev server, a prototype's scripts) as \${{ runner.temp }}/bin/with-claude-login <command>, which hands that command the runner's Claude token; CLAUDE_LOGIN_COMMAND names the same wrapper. \${{ runner.temp }}/bin/with-claude-login claude auth status shows it logged in. When the repository has a verify skill under .claude/skills, use it to prove a change in the running app. Never print the token, read its file, or copy it into a file, log, comment or pull request."
@@ -741,7 +748,7 @@ install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerg
 # (bin/test-update-branch). agent-review.yml's runner pick (pick-runner.sh) and its failure when
 # Claude did not review (not-reviewed.sh, bin/test-agent-ran), outside review-rules.sh, which can
 # be what failed. After every Claude run: whether Claude ran (agent-ran.sh, bin/test-agent-ran),
-# the Claude token kept out of the transcript (redact-token.sh, read by the login step), the usage
+# the Claude token kept out of the transcript (redact-token.sh), the usage
 # report (agent-usage.py) and the encrypted transcript (save-transcript.sh, bin/test-install-dry-run).
 # Each job reads them from the default branch.
 for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \

@@ -1348,23 +1348,17 @@ GH
            body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$T/login.txt"
     }
     step_body "Claude login for the app" > "$T/login.sh"
-    # The redact step runs redact-token.sh, which the login step read from the default branch, and
-    # only when the login step succeeded: with the login off at run time, or the read failed, there
-    # is no token to take out and no script to run.
-    redact_ok=1
-    while IFS= read -r l; do
-      [[ "$l" == "run: bash \"\$RUNNER_TEMP/claude-login/redact-token.sh\"" ]] || redact_ok=0
-    done < <(grep -A5 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" | grep -o 'run: .*')
-    while IFS= read -r l; do
-      [[ "$l" == *"&& steps.claude-login.outcome == 'success'" ]] || redact_ok=0
-    done < <(grep -A1 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" | grep 'if: ')
-    [[ "$(grep -c -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt")" -gt 0 ]] || redact_ok=0
-    if (( redact_ok )); then
-      echo "ok    claude login: every redact step runs redact-token.sh, only after a login step that succeeded"
+    n_redact="$(grep -c -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt")"
+    n_read="$(grep -A12 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" \
+      | grep -c 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/redact-token.sh?ref=refs/heads/$DEFAULT_BRANCH"')"
+    n_if="$(grep -A1 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" | grep -c "&& steps.claude-login.outcome != 'skipped'$")"
+    if (( n_redact > 0 && n_read == n_redact && n_if == n_redact )); then
+      echo "ok    claude login: every redact step reads redact-token.sh from the default branch, whenever the login step ran"
     else
-      echo "FAIL  claude login: a redact step does not run redact-token.sh, or runs without a login step that succeeded"; FAILED=1
+      echo "FAIL  claude login: $n_redact redact steps, $n_read read redact-token.sh from the default branch, $n_if run whenever the login step ran"; FAILED=1
     fi
-    redact() { bash "$RT_FOR_REDACT/claude-login/redact-token.sh"; }
+    step_body "Keep the Claude token out of the transcript" > "$T/redact-step.sh"
+    redact() { PATH="$T/login-bin:$PATH" REPO=o/r DEFAULT_BRANCH=main bash -e "$T/redact-step.sh"; }
     tok="sk-ant-oat01-test-$RANDOM$RANDOM"
     rt="$T/runner-temp"; mkdir -p "$rt"; : > "$T/github-env"
     rt_fail="$T/runner-temp-fail"; mkdir -p "$rt_fail"
@@ -1393,20 +1387,34 @@ GH
     fi
 
     printf '[{"type":"user","text":"x %s y"},{"type":"result","result":"%s"}]\n' "$tok" "$tok" > "$T/exec.json"
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" RT_FOR_REDACT="$rt" redact 2>&1)"; rc=$?
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
     if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json" || ! grep -q '"x \*\*\* y"' "$T/exec.json" || ! grep -q '::error' <<<"$out"; then
       echo "FAIL  claude login: a transcript holding the token is not redacted with an error (exit $rc): $out"; FAILED=1
     else
       echo "ok    claude login: a transcript holding the token has it replaced with *** and the job says so"
     fi
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" RT_FOR_REDACT="$rt" redact 2>&1)"; rc=$?
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
     if (( rc != 0 )) || [[ "$out" != "Claude token: not in the transcript" ]]; then
       echo "FAIL  claude login: a clean transcript: exit $rc, printed: $out"; FAILED=1
     else
       echo "ok    claude login: a clean transcript is left as it is"
     fi
-    mkdir -p "$T/no-token/claude-login"; cp "$rt/claude-login/redact-token.sh" "$T/no-token/claude-login/"
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$T/no-token" RT_FOR_REDACT="$T/no-token" redact 2>&1)"; rc=$?
+    printf '[{"type":"result","result":"%s"}]\n' "$tok" > "$T/exec.json"
+    for d in claude-login redact-script; do mkdir -p "$rt/$d"; echo 'exit 0' > "$rt/$d/redact-token.sh"; done
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
+    if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json"; then
+      echo "FAIL  claude login: a redact-token.sh the agent left in RUNNER_TEMP ran instead of the default branch's (exit $rc): $out"; FAILED=1
+    else
+      echo "ok    claude login: a redact-token.sh the agent left in RUNNER_TEMP does not run; the default branch's does"
+    fi
+    out="$(LOGIN_RAW_EXIT=1 EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
+    if (( rc == 0 )); then
+      echo "FAIL  claude login: a redact step that could not read redact-token.sh passed: $out"; FAILED=1
+    else
+      echo "ok    claude login: a redact step that cannot read redact-token.sh fails"
+    fi
+    mkdir -p "$T/no-token"
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$T/no-token" redact 2>&1)"; rc=$?
     if (( rc != 0 )) || [[ -n "$out" ]]; then
       echo "FAIL  claude login: with no token handed out the redact script should do nothing: exit $rc, printed: $out"; FAILED=1
     else
