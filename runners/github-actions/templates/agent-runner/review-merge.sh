@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# review-merge.sh — agent-review.yml's only merge ("Merge when nothing holds"): auto-merge on the
-# head the holds were read on (HEAD_SHA, from review-enforce.sh), so the pull request merges itself
-# when the required checks pass (at once when they already have). Never without the first review's
-# own word that it is clean ($RUNNER_TEMP/first-review-clean), whatever handed it a head.
-#
-#   bash "$REVIEW_SCRIPTS/review-merge.sh"
-#
-# It runs with the Claude App's token, exchanged for the run's OIDC token as claude-code-action
-# does, because only an App token's merge starts main's CI, the deploy and the release job; the
-# built-in token's would start none. The token is revoked when the script ends. A failure adds
-# needs-owner and comments why: it is the owner's to finish.
-# Environment: REPO, PR, HEAD_SHA, RUN_URL, RUNNER_TEMP, GITHUB_STEP_SUMMARY, GH_TOKEN (for the
-# failure's label and comment), ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN
-# (the job's id-token: write), GITHUB_API_URL. Exits 0 when auto-merge is on, else 1.
-# Run from the folder the workflow read the review's scripts into after the reviews
-# (review-rules.sh). Tested by the Kit's runners/github-actions/bin/test-holds.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
-
 set -euo pipefail
 
 if [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
