@@ -1,0 +1,34 @@
+{
+  "visibility": "PRIVATE",
+  "toolchain": {
+    "xcode": null,
+    "node": null,
+    "go": null
+  },
+  "runner": {
+    "default": "ubuntu-latest",
+    "macos": null,
+    "macos_paths": "",
+    "macos_always": false,
+    "doctor": "ubuntu-latest"
+  },
+  "verify_skills": [],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": false,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [],
+  "notes": [
+    "No Node or Go found: the workflows set up no toolchain."
+  ]
+}
