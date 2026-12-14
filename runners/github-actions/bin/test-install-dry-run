@@ -1208,6 +1208,10 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
 fi
 
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-dependencies" || FAILED=1
+fi
+
 # macOS for all of an app's agent work, where the app opts in with AGENT_RUNNER=macos (Kit #133):
 # on, refused for a private repository and for an unknown value (bin/test-macos-runner). Off is the
 # golden files above, unchanged.
