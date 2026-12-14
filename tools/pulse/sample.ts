@@ -195,7 +195,7 @@ function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
   const live = runs.filter((r) => r.state !== 'done').map((r) => ({ workflow: r.job === 'build' ? 'Agent' : 'Agent review', title: r.title, prs: [], state: r.state as 'working' | 'waiting', start: r.start }));
   const ENTERED: Record<Stage, string> = {
     queued: 'labelled ready-for-agent', building: 'labelled agent-working', checks: 'opened pull request', ready: 'ready for review',
-    review: 'labelled agent-review', merging: 'auto-merge enabled', owner: 'labelled needs-owner', parked: 'labelled ready-for-human', merged: 'merged',
+    review: 'labelled agent-review', merging: 'auto-merge enabled', owner: 'labelled needs-owner', session: 'labelled needs-session', parked: 'labelled ready-for-human', merged: 'merged',
   };
   const I = (project: string, issue: number, title: string, stage: Stage, ago: number, o: { pr?: number; partOf?: number[]; checks?: Checks; failing?: string[]; blockedBy?: number[]; held?: string } = {}): PipelineItem => {
     const repo = `example/${project}`;
@@ -216,7 +216,11 @@ function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
       id: `${repo}#${issue}`, project, repo, issue, title, pr, prs: [...partOf, ...(o.pr === undefined ? [] : [o.pr])], stage, since, blockedBy: o.blockedBy ?? [],
       checks, failing: o.failing ?? [], events, stuck: null,
     };
-    const prBody = o.held ? `Held for the owner: ${o.held}. Read it, then merge it yourself.` : null;
+    const prBody = !o.held
+      ? null
+      : stage === 'session'
+        ? `Held for a session agent: ${o.held}. A session agent applies the .claude/ steps, then merges it.`
+        : `Held for the owner: ${o.held}. Read it, then merge it yourself.`;
     const back = stage === 'queued' && partOf.length ? 'partial' : null;
     item.stuck = stuckOf(item, { rollupAt: checks === 'red' || checks === 'green' ? since : null, prBody, runs: live, back, frozen: false }, now);
     return item;
@@ -235,6 +239,7 @@ function sampleItems(now: Date, runs: AgentRun[]): PipelineItem[] {
     I('birch-app', 15, 'Upgrade Expo SDK', 'owner', hr + 35 * min, { pr: 30, checks: 'green', held: 'changes .github/workflows/ci.yml and eas.json' }),
     I('birch-app', 14, 'Haptics on pull-to-refresh', 'merged', 14 * hr, { pr: 28 }),
     I('cedar-api', 27, 'Paginate the audit log', 'review', 3 * min, { pr: 61, checks: 'green' }),
+    I('cedar-api', 26, 'Format on save hook', 'session', 50 * min, { pr: 60, checks: 'green', held: 'its owner steps are .claude/ edits, for a session agent to apply' }),
     I('cedar-api', 25, 'Rate-limit the export endpoint', 'checks', hr + 20 * min, { pr: 58, checks: 'red', failing: ['test (node 20)'] }),
     I('cedar-api', 24, 'Structured logs for jobs', 'merging', 5 * min, { pr: 57, checks: 'pending' }),
     I('cedar-api', 22, 'Drop the legacy v1 routes', 'merged', hr, { pr: 55 }),
