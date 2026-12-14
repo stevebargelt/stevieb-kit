@@ -262,7 +262,7 @@ for how in tag url replace; do
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \

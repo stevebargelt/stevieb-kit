@@ -663,7 +663,7 @@ enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped" "$T/body.md"
   local reviews='[{"submitted_at": "2026-12-14T16:00:00Z", "user": {"login": "claude[bot]"}, "body": "### Standards\nNo findings.\n### Spec\nNo findings."}]'
   [[ -z "$1" ]] || reviews='[{"submitted_at": "2026-12-14T16:00:00Z", "user": {"login": "claude[bot]"}, "body": "LGTM"}]'
-  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
+  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true \
     FIRST_CLEAN=clean REVIEW_SINCE=2026-12-14T15:00:00Z REVIEWS="$reviews" \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \

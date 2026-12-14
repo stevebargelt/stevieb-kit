@@ -52,10 +52,6 @@ gh_file() {
 # can hold secrets), and a lock file init wrote is removed again.
 # A root is planned when the pull request changes Terraform in it; every root is planned
 # when it changes a module (under modules/), which any root may use.
-# With TF_PLANS set (the merge job), nothing is planned here: init and plan run the pull
-# request's own providers and modules, so they run in the plan job, and this copies only each
-# root's plan JSON from TF_PLANS, made on PLANNED_HEAD. A root with no JSON there, or plans made
-# on another commit than the head the holds read, holds as a plan that could not run.
 plan_roots() {
   local files=$1 tf_dirs modules=false root name out lock now
   rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
@@ -87,7 +83,6 @@ plan_roots() {
     if [[ -e "$RUNNER_TEMP/lock.hcl" ]]; then cp "$RUNNER_TEMP/lock.hcl" "$lock"; else rm -f "$lock"; fi
   done
 }
-# `review-hold.sh plan` (the plan job): only the plans, into RUNNER_TEMP/plans, and no holds.
 if [[ "${1:-}" == plan ]]; then
   plan_files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
   plan_roots "$plan_files"

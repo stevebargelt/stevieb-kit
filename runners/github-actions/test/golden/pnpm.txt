@@ -1241,12 +1241,6 @@ jobs:
           done
           echo "head=$(git rev-parse HEAD 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
 
-  # Terraform's plan, in a job of its own (issue #213): init and plan run the pull request's own
-  # providers and modules, and an `external` data source or a provider of the pull request's runs
-  # any program it likes. So the plan runs here, with a read-only token and no step after it but
-  # the upload, and the merge job reads only the plan JSON this job made, never running Terraform.
-  # The head it planned is its output, written before Terraform starts; the merge job uses the
-  # plans only when that is the head it reads the holds on.
   plan:
     needs: review
     if: ${{ !cancelled() && needs.review.outputs.cause == 'ran' && '' != '' }}
@@ -1301,20 +1295,9 @@ jobs:
   # Bash as the review runner's user: it can put a `gh` or `bash` in a folder already on PATH
   # (~/.local/bin, ~/.cargo/bin, ~/go/bin), use sudo, change gh's config (~/.config/gh) or leave
   # a process running, so nothing after a reviewer on that runner can be trusted to decide a
-  # merge. This job never runs a reviewer, nor any code of the pull request's: no Terraform, only
-  # the plan job's JSON (issue #213). It takes only the review job's outputs (whether Claude
-  # ran, the outcomes, the environment checks, where the reviews started and their "clean" word),
-  # GitHub's own word on how the review job ended, and reads everything else from GitHub's API:
-  # the review's scripts and holds.py from the base branch (review-rules.sh), and the pull
-  # request's body, files, diff, reviews and commits. Its checkout of the pull request's head is a
-  # fresh one, for what the auto-merge rule reads in the tree (the verify skill); no script comes
-  # from it.
+  # merge. This job runs no reviewer and no code of the pull request's.
   merge:
     needs: [review, plan]
-    # Whenever Claude ran, or the review job ended before it could say (it failed or timed out):
-    # a review job that did not finish, or a reviewer that changed its environment, is held here,
-    # on this runner, by "Enforce the holds" (issue #213). When Claude did not run, the review
-    # job's "Fail when Claude did not review" comments, before any reviewer.
     if: >-
       !cancelled() && needs.review.result != 'skipped' &&
       (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == '')
@@ -1351,7 +1334,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The plan job's plan JSON, the only thing this job takes from it; review-hold.sh reads it as data.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.plan.result == 'success'
         continue-on-error: true

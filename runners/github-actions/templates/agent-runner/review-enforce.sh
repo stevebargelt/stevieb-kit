@@ -56,19 +56,14 @@ if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
 elif [[ "${FIRST_CLEAN:-}" != clean ]]; then
   held="the review did not find it clean (its review says what is left)${held:+; $held}"
 fi
-# What the review job itself says went wrong (issue #213): a review job that did not finish (it
-# failed or timed out: REVIEW_RESULT, from GitHub, not the review runner) or a reviewer that changed
-# the job's environment (ENV_FIRST, ENV_SECOND: its environment checks, "true" when unchanged). The
-# review runner's own hold step may not have run, so these always get the label and a comment
-# from here, draft or not.
 job=""
-if [[ -n "${REVIEW_RESULT+set}" && "$REVIEW_RESULT" != success ]]; then
+if [[ "${REVIEW_RESULT:-}" != success ]]; then
   job="the review job did not finish cleanly (it ended ${REVIEW_RESULT:-unknown}: failed, timed out or held), so its word cannot be trusted"
 fi
-if [[ -n "${ENV_FIRST+set}" && "${ENV_FIRST}" != true ]]; then
+if [[ "${ENV_FIRST:-}" != true ]]; then
   job+="${job:+; }the first reviewer's environment check did not pass (${ENV_FIRST:-not run})"
 fi
-if [[ -n "${ENV_SECOND+set}" && "${SECOND_OUTCOME:-skipped}" != skipped && "${ENV_SECOND}" != true ]]; then
+if [[ "${SECOND_OUTCOME:-skipped}" != skipped && "${ENV_SECOND:-}" != true ]]; then
   job+="${job:+; }the second reviewer's environment check did not pass (${ENV_SECOND:-not run})"
 fi
 [[ -z "$job" ]] || held="$job${held:+; $held}"
