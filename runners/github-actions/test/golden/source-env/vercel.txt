@@ -9,17 +9,9 @@ name: Agent
 #
 # - Adding ready-for-agent starts a run, but only when every issue blocking it is
 #   closed as completed: GitHub's blocked-by links, plus any "Blocked by: #n" line
-#   in the body. A blocked issue is skipped before Claude starts, without a comment unless
-#   a blocker cannot be read (below).
+#   in the body. A blocked issue is skipped before Claude starts.
 # - Closing an issue as completed releases the ready-for-agent issues it was
 #   blocking: each is re-checked and started if nothing else blocks it.
-# - Blockers that cannot be read (GitHub erring or hanging, 3 tries of 20 seconds each) never count
-#   as "nothing blocks it". The gate comments on the issue and starts this workflow again for it
-#   (attempt=2, then 3, each after 2 minutes); after the third it swaps ready-for-agent for
-#   ready-for-human and says what to do. The release does the same with release=<closed issue>,
-#   and after the third comments on the closed issue. A blocker in another repository
-#   ("Blocked by: owner/name#3") is read from there; one this token cannot read holds the issue,
-#   and a comment names it.
 # - "Run workflow" (or `gh workflow run agent.yml -f issue=N`) starts one by hand,
 #   through the same checks.
 # - While the agent works the issue carries the agent-working label and a comment

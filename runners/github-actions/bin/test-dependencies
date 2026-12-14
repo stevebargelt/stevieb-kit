@@ -15,7 +15,7 @@ cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 printf '%s\n' "gh $*" >> "$GH_LOG"
 if [[ -n "${GH_404:-}" && "$*" == *"$GH_404"* ]]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
-if [[ -n "${GH_FAIL:-}" && "$*" == *"$GH_FAIL"* ]]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+if [[ -n "${GH_FAIL:-}" && "$*" == *"$GH_FAIL"* || -n "${GH_FAIL_TOO:-}" && "$*" == *"$GH_FAIL_TOO"* ]]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
 if [[ -n "${GH_HANG:-}" && "$*" == *"$GH_HANG"* ]]; then exec sleep 30; fi
 q=""; prev=""
 for a in "$@"; do [[ "$prev" == --jq ]] && q="$a"; prev="$a"; done
@@ -54,7 +54,7 @@ ready() { # ready-for-agent issues: "<n>|<body>" ...
   for x in "$@"; do a=$(jq --arg n "${x%%|*}" --arg b "${x#*|}" '. + [{number: ($n | tonumber), body: $b}]' <<<"$a"); done
   printf '%s\n' "$a" > "$T/world/ready.json"
 }
-reset() { rm -f "$T/world"/*; : > "$GH_LOG"; unset GH_FAIL GH_404 GH_HANG; ready; }
+reset() { rm -f "$T/world"/*; : > "$GH_LOG"; unset GH_FAIL GH_FAIL_TOO GH_404 GH_HANG; ready; }
 deps_run() { out=$(bash "$SCRIPT" "$1" "$2" 2>"$T/err"); code=$?; err=$(cat "$T/err"); }
 
 reset
@@ -109,10 +109,10 @@ case="blocked-by: the dependencies API answers 404: counts as none there, still 
   && pass "$case" || fail "$case" "exit $code, $tries tries: $out / $err"
 
 reset
-deps 3 blocking "12"
-ready "10|Blocked by: #3" "11|Blocked by: #33" "13|See #3. Blocked by: #4" "14|* Blocked by: #2, #3" "15|nothing"
+deps 3 blocking "12 16"
+ready "10|Blocked by: #3" "11|Blocked by: #33" "12|" "13|See #3. Blocked by: #4" "14|* Blocked by: #2, #3" "15|nothing"
 deps_run blocking 3
-case="blocking: the API's and the ready issues whose Blocked by lines name it, and not #33 or a mention elsewhere"
+case="blocking: the API's (only those open and ready-for-agent) and the ready issues whose Blocked by lines name it, and not #33 or a mention elsewhere"
 [[ $code -eq 0 && "$out" == $'10\n12\n14' ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
 
 reset
@@ -206,6 +206,25 @@ case="gate: a read that hangs is cut off by its own timeout (1s here), tried 3 t
   && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
 
 reset
+issue 7 open "" "Blocked by: #3" ready-for-agent
+issue 3 closed completed ""
+GH_HANG="dependencies/blocked_by" DEPENDENCIES_READ_TIMEOUT=2 DEPENDENCIES_DEADLINE=1 gate_run
+case="gate: reads that together outlast the gate's deadline (1s here, under the job's limit) are a failed read: try 2 started"
+[[ $code -eq 0 && $(grep -c 'dependencies/blocked_by' "$GH_LOG") -eq 1 && "$out" == *"not all read within 1s"* ]] \
+  && grep -q -- '-f issue=7 -f attempt=2' "$GH_LOG" && ! grep -q 'add-label agent-working' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+issue 7 open "" "Blocked by: #3" ready-for-agent
+issue 3 closed completed ""
+GH_FAIL="dependencies/blocked_by" GH_FAIL_TOO="workflow run" gate_run
+case="gate: the read fails and the next try cannot be started: ready-for-human, a comment saying so, no promise of a retry, red"
+if [[ $code -ne 0 ]] && grep -q 'issue edit 7 --repo o/r --remove-label ready-for-agent --add-label ready-for-human' "$GH_LOG" \
+   && grep -q 'issue comment 7 .*try 1 of 3, and try 2 could not be started.*add ready-for-agent' "$GH_LOG" \
+   && ! grep -q 'tries again by itself' "$GH_LOG" && ! grep -q 'add-label agent-working' "$GH_LOG"; then pass "$case"
+else fail "$case" "exit $code: $out / $(cat "$GH_LOG")"; fi
+
+reset
 issue 7 open "" "Blocked by: other/repo#3" ready-for-agent
 issue 3 closed completed ""
 issue other_repo_3 open "" ""
@@ -285,8 +304,26 @@ case="release: the read fails on the last try: starts nothing, comments on the c
   && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
 
 reset
+deps 3 blocking "10 11"
+issue 10 open "" "" ready-for-agent
+issue 11 closed completed "" ready-for-agent
+ready "10|"
+release_run
+case="release: starts only the linked issues that are open and ready-for-agent, with no read of each one's labels"
+[[ $code -eq 0 && $(grep -c -- '-f issue=' "$GH_LOG") -eq 1 ]] && grep -q -- '-f issue=10' "$GH_LOG" \
+  && ! grep -q 'api repos/o/r/issues/1[01] ' "$GH_LOG" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+ready "10|Blocked by: #3"
+GH_FAIL="dependencies/blocking" GH_FAIL_TOO="workflow run" release_run
+case="release: the read fails and the next try cannot be started: a comment on the closed issue saying so, red"
+[[ $code -ne 0 ]] && grep -q 'issue comment 3 .*try 1 of 3, and try 2 could not be started.*-f release=3' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
 deps 3 blocking "12"
 printf '%s\n' '[{"number": 12}, {"number": 5, "repository_url": "https://api.github.com/repos/other/repo"}]' > "$T/world/3.blocking"
+ready "12|" "5|"
 deps_run blocking 3
 case="blocking: a blocking link to another repository's issue is not this repository's to start"
 [[ $code -eq 0 && "$out" == "12" ]] && pass "$case" || fail "$case" "exit $code: $out / $err"

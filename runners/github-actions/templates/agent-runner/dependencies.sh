@@ -98,13 +98,15 @@ case "$mode" in
     from_api=$(grep_failing_only_on_error -vF '#' <<<"$from_api_any_repo") || exit 1
     list=$(gh_read_3_tries "the open ready-for-agent issues" issue list --repo "$REPO" --state open --label ready-for-agent \
       --limit 200 --json number,body --jq '.[] | "\(.number) \(.body // "" | @base64)"') || exit 1
-    from_body=""
+    ready_blocked="" ready_numbers=$'\n'
     while read -r n b; do
       [[ -n "$n" ]] || continue
+      ready_numbers+="$n"$'\n'
       body=$(base64 -d <<<"$b") || { echo "dependencies.sh: could not decode #$n's body" >&2; exit 1; }
       refs=$(issues_named_on_blocked_by_lines "$body") || exit 1
-      [[ $'\n'"$refs"$'\n' == *$'\n'"$issue"$'\n'* ]] && from_body+="$n"$'\n'
+      [[ $'\n'"$refs"$'\n' == *$'\n'"$issue"$'\n'* ]] && ready_blocked+="$n"$'\n'
     done <<<"$list"
-    printf '%s\n' $from_api $from_body | sort -un | sed '/^$/d'
+    for n in $from_api; do [[ "$ready_numbers" == *$'\n'"$n"$'\n'* ]] && ready_blocked+="$n"$'\n'; done
+    printf '%s\n' $ready_blocked | sort -un | sed '/^$/d'
     ;;
 esac
