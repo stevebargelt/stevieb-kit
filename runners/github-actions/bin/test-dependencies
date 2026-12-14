@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# test-dependencies — runs templates/agent-runner/dependencies.sh, and agent.yml's gate and release
-# scripts that call it (agent-gate.sh, agent-release.sh), against a stand-in `gh` (Kit #197): a
-# failed read never counts as "nothing blocks it", a 404 from the dependencies API counts as no
-# dependencies there, and "Blocked by:" lines are read with POSIX classes, so BSD grep (macOS) reads
-# them the same way. A failed read (Kit #212) is retried by starting the workflow again, then
-# leaves the issue ready-for-human; a hung read is cut off; a blocker in another repository is read
-# from there. Last, it reads agent.yml and the scripts its jobs call for GNU-only regex
-# escapes in their grep -E calls, and the installer for the copy.
-#
-#   test-dependencies        prints one line per case; exits 1 if any case fails
-#
-# Nothing leaves this machine. `gh` answers from files in $T/world: <issue>.json for an issue
-# (<owner>_<name>_<issue>.json for another repository's),
-# <issue>.<blocked_by|blocking> for its dependencies (a missing file is an empty list), and
-# ready.json for `issue list`. $GH_FAIL names a call to fail (a substring of its arguments);
-# $GH_404 names one to answer HTTP 404; $GH_HANG names one that never answers. Run by test-install-dry-run, which CI runs.
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -59,7 +43,6 @@ fails=0
 pass() { echo "ok    dependencies: $1"; }
 fail() { echo "FAIL  dependencies: $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
 
-# issue <n> <state> <state_reason> <body> [labels, comma-separated]
 issue() {
   jq -n --arg s "$2" --arg r "$3" --arg b "$4" --arg l "${5:-}" \
     '{state: $s, state_reason: (if $r == "" then null else $r end), title: "t", body: $b,
@@ -72,10 +55,8 @@ ready() { # ready-for-agent issues: "<n>|<body>" ...
   printf '%s\n' "$a" > "$T/world/ready.json"
 }
 reset() { rm -f "$T/world"/*; : > "$GH_LOG"; unset GH_FAIL GH_404 GH_HANG; ready; }
-# deps_run <mode> <issue>: sets $out, $err, $code.
 deps_run() { out=$(bash "$SCRIPT" "$1" "$2" 2>"$T/err"); code=$?; err=$(cat "$T/err"); }
 
-# --- dependencies.sh blocked-by -------------------------------------------------------------
 reset
 issue 7 open "" $'Fixes the list.\n\n**Blocked by:** #3, #4\n- Blocked by: #5\nnot blocked by #6\n> blocked BY : #8\nBlocked by: #7'
 deps 7 blocked_by "4 9"
@@ -127,7 +108,6 @@ case="blocked-by: the dependencies API answers 404: counts as none there, still 
 [[ $code -eq 0 && "$out" == "3" && $tries -eq 1 && "$err" == *"HTTP 404"*"counting none"* ]] \
   && pass "$case" || fail "$case" "exit $code, $tries tries: $out / $err"
 
-# --- dependencies.sh blocking ---------------------------------------------------------------
 reset
 deps 3 blocking "12"
 ready "10|Blocked by: #3" "11|Blocked by: #33" "13|See #3. Blocked by: #4" "14|* Blocked by: #2, #3" "15|nothing"
@@ -152,7 +132,6 @@ GH_404="dependencies/blocking" deps_run blocking 3
 case="blocking: the dependencies API answers 404: still finds the Blocked by lines"
 [[ $code -eq 0 && "$out" == "10" && "$err" == *"HTTP 404"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
 
-# A grep that errors (status 2) on the Blocked by lines: a stand-in grep in front of the real one.
 mkdir -p "$T/badgrep"
 printf '#!/usr/bin/env bash\n[[ "$*" == *"blocked by"* ]] && { echo "grep: read error" >&2; exit 2; }\nexec %q "$@"\n' \
   "$(command -v grep)" > "$T/badgrep/grep"
@@ -173,8 +152,6 @@ deps_run blocked-by x
 case="a usage error exits 2"
 [[ $code -eq 2 ]] && pass "$case" || fail "$case" "exit $code"
 
-# --- agent-gate.sh and agent-release.sh, which call it from beside them --------------------
-# gate_run [attempt]
 gate_run() {
   : > "$GH_LOG"; : > "$T/output"; : > "$T/summary"
   out=$( GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" ISSUE=7 RUN_URL=u ATTEMPT="${1:-1}" DEFAULT_BRANCH=main \
@@ -228,7 +205,6 @@ case="gate: a read that hangs is cut off by its own timeout (1s here), tried 3 t
   && grep -q -- '-f issue=7 -f attempt=2' "$GH_LOG" && ! grep -q 'add-label agent-working' "$GH_LOG" \
   && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
 
-# A blocker in another repository: "Blocked by: other/repo#3", local #3 closed as completed.
 reset
 issue 7 open "" "Blocked by: other/repo#3" ready-for-agent
 issue 3 closed completed ""
@@ -281,7 +257,6 @@ case="gate: the dependencies API answers 404 and its blockers are done: the issu
 [[ $code -eq 0 ]] && grep -q 'ready=true' "$T/output" && grep -q 'add-label agent-working' "$GH_LOG" \
   && pass "$case" || fail "$case" "exit $code: $out / $(cat "$T/summary")"
 
-# release_run [attempt]
 release_run() { : > "$GH_LOG"; out=$( CLOSED=3 DEFAULT_BRANCH=main RUN_URL=u ATTEMPT="${1:-1}" bash --noprofile --norc -eo pipefail "$RELEASE" 2>&1 ); code=$?; }
 
 reset
@@ -316,20 +291,30 @@ deps_run blocking 3
 case="blocking: a blocking link to another repository's issue is not this repository's to start"
 [[ $code -eq 0 && "$out" == "12" ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
 
-case="pick-runner.sh: MACOS_WORDS, POSIX now, still finds Swift work by name and nothing longer"
+reset
+for n in 10 11 12 13; do issue "$n" open "" "" ready-for-agent; done
+: > "$GH_LOG"; : > "$T/summary"
+out=$( REPO=o/r PR=50 DEFAULT_BRANCH=main GITHUB_STEP_SUMMARY="$T/summary" \
+  BODY=$'Part of #10\n- (part of #11)\nsee depart of #12\nnotpart of #13' bash --noprofile --norc -eo pipefail "$TEMPLATES/agent-restart.sh" 2>&1 ); code=$?
+started=$(sed -n 's/.*workflow run agent.yml .* -f issue=\([0-9]*\)$/\1/p' "$GH_LOG" | paste -sd ' ' -)
+case="agent-restart.sh: \"Part of #n\", POSIX now, restarts #n after punctuation or a line start, and not after a longer word"
+[[ $code -eq 0 && "$started" == "10 11" ]] && pass "$case" || fail "$case" "exit $code, started '$started': $out"
+
+case="pick-runner.sh: MACOS_WORDS, POSIX now, still finds Swift work by name, nothing longer, and not a bare iOS"
 words=$(sed -n "s/^MACOS_WORDS='\\(.*\\)'\$/\\1/p" "$TEMPLATES/pick-runner.sh")
 got=""
-for t in "Edit Home.swift" "ios/Home.swift." "a SwiftUI view" "run xcodebuild" "TestFlight build" "foo.swiftlint" "swiftuix" "Home.swiftmodule"; do
+for t in "Edit Home.swift" "ios/Home.swift." "a SwiftUI view" "run xcodebuild" "TestFlight build" "foo.swiftlint" "swiftuix" "Home.swiftmodule" "fix ios.yml for the iOS alerts"; do
   grep -qiE "$words" <<<"$t" && got+="y" || got+="n"
 done
-[[ -n "$words" && "$got" == yyyyynnn ]] && pass "$case" || fail "$case" "words: $words / got $got"
+[[ -n "$words" && "$got" == yyyyynnnn ]] && pass "$case" || fail "$case" "words: $words / got $got"
 
-# --- wiring -----------------------------------------------------------------------------------
 case="agent.yml and the scripts its jobs call use no GNU-only escapes (\\W, \\w, \\b) in grep -E, so BSD grep reads them the same way"
 bad=""
-for f in "$WORKFLOW" "$SCRIPT" "$GATE" "$RELEASE" "$TEMPLATES/agent-restart.sh" "$TEMPLATES/pick-runner.sh"; do
+called=$(grep -ohE 'agent-runner/[a-z-]+\.sh' "$WORKFLOW" | sed "s#.*/#$TEMPLATES/#" | sort -u)
+[[ "$called" == *agent-gate.sh*agent-release.sh*agent-restart.sh* ]] || bad+="agent.yml: no longer names its gate, release and restart scripts"
+for f in "$WORKFLOW" "$SCRIPT" "$TEMPLATES/pick-runner.sh" $called; do
   bad+=$(grep -nE 'grep [^|]*-[a-zA-Z]*E' "$f" | grep -E '\\[Wwb]' | sed "s#^#${f##*/}:#")
-  bad+=$(grep -nE '^ *MACOS_WORDS[:=]' "$f" | grep -E '\\[Wwb]' | sed "s#^#${f##*/}:#")
+  bad+=$(grep -nE '^ *(MACOS_WORDS|BLOCKED_BY[A-Z_]*)[:=]' "$f" | grep -E '\\[Wwb]' | sed "s#^#${f##*/}:#")
 done
 [[ -z "$bad" ]] && pass "$case" || fail "$case" "$bad"
 
@@ -338,8 +323,6 @@ if grep -q 'install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runne
    && grep -q '"$(dirname "$0")/dependencies.sh" open-blockers' "$GATE" && grep -q '"$(dirname "$0")/dependencies.sh" blocking' "$RELEASE"; then
   pass "$case"; else fail "$case" "the installer line or a call is missing"; fi
 
-# The Kit's own agent.yml (Kit #212): staged at .github/staged-workflows/agent.yml until a merge
-# installs it in .github/workflows/. It reads blockers through the same scripts, copied beside it.
 KIT="$RUNNER_DIR/../.."
 KIT_WORKFLOW="$KIT/.github/staged-workflows/agent.yml"
 [[ -f "$KIT_WORKFLOW" ]] || KIT_WORKFLOW="$KIT/.github/workflows/agent.yml"

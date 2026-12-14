@@ -17,7 +17,6 @@ set -euo pipefail
 attempt="${ATTEMPT:-1}" max="${MAX_ATTEMPTS:-3}"
 [[ "$attempt" =~ ^[0-9]+$ ]] || attempt=1
 (( attempt > 1 )) && sleep "${RETRY_DELAY:-120}"
-# A failed read starts nothing, and is tried again rather than leave the issues it blocks waiting.
 blocked=$("$(dirname "$0")/dependencies.sh" blocking "$CLOSED") || {
   if (( attempt < max )); then
     echo "#$CLOSED closed, but the issues it blocks could not be read (above): none were started. Try $((attempt + 1)) of $max started."

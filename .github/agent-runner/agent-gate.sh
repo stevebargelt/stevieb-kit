@@ -26,7 +26,6 @@ set -euo pipefail
 echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
 attempt="${ATTEMPT:-1}" max="${MAX_ATTEMPTS:-3}"
 [[ "$attempt" =~ ^[0-9]+$ ]] || attempt=1
-# A retry: give whatever failed time to come back before reading again.
 (( attempt > 1 )) && sleep "${RETRY_DELAY:-120}"
 skip() { echo "Not starting #$ISSUE: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
@@ -40,7 +39,6 @@ fi
 [[ "$labels" == *",ready-for-agent,"* ]] || skip "it is not labelled ready-for-agent"
 [[ "$labels" != *",ready-for-human,"* ]] || skip "it is labelled ready-for-human"
 
-# A failed read is never "nothing blocks it": the issue is told, and the read is tried again.
 open=$("$(dirname "$0")/dependencies.sh" open-blockers "$ISSUE") || {
   now=$(date -u '+%Y-%m-%d %H:%M UTC')
   if (( attempt < max )); then
