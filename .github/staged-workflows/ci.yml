@@ -25,12 +25,20 @@ name: CI
 #     a 60-line reviewer fix gets a second review, not a hold; a Terraform plan holds only when it
 #     destroys or replaces a stateful resource; a migration only when destructive; a deleted or
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
-#     review reads its rules, and the instruction files the pull request changes, from main
-#     (runners/github-actions/bin/test-holds);
+#     review reads its rules, its own scripts and the instruction files the pull request
+#     changes from main (runners/github-actions/bin/test-holds);
 #   - the same hold rules, and the automerge rule, pass on macOS too (the `macos` job below): an app's
 #     review runs there for iOS work, under BSD sed, grep and awk, and a hold rule those tools refuse
 #     must hold, never let the change through (the Kit's issue #195). It is not the required
 #     check, so a red `macos` job does not stop a merge: it shows on the pull request and on main;
+#   - the review's step scripts (review-start.sh, review-fixes.sh, review-result.sh), run directly
+#     against a stand-in `gh` and throwaway repositories: the hold step names the issue and the
+#     auto-merge rule, large reviewer fixes start a second review on the new head, a run that
+#     leaves a draft comments why (and starts agent-update-branch on a conflict); and every
+#     agent-review.yml step calls its script, which review-rules.sh reads from main and the
+#     installer copies; a one-way door holds; and a reviewer that rewrites the scripts in
+#     RUNNER_TEMP does not decide, because every step after a reviewer runs a copy read again
+#     from main (runners/github-actions/bin/test-review);
 #   - the runner's request-review.sh, against a stand-in `gh`, adds agent-review only when no
 #     agent-review run for the pull request is queued or in progress, its installed copy matches
 #     the template, and the installer and the agent workflows call it
@@ -111,6 +119,8 @@ jobs:
         run: runners/github-actions/bin/test-owner-checks
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
+      - name: review step scripts test
+        run: runners/github-actions/bin/test-review
       - name: request-review test
         run: runners/github-actions/bin/test-request-review
       - name: automerge-rule test
