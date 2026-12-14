@@ -8,13 +8,8 @@
 #                                              agent-review.yml's merge job; REVIEW_SCRIPTS: the
 #                                              folder that job read from GitHub's API
 #
-# It runs on a runner no reviewer ran on: a reviewer's Bash could replace `gh` or
-# `bash` in a folder on PATH, use sudo, change gh's config or leave a process running, and nothing
-# after it on the same runner could be trusted. So it reads nothing the review job left on disk:
-# the review job's outputs come in as variables (CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN and
-# SECOND_CLEAN, the reviews' "clean" word, REVIEW_START, REVIEW_SINCE, SECOND_START and
-# SECOND_SINCE), and it checks the code-review skill again from GitHub's API (review-skill.sh
-# quiet). Reads PR and REPO too, and what review-hold.sh reads. Outputs
+# Reads CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN, SECOND_CLEAN, REVIEW_START, REVIEW_SINCE,
+# SECOND_START, SECOND_SINCE, PR and REPO, and what review-hold.sh reads. Outputs
 # (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
 # holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #
@@ -42,11 +37,13 @@ head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
 # A review that skipped the code-review skill holds it, and has its own comment already;
 # the other holds still count, and still get theirs.
 rm -f "$RUNNER_TEMP/skill-skipped" "$RUNNER_TEMP/skill-used"
-bash "$here/review-skill.sh" quiet >/dev/null || true
+skill_failed=""
+bash "$here/review-skill.sh" quiet >/dev/null || skill_failed="the code-review skill check failed (exit $?)"
 skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
 # review-hold.sh failing is no answer: it holds, and auto-merge goes off. (Before the review,
 # its failure fails the job, so no review runs and nothing merges.)
 held=$(bash "$here/review-hold.sh") || held="its hold rules failed (exit $?), so nothing checked what it changes"
+held="${skill_failed}${skill_failed:+${held:+; }}${held}"
 # The first review's own word that it is clean: its "clean" file, from a review step that
 # finished. Going from draft to ready is no such word, since a pull request can be ready
 # before the review starts (a re-run by label, a branch update): findings left unfixed hold.

@@ -1219,9 +1219,8 @@ jobs:
         name: Pass the reviews' word on to the merge job
         if: always() && steps.ran.outputs.cause == 'ran'
         run: |
-          for f in first second; do
-            [[ "$(cat "$RUNNER_TEMP/$f-review-clean" 2>/dev/null || true)" == clean ]] && echo "$f=clean" >> "$GITHUB_OUTPUT" || true
-          done
+          [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" == clean ]] && echo "first=clean" >> "$GITHUB_OUTPUT" || true
+          [[ "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" == clean ]] && echo "second=clean" >> "$GITHUB_OUTPUT" || true
           echo "head=$(git rev-parse HEAD 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
 
   merge:
@@ -1264,7 +1263,6 @@ jobs:
         with:
           terraform_wrapper: false
 
-      # The base branch's copies, from GitHub's API, into a folder of this runner's own.
       - id: scripts
         name: Read the review's scripts from the base branch
         run: |
@@ -1274,16 +1272,15 @@ jobs:
           bash "$dir/review-rules.sh" "$dir"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
-      # When the checkout or the scripts failed, nothing may let the pull request through.
-      - name: Hold when the review's scripts could not be read
+      - name: Hold when the merge job could not get ready
         if: always() && steps.scripts.outcome != 'success'
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh pr merge "$PR" --repo "$REPO" --disable-auto || true
           gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: the merge job could not check out the pull request or read the review's scripts from $BASE, so the holds could not run. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
-          echo "::error title=Held::The merge job could not check out the pull request or read the review's scripts from $BASE, so its holds could not run"
+          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
+          echo "::error title=Held::The merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so its holds could not run"
           exit 1
 
       # The same hold rules, from the code, on the body as the review left it. When one
@@ -1312,8 +1309,6 @@ jobs:
           if [[ "$FIRST_CLEAN" != clean ]]; then
             echo "::error title=Not merged::#$PR has no clean file from the first review"; exit 1
           fi
-          # This job runs outside the pull request's lock: a push after the review (a branch
-          # update, @claude) was never reviewed, so it waits for the owner.
           if [[ "$HEAD_SHA" != "${REVIEWED_HEAD:-}" ]]; then
             why="its head moved to $HEAD_SHA after the review ended on ${REVIEWED_HEAD:-an unknown commit}, and nothing reviewed the change"
             echo "::error title=Not merged::#$PR: $why"

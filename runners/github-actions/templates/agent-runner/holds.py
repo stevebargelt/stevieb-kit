@@ -558,22 +558,27 @@ def staged_workflow(args):
 NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\.(md|snap)$")
 
 
-# Commits fix-lines --repo walks back before it gives up: a review's own fixes are a few.
 FIX_COMMITS = 100
+FILES_PER_PAGE = 100
 
 
 def fix_lines_api(repo, since, to):
-    """The same count from GitHub's copy of the branch (`gh api repos/<repo>/commits/<sha>`), for
-    a runner with no checkout: from <to>, first parents only, back to <since>; merges count nothing."""
     n, sha = 0, to
     for _ in range(FIX_COMMITS):
         if sha == since:
             return n
-        c = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/commits/{sha}"],
-                                      capture_output=True, text=True, check=True).stdout)
+        files, page = [], 0
+        while True:
+            page += 1
+            c = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/commits/{sha}?per_page={FILES_PER_PAGE}&page={page}"],
+                                          capture_output=True, text=True, check=True).stdout)
+            got = c.get("files") or []
+            files += got
+            if len(got) < FILES_PER_PAGE:
+                break
         parents = c.get("parents") or []
         if len(parents) == 1:
-            n += sum(f.get("additions", 0) + f.get("deletions", 0) for f in c.get("files") or []
+            n += sum(f.get("additions", 0) + f.get("deletions", 0) for f in files
                      if not NOT_CODE.search(f.get("filename", "")))
         if not parents:
             break

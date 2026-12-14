@@ -399,6 +399,28 @@ review_steps=$(jq -r '.review.steps[] | (.name // .id // .uses // "")' <<<"$jobs
   && ! jq -r '.merge | tostring' <<<"$jobs" | grep -qE '\bsteps\.(claude|second|env-first|env-second|hold|fixes|words)\b' \
   && ok || no "merge steps: $merge_steps; review steps: $review_steps"
 
+CASE="every review output the merge job reads is declared by the review job, from a step of its own that writes it"
+wiring=$(python3 - "$TPL" "$jobs" 2>&1 <<'PY3' || echo "the wiring could not be read"
+import json, re, sys, pathlib
+jobs, tpl, bad = json.loads(sys.argv[2]), pathlib.Path(sys.argv[1]), []
+outs, steps = jobs["review"].get("outputs") or {}, {s["id"]: s for s in jobs["review"]["steps"] if "id" in s}
+used = set(re.findall(r"needs\.review\.outputs\.([\w-]+)", json.dumps(jobs["merge"])))
+bad += [f"merge reads undeclared {u}" for u in sorted(used - set(outs))]
+bad += [f"review declares unused {o}" for o in sorted(set(outs) - used)]
+for name, expr in outs.items():
+    m = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.(outcome|outputs\.([\w-]+)) \}\}", expr)
+    if not m or m.group(1) not in steps:
+        bad.append(f"{name}: {expr} names no step of the review job"); continue
+    if m.group(3):
+        step = json.dumps(steps[m.group(1)])
+        scripts = "".join((tpl / s).read_text() for s in set(re.findall(r"(review-[a-z-]+\.sh)", step)) if (tpl / s).exists())
+        if not re.search(rf"(^|[^\w-]){re.escape(m.group(3))}=", step.replace("\\n", "\n") + scripts, re.M):
+            bad.append(f"{name}: step {m.group(1)} never writes {m.group(3)}")
+print("\n".join(bad))
+PY3
+)
+[[ -z "$wiring" && "$(jq -r '.review.outputs | length' <<<"$jobs")" -ge 12 ]] && ok || no "$wiring"
+
 CASE="the merge job reads the review's scripts and holds.py from GitHub's API, and its holds read the diff and the fixes from it too"
 read_step=$(jq -r '.merge.steps[] | select(.id == "scripts") | .run' <<<"$jobs")
 grep -qF 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=' <<<"$read_step" \

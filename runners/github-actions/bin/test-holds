@@ -45,7 +45,8 @@ API
 # same way: the commit's parents, and each file's additions and deletions against its first parent.
 cat > "$T/api/commit" <<'API'
 [[ -z "${API_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
-sha=${!#}; sha=${sha##*/}
+sha=${!#}; query=${sha#*\?}; [[ "$query" != "$sha" ]] || query=""; sha=${sha%%\?*}; sha=${sha##*/}
+page=$(sed -nE 's/(^|.*&)page=([0-9]+).*/\2/p' <<<"$query"); per=$(sed -nE 's/(^|.*&)per_page=([0-9]+).*/\2/p' <<<"$query")
 g() { git --git-dir="${GH_ORIGIN:-/nonexistent}" "$@"; }
 g cat-file -e "$sha^{commit}" 2>/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 parents=$(g rev-list --parents -n1 "$sha" | cut -d' ' -f2- -s)
@@ -53,7 +54,8 @@ files='[]'
 if [[ -n "$parents" ]]; then
   files=$(g diff --numstat "${parents%% *}" "$sha" | jq -Rn '[inputs | split("\t") | {filename: .[2], additions: (.[0] | tonumber), deletions: (.[1] | tonumber)}]')
 fi
-jq -n --arg p "$parents" --argjson f "$files" '{parents: ($p | split(" ") | map(select(. != "") | {sha: .})), files: $f}'
+jq -n --arg p "$parents" --argjson f "$files" --argjson page "${page:-1}" --argjson per "${per:-300}" \
+  '{parents: ($p | split(" ") | map(select(. != "") | {sha: .})), files: $f[(($page - 1) * $per):($page * $per)]}'
 API
 cat > "$T/api/gh" <<GH
 #!/usr/bin/env bash
@@ -290,6 +292,13 @@ head_sha=$(git -C "$R" rev-parse HEAD); side_sha=$(git -C "$R" rev-parse side)
 n=$(PATH="$T/commits-gh:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$head_sha")
 PATH="$T/commits-gh:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$side_sha" "$head_sha" >/dev/null 2>&1 && rc=0 || rc=$?
 [[ "$n" == 60 && $rc != 0 ]] && ok || no "fix-lines --repo after a merge of main: '$n'; off the first-parent line: exit $rc"
+
+CASE="fix-lines --repo counts every file of a fix commit whose files GitHub's commits API pages (350 one-line files, past the 300 one page holds)"
+P="$T/paged"; git init -q "$P"; (cd "$P" && printf 'a\n' > a.ts && git add . && git commit -qm base)
+pstart=$(git -C "$P" rev-parse HEAD)
+(cd "$P" && for i in $(seq 1 350); do printf 'x\n' > "f$i.ts"; done && git add . && git commit -qm fix)
+n=$(PATH="$T/commits-gh:$PATH" GH_ORIGIN="$P/.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)")
+[[ "$n" == 350 ]] && ok || no "fix-lines --repo over pages: '$n'"
 
 CASE="agent-review runs a second review when the fixes pass the limit, and no longer holds the first review's fixes"
 wiring=$(cat "$REVIEW" "$TPL/review-fixes.sh" "$TPL/review-hold.sh")
