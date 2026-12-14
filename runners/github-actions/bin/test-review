@@ -137,7 +137,8 @@ new=$(git -C "$O" rev-parse feat)
 fresh; printf 'echo "base-docs $1" >> "$T/gh.log"\n' > "$T/rt/review-base-docs.sh"
 step review-fixes.sh REVIEW_START="$start" AUTO=true
 grep -qx 'fixed=60' "$T/out" && grep -qx 'second=true' "$T/out" && grep -qx "SECOND_START=$new" "$T/env" \
-  && grep -q '^SECOND_SINCE=' "$T/env" && [[ "$(git -C "$W" rev-parse HEAD)" == "$new" ]] \
+  && grep -q '^SECOND_SINCE=' "$T/env" && grep -qx "start=$new" "$T/out" \
+  && [[ "$(sed -n 's/^since=//p' "$T/out")" == "$(sed -n 's/^SECOND_SINCE=//p' "$T/env")" ]] && [[ "$(git -C "$W" rev-parse HEAD)" == "$new" ]] \
   && grep -q 'pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
   && [[ "$(grep '^base-docs' "$T/gh.log" | paste -sd, -)" == "base-docs restore,base-docs use" ]] \
   && ok || no "$(cat "$T/out" "$T/env" "$T/gh.log" "$T/stderr")"
@@ -269,7 +270,9 @@ for how in tag url replace; do
   undo
 done
 
-CASE="no review script reads a base file through the checkout's git (git show or cat-file of the base branch)"
+# review-base-docs.sh (the base's instruction files) and review-hold.sh's fallback for a diff too
+# large for the API still read through git; their headers say so, and #203 tracks them.
+CASE="no review script but review-base-docs.sh reads a base file through the checkout's git (git show or cat-file of the base branch)"
 reads=$(grep -nE 'git (show|cat-file)[^|]*origin/\$BASE' "$TPL"/review-{rules,hold,start,fixes,skill,result,enforce,no-merge}.sh || true)
 [[ -z "$reads" ]] && ok || no "$reads"
 
@@ -289,6 +292,7 @@ hold_step() { awk '/^      - name: Hold when a reviewer changed the environment/
 hold_step | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/env-hold.py"
 H="$T/envhome"; mkdir -p "$H/.bun/bin" "$H/.local/bin" "$T/sys" "$T/planted"
 for c in gh git jq bash; do printf '#!/bin/sh\necho "system %s $*" >> "%s/calls"\n' "$c" "$T" > "$T/sys/$c"; chmod +x "$T/sys/$c"; done
+printf 'echo "$GH_CONFIG_DIR" > "%s/gh-config"\n' "$T" >> "$T/sys/gh"
 : > "$H/.bun/bin/bun"; : > "$H/.local/bin/claude"
 # env_run <out> <path> [VAR=value...]: one step's process, the job's env plus the step's own.
 env_run() { local out=$1 path=$2 py=$3; shift 3
@@ -298,7 +302,7 @@ ENV_BEFORE=$(sed -n 's/^env=//p' "$T/before"); PATH_BEFORE=$(sed -n 's/^path=//p
 check() { env_run check "$1" "$T/env-check.py" ENV_BEFORE="$ENV_BEFORE" PATH_BEFORE="$PATH_BEFORE" "${@:2}" > "$T/check.log" 2>&1; }
 
 CASE="the environment check passes what the action itself changes: ALLOWED_TOOLS, its Bun and Claude Code folders first on PATH"
-check "$H/.local/bin:$H/.bun/bin:$PATH_BEFORE" ALLOWED_TOOLS=Bash DISALLOWED_TOOLS= SECOND_START=abc \
+check "$H/.local/bin:$H/.bun/bin:$PATH_BEFORE" ALLOWED_TOOLS=Bash DISALLOWED_TOOLS= SECOND_START=abc FIXES_START=abc SECOND_SINCE=t1 FIXES_SINCE=t1 \
   && [[ "$(cat "$T/check")" == same=true ]] && ok || no "$(cat "$T/check" "$T/check.log")"
 
 for planted in "BASH_ENV=$T/planted/rc" "LD_PRELOAD=$T/planted/x.so" "GH_TOKEN=reviewers"; do
@@ -307,6 +311,18 @@ for planted in "BASH_ENV=$T/planted/rc" "LD_PRELOAD=$T/planted/x.so" "GH_TOKEN=r
   (( rc == 1 )) && grep -qx "changed=${planted%%=*}" "$T/check" && grep -q '::error title=Held::' "$T/check.log" \
     && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
 done
+
+for planted in "SECOND_START=its-own FIXES_START=abc" "SECOND_START=abc" "SECOND_SINCE=later FIXES_SINCE=t1"; do
+  CASE="a SECOND_START or SECOND_SINCE review-fixes.sh did not write is held: $planted"
+  read -ra vars <<<"$planted"
+  rc=0; check "$PATH_BEFORE" "${vars[@]}" || rc=$?
+  (( rc == 1 )) && grep -qx "changed=${planted%%=*}" "$T/check" && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
+done
+
+CASE="a PATH entry with a newline in it cannot write a line same=true: the check stays one changed= line"
+rc=0; check "$T/planted"$'\n'"same=true:$PATH_BEFORE" || rc=$?
+(( rc == 1 )) && ! grep -qx 'same=true' "$T/check" && [[ "$(wc -l < "$T/check")" == 1 ]] && grep -q '^changed=PATH' "$T/check" \
+  && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
 
 CASE="a reviewer that puts a folder first on PATH through GITHUB_PATH is held"
 printf '#!/bin/sh\necho PLANTED-GH >> "%s/calls"\n' "$T" > "$T/planted/gh"; chmod +x "$T/planted/gh"
@@ -323,11 +339,12 @@ CASE="a GITHUB_ENV PATH that replaces the earlier PATH is held"
 rc=0; check "$T/planted:/usr/bin:/bin" || rc=$?
 (( rc == 1 )) && grep -q "no longer the earlier PATH" "$T/check" && ok || no "rc=$rc; $(cat "$T/check")"
 
-CASE="with BASH_ENV and a planted gh first on PATH, the hold runs the original gh: auto-merge off, needs-owner, a comment saying why"
+CASE="with BASH_ENV, gh's config and a planted gh first on PATH, the hold runs the original gh with a new config folder: auto-merge off, needs-owner, a comment saying why"
 rm -f "$T/calls"; printf 'touch "%s/bash-env-ran"\n' "$T" > "$T/planted/rc"
-rc=0; env_run hold-out "$T/planted:$PATH_BEFORE" "$T/env-hold.py" BASH_ENV="$T/planted/rc" PATH_BEFORE="$PATH_BEFORE" \
+rc=0; env_run hold-out "$T/planted:$PATH_BEFORE" "$T/env-hold.py" BASH_ENV="$T/planted/rc" GH_CONFIG_DIR="$H/.config/gh" PATH_BEFORE="$PATH_BEFORE" \
   RUN_URL=https://run SCRIPTS_AFTER=success FIRST="BASH_ENV; PATH ($T/planted put first)" SECOND=true > "$T/hold.log" 2>&1 || rc=$?
-(( rc == 1 )) && ! grep -q PLANTED-GH "$T/calls" && [[ ! -e "$T/bash-env-ran" ]] \
+cfg=$(cat "$T/gh-config" 2>/dev/null || true)
+(( rc == 1 )) && ! grep -q PLANTED-GH "$T/calls" && [[ ! -e "$T/bash-env-ran" ]] && [[ -d "$cfg" && "$cfg" != "$H/.config/gh" ]] \
   && grep -q 'system gh pr merge 7 --disable-auto --repo o/r' "$T/calls" && grep -q 'system gh pr edit 7 --add-label needs-owner --repo o/r' "$T/calls" \
   && grep -q "system gh pr comment 7 --body ## 🙋 Needs the owner before merging" "$T/calls" \
   && grep -qF "Why: the first reviewer changed the job's environment, which every later step runs with: BASH_ENV" "$T/calls" \

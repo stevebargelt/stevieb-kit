@@ -8,8 +8,9 @@
 #   bash "$REVIEW_SCRIPTS/review-fixes.sh"     as the step with id `fixes` (REVIEW_SCRIPTS: the
 #                                              folder read again after the reviewer)
 #
-# Outputs (GITHUB_OUTPUT): fixed and second=true, only when a second review is due. Sets
-# SECOND_START and SECOND_SINCE in GITHUB_ENV.
+# Outputs (GITHUB_OUTPUT): fixed, second=true, start and since, only when a second review is due.
+# Sets SECOND_START and SECOND_SINCE in GITHUB_ENV to the same start and since: the environment
+# check after the second reviewer passes them only when they still match these outputs.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
@@ -36,8 +37,8 @@ git reset -q --hard FETCH_HEAD
 bash "$here/review-base-docs.sh" use
 # Only the second review itself may say its fixes are clean.
 rm -f "$RUNNER_TEMP/second-review-clean"
-echo "SECOND_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+start=$(git rev-parse HEAD)
 # The second review's own review is the one submitted after now.
-echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
-echo "fixed=$fixed" >> "$GITHUB_OUTPUT"
-echo "second=true" >> "$GITHUB_OUTPUT"
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf 'SECOND_START=%s\nSECOND_SINCE=%s\n' "$start" "$since" >> "$GITHUB_ENV"
+printf 'fixed=%s\nsecond=true\nstart=%s\nsince=%s\n' "$fixed" "$start" "$since" >> "$GITHUB_OUTPUT"

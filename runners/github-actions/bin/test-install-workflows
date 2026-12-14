@@ -625,7 +625,7 @@ skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"},
 CASE="agent-review's fixes step sets SECOND_SINCE, and the second reviewer must post Standards and Spec, and never merges"
 awk '/You are the second reviewer/ {on=1} on && /@@TRANSCRIPT@second/ {exit} on' "$HOME_REPO/templates/agent-runner/agent-review.yml" \
   | tr -s ' \n' ' ' > "$T/second.txt"
-grep -qF 'echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/review-fixes.sh" \
+grep -qF 'since=$(date -u +%Y-%m-%dT%H:%M:%SZ)' "$T/review-fixes.sh" && grep -qF "printf 'SECOND_START=%s\nSECOND_SINCE=%s\n' \"\$start\" \"\$since\" >> \"\$GITHUB_ENV\"" "$T/review-fixes.sh" \
   && ! grep -q 'Post nothing' "$T/second.txt" && grep -qF 'Post the review, always' "$T/second.txt" \
   && grep -qF 'under the headings `### Standards` and `### Spec`' "$T/second.txt" \
   && grep -qF 'Never merge it and never turn on auto-merge' "$T/second.txt" && ! grep -qF -- '--auto --squash' "$T/second.txt" \
