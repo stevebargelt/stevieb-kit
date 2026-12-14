@@ -304,8 +304,8 @@ PY
 
 reset; review_env; export RAW_EXIT=1 EXECUTION_FILE="$T/result.json"
 runstep agent-review.yml review ran; ran_code=$code
-case="ran: a read of agent-ran.sh that fails fails the step and sets no cause, so nothing reads as reviewed"
-[[ $ran_code -ne 0 && -z "$(out cause)" ]] && pass "$case" || fail "$case" "exit $ran_code, cause $(out cause)"$'\n'"$(cat "$T/out.log")"
+case="ran: a read of agent-ran.sh that fails fails the step, says it could not be read, and sets no cause, so nothing reads as reviewed"
+[[ $ran_code -ne 0 && -z "$(out cause)" ]] && grep -q '^::error::agent-ran.sh cannot be read from main' "$T/out.log" && pass "$case" || fail "$case" "exit $ran_code, cause $(out cause)"$'\n'"$(cat "$T/out.log")"
 CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY; unset RAW_EXIT
 runstep agent-review.yml review "Fail when Claude did not review"
 case="review: with no cause from the ran step, the review still ends red and says so"

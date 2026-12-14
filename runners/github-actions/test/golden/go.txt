@@ -253,7 +253,7 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/agent-ran"; mkdir "$RUNNER_TEMP/agent-ran"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/agent-ran/agent-ran.sh"
+            > "$RUNNER_TEMP/agent-ran/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
           bash "$RUNNER_TEMP/agent-ran/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -621,7 +621,7 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/agent-ran"; mkdir "$RUNNER_TEMP/agent-ran"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/agent-ran/agent-ran.sh"
+            > "$RUNNER_TEMP/agent-ran/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
           bash "$RUNNER_TEMP/agent-ran/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -1284,7 +1284,7 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/agent-ran"; mkdir "$RUNNER_TEMP/agent-ran"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/agent-ran/agent-ran.sh"
+            > "$RUNNER_TEMP/agent-ran/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
           bash "$RUNNER_TEMP/agent-ran/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"

@@ -1552,6 +1552,63 @@ GH
     else
       echo "ok    claude login: with no token handed out, the redact script does nothing"
     fi
+    for ending in $'\n' $'\r\n'; do
+      printf '%s%s' "$tok" "$ending" > "$rt/claude-login/token"
+      printf '[{"type":"result","result":"x %s y"}]\n' "$tok" > "$T/exec.json"
+      out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
+      if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json" || ! grep -q '"x \*\*\* y"' "$T/exec.json"; then
+        echo "FAIL  claude login: a token file ending in $(printf %q "$ending") is not scrubbed (exit $rc): $out"; FAILED=1
+      else
+        echo "ok    claude login: a token file ending in $(printf %q "$ending") is scrubbed"
+      fi
+    done
+    printf '%s' "$tok" > "$rt/claude-login/token"
+    bad="$(python3 - "$T/login.txt" <<'PY'
+import sys, yaml
+docs, cur = {}, None
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): cur = line.split()[1]; docs[cur] = []
+    elif cur and not line.startswith("note: "): docs[cur].append(line)
+always = {"Keep the Claude token out of the transcript", "Report the usage", "Save the transcript"}
+for wf, text in docs.items():
+    if not wf.endswith(".yml"): continue
+    for job, j in (yaml.safe_load("".join(text)).get("jobs") or {}).items():
+        scrub, ids = None, set()
+        for st in j.get("steps", []):
+            name, cond = st.get("name"), str(st.get("if", ""))
+            upload = "upload-artifact" in st.get("uses", "") and "transcript" in str(st.get("with", {}).get("name", ""))
+            if (name in always or upload) and not cond.startswith("always() && "):
+                print(f"{wf} {job}: {name or st.get('uses')} is not always()")
+            if name == "Keep the Claude token out of the transcript":
+                scrub = st.get("id")
+                if scrub in ids: print(f"{wf} {job}: the scrub step id {scrub} is used twice")
+                ids.add(scrub)
+            elif name == "Save the transcript":
+                if not scrub or st.get("env", {}).get("SCRUB") != f"${{{{ steps.{scrub}.outcome }}}}":
+                    print(f"{wf} {job}: Save the transcript does not read the scrub's outcome ({scrub})")
+            elif upload:
+                if not scrub or f"steps.{scrub}.outcome != 'failure'" not in cond:
+                    print(f"{wf} {job}: the transcript is uploaded after a failed scrub ({scrub})")
+PY
+)"
+    if [[ -n "$bad" ]]; then
+      echo "FAIL  claude login: $bad"; FAILED=1
+    else
+      echo "ok    claude login: after a failed scrub the transcript is neither saved nor uploaded, and the scrub, usage, save and upload run always()"
+    fi
+    out="$(SCRUB=failure EXECUTION_FILE="$T/exec.json" KEY=age1key RUNNER_TEMP="$T/no-token" bash "$RUNNER_DIR/templates/agent-runner/save-transcript.sh" 2>&1)"; rc=$?
+    if (( rc == 0 )) || [[ -e "$T/no-token/transcript.json.age" ]] || [[ "$out" != "::error::The Claude token could not be taken out of the transcript, so the transcript is not saved" ]]; then
+      echo "FAIL  claude login: after a failed scrub save-transcript.sh saved, passed or did not say why (exit $rc): $out"; FAILED=1
+    else
+      echo "ok    claude login: after a failed scrub save-transcript.sh fails, says why, and saves nothing"
+    fi
+    bad="$(cat "$T/login.txt" "$GOLDEN"/*.txt "$GOLDEN"/source-env/*.txt | grep -E '^ +DEFAULT_BRANCH:' \
+      | grep -vxE ' +DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}' | sort -u)"
+    if [[ -n "$bad" ]]; then
+      echo "FAIL  default branch: a step reads its script from another branch than the default: $bad"; FAILED=1
+    else
+      echo "ok    default branch: every DEFAULT_BRANCH, in every job, is the repository's default branch"
+    fi
   fi
 fi
 
