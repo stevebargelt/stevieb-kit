@@ -29,7 +29,7 @@ export function mergedPerDay(mergedAt: string[], now: Date): number[] {
   return out;
 }
 
-export type Stage = 'queued' | 'building' | 'checks' | 'ready' | 'review' | 'merging' | 'owner' | 'parked' | 'merged';
+export type Stage = 'queued' | 'building' | 'checks' | 'ready' | 'review' | 'merging' | 'owner' | 'session' | 'parked' | 'merged';
 export type Checks = 'none' | 'pending' | 'green' | 'red';
 
 export interface GhLabel {
@@ -258,6 +258,8 @@ export function toItem(input: ItemInput, now: Date): PipelineItem | null {
   let since: string;
   if (merged) [stage, since] = ['merged', merged.merged_at!];
   else if (open && has(open.labels, 'needs-owner')) [stage, since] = ['owner', prSince('needs-owner')];
+  // agent-review's hold when the only owner steps are .claude/ edits: a session agent applies them and merges.
+  else if (open && has(open.labels, 'needs-session')) [stage, since] = ['session', prSince('needs-session')];
   else if (has(issue.labels, 'ready-for-human')) [stage, since] = ['parked', issueSince('ready-for-human')];
   else if (open && open.auto_merge) [stage, since] = ['merging', open.updated_at];
   else if (open && has(open.labels, 'agent-review')) [stage, since] = ['review', prSince('agent-review')];
@@ -317,7 +319,14 @@ export interface StuckContext {
   frozen: boolean;
 }
 
-/** Whether an item will not move without the owner, why, and the command that unsticks it. First rule wins. */
+/** How a `session` item's stuck line starts (page.ts tells the session agent's hold from the owner's by it), and its
+ * reason when the pull request's body gives none: what the `needs-session` label means (agent-review's hold when its
+ * only owner steps are `.claude/` edits). */
+const SESSION_HELD = 'Held for a session agent';
+const SESSION_REASON = 'its owner steps are .claude/ edits, for a session agent to apply';
+
+/** Whether an item will not move without the owner (or, in `session`, a session agent), why, and the command that
+ * unsticks it. First rule wins. */
 export function stuckOf(item: PipelineItem, ctx: StuckContext, now: Date): Stuck | null {
   const nowMs = now.getTime();
   const age = nowMs - Date.parse(item.since);
@@ -350,6 +359,13 @@ export function stuckOf(item: PipelineItem, ctx: StuckContext, now: Date): Stuck
   if (item.stage === 'owner') {
     const held = /Held for the owner: (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? '');
     return { sev: 'med', why: held ? `Held for the owner: ${held[1]}` : 'Held for the owner', fix: `gh pr view ${pr} --repo ${repo} --web` };
+  }
+  // Not the owner's: a session agent takes it. The page keeps it out of Needs you and shows it in its own column.
+  // agent-review rewrites the body's line only when the Owner section said "Nothing, merges itself when green", and a
+  // needs-session hold always has .claude/ steps there, so the reason is usually the label's own meaning.
+  if (item.stage === 'session') {
+    const held = /Held for a session agent: (.+?)\.(?: A session agent|\s*$)/m.exec(ctx.prBody ?? '');
+    return { sev: 'med', why: `${SESSION_HELD}: ${held ? held[1] : SESSION_REASON}`, fix: `gh pr view ${pr} --repo ${repo} --web` };
   }
   if (item.stage === 'parked') {
     return { sev: 'med', why: 'Agent parked it: ready-for-human', fix: `gh issue view ${issue} --repo ${repo} --web` };
