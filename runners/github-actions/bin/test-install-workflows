@@ -478,6 +478,14 @@ CASE="the iOS hold lets a change with a passing iOS verify line auto-merge"
 reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- **verify:** iOS Home: passed, list shows \"Item one\" (home.png)")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
+CASE="the iOS hold holds, saying so, when its iOS paths cannot be read (a grep that fails is not a grep that found nothing)"
+reason=$(ios_hold '(' ios/App/Home.swift "${EV}- tests pass")
+[[ "$reason" == "its iOS paths could not be checked, so nothing checked it was verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold does not hold a change outside its iOS paths"
+reason=$(ios_hold "$IOS_PATHS" $'src/app.ts\nios/App/Info.json' "${EV}- tests pass")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
 CASE="the iOS hold reads a passing line in a numbered list"
 reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}1. verify: iOS Home: passed, list shows \"Item one\"")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
@@ -715,5 +723,9 @@ CASE="agent-review does not review a pull request from a fork, even given the ag
 
 CASE="agent-review does not review a closed pull request given the agent-review label"
 [[ "$(picks "$(event labeled false someone agent-review '' closed)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
+
+# The Kit's publish job (bin/publish-called, ADR 0008) writes .github/workflows/ too, from the
+# called workflows' source: its own test, against a scratch repository.
+"$(dirname "$0")/test-publish-called" || FAILED=1
 
 exit $FAILED

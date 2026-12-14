@@ -27,6 +27,13 @@ name: CI
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
 #     review reads its rules, its own scripts and the instruction files the pull request
 #     changes from main (runners/github-actions/bin/test-holds);
+#   - the same hold rules, and the automerge rule, pass on macOS too (the `macos` job below): an app's
+#     review runs there for iOS work, under BSD sed, grep and awk, and a hold rule those tools refuse
+#     must hold, never let the change through (the Kit's issue #195). The same job runs the
+#     installer's dry runs there, under BSD sed and a locale-ordered sort: they match their golden
+#     files, the app facts agree with what the installer renders, and the installer parses under
+#     macOS's own bash 3.2 (the Kit's issue #192; test-install-dry-run). It is not the required
+#     check, so a red `macos` job does not stop a merge: it shows on the pull request and on main;
 #   - the review's step scripts (review-start.sh, review-fixes.sh, review-result.sh), run directly
 #     against a stand-in `gh` and throwaway repositories: the hold step names the issue and the
 #     auto-merge rule, large reviewer fixes start a second review on the new head, a run that
@@ -155,3 +162,56 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           ./live-proof
+
+  # The review's hold rules under macOS's BSD tools, where an app's review runs for iOS work, and
+  # the installer's dry runs and the app facts test there (the Kit's #192): the installer runs on
+  # the owner's Mac, under BSD sed and a locale-ordered sort, so its output must match the golden
+  # files and agree with app facts there too. The hosted image has only bash 3.2 and Homebrew's
+  # Python without PyYAML, and the tests put Homebrew's folders first on their PATH, so the job
+  # installs PyYAML into each python3 the tests can find, and a current bash with Homebrew for the
+  # dry runs only, after the hold rules and automerge rule tests have run under bash 3.2.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The installer must still parse under the bash 3.2 macOS ships, which an owner's Mac runs it
+      # with when it has no other bash.
+      - name: The installer parses under macOS's own bash
+        run: |
+          /bin/bash --version | head -1
+          /bin/bash -n runners/github-actions/bin/install-agent-action
+      - name: PyYAML for every python3 the tests can find
+        run: |
+          for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+            [[ -x "$py" ]] || continue
+            echo "PyYAML for $py"
+            "$py" -m pip install --quiet --break-system-packages pyyaml \
+              || "$py" -m pip install --quiet --user pyyaml || true
+          done
+          # The python3 the tests run (their PATH puts these folders first), checked with -I as
+          # the tests run it, so a package only in the user's site does not count.
+          py="$(PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH" command -v python3)"
+          "$py" -I -c 'import yaml; print("PyYAML", yaml.__version__, "for", "'"$py"'")'
+      # The hold rules and the automerge rule run under the image's bash 3.2, as an app's review
+      # does on a hosted macOS runner (the Kit's #195), so they run before a current bash is installed.
+      - name: The bash the hold rules and automerge rule tests run under
+        run: bash --version | head -1
+      - name: hold rules test (macOS)
+        run: runners/github-actions/bin/test-holds
+      - name: automerge-rule test (macOS)
+        run: runners/github-actions/bin/test-automerge-rule
+      - name: A current bash for the installer's dry runs
+        run: |
+          brew install bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      # The dry runs on macOS, which run the app facts test (bin/test-app-facts) too.
+      - name: Installer dry runs and app facts test (macOS)
+        run: |
+          bash --version | head -1
+          runners/github-actions/bin/test-install-dry-run
