@@ -3613,7 +3613,8 @@ jobs:
 # project's Preview settings, which point at the dev API. It works with Git deployments off.
 # Promotion to prod is not built here (the Kit's issue #109).
 #
-# vercel-preview environment (the owner sets it up once, install-agent-action lists the commands):
+# vercel-preview environment (agent-vercel-bootstrap.yml fills it from another environment that
+# already holds the token; else the owner sets it up once, and install-agent-action lists the commands):
 #   secret VERCEL_TOKEN       a Vercel token for the team that owns the project
 #   variable VERCEL_ORG_ID    the team's ID     (.vercel/project.json after `vercel link`: orgId)
 #   variable VERCEL_PROJECT_ID the project's ID (.vercel/project.json: projectId)
