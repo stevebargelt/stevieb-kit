@@ -144,6 +144,23 @@ GH_404="dependencies/blocking" deps_run blocking 3
 case="blocking: the dependencies API answers 404: still finds the Blocked by lines"
 [[ $code -eq 0 && "$out" == "10" && "$err" == *"HTTP 404"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
 
+# A grep that errors (status 2) on the Blocked by lines: a stand-in grep in front of the real one.
+mkdir -p "$T/badgrep"
+printf '#!/usr/bin/env bash\n[[ "$*" == *"blocked by"* ]] && { echo "grep: read error" >&2; exit 2; }\nexec %q "$@"\n' \
+  "$(command -v grep)" > "$T/badgrep/grep"
+chmod +x "$T/badgrep/grep"
+reset
+issue 7 open "" "Blocked by: #3"
+PATH="$T/badgrep:$PATH" deps_run blocked-by 7
+case="blocked-by: grep fails (status 2) on the body: exit 1, saying so, not an empty list"
+[[ $code -eq 1 && -z "$out" && "$err" == *"failed (status 2)"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+ready "10|Blocked by: #3"
+PATH="$T/badgrep:$PATH" deps_run blocking 3
+case="blocking: grep fails (status 2) on a ready issue's body: exit 1, saying so, not an empty list"
+[[ $code -eq 1 && -z "$out" && "$err" == *"failed (status 2)"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
 deps_run blocked-by x
 case="a usage error exits 2"
 [[ $code -eq 2 ]] && pass "$case" || fail "$case" "exit $code"
