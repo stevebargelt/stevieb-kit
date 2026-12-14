@@ -764,6 +764,8 @@ install -m 755 "$TEMPLATES/agent-checks.sh" "$WT/.github/agent-runner/agent-chec
 install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
 # The hold rules agent-review.yml reads from main (holds.py --help).
 cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
+# agent-review.yml's steps, each a script it reads from main (review-rules.sh puts them in place).
+for s in "$TEMPLATES"/review-*.sh; do install -m 755 "$s" "$WT/.github/agent-runner/${s##*/}"; done
 # The stale check and the install agent-install-workflows.yml runs (staged-copies.sh).
 install -m 755 "$TEMPLATES/staged-copies.sh" "$WT/.github/agent-runner/staged-copies.sh"
 # The weekly upkeep's plan (agent-verify-upkeep.yml) and the Doctor's steps (agent-verify-doctor.yml).
