@@ -1,43 +1,37 @@
 #!/usr/bin/env python3
 """check-called: the rules on the text of the Kit's called workflows and callers (ADR 0008).
 
-  check-called [--called DIR] [--callers DIR] [--workflows DIR]
+  check-called [--called DIR] [--callers DIR] [--workflows DIR] [--called-only]
 
-prints one line per rule broken and exits 1, or prints what it read and exits 0:
+prints one line per rule broken, each naming its rule in brackets, and exits 1, or prints what it
+read and exits 0. A called workflow (DIR/*.yml under --called, default
+runners/github-actions/called) matches a grammar, and anything outside it is refused: RULES below
+are the grammar, one named rule each, and bin/test-called-grammar removes each in turn.
 
-  - a called workflow (DIR/*.yml under --called, default runners/github-actions/called) holds
-    no script of its own: each step either uses an action or runs one command whose first word
-    is a path to a script in a checkout (not an absolute path such as /bin/sh, and not an
-    interpreter such as env, bash or python3), with no `;`, `&&`, `||`, pipe, redirect, `$(...)`
-    or backquote, on one line (a `\\` continuation is one line); no `shell:` but bash or sh, on
-    the step or in the job's or the workflow's `defaults:`; and no action given a script as an
-    input (`with: script:`, as actions/github-script takes);
-  - a called workflow's step command names its script by a path inside a checkout: relative
-    (./scripts/x.sh) or under the Kit's checkout ($RUNNER_TEMP/kit/...), with no `..`, and no
-    other variable; and no `${{ }}` expression inside `run:` (pass it in through `env:`);
-  - a called workflow runs only when called: `on:` is `workflow_call` and nothing else;
-  - a called workflow runs no image of its own: no `docker://` step, no job `container:` or
-    `services:`;
-  - a called workflow's source is named *.yml, the only files the publish job publishes, and is
-    a file, not a symlink (the publish job would publish its target);
-  - every `uses:` in a called workflow is pinned to a full commit SHA, with no exception (not a
-    tag, not ./ and not docker://), as the templates' must be;
-  - every `uses:` in a caller (--callers, default runners/github-actions/callers: the callers
-    the installer writes) is pinned to a full commit SHA too, and no caller is a symlink, but for the one exception, a caller's job running the
-    Kit's called workflow at main, matched whole (holds.py's KIT_CALLED, the rule the
-    staged-workflow policy applies);
-  - a caller holds only what GitHub reads before a run starts: every job calls a workflow, none
-    has steps;
-  - every caller in the Kit (a file under --workflows, default .github/workflows, with a job that
-    runs the Kit's called workflow at main) is byte for byte the caller of the same name the
-    installer writes.
+  - top level: name, on (workflow_call alone, with its inputs and secrets), permissions
+    (required, never write-all), concurrency, jobs;
+  - a job: name, runs-on, needs, if, permissions (within the workflow's), timeout-minutes,
+    concurrency, environment (one of ENVIRONMENTS), outputs, steps; or a call of another of the
+    Kit's called workflows by path (./.github/workflows/called-<name>.yml);
+  - a step: a uses: step (an action in ACTIONS, at a full commit SHA, given only that action's
+    inputs, never script, run or entrypoint, a path only inside the workspace, and
+    claude-code-action's claude_args only CLAUDE_ARGS_FLAGS), or a run: step of one line,
+    "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
+    that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
+    timeout-minutes and continue-on-error;
+  - a step's env: names matching ENV_NAME and not ENV_NEVER, each value a literal or one
+    ${{ }} expression; secrets only as secrets.NAME, NAME in on.workflow_call.secrets or
+    KIT_SECRETS;
+  - its source is a file named <name>.yml, not a symlink.
 
-With --called-only, only the rules on the called workflows run (the publish job's check before
-it publishes). Run from the Kit's root. The checks the installer's dry-run test makes on rendered text (no full
-model ID, the Vercel token and prod secrets, setting sources) run on the same files from
-bin/test-install-dry-run.
+A caller (--callers, default runners/github-actions/callers) holds only calls, every uses: at a
+full commit SHA but its job running the Kit's called workflow at main (holds.KIT_CALLED), and
+every caller in the Kit (--workflows, default .github/workflows) is byte for byte the one the
+installer writes. --called-only runs only the rules on the called workflows (the publish job's
+check). Run from the Kit's root.
 """
 import argparse
+import json
 import os
 import re
 import shlex
@@ -45,16 +39,66 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "templates", "agent-runner"))
-import holds  # noqa: E402  the staged-workflow policy's reading of a workflow and of `uses:`
+import holds  # noqa: E402
 
-NOT_ONE_COMMAND = re.compile(r"[;&|<>`]|\$\(")
-# A full commit SHA: a tag can be moved to other code, so a called workflow pins none.
-FULL_SHA = re.compile(r"@[0-9a-f]{40}$")
-# The one variable a script's path may start with: the Kit's checkout under RUNNER_TEMP.
-KIT_CHECKOUT = re.compile(r"^(\$RUNNER_TEMP|\$\{RUNNER_TEMP\})/kit/")
-INTERPRETER = re.compile(r"^(env|sh|bash|dash|zsh|ksh|fish|pwsh|powershell|python\d*(\.\d+)?|pypy\d*(\.\d+)?|node|deno|bun|bunx|tsx|ts-node|npx|npm|pnpm|yarn|corepack|uv|uvx|pipx|poetry|perl|ruby|php|osascript)$")
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\.yml")
-SHELL_STARTUP_ENV = ("BASH_ENV", "ENV")
+
+SCRIPTS_FOLDER = "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner"
+SCRIPTS_DIR = os.path.join(HERE, "..", "templates", "agent-runner")
+RUN_LINE = re.compile(
+    r'"' + re.escape(SCRIPTS_FOLDER) + r'/(?P<script>[a-z0-9][a-z0-9-]*\.sh)"'
+    r'(?P<args>(?: (?:[A-Za-z0-9_.,:=/@+%-]+|"\$[A-Za-z_][A-Za-z0-9_]*"))*)\n?')
+
+TOP_KEYS = ("name", "on", "permissions", "concurrency", "jobs")
+WORKFLOW_CALL_KEYS = ("inputs", "secrets")
+STEPS_JOB_KEYS = ("name", "runs-on", "needs", "if", "permissions", "timeout-minutes", "concurrency",
+                  "environment", "outputs", "steps")
+CALL_JOB_KEYS = ("name", "uses", "with", "secrets", "needs", "if", "permissions", "concurrency")
+KIT_CALL = re.compile(r"\./\.github/workflows/called-(?P<name>[a-z0-9][a-z0-9-]*\.yml)")
+STEP_KEYS = ("name", "id", "if", "env", "timeout-minutes", "continue-on-error")
+USES_STEP_KEYS = STEP_KEYS + ("uses", "with")
+RUN_STEP_KEYS = STEP_KEYS + ("run",)
+
+ENVIRONMENTS = ("dev", "prod", "vercel-preview")
+KIT_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN")
+NEVER_WITH = ("script", "run", "entrypoint")
+ACTIONS = {
+    "actions/checkout": ("persist-credentials", "ref", "fetch-depth", "path", "repository", "token",
+                         "sparse-checkout", "sparse-checkout-cone-mode", "filter", "fetch-tags"),
+    "actions/setup-node": ("node-version", "node-version-file", "cache", "cache-dependency-path"),
+    "actions/cache/restore": ("key", "path", "restore-keys", "fail-on-cache-miss", "lookup-only"),
+    "actions/cache/save": ("key", "path"),
+    "actions/upload-artifact": ("name", "path", "retention-days", "if-no-files-found", "overwrite",
+                                "include-hidden-files"),
+    "actions/download-artifact": ("name", "path", "pattern", "merge-multiple"),
+    "anthropics/claude-code-action": ("prompt", "claude_args", "settings", "anthropic_api_key",
+                                      "claude_code_oauth_token", "github_token", "use_bedrock",
+                                      "allowed_bots", "track_progress", "additional_permissions",
+                                      "use_sticky_comment", "trigger_phrase", "label_trigger",
+                                      "base_branch", "branch_prefix", "show_full_output",
+                                      "display_report", "bot_id", "bot_name"),
+    "hashicorp/setup-terraform": ("terraform_version", "terraform_wrapper"),
+}
+CLAUDE_SETTINGS_KEYS = ("env", "permissions", "model", "enabledPlugins", "extraKnownMarketplaces")
+CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
+                     "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose")
+WORKSPACE_PATH = re.compile(r"!?(?!/)(?!~)[A-Za-z0-9_.*/-]+")
+
+ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+ENV_NEVER = re.compile(
+    r"PATH|BASH_ENV|ENV|IFS|CDPATH|GLOBIGNORE|PS4|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|HOME|TMPDIR|SHELL"
+    r"|LANG|LANGUAGE|EDITOR|VISUAL|PAGER|BROWSER|ZDOTDIR|INPUTRC|REQUESTS_CA_BUNDLE|_JAVA_OPTIONS"
+    r"|(LD|DYLD|NODE|NPM|YARN|PNPM|BUN|DENO|PYTHON|PIP|UV|PERL|PERL5|RUBY|GEM|BUNDLE|JAVA|GIT|GH|GITHUB"
+    r"|RUNNER|ACTIONS|SSH|SSL|OPENSSL|CURL|LC|TF_CLI|TF_PLUGIN|DOCKER|XDG|SUDO|CLAUDE|ANTHROPIC|AWS|AZURE"
+    r"|ARM|GOOGLE|CLOUDSDK|KUBE|HELM|CARGO|RUSTUP|GO|DOTNET|NUGET|MAVEN|GRADLE)_?[A-Z0-9_]*"
+    r"|(GLIBC|MALLOC|GCONV|TERMINFO|LESS|HIST|MAKE|TAR|GZIP|BZIP2|XZ|ZSTD|RUSTC|RUSTDOC|TZ)_?[A-Z0-9_]*"
+    r"|(BASH|ELECTRON|COREPACK|GNUPG|GPG|JDK|PKG_CONFIG)_?[A-Z0-9_]*"
+    r"|MFLAGS|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|CC|CXX|CPP|LD|AR|AS|NM|RANLIB|POSIXLY_CORRECT|TMP|TEMP|MAIL"
+    r"|PYTHON[A-Z0-9_]*|[A-Z0-9_]*_PROXY|[A-Z0-9_]*PATH|[A-Z0-9_]*FLAGS|[A-Z0-9_]*_OPTIONS?")
+ONE_EXPRESSION = re.compile(r"\$\{\{(?:(?!\}\}).)*\}\}", re.S)
+SECRET_NAMED = re.compile(r"\bsecrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
+SCOPES = set(holds.SCOPES)
 
 
 def workflows(folder):
@@ -68,122 +112,356 @@ def read(path):
         return fh.read()
 
 
-def script_of_its_own(run):
-    """Why a step's `run:` is a script of its own rather than a call to one, or None."""
-    lines = [l.strip() for l in run.splitlines() if l.strip() and not l.strip().startswith("#")]
-    joined, command = [], ""
-    for l in lines:
-        if l.endswith("\\"):
-            command += l[:-1] + " "
-            continue
-        joined.append(command + l)
-        command = ""
-    if command:
-        joined.append(command)
-    if "${{" in run:
-        return "it puts an expression inside run:; pass it in through env:"
-    if len(joined) != 1:
-        return f"it runs {len(joined)} commands"
-    if NOT_ONE_COMMAND.search(joined[0]):
-        return "it chains, pipes, redirects or substitutes commands"
-    try:
-        first = shlex.split(joined[0])[0]
-    except (ValueError, IndexError):
-        return "its command cannot be read"
-    if "/" not in first or first.startswith(("/", "~")):
-        return f"its command ({first}) is not a path to a script in a checkout"
-    if ".." in first.split("/"):
-        return f"its command ({first}) climbs out of the checkout with .."
-    if "$" in KIT_CHECKOUT.sub("", first):
-        return f"its command ({first}) starts somewhere a variable decides, not in a checkout"
-    if INTERPRETER.match(os.path.basename(first)):
-        return f"its command ({first}) is an interpreter, not a script"
-    return None
+def jobs(data):
+    return [(job_id, job) for job_id, job in data["jobs"].items() if isinstance(job, dict)]
 
 
-def default_shell(holder):
-    """The `shell:` a workflow's or a job's `defaults: run:` sets, or None."""
-    return default_run(holder).get("shell")
+def steps(data):
+    for job_id, job in jobs(data):
+        for n, step in enumerate(job.get("steps") if isinstance(job.get("steps"), list) else [], 1):
+            label = f"job {job_id} step {n}"
+            if isinstance(step, dict):
+                label += f" ({step.get('name') or step.get('uses') or 'run'})"
+            yield label, step
 
 
-def default_run(holder):
-    defaults = holder.get("defaults")
-    run = defaults.get("run") if isinstance(defaults, dict) else None
-    return run if isinstance(run, dict) else {}
+def extra(mapping, allowed):
+    return [str(k) for k in mapping if str(k) not in allowed]
 
 
-def outside_checkout(working_directory):
-    if not isinstance(working_directory, str):
-        return None
-    if working_directory.startswith(("/", "~")) or "$" in working_directory or ".." in working_directory.split("/"):
-        return working_directory
-    return None
+def rule_top_keys(c):
+    bad = extra(c.data, TOP_KEYS)
+    return [f"has {', '.join(bad)} at the top; a called workflow holds only {', '.join(TOP_KEYS)}"] if bad else []
 
 
-def shell_startup_env(holder):
-    env = holder.get("env")
-    return sorted(k for k in env if k in SHELL_STARTUP_ENV) if isinstance(env, dict) else []
+def rule_on(c):
+    on = c.data.get("on")
+    if on == "workflow_call" or on == ["workflow_call"]:
+        return []
+    if isinstance(on, dict) and list(on) == ["workflow_call"]:
+        call = on["workflow_call"]
+        if call is None or (isinstance(call, dict) and not extra(call, WORKFLOW_CALL_KEYS)):
+            return []
+        return [f"on: workflow_call: holds {', '.join(extra(call, WORKFLOW_CALL_KEYS)) if isinstance(call, dict) else call}; only inputs and secrets"]
+    return [f"on: is not workflow_call alone ({sorted(holds.triggers(on)) or 'none'}); a called workflow runs only when called"]
 
 
-def runs_outside(label, holder, key_of):
+def permission_problems(value, where):
+    if value == "write-all":
+        return [f"{where} permissions are write-all; name each scope it needs"]
+    if value in ("read-all", {}):
+        return []
+    if not isinstance(value, dict):
+        return [f"{where} permissions ({value}) are not read-all, {{}} or scopes"]
+    return [f"{where} permission {k}: {v} is not a scope at read, write or none"
+            for k, v in value.items() if str(k) not in SCOPES or v not in ("read", "write", "none")]
+
+
+def rule_workflow_permissions(c):
+    if "permissions" not in c.data:
+        return ["has no permissions: at the top; a called workflow names what it may do"]
+    return permission_problems(c.data["permissions"], "the workflow's")
+
+
+def rule_job_permissions(c):
     out = []
-    wd = outside_checkout(key_of(holder))
-    if wd:
-        out.append(f"{label}: runs from {wd}, outside the checkout; a script's path is read from the checkout")
-    for key in shell_startup_env(holder):
-        out.append(f"{label}: sets {key}, which makes the shell run a script of its own first; call a tested script instead")
+    top = holds.permissions(c.data.get("permissions")) or {}
+    for job_id, job in jobs(c.data):
+        if "permissions" not in job:
+            continue
+        bad = permission_problems(job["permissions"], f"job {job_id}'s")
+        grown = holds.wider(holds.permissions(job["permissions"]) or {}, top)
+        out += bad or ([f"job {job_id}'s permissions go beyond the workflow's ({', '.join(grown)})"] if grown else [])
     return out
 
 
-def only_workflow_call(on):
-    if on == "workflow_call" or on == ["workflow_call"]:
+def rule_job_keys(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        allowed = CALL_JOB_KEYS if "uses" in job else STEPS_JOB_KEYS
+        bad = extra(job, allowed)
+        if bad:
+            out.append(f"job {job_id} has {', '.join(bad)}; a job holds only {', '.join(allowed)}")
+    return out + [f"job {j} is not a mapping" for j, job in c.data["jobs"].items() if not isinstance(job, dict)]
+
+
+def rule_job_shape(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        if "uses" in job:
+            continue
+        if not isinstance(job.get("steps"), list) or not job["steps"]:
+            out.append(f"job {job_id} has no steps and calls no workflow")
+        if "runs-on" not in job:
+            out.append(f"job {job_id} has no runs-on")
+    return out
+
+
+def rule_job_call(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        if "uses" not in job:
+            continue
+        m = KIT_CALL.fullmatch(str(job["uses"]))
+        if not m or m.group("name") not in c.sources:
+            out.append(f"job {job_id} calls {job['uses']}; a job calls only another of the Kit's called workflows, by path (./.github/workflows/called-<name>.yml)")
+    return out
+
+
+def rule_environment(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        if "environment" in job and job["environment"] not in ENVIRONMENTS:
+            out.append(f"job {job_id} runs in environment {job['environment']!r}; only {', '.join(ENVIRONMENTS)}")
+    return out
+
+
+def rule_step_keys(c):
+    out = []
+    for label, step in steps(c.data):
+        if not isinstance(step, dict):
+            out.append(f"{label} is not a mapping")
+            continue
+        if ("uses" in step) == ("run" in step):
+            out.append(f"{label} is neither a uses: step nor a run: step")
+            continue
+        allowed = USES_STEP_KEYS if "uses" in step else RUN_STEP_KEYS
+        bad = extra(step, allowed)
+        if bad:
+            out.append(f"{label} has {', '.join(bad)}; a step holds only {', '.join(allowed)}")
+    return out
+
+
+def action_of(uses):
+    return uses.rsplit("@", 1)[0] if isinstance(uses, str) and "@" in uses else str(uses)
+
+
+def rule_action_listed(c):
+    return [f"{label} uses {action_of(s['uses'])}, not an action the Kit lists"
+            for label, s in steps(c.data) if isinstance(s, dict) and "uses" in s and action_of(s["uses"]) not in ACTIONS]
+
+
+def rule_action_pinned(c):
+    out = []
+    for label, s in steps(c.data):
+        if isinstance(s, dict) and "uses" in s:
+            ref = str(s["uses"])
+            if "@" not in ref or not FULL_SHA.fullmatch(ref.rsplit("@", 1)[1]):
+                out.append(f"{label} uses {ref}, not pinned to a full commit SHA")
+    return out
+
+
+def rule_with_never(c):
+    out = []
+    for label, s in steps(c.data):
+        if isinstance(s, dict) and isinstance(s.get("with"), dict):
+            bad = [k for k in map(str, s["with"]) if k in NEVER_WITH]
+            if bad:
+                out.append(f"{label} gives an action {', '.join(bad)}:, a script of its own; call a tested script instead")
+    return out
+
+
+def rule_with_listed(c):
+    out = []
+    for label, s in steps(c.data):
+        if not isinstance(s, dict) or "uses" not in s:
+            continue
+        given = s.get("with")
+        if given is not None and not isinstance(given, dict):
+            out.append(f"{label}'s with: is not a mapping")
+            continue
+        allowed = ACTIONS.get(action_of(s["uses"]), ())
+        bad = [k for k in map(str, given or {}) if k not in allowed and k not in NEVER_WITH]
+        if bad:
+            out.append(f"{label} gives {action_of(s['uses'])} {', '.join(bad)}, not among the inputs the Kit allows it")
+    return out
+
+
+def rule_claude_settings(c):
+    out = []
+    for label, s in steps(c.data):
+        if not (isinstance(s, dict) and action_of(s.get("uses")) == "anthropics/claude-code-action"
+                and isinstance(s.get("with"), dict) and "settings" in s["with"]):
+            continue
+        try:
+            settings = json.loads(str(s["with"]["settings"]))
+        except ValueError:
+            out.append(f"{label}'s settings are not JSON")
+            continue
+        if not isinstance(settings, dict):
+            out.append(f"{label}'s settings are not a JSON object")
+            continue
+        bad = extra(settings, CLAUDE_SETTINGS_KEYS)
+        if bad:
+            out.append(f"{label}'s settings hold {', '.join(bad)}; only {', '.join(CLAUDE_SETTINGS_KEYS)}")
+        env = settings.get("env")
+        out += [f"{label}'s settings set {k}" for k in (env if isinstance(env, dict) else {}) if not env_name_ok(str(k), settings_env=True)]
+    return out
+
+
+def rule_claude_args(c):
+    out = []
+    for label, s in steps(c.data):
+        if not (isinstance(s, dict) and action_of(s.get("uses")) == "anthropics/claude-code-action"
+                and isinstance(s.get("with"), dict) and "claude_args" in s["with"]):
+            continue
+        try:
+            words = shlex.split(str(s["with"]["claude_args"]))
+        except ValueError:
+            out.append(f"{label}'s claude_args cannot be read as words")
+            continue
+        bad = sorted({w.split("=", 1)[0] for w in words if w.startswith("-") and w.split("=", 1)[0] not in CLAUDE_ARGS_FLAGS})
+        if bad:
+            out.append(f"{label}'s claude_args pass {', '.join(bad)}; only {', '.join(CLAUDE_ARGS_FLAGS)}")
+    return out
+
+
+def rule_with_path(c):
+    out = []
+    for label, s in steps(c.data):
+        if not (isinstance(s, dict) and "uses" in s and isinstance(s.get("with"), dict) and "path" in s["with"]):
+            continue
+        lines = [l.strip() for l in str(s["with"]["path"]).splitlines() if l.strip()]
+        bad = [l for l in lines if not WORKSPACE_PATH.fullmatch(l) or ".." in l.split("/")]
+        if bad or not lines:
+            out.append(f"{label} gives path {', '.join(bad) or 'nothing'}; a path is relative to the workspace, with no .., ~, $ or ${{{{ }}}}")
+    return out
+
+
+def rule_run_line(c):
+    out = []
+    for label, s in steps(c.data):
+        if not (isinstance(s, dict) and "run" in s):
+            continue
+        run = s["run"]
+        if not isinstance(run, str) or not RUN_LINE.fullmatch(run):
+            out.append(f"{label} runs {str(run)[:80]!r}; a run: step is one line, \"{SCRIPTS_FOLDER}/<name>.sh\" and arguments that are plain words or \"$NAME\"")
+    return out
+
+
+def rule_run_script_shipped(c):
+    out = []
+    for label, s in steps(c.data):
+        m = RUN_LINE.fullmatch(s["run"]) if isinstance(s, dict) and isinstance(s.get("run"), str) else None
+        if m and not os.path.isfile(os.path.join(SCRIPTS_DIR, m.group("script"))):
+            out.append(f"{label} runs {m.group('script')}, a script the Kit does not ship")
+    return out
+
+
+def env_name_ok(name, settings_env=False):
+    if settings_env and re.fullmatch(r"ANTHROPIC_DEFAULT_(OPUS|FABLE|SONNET|HAIKU)_MODEL|CLAUDE_CODE_USE_BEDROCK|AWS_REGION", name):
         return True
-    return isinstance(on, dict) and list(on) == ["workflow_call"]
+    return bool(ENV_NAME.fullmatch(name)) and not ENV_NEVER.fullmatch(name)
 
 
-def check_called(path):
+def step_envs(data):
+    for label, s in steps(data):
+        if isinstance(s, dict) and "env" in s:
+            yield label, s["env"]
+
+
+def rule_env_names(c):
+    out = []
+    for label, env in step_envs(c.data):
+        if not isinstance(env, dict):
+            out.append(f"{label}'s env: is not a mapping")
+            continue
+        bad = [str(k) for k in env if not env_name_ok(str(k))]
+        if bad:
+            out.append(f"{label} sets {', '.join(bad)}; a loader, shell or tool reads it")
+    return out
+
+
+def value_ok(v):
+    if isinstance(v, (bool, int, float)) or v is None:
+        return True
+    return isinstance(v, str) and ("${{" not in v or bool(ONE_EXPRESSION.fullmatch(v.strip())))
+
+
+def rule_env_values(c):
+    out = []
+    for label, env in step_envs(c.data):
+        if isinstance(env, dict):
+            bad = [str(k) for k, v in env.items() if not value_ok(v) or (isinstance(v, str) and "${{" not in v and "$" in v)]
+            if bad:
+                out.append(f"{label} sets {', '.join(bad)} to more than a literal or one ${{{{ }}}} expression")
+    return out
+
+
+def declared_secrets(data):
+    on = data.get("on")
+    call = on.get("workflow_call") if isinstance(on, dict) else None
+    named = call.get("secrets") if isinstance(call, dict) else None
+    return {str(k).upper() for k in named} if isinstance(named, dict) else set()
+
+
+def rule_secrets(c):
+    allowed = declared_secrets(c.data) | set(KIT_SECRETS)
+    out = set()
+    for e in holds.expressions(c.data):
+        if holds.SECRET_WHOLE.search(e):
+            out.add("reads secrets as a whole; name each secret")
+        for name in SECRET_NAMED.findall(e):
+            if name.upper() not in allowed:
+                out.add(f"reads secrets.{name}, not in on.workflow_call.secrets or the Kit's list")
+    if re.search(r"\bsecrets\s*\[", c.text, re.I):
+        out.add("reads secrets[...]; name each secret as secrets.NAME")
+    return sorted(out)
+
+
+RULES = {
+    "top-keys": rule_top_keys,
+    "on-workflow-call": rule_on,
+    "workflow-permissions": rule_workflow_permissions,
+    "job-permissions": rule_job_permissions,
+    "job-keys": rule_job_keys,
+    "job-shape": rule_job_shape,
+    "job-call": rule_job_call,
+    "environment": rule_environment,
+    "step-keys": rule_step_keys,
+    "action-listed": rule_action_listed,
+    "action-pinned": rule_action_pinned,
+    "with-never": rule_with_never,
+    "with-listed": rule_with_listed,
+    "claude-settings": rule_claude_settings,
+    "claude-args": rule_claude_args,
+    "with-path": rule_with_path,
+    "run-line": rule_run_line,
+    "run-script-shipped": rule_run_script_shipped,
+    "env-names": rule_env_names,
+    "env-values": rule_env_values,
+    "secrets": rule_secrets,
+}
+
+
+class Source:
+    def __init__(self, text, data, sources):
+        self.text, self.data, self.sources = text, data, sources
+
+
+def check_text(text, sources):
+    """(rule, problem) for each rule the text of a called workflow breaks."""
+    data = holds.load_workflow(text)
+    if data is None or not isinstance(data.get("jobs"), dict) or not data["jobs"]:
+        return [("workflow", "cannot be read as a workflow with jobs")]
+    c = Source(text, data, sources)
+    return [(rule, line) for rule, fn in RULES.items() for line in fn(c)]
+
+
+def check_called(path, sources=()):
     name = os.path.relpath(path)
     if os.path.islink(path):
-        return [f"{name}: a called workflow's source is a symlink; the publish job would publish its target"]
-    data = holds.load_workflow(read(path))
-    if data is None or not isinstance(data.get("jobs"), dict):
-        return [f"{name}: cannot be read as a workflow"]
+        return [f"{name}: [source-file] a called workflow's source is a symlink; the publish job would publish its target"]
     out = []
     if not SOURCE_NAME.fullmatch(os.path.basename(path)):
-        out.append(f"{name}: a called workflow's source is named <name>.yml, <name> of a-z, 0-9 and -; the publish job publishes only those, and a caller may call only those")
-    if not only_workflow_call(data.get("on")):
-        out.append(f"{name}: on: is not workflow_call alone ({sorted(holds.triggers(data.get('on'))) or 'none'}); a called workflow runs only when called")
-    if default_shell(data) not in (None, "bash", "sh"):
-        out.append(f"{name}: the workflow's defaults hold a script of their own (shell: {default_shell(data)}); call a tested script instead")
-    out += runs_outside(f"{name}: the workflow", data, lambda h: default_run(h).get("working-directory"))
-    for job_id, job in data["jobs"].items():
-        if not isinstance(job, dict):
-            continue
-        for key in ("container", "services"):
-            if key in job:
-                out.append(f"{name}: job {job_id} has a {key}:; a called workflow runs no image of its own")
-        if default_shell(job) not in (None, "bash", "sh"):
-            out.append(f"{name}: job {job_id}'s defaults hold a script of their own (shell: {default_shell(job)}); call a tested script instead")
-        out += runs_outside(f"{name}: job {job_id}", job, lambda h: default_run(h).get("working-directory"))
-        for n, step in enumerate(job.get("steps") or [], 1):
-            if not isinstance(step, dict):
-                continue
-            label = f"{name}: job {job_id} step {n} ({step.get('name') or step.get('uses') or 'run'})"
-            if step.get("shell") not in (None, "bash", "sh"):
-                out.append(f"{label}: a step holds a script of its own (shell: {step['shell']}); call a tested script instead")
-            out += runs_outside(label, step, lambda h: h.get("working-directory"))
-            if isinstance(step.get("uses"), str) and step["uses"].startswith("docker://"):
-                out.append(f"{label}: a step runs an image of its own (docker://); call a tested script instead")
-            if isinstance(step.get("with"), dict) and "script" in step["with"]:
-                out.append(f"{label}: a step holds a script of its own (with: script:); call a tested script instead")
-            if isinstance(step.get("run"), str):
-                why = script_of_its_own(step["run"])
-                if why:
-                    out.append(f"{label}: a step holds a script of its own ({why}); call a tested script instead")
-    for ref, _ in holds.uses_refs(data):
-        if not FULL_SHA.search(ref) or ref.startswith(("./", "docker://")):
-            out.append(f"{name}: uses {ref}, not pinned to a full commit SHA")
-    return out
+        out.append(f"{name}: [source-name] a called workflow's source is named <name>.yml, <name> of a-z, 0-9 and -; the publish job publishes only those, and a caller may call only those")
+    return out + [f"{name}: [{rule}] {line}" for rule, line in check_text(read(path), set(sources))]
+
+
+def check_all_called(folder):
+    paths = workflows(folder)
+    sources = {os.path.basename(p) for p in paths}
+    return paths, [l for p in paths for l in check_called(p, sources)]
 
 
 def check_caller(path):
@@ -236,9 +514,8 @@ def main():
     if os.path.islink(a.called):
         print(f"{a.called}: the called workflows' folder is a symlink")
         return 1
-    called = workflows(a.called)
+    called, problems = check_all_called(a.called)
     if a.called_only:
-        problems = [l for f in called for l in check_called(f)]
         for l in problems:
             print(l)
         if problems:
@@ -246,7 +523,6 @@ def main():
         print(f"ok: {len(called)} called workflows")
         return 0
     callers = workflows(a.callers)
-    problems = [l for f in called for l in check_called(f)]
     problems += [l for f in callers for l in check_caller(f)]
     kit, seen = check_kit_callers(a.workflows, a.callers)
     problems += kit
