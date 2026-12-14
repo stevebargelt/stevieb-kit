@@ -17,11 +17,15 @@ For each case:
     view (the toolchain steps of agent.yml's build job, the default and macOS runners, holds and Terraform roots of
     the review, the verify skills, the dev deploy, the Vercel app, the workflows installed, the rules in the
     agent's prompt, the notes), and the two views must be equal.
+Then each case in test/hidden-skill-cases.txt (which test-install-dry-run gives the installer too),
+committed as the node fixture's verify skill: app-facts must call the skill hidden exactly when the
+installer names it in a note, and both must give what the case wants.
 Then input an app's repository controls (a regex metacharacter in the Xcode folder, a file name
 that is not UTF-8, an INTERNAL visibility, a symlink out of the checkout) must end in exit 0, JSON
 and the right fact. Nothing leaves this machine. Run by test-install-dry-run, which CI runs on
 Linux, and on macOS by CI's app-facts-macos job (through test-install-dry-run).
 """
+import codecs
 import json
 import os
 import re
@@ -37,6 +41,7 @@ CASES = os.path.join(RUNNER_DIR, "test", "app-facts")
 FIXTURES = os.path.join(RUNNER_DIR, "test", "fixtures")
 FACTS = os.path.join(RUNNER_DIR, "templates", "agent-runner", "app-facts.py")
 INSTALLER = os.path.join(RUNNER_DIR, "bin", "install-agent-action")
+CASES_HIDDEN = os.path.join(RUNNER_DIR, "test", "hidden-skill-cases.txt")
 UPDATE = sys.argv[1:] == ["--update"]
 
 T = tempfile.mkdtemp()
@@ -99,6 +104,54 @@ esac
 """)
     os.chmod(os.path.join(d, "gh"), 0o755)
     return d
+
+
+def dry_run(name, visibility, variables):
+    """`install-agent-action <name> --dry-run` on the app's checkout, against a stand-in gh."""
+    gh = stand_in_gh(name, visibility, variables)
+    # The home's bin/, which the installer copies azread and agent-verify-token from.
+    helpers = os.path.join(T, "helpers")
+    os.makedirs(helpers, exist_ok=True)
+    for h in ("azread", "agent-verify-token"):
+        with open(os.path.join(helpers, h), "w") as f:
+            f.write("#!/usr/bin/env bash\n")
+    return run([INSTALLER, name, "--dry-run"],
+               env={**ENV, "PATH": f"{gh}:{os.environ['PATH']}", "AGENT_CLONE_ROOT": os.path.join(T, "code"),
+                    "AGENT_HELPERS": helpers})
+
+
+def hidden_skill_cases():
+    """A verify skill's disable-model-invocation flag in each form test-install-dry-run gives the
+    installer (test/hidden-skill-cases.txt): app facts must call the skill hidden exactly when the
+    installer names it in a note, and both must say what the case wants."""
+    app = checkout("hidden-skill", os.path.join(FIXTURES, "node"))
+    skill = os.path.join(app, ".claude", "skills", "verify-node", "SKILL.md")
+    note = "note: .claude/skills/verify-node/SKILL.md sets disable-model-invocation: true"
+    with open(CASES_HIDDEN) as f:
+        cases = [l.rstrip("\n").split("|", 2) for l in f if l.strip()]
+    for want, name, content in cases:
+        # printf %b's escapes, as test-install-dry-run writes them; newline="" keeps a CRLF.
+        with open(skill, "w", newline="") as f:
+            f.write(codecs.decode(content, "unicode_escape"))
+        for cmd in (["git", "commit", "-q", "-am", "case"], ["git", "push", "-q", "origin", "main"]):
+            r = run(cmd, cwd=app)
+            if r.returncode:
+                fail(f"hidden verify skill: {name}: could not commit it", r.stderr)
+                break
+        else:
+            facts_run = run([sys.executable, "-I", FACTS, app])
+            installer = dry_run("hidden-skill", "PRIVATE", {})
+            if facts_run.returncode or installer.returncode:
+                fail(f"hidden verify skill: {name}: app-facts or the installer's dry run failed",
+                     facts_run.stderr + installer.stderr)
+                continue
+            skills = json.loads(facts_run.stdout)["verify_skills"]
+            facts_says = "note" if any(not s["skill_tool_can_load"] for s in skills) else "none"
+            installer_says = "note" if note in installer.stdout + installer.stderr else "none"
+            if facts_says == installer_says == want:
+                ok(f"hidden verify skill: {name}: app-facts and the installer both give {want}")
+            else:
+                fail(f"hidden verify skill: {name}: wants {want}, app-facts gives {facts_says}, the installer {installer_says}")
 
 
 # --- one view of the facts, read from the installer's dry run or from app-facts -----------------
@@ -311,16 +364,7 @@ def main():
 
         if UPDATE or "visibility" not in spec or "vars" not in spec:
             continue
-        gh = stand_in_gh(case, spec["visibility"], spec["vars"])
-        # The home's bin/, which the installer copies azread and agent-verify-token from.
-        helpers = os.path.join(T, "helpers")
-        os.makedirs(helpers, exist_ok=True)
-        for h in ("azread", "agent-verify-token"):
-            with open(os.path.join(helpers, h), "w") as f:
-                f.write("#!/usr/bin/env bash\n")
-        r = run([INSTALLER, case, "--dry-run"],
-                env={**ENV, "PATH": f"{gh}:{os.environ['PATH']}", "AGENT_CLONE_ROOT": os.path.join(T, "code"),
-                     "AGENT_HELPERS": helpers})
+        r = dry_run(case, spec["visibility"], spec["vars"])
         if r.returncode:
             fail(f"{case}: the installer's dry run failed", r.stderr)
             continue
@@ -331,6 +375,8 @@ def main():
             detail = "\n".join(f"{k}: installer {json.dumps(want[k])}\n{' ' * len(k)}  app-facts {json.dumps(have[k])}"
                                for k in want if want[k] != have.get(k))
             fail(f"{case}: app-facts disagrees with what the installer renders", detail)
+
+    hidden_skill_cases()
 
     # Reads only the checkout and what it is given: no gh, no network, no token.
     app = checkout("no-gh", os.path.join(FIXTURES, "node"))
