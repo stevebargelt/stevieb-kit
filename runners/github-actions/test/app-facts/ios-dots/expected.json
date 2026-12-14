@@ -1,0 +1,41 @@
+{
+  "visibility": "PUBLIC",
+  "toolchain": {
+    "xcode": {
+      "project": "My.App/My.App.xcodeproj",
+      "scheme": "My.App",
+      "xcode_app": null,
+      "destination": "generic/platform=iOS Simulator"
+    },
+    "node": null,
+    "go": null
+  },
+  "runner": {
+    "default": "macos-26",
+    "macos": "macos-26",
+    "macos_paths": "^My\\.App/|^api\\.v1/",
+    "macos_always": false,
+    "doctor": "ubuntu-latest"
+  },
+  "verify_skills": [],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": false,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [
+    "ios-runner"
+  ],
+  "notes": [
+    "Xcode project found but no workflow names XCODE_APP: the runner's default Xcode is used."
+  ]
+}
