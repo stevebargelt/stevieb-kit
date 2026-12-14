@@ -737,6 +737,14 @@ install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generat
 (( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
 # Its steps around promote.py (promote.sh).
 (( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"
+# The Vercel preview's steps (vercel-preview.sh), for an app with vercel.json.
+[[ -z "$VERCEL_JSON" ]] || install -m 755 "$TEMPLATES/vercel-preview.sh" "$WT/.github/agent-runner/vercel-preview.sh"
+# The bootstrap's steps (vercel-bootstrap.sh), while the app keeps the bootstrap, and gone with it.
+if [[ -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then
+  install -m 755 "$TEMPLATES/vercel-bootstrap.sh" "$WT/.github/agent-runner/vercel-bootstrap.sh"
+elif [[ -f "$WT/.github/agent-runner/vercel-bootstrap.sh" ]]; then
+  git -C "$WT" rm -q .github/agent-runner/vercel-bootstrap.sh
+fi
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The agent workflows join the agent entries already there: agent-checks' workflow_run
 # and issue_comment triggers (by design), and agent-vercel-preview.yml's global Vercel CLI
