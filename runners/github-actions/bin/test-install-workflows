@@ -10,7 +10,8 @@
 #
 # Nothing leaves this machine: the steps' GitHub URL is pointed at a bare repository in a temp
 # directory, and `gh` is a stand-in that writes its arguments to a log. Run it after changing
-# those steps, before bin/install-agent-action. Needs ruby (to read the steps out of the YAML).
+# those steps, before bin/install-agent-action. Needs ruby (to read the steps' wiring out of the
+# YAML).
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -18,11 +19,11 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
-ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
-  File.write(ARGV[1], y["jobs"]["install"]["steps"].find { |s| s["id"] == "move" }["run"])
-  File.write(ARGV[2], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "check" }["run"])
-  File.write(ARGV[3], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "ask" }["run"])' \
-  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/move.sh" "$T/check.sh" "$T/ask.sh" || exit 1
+# agent-install-workflows.yml's steps call staged-copies.sh: install (the move), check and ask.
+# Each runs a copy outside the checkout, as the workflow does.
+cp "$HOME_REPO/templates/agent-runner/staged-copies.sh" "$T/staged-copies.sh"
+for cmd in install check ask; do printf 'exec bash %q %s\n' "$T/staged-copies.sh" "$cmd" > "$T/$cmd.sh"; done
+mv "$T/install.sh" "$T/move.sh"
 # agent-review.yml's scripts (review-hold.sh, the hold rules; review-skill.sh, its code-review
 # skill check; review-enforce.sh, "Enforce the holds"), where the review puts them: RUNNER_TEMP,
 # which is $T here.
@@ -165,6 +166,84 @@ wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
   end' \
   "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
 [[ -z "$wrong" ]] && ok || no "$(echo "$wrong" | paste -sd, -)"
+
+# The steps above run staged-copies.sh as the workflow calls it: a copy in RUNNER_TEMP, read from
+# the default branch for the stale job (never the pull request's nor its base's: a pull request
+# chooses its base, and an agent can push a branch that rewrites the script), and from main's
+# checkout for the install.
+CASE="the workflow's steps call staged-copies.sh, the stale job's read from the default branch"
+: > "$T/step.log"; : > "$T/gh.log"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
+  run = ->(job, id) { (y["jobs"][job]["steps"].find { |s| s["id"] == id } or abort "no step #{job}.#{id}")["run"].strip }
+  { %w[stale check] => "check", %w[stale ask] => "ask", %w[install move] => "install" }.each do |(job, id), cmd|
+    want = %(bash "$RUNNER_TEMP/staged-copies.sh" #{cmd})
+    puts "#{job}.#{id} runs #{run.(job, id).inspect}" unless run.(job, id) == want
+  end
+  { "stale" => %(git show "origin/${DEFAULT_BRANCH}:.github/agent-runner/staged-copies.sh" > "$RUNNER_TEMP/staged-copies.sh"),
+    "install" => %(cp .github/agent-runner/staged-copies.sh "$RUNNER_TEMP/staged-copies.sh") }.each do |job, want|
+    steps = y["jobs"][job]["steps"]
+    i = steps.index { |s| s["run"].to_s.strip.start_with?(want) } or (puts "#{job}: no step #{want}"; next)
+    first = steps.index { |s| s["run"].to_s.include?("staged-copies.sh\" ") }
+    puts "#{job}: the script is read after a step runs it" if first && first < i
+  end
+  read = y["jobs"]["stale"]["steps"].find { |s| s["name"].to_s.start_with?("Read the staged-copy script") } or abort "stale: no read step"
+  want = "${{ github.event.repository.default_branch }}"
+  puts "stale: the read step sets DEFAULT_BRANCH to #{(read["env"] || {})["DEFAULT_BRANCH"].inspect}" unless (read["env"] || {})["DEFAULT_BRANCH"] == want
+  puts "stale: the read step names the base ref" if read["run"].to_s.include?("BASE_REF") || read.to_s.include?("base.ref")
+  ' "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || no "$(echo "$wrong" | paste -sd, -)"
+
+# The stale job's read step, run as the workflow runs it: the default branch's script when it has
+# one; without one (the pull request that installs this workflow) a check that passes, saying so.
+# Never the base branch's: a pull request into a branch an agent pushed must not run that branch's
+# script with the owner's token.
+ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
+  File.write(ARGV[1], y["jobs"]["stale"]["steps"].find { |s| s["name"].to_s.start_with?("Read the staged-copy script") }["run"])' \
+  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/read.sh" || exit 1
+read_step() { # <ref> [base]: runs the read step, then the check it read, at <ref> for a pull
+  # request into [base] (default main) in a repository whose default branch is main; RC is the check's
+  rm -rf "$W/run" "$T/rt"; mkdir -p "$T/rt"; git clone -q "$ORIGIN" "$W/run" 2>/dev/null
+  ( cd "$W/run" && git checkout -q --detach "$(tip "$1")" && export RUNNER_TEMP="$T/rt" BASE_REF="${2:-main}" DEFAULT_BRANCH=main \
+    && bash -e "$T/read.sh" && GITHUB_OUTPUT="$T/out" bash "$RUNNER_TEMP/staged-copies.sh" check ) > "$T/step.log" 2>&1
+  RC=$?
+}
+CASE="the stale job passes, saying why, when the default branch has no staged-copies.sh yet"
+world; : > "$T/gh.log"; read_step feat
+if [[ $RC -ne 0 ]]; then no "exit $RC, wanted 0"
+elif ! grep -q 'no staged-copies.sh on the default branch: this pull request installs it' "$T/step.log"; then no "it does not say why"
+else ok; fi
+
+CASE="the stale job runs the default branch's staged-copies.sh when it has one"
+world; dev git checkout -q main; mkdir -p "$DEV/.github/agent-runner"
+cp "$HOME_REPO/templates/agent-runner/staged-copies.sh" "$DEV/.github/agent-runner/"
+dev git add -A; dev git commit -q -m "install the script"; dev git push -q origin main
+: > "$T/gh.log"; read_step feat
+if ! cmp -s "$T/rt/staged-copies.sh" "$HOME_REPO/templates/agent-runner/staged-copies.sh"; then no "RUNNER_TEMP does not hold the default branch's copy"
+elif ! grep -q 'staged and current: .github/staged-workflows/ci.yml' "$T/step.log"; then no "the check did not run: $(cat "$T/step.log")"
+else ok; fi
+
+# An agent pushes branch `trap`, whose staged-copies.sh is rewritten, then opens a pull request
+# from feat into it. The read must still take main's copy (or, with none, the stand-in), never trap's.
+trap_branch() {
+  dev git checkout -q -b trap main; mkdir -p "$DEV/.github/agent-runner"
+  printf '#!/bin/bash\necho "RAN THE BASE BRANCH COPY"\n' > "$DEV/.github/agent-runner/staged-copies.sh"
+  dev git add -A; dev git commit -q -m "rewrite the script"; dev git push -q origin trap
+}
+CASE="the stale job of a pull request into another branch runs the default branch's copy, not the base's"
+world; dev git checkout -q main; mkdir -p "$DEV/.github/agent-runner"
+cp "$HOME_REPO/templates/agent-runner/staged-copies.sh" "$DEV/.github/agent-runner/"
+dev git add -A; dev git commit -q -m "install the script"; dev git push -q origin main
+trap_branch; : > "$T/gh.log"; read_step feat trap
+if grep -q 'RAN THE BASE BRANCH COPY' "$T/step.log"; then no "it ran the base branch's copy"
+elif ! cmp -s "$T/rt/staged-copies.sh" "$HOME_REPO/templates/agent-runner/staged-copies.sh"; then no "RUNNER_TEMP does not hold the default branch's copy"
+else ok; fi
+
+CASE="the stale job never falls back to the base branch's copy when the default branch has none"
+world; trap_branch; : > "$T/gh.log"; read_step feat trap
+if grep -q 'RAN THE BASE BRANCH COPY' "$T/step.log"; then no "it ran the base branch's copy"
+elif [[ $RC -ne 0 ]]; then no "exit $RC, wanted 0"
+elif ! grep -q 'no staged-copies.sh on the default branch' "$T/step.log"; then no "it does not say why: $(cat "$T/step.log")"
+else ok; fi
 
 # --- The install, on a push to main ---
 
