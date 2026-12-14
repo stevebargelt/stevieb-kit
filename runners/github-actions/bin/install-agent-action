@@ -410,7 +410,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
     VERCEL_ENV="set"
   else
     VERCEL_ENV=missing
-    # Names the workflow can carry as they are (environment: and SOURCE: are plain YAML scalars).
+    # Names the workflow can carry as they are, in its double-quoted environment: and SOURCE:.
     while IFS= read -r e; do
       [[ "$e" != vercel-preview && "$e" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
       s="$(env_names secret list --env "$e" --repo "$REPO" || true)"
@@ -680,8 +680,10 @@ else
 fi
 mkdir -p "$WT/.github/workflows"
 for t in "${AGENT_WORKFLOWS[@]}"; do render "$TEMPLATES/$t" > "$WT/.github/workflows/$t"; done
-# The one-off bootstrap goes once vercel-preview is set (or no environment holds the token to copy).
-if [[ -z "$VERCEL_SOURCE" && -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then
+# The one-off bootstrap goes once vercel-preview reads as set, or the app has no vercel.json. Not
+# merely because no source was found: a gh that cannot list environment secrets (an agent's
+# token) reads every environment as empty, and dropping the bootstrap then would undo it unrun.
+if [[ ( -z "$VERCEL_JSON" || "$VERCEL_ENV" == set ) && -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then
   git -C "$WT" rm -q .github/workflows/agent-vercel-bootstrap.yml
 fi
 # The Kit's baseline coding standards, copied so every run can read them in the app.

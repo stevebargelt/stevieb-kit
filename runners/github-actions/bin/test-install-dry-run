@@ -680,7 +680,7 @@ GH
 fi
 
 # The bootstrap (#150): when vercel-preview is incomplete and another environment holds the
-# app's Vercel token and both IDs (meatgeekv2's Vercel-production, its prod deploy's), the
+# app's Vercel token and both IDs (an app's Vercel-production, its prod deploy's), the
 # installer writes agent-vercel-bootstrap.yml, which copies them into vercel-preview on main, and
 # stops asking the owner to type the token. The gh stand-in reads the repository's environments
 # from folders: $ENVDIR/<environment>/ holding `secrets` and `variables`, one name per line.
@@ -692,7 +692,7 @@ case "$1 $2" in
   "api graphql") echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
   "api repos/owner/vercel/environments") ls "$ENVDIR" ;;
   "api repos/owner/vercel/environments/"*) [ -d "$ENVDIR/${2##*/}" ] || exit 1; echo '{}' ;;
-  "secret list"|"variable list") [ "$3" = --env ] && [ -d "$ENVDIR/$4" ] || exit 1; cat "$ENVDIR/$4/${1}s" 2>/dev/null ;;
+  "secret list"|"variable list") [ -z "${ENV_UNREADABLE:-}" ] && [ "$3" = --env ] && [ -d "$ENVDIR/$4" ] || exit 1; cat "$ENVDIR/$4/${1}s" 2>/dev/null ;;
   *) exit 1 ;;
 esac
 GH
@@ -709,7 +709,7 @@ source_dry_run() { # environment specs... -> $T/source.txt
   envdir "$T/envs" "$@"
   ENVDIR="$T/envs" PATH="$T/source-env-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" vercel --dry-run > "$T/source.txt" 2> "$T/source.err"
 }
-# The golden file for an app with a source environment: meatgeekv2's case, IDs kept as secrets.
+# The golden file for an app with a source environment, its IDs kept as secrets.
 mkdir -p "$GOLDEN/source-env"
 if ! source_dry_run "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:"; then
   echo "FAIL  source environment: the dry run failed"; sed 's/^/        /' "$T/source.err"; FAILED=1
@@ -730,8 +730,10 @@ if (( ! UPDATE )); then
     echo "FAIL  bootstrap: agent-vercel-bootstrap.yml is not written for an app with a source environment"; FAILED=1
   elif [[ -n "$bad" ]]; then
     echo "FAIL  bootstrap: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
-  elif ! grep -qx '    environment: Vercel-production' <<<"$boot" || ! grep -qx '          SOURCE: Vercel-production' <<<"$boot"; then
+  elif ! grep -qx '    environment: "Vercel-production"' <<<"$boot" || ! grep -qx '          SOURCE: "Vercel-production"' <<<"$boot"; then
     echo "FAIL  bootstrap: the fill job does not run in the detected environment Vercel-production"; FAILED=1
+  elif [[ "$(awk '/^  [a-z]+:$/ {job = $1} /^    if: / {print job " " $0}' <<<"$boot")" != "check:     if: github.ref_name == github.event.repository.default_branch"$'\n'"fill:     if: needs.check.outputs.complete != 'true'" ]]; then
+    echo "FAIL  bootstrap: check does not run only on the default branch, or fill not only while check reads vercel-preview incomplete"; FAILED=1
   elif [[ "$(awk '/^on:$/ {on = 1; next} /^[a-z]/ {on = 0} on' <<<"$boot")" != "  push:"$'\n'"    branches: [main]"$'\n'"  workflow_dispatch:" ]]; then
     echo "FAIL  bootstrap: it does not run on push to main and by hand only"; FAILED=1
   elif grep -q '^environment vercel-preview: .*Run, with the IDs' "$g" || grep -q '^  gh secret set VERCEL_TOKEN' "$g" \
@@ -842,6 +844,13 @@ GH
                && grep -qx "VERCEL_PROJECT_ID=prj_1" "$3/values" && grep -q "^gh api -X PUT repos/owner/vercel/environments/vercel-preview" "$3/calls"' _ "$rc" "$TOK" "$T/fill-envs"
     run_step "$T/check.sh" GH_TOKEN=pat
     fill_case "a filled vercel-preview reads as complete" grep -qx 'complete=true' "$T/step-output"
+    # A refused read fails check, naming the scopes, so fill never enters the source environment.
+    run_step "$T/check.sh" GH_TOKEN=pat GH_FAIL=read; rc=$?
+    fill_case "check fails on a refused read instead of reading it as incomplete" \
+      bash -c '(( $1 != 0 )) && [[ ! -s "$2" ]] && grep -q "could not read the environment vercel-preview" "$3" && grep -qF "\"Secrets\" and \"Environments\"" "$3"' _ "$rc" "$T/step-output" "$T/step.out"
+    run_step "$T/check.sh" GH_TOKEN=; rc=$?
+    fill_case "check fails without WORKFLOW_INSTALL_TOKEN" \
+      bash -c '(( $1 != 0 )) && [[ ! -s "$2" ]] && grep -q "WORKFLOW_INSTALL_TOKEN secret is not set" "$3"' _ "$rc" "$T/step-output" "$T/step.out"
     # A token already there is left alone; only the missing variables are set.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs/vercel-preview"; echo VERCEL_TOKEN > "$T/fill-envs/vercel-preview/secrets"; : > "$T/fill-envs/vercel-preview/variables"
     run_step "$T/fill.sh" "${fill_env[@]}"; rc=$?
@@ -887,8 +896,16 @@ GH
     git -C "$T/origins/vercel.git" ls-tree --name-only ci/agent-runner .github/workflows/ 2>/dev/null
   }
   first="$(drop_install "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
-  # The pull request merges, so main has the bootstrap; then it fills vercel-preview.
+  # The pull request merges, so main has the bootstrap. An install whose gh cannot list
+  # environment secrets (403) sees no source, but must not drop the bootstrap before it ran.
   git -C "$T/origins/vercel.git" update-ref refs/heads/main refs/heads/ci/agent-runner 2>/dev/null
+  unreadable="$(ENV_UNREADABLE=1 drop_install "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
+  if grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$unreadable"; then
+    echo "ok    bootstrap kept: an install that cannot read environment secrets keeps it"
+  else
+    echo "FAIL  bootstrap kept: an install that cannot read environment secrets dropped the bootstrap"; sed 's/^/        /' <<<"$unreadable"; FAILED=1
+  fi
+  # Then the bootstrap fills vercel-preview.
   second="$(drop_install "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
   if ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$first"; then
     echo "FAIL  bootstrap drop: the install did not write the bootstrap while vercel-preview was incomplete"; sed 's/^/        /' <<<"$first"; FAILED=1
