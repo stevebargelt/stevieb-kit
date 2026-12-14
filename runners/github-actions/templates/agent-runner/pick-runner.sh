@@ -30,12 +30,11 @@ if [[ -n "${MACOS_RUNNER:-}" && "$kind" == pr ]]; then
   else
     runner=$MACOS_RUNNER   # the diff is too large to list: assume iOS
   fi
-  [[ "${MACOS_ALWAYS:-}" != true ]] || runner=$MACOS_RUNNER
 elif [[ -n "${MACOS_RUNNER:-}" ]]; then
   text=$(gh api "repos/$REPO/issues/$n" --jq '[.title, (.body // ""), (.labels[].name)] | join("\n")')
   text+=$'\n'$(gh api "repos/$REPO/issues/$n/comments" --paginate --jq '.[].body')
   paths="${MACOS_PATHS:-}"
   grep -qiE "${paths:+${paths//^/}|}$MACOS_WORDS" <<<"$text" && runner=$MACOS_RUNNER || true
-  [[ "${MACOS_ALWAYS:-}" != true ]] || runner=$MACOS_RUNNER
 fi
+[[ -z "${MACOS_RUNNER:-}" || "${MACOS_ALWAYS:-}" != true ]] || runner=$MACOS_RUNNER
 echo "$runner"
