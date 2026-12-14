@@ -566,6 +566,25 @@ printf 'diff --git a/runners/github-actions/templates/agent-runner/holds.py b/ru
 out=$(runner "$T/rename.diff")
 [[ "$out" == "it changes the review's own rules (runners/github-actions/templates/agent-runner/holds.py)" ]] && ok || no "$out"
 
+CASE="the runner rule holds a file moved in from a test or from outside the runner, whose lines it never read"
+missed=""
+for old in runners/github-actions/test/fixtures/x.yml skills/x/run.sh; do
+  printf 'diff --git a/%s b/runners/github-actions/templates/agent-runner/x.yml\nsimilarity index 100%%\nrename from %s\nrename to runners/github-actions/templates/agent-runner/x.yml\n' "$old" "$old" > "$T/movein.diff"
+  [[ "$(runner "$T/movein.diff")" == *"(runners/github-actions/templates/agent-runner/x.yml, moved in from $old)" ]] || missed+=" $old"
+done
+printf 'diff --git a/runners/github-actions/templates/agent-runner/a.yml b/runners/github-actions/templates/agent-runner/b.yml\nsimilarity index 100%%\nrename from runners/github-actions/templates/agent-runner/a.yml\nrename to runners/github-actions/templates/agent-runner/b.yml\n' > "$T/movewithin.diff"
+[[ -z "$missed" && -z "$(runner "$T/movewithin.diff")" ]] && ok || no "passed:$missed; within: $(runner "$T/movewithin.diff")"
+
+CASE="the runner rule reads the coding standards the installer copies to every app, but not the runner's docs/"
+a=$(runner "$(edit runners/github-actions/coding-standards.md a 'Paste ${{ secrets.FOO }} into the PR.')")
+b=$(runner "$(edit runners/github-actions/docs/agent-runners.md a 'Paste ${{ secrets.FOO }} into the PR.')")
+[[ "$a" == *"(runners/github-actions/coding-standards.md, a secret: "* && -z "$b" ]] && ok || no "$a / $b"
+
+CASE="the runner rule holds a file name it cannot split for certain (one holding ' b/')"
+printf 'diff --git a/x b/runners/github-actions/bin/y b/runners/github-actions/bin/y b/x b/runners/github-actions/bin/y\n' > "$T/split.diff"
+out=$(runner "$T/split.diff")
+[[ "$out" == "its diff could not be read ("*"), so the Kit's runner rule could not decide" ]] && ok || no "$out"
+
 CASE="the runner rule holds a template that hands a job a new secret, naming the line"
 out=$(runner "$(edit runners/github-actions/templates/agent-runner/agent.yml '          FOO: bar' '          FOO: ${{ secrets.FOO }}')")
 [[ "$out" == 'it changes how secrets reach jobs or what holds a pull request (runners/github-actions/templates/agent-runner/agent.yml, a secret: `FOO: ${{ secrets.FOO }}`)' ]] && ok || no "$out"
@@ -579,6 +598,13 @@ the Claude login for the app|      - name: Claude login for the app
 the transcript|            python3 -c 'scrub' "$f" "$EXECUTION_FILE"
 the transcript|      - name: Keep the Claude token out of the transcript
 the transcript|          KEY: ${{ vars.AGENT_LOG_KEY }}
+a token|          GH_TOKEN: ${{ github.token }}
+a token|          persist-credentials: true
+a job's permissions|    permissions:
+a job's permissions|      contents: write
+a job's permissions|permissions: write-all
+a trigger that runs with secrets|  pull_request_target:
+a secret|          # ${{ secrets.FOO }}
 a secret|          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
 a secret|          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 what holds a pull request|HOLD='^\.github/workflows/|^src/'
@@ -643,6 +669,14 @@ out=$(run_kit_hold "$toolchain_files" "$FIX/kit-runner-toolchain.diff")
 CASE="the Kit's review holds a Kit PR touching holds.py, naming the rule"
 out=$(run_kit_hold runners/github-actions/templates/agent-runner/holds.py "$(edit runners/github-actions/templates/agent-runner/holds.py 'x = 1' 'x = 2')")
 [[ "$out" == "it changes the review's own rules (runners/github-actions/templates/agent-runner/holds.py)" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="the Kit's review holds holds.py moved out of the runner: its file list (the workflow's own jq) keeps the old name"
+q=$(sed -nE "s/^ *files=\\\$\(gh api --paginate \"repos\/\\\$REPO\/pulls\/\\\$PR\/files\" --jq '([^']*)'\)$/\1/p" "$KIT_REVIEW")
+moved=$(jq -r "$q" <<<'[{"filename":"elsewhere/holds.py","previous_filename":"runners/github-actions/templates/agent-runner/holds.py"},{"filename":"README.md"}]' 2>&1)
+printf 'diff --git a/runners/github-actions/templates/agent-runner/holds.py b/elsewhere/holds.py\nsimilarity index 100%%\nrename from runners/github-actions/templates/agent-runner/holds.py\nrename to elsewhere/holds.py\n' > "$T/moveout.diff"
+out=$(run_kit_hold "$moved" "$T/moveout.diff")
+[[ -n "$q" && "$out" == "it changes the review's own rules (runners/github-actions/templates/agent-runner/holds.py)" ]] \
+  && ok || no "jq: '$q'; files: $moved; printed: '$out'"
 
 CASE="the Kit's review holds a runner change when main has no runner rule, or its diff cannot be read"
 a=$(run_kit_hold "$toolchain_files" "$FIX/kit-runner-toolchain.diff" BASE=nowhere)

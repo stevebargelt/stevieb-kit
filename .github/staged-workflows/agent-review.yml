@@ -142,8 +142,9 @@ jobs:
           [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
           ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
-          # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100.
-          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+          # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100. A
+          # renamed file counts under its old name too, so moving a file out of a held path holds.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
           held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
           # A runner change (the Kit's issue #139, gate 3; docs/adr/0008) merges after review and a
@@ -311,10 +312,10 @@ jobs:
             5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`.
                Then run `gh pr merge ${{ github.event.pull_request.number }} --auto --squash`, so it merges itself once the
                required checks pass, only if all of these hold for the body as it now stands: the owner section says
-               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Kit's runner rule
+               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, when the pull request
+               changes `runners/github-actions/` or `.github/agent-runner/` the Kit's runner rule prints nothing
                (`gh pr diff ${{ github.event.pull_request.number }} > /tmp/pr.diff`, then
-               `git show origin/${{ github.event.pull_request.base.ref }}:.github/agent-runner/kit-runner-holds.py | python3 - --diff /tmp/pr.diff`)
-               prints nothing when it changes `runners/github-actions/` or `.github/agent-runner/`, the review you posted in
+               `git show origin/${{ github.event.pull_request.base.ref }}:.github/agent-runner/kit-runner-holds.py | python3 - --diff /tmp/pr.diff`), the review you posted in
                step 2 has both `### Standards` and `### Spec` headings, and the repository's auto-merge rule allows
                it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). Otherwise leave it: the
                workflow adds `needs-owner` and comments the owner's steps.
