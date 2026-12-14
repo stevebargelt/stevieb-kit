@@ -364,7 +364,7 @@ if (( ! UPDATE )); then
   if grep -qF "$note" "$GOLDEN/node.txt"; then
     echo "FAIL  hidden verify skill: the node golden file already has the note"; FAILED=1
   else
-    original="$(cat "$skill_md")"
+    cp "$skill_md" "$T/verify-node-SKILL.md"
     # Each case: want (note | none), its name, its SKILL.md.
     while IFS='|' read -r want name content; do
       if out="$(hidden_dry_run "$content")"; then
@@ -381,10 +381,14 @@ if (( ! UPDATE )); then
 note|plain flag|---\nname: verify-node\ndisable-model-invocation: true\n---\n# Verify node\n
 note|quoted flag with a comment|---\nname: verify-node\ndisable-model-invocation: "true"  # hidden\n---\n# Verify node\n
 note|CRLF file|---\r\nname: verify-node\r\ndisable-model-invocation: true\r\n---\r\n# Verify node\r\n
+note|capitalised flag|---\nname: verify-node\ndisable-model-invocation: True\n---\n# Verify node\n
+note|single-quoted upper-case flag|---\nname: verify-node\ndisable-model-invocation: 'TRUE'\n---\n# Verify node\n
+none|true with a hash and no space (a string)|---\nname: verify-node\ndisable-model-invocation: true#x\n---\n# Verify node\n
+none|mismatched quotes|---\nname: verify-node\ndisable-model-invocation: "true'\n---\n# Verify node\n
 none|false flag|---\nname: verify-node\ndisable-model-invocation: false\n---\n# Verify node\n
 none|flag below the frontmatter|---\nname: verify-node\n---\ndisable-model-invocation: true\n
 CASES
-    printf '%s\n' "$original" > "$skill_md" \
+    cp "$T/verify-node-SKILL.md" "$skill_md" \
       && (cd "$T/code/node" && git commit -qam restore && git push -q origin main) \
       || { echo "FAIL  hidden verify skill: could not put the node fixture's skill back"; FAILED=1; }
   fi
