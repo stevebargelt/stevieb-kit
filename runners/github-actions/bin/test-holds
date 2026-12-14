@@ -215,6 +215,13 @@ CASE="fix-lines counts only the branch's own commits, not main's that a merge br
 n=$(cd "$R" && python3 "$HOLDS" fix-lines "$start" HEAD)
 [[ "$n" == 60 ]] && ok || no "fix-lines after a merge of main: '$n'"
 
+CASE="fix-lines --repo (GitHub's commits API, as the merge job reads it) counts the same 60 after that merge, and fails when <since> is not on the first-parent line"
+mkdir -p "$T/commits-gh"; printf '#!/usr/bin/env bash\nsource "%s/api/commit"\n' "$T" > "$T/commits-gh/gh"; chmod +x "$T/commits-gh/gh"
+head_sha=$(git -C "$R" rev-parse HEAD); side_sha=$(git -C "$R" rev-parse side)
+n=$(PATH="$T/commits-gh:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$head_sha")
+PATH="$T/commits-gh:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$side_sha" "$head_sha" >/dev/null 2>&1 && rc=0 || rc=$?
+[[ "$n" == 60 && $rc != 0 ]] && ok || no "fix-lines --repo after a merge of main: '$n'; off the first-parent line: exit $rc"
+
 CASE="agent-review runs a second review when the fixes pass the limit, and no longer holds the first review's fixes"
 wiring=$(cat "$REVIEW" "$TPL/review-fixes.sh" "$TPL/review-hold.sh")
 grep -q '(( fixed > REVIEW_FIX_LINES )) || exit 0' <<<"$wiring" \
@@ -752,13 +759,14 @@ replay() {
   printf '%s\n' "$files" > "$T/gh/files"; rm -f "$T/rt/skill-used" "$T/rt/skill-skipped" "$T/rt/first-review-clean"
   : > "$T/out"; : > "$T/summary"
   for c in "$@"; do [[ "$(guard "$c")" == 2 ]] || (PATH="$S2:$PATH"; eval "$c") >/dev/null; done
-  # The review job's "words" step: the clean file becomes the merge job's FIRST_CLEAN.
+  # The review job's "words" step: the clean file becomes the merge job's FIRST_CLEAN, and the
+  # head the review ended on its REVIEWED_HEAD.
   local first=""; [[ "$(cat "$T/rt/first-review-clean" 2>/dev/null)" != clean ]] || first=clean
   (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S2:$S:$PATH" M="$M" GH_DIR="$T/gh" HEAD_OID=feedc0de \
     TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
     REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" REVIEW_SINCE=2026-12-14T15:00:00Z \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" "${vars[@]}" bash -c '
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de "${vars[@]}" bash -c '
       bash "$RUNNER_TEMP/../review-skill.sh" >/dev/null || exit 1
       bash "$RUNNER_TEMP/review-enforce.sh" || exit 1
       if grep -q "^merge=true$" "$GITHUB_OUTPUT"; then

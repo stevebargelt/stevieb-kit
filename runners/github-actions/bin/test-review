@@ -426,11 +426,13 @@ CURL
 chmod +x "$T/sysbin/curl"
 jq -r '.review.steps[] | select(.id == "words") | .run' <<<"$jobs" > "$T/words.sh"
 : > "$T/words.out"
-HOME="$RH/home" PATH="$RH/home/.local/bin:$T/sysbin:/usr/bin:/bin" RUNNER_TEMP="$RH/temp" GITHUB_OUTPUT="$T/words.out" bash -eo pipefail "$T/words.sh"
-first_clean=$(sed -n 's/^first=//p' "$T/words.out")
+# The review's checkout, where the reviewer's last commit is HEAD: the words step passes that on.
+git init -q "$RH/work" && git -C "$RH/work" -c user.name=t -c user.email=t@t commit -q --allow-empty -m fix
+(cd "$RH/work" && HOME="$RH/home" PATH="$RH/home/.local/bin:$T/sysbin:/usr/bin:/bin" RUNNER_TEMP="$RH/temp" GITHUB_OUTPUT="$T/words.out" bash -eo pipefail "$T/words.sh")
+first_clean=$(sed -n 's/^first=//p' "$T/words.out"); reviewed_head=$(sed -n 's/^head=//p' "$T/words.out")
 # The merge job: a new runner with its own HOME and RUNNER_TEMP. Its env is the job's own, with the
 # review job's outputs (`needs.review.outputs.*`) put in as the runner would.
-declare -A outputs=([claude]=success [second]=skipped [review-start]=feedc0de [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean")
+declare -A outputs=([claude]=success [second]=skipped [review-start]=feedc0de [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]=feedc0de)
 mapfile -t job_env < <(jq -r '.merge.env | to_entries[] | "\(.key)=\(.value)"' <<<"$jobs")
 menv=()
 for kv in "${job_env[@]}"; do
@@ -451,10 +453,17 @@ mstep() {  # mstep <id or name>: one merge-job step, as the runner runs it on th
 mstep scripts; dir=$(sed -n 's/^dir=//p' "$T/merge.out")
 mstep "Enforce the holds" REVIEW_SCRIPTS="$dir"; head_sha=$(sed -n 's/^head=//p' "$T/merge.out")
 grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" HEAD_SHA="$head_sha"
-[[ "$first_clean" == clean && "$dir" == "$MH/temp/"* && ! -s "$T/planted.log" ]] \
+[[ "$first_clean" == clean && "$reviewed_head" == "$(git -C "$RH/work" rev-parse HEAD)" && "$dir" == "$MH/temp/"* && ! -s "$T/planted.log" ]] \
   && grep -qx 'gh pr merge 7 --repo o/r --auto --squash --match-head-commit feedc0de' "$T/gh.log" \
   && grep -q 'gh api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/agent-runner/review-rules.sh' "$T/gh.log" \
-  && ok || no "first-clean: '$first_clean'; dir: '$dir'; planted: $(cat "$T/planted.log"); $(cat "$T/merge.out" "$T/merge.log" "$T/gh.log")"
+  && ok || no "first-clean: '$first_clean'; reviewed head: '$reviewed_head'; dir: '$dir'; planted: $(cat "$T/planted.log"); $(cat "$T/merge.out" "$T/merge.log" "$T/gh.log")"
+
+CASE="a push that lands between the review job and the merge job (outside the lock) is not merged: it waits for the owner"
+: > "$T/gh.log"; : > "$T/summary"
+mstep "Merge when nothing holds" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?
+(( rc != 0 )) && ! grep -q 'pr merge 7' "$T/gh.log" && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+  && grep -q 'head moved to feedc0de after the review ended on 0ldc0de' "$T/summary" \
+  && ok || no "rc: $rc; $(cat "$T/gh.log" "$T/summary")"
 
 CASE="the same gh planted on the merge runner would run: the case above can see a planted gh"
 printf '#!/bin/sh\necho "PLANTED-GH $*" >> "%s/planted.log"\nexit 1\n' "$T" > "$MH/home/.local/bin/gh"; chmod +x "$MH/home/.local/bin/gh"
