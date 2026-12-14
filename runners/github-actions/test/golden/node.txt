@@ -265,9 +265,8 @@ jobs:
                and listed in the pull request.
                Then prove it in the real app, not only by its tests, with the repository's verify skill
                `verify-node` (.claude/skills/verify-node/SKILL.md).
-               Load it with the Skill tool, or read its SKILL.md when the Skill tool does not list it, and say
-               which of the two loaded it in the Evidence (`verify: skill loaded by the Skill tool`, or
-               `verify: skill loaded by reading SKILL.md`). Before you open the pull request, drive every behaviour the issue adds or fixes that a
+               Load it with the Skill tool, which lists the repository's .claude/skills.
+               Before you open the pull request, drive every behaviour the issue adds or fixes that a
                User would notice, following the skill's feature map, and only the features the diff touches.
                When such a behaviour is not in the feature map, or a handle the map names no longer exists, add
                the Evidence line `verify: map drift, <feature>` (the weekly verify upkeep reads it and fixes the map).
@@ -1079,8 +1078,8 @@ jobs:
                nothing, the author's checks stand; don't run the repository's full pre-push check again. Reply to each inline comment with what you
                changed, or why it needs no change. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.
                Then, on the final head (after your own fixes), run the verify skill's journeys again for the
-               features the diff touches: load it with the Skill tool, or read its SKILL.md when the Skill tool does
-               not list it. Install what its Launch section says this runner needs, and only that; follow its
+               features the diff touches: load it with the Skill tool, which lists the repository's
+               .claude/skills. Install what its Launch section says this runner needs, and only that; follow its
                Doctor, Cleanup and isolation rules; never drive the owner's own instance; keep it under about
                10 minutes. A journey that passed for the author and fails for you is a finding: fix it as above.
                When a behaviour you drive is not in the feature map, or a handle the map names no longer exists,
@@ -1392,8 +1391,8 @@ jobs:
                Never run `az` itself, `terraform apply` or `supabase`, and never deploy. Keep the pull request body's
                sections true to the code as it now stands.
                When you pushed, your head is the final one: run the verify skill, `verify-node` (.claude/skills/verify-node/SKILL.md), again for the
-               features your fixes touch. Load it with the Skill tool, or read its SKILL.md when the Skill tool does
-               not list it; install only what its Launch section says this runner needs; follow its Doctor, Cleanup
+               features your fixes touch. Load it with the Skill tool, which lists the repository's
+               .claude/skills; install only what its Launch section says this runner needs; follow its Doctor, Cleanup
                and isolation rules; never drive the owner's own instance; keep it under about 10 minutes. Copy the
                evidence into `${{ runner.temp }}/agent-evidence/` (uploaded as the artifact
                `agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, readable by anyone who can read the
