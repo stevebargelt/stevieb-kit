@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """app-facts: everything an app differs by, as data (the Kit's #162, #164).
 
-    app-facts.py <checkout> [--visibility PUBLIC|PRIVATE] [--vars <file>] [--var NAME=VALUE ...]
+    app-facts.py <checkout> [--visibility PUBLIC|PRIVATE|INTERNAL] [--vars <file>] [--var NAME=VALUE ...]
 
-Reads only the checkout (its tracked files, or every file when it is not a git work tree) and
+Reads only the checkout (its tracked files, or every file when it is not a git work tree; a
+symlink is never followed) and
 the repository's variables it is given: --vars is a JSON object of them (a workflow's
 `${{ toJSON(vars) }}`), --var adds one. A variable not given is unset, once any is given. It calls
 no API and needs no token. It prints one JSON object:
 
-  visibility           PUBLIC or PRIVATE, as given
+  visibility           PUBLIC, PRIVATE or INTERNAL, as given (INTERNAL runs as PRIVATE does)
   toolchain            what to set up: xcode, node and go, each null when the app has none
   runner               the default runner, the macOS runner and the paths that pick it, whether
                        all work runs on macOS, and the verify Doctor's runner
@@ -26,9 +27,11 @@ no API and needs no token. It prints one JSON object:
   rules                the rules an agent run is told about its app, by name
   notes                what the owner should know, as the installer prints them
 
-A fact it cannot work out from what it was given is {"unknown": "<why>"}, never a guess: without
---visibility, the runner of an app with an Xcode project or the macOS opt-in; without any
-variables, the opt-ins, Azure, the runner and the rules.
+A fact it cannot work out from what it was given is {"unknown": "<why>"}, never a guess, and so is
+every fact that rests on it: without --visibility, the runner, rules and notes of an app with an
+Xcode project or AGENT_RUNNER=macos, and that opt-in; without any variables, the opt-ins, Azure,
+the runner, the rules and the notes. A file name that is not valid UTF-8 is printed with U+FFFD in
+place of what was not.
 
 The installer (bin/install-agent-action) works out the same facts from the app's default branch;
 bin/test-app-facts proves the two agree on every fixture.
@@ -60,14 +63,15 @@ class Checkout:
         git = subprocess.run(["git", "-C", self.root, "ls-files", "-z"], capture_output=True)
         inside = subprocess.run(["git", "-C", self.root, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
         if git.returncode == 0 and inside.stdout.strip() == os.path.realpath(self.root):
-            names = [n.decode() for n in git.stdout.split(b"\0") if n]
+            # A name that is not valid UTF-8 stays readable: surrogateescape, as the file system does.
+            names = [os.fsdecode(n) for n in git.stdout.split(b"\0") if n]
         else:
             names = []
             for d, dirs, files in os.walk(self.root):
                 dirs[:] = [x for x in dirs if x != ".git"]
                 names += [os.path.relpath(os.path.join(d, f), self.root) for f in files]
         # git ls-tree's order, which the installer reads in.
-        return sorted(names, key=lambda n: n.encode())
+        return sorted(names, key=os.fsencode)
 
     def has(self, pattern):
         return any(re.search(pattern, f) for f in self.files)
@@ -76,8 +80,14 @@ class Checkout:
         return next((f for f in self.files if re.search(pattern, f)), None)
 
     def read(self, name):
+        """The file's text, or "" when it is not a file inside the checkout: a symlink is never
+        followed (the installer reads its blob, the link's target, not what it points to)."""
+        path = os.path.join(self.root, name)
+        inside = os.path.realpath(path).startswith(os.path.realpath(self.root) + os.sep)
+        if os.path.islink(path) or not inside:
+            return ""
         try:
-            with open(os.path.join(self.root, name), encoding="utf-8", errors="replace") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 return f.read()
         except OSError:
             return ""
@@ -90,6 +100,37 @@ def env_value(text, name, pattern=r"([^'\" #]+)"):
         if m:
             return m.group(1)
     return ""
+
+
+def ere_escape(text):
+    """text as a literal in an extended regex, escaped as the installer escapes it."""
+    return re.sub(r"[][\\.^$|?*+(){}]", lambda m: "\\" + m.group(0), text)
+
+
+def clean(value):
+    """value with every string made valid UTF-8: a name that was not shows U+FFFD where it was not."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    if isinstance(value, dict):
+        return {k: clean(v) for k, v in value.items()}
+    return value
+
+
+def workflow_name(line):
+    """The name a `name:` line gives, as the installer's sed reads it, or None. The same as
+    re.match(r"^name:\\s*['"]?([^'"]*)['"]?\\s*$", line), read in one pass: that regex backtracks
+    through runs of spaces, and a few thousand of them took it half a minute."""
+    m = re.match(r"name:\s*", line)
+    if not m:
+        return None
+    start = m.end() + (line[m.end():m.end() + 1] in ("'", '"'))
+    end = start
+    while end < len(line) and line[end] not in "'\"":
+        end += 1
+    after = end + (end < len(line))
+    return line[start:end] if re.fullmatch(r"\s*", line[after:]) else None
 
 
 def dirname(path):
@@ -123,7 +164,7 @@ def facts(root, visibility=None, variables=None):
                 notes.append("Xcode project found but no workflow names XCODE_APP: the runner's default Xcode is used.")
             sim = env_value(workflows, "IOS_SIMULATOR", r"([^'\"#]*[^'\" #])")
             dest = f"platform=iOS Simulator,name={sim},OS=latest" if sim else "generic/platform=iOS Simulator"
-            proj = re.match(r"^.*\.xcodeproj/", c.first(r"\.xcodeproj/")).group(0).rstrip("/")
+            proj = re.match(r"(?s)^.*\.xcodeproj/", c.first(r"\.xcodeproj/")).group(0).rstrip("/")
             xcdir = dirname(proj)
             if xcdir == ".":
                 xcdir = dirname(c.first(r"\.swift$") or "")
@@ -132,10 +173,11 @@ def facts(root, visibility=None, variables=None):
                 if re.search(r"/agent[^/]*\.ya?ml$", f):
                     continue
                 wf = c.read(f)
-                if not re.search(rf"^\s*-\s*['\"]?{xcdir}/\*\*", wf, re.M):
+                if not re.search(rf"^\s*-\s*['\"]?{re.escape(xcdir)}/\*\*", wf, re.M):
                     continue
                 paths += re.findall(r"^\s*-\s*['\"]?([^'\" ]+)/\*\*['\"]?\s*$", wf, re.M)
-            macos_paths = "|".join("^" + p.replace(".", "\\.") + "/" for p in sorted(set(p for p in paths if p)))
+            # Code point order, which the installer's `LC_ALL=C sort` gives on Linux and macOS alike.
+            macos_paths = "|".join("^" + ere_escape(p) + "/" for p in sorted(set(p for p in paths if p)))
             xcode = {"project": proj, "scheme": os.path.basename(proj)[: -len(".xcodeproj")],
                      "xcode_app": app, "destination": dest}
         else:
@@ -144,13 +186,18 @@ def facts(root, visibility=None, variables=None):
     # --- the macOS opt-in ---------------------------------------------------------------------
     macos_all = False
     opt_ins = None
+    # Why the notes cannot be worked out: a note the installer would print rests on an unknown.
+    notes_unknown = no_vis if c.has(r"\.xcodeproj/") and visibility is None else None
     if var is None:
         runner_unknown = runner_unknown or no_vars
+        notes_unknown = notes_unknown or no_vars
     else:
         wanted = var("AGENT_RUNNER")
         if wanted == "macos":
             if visibility is None:
                 runner_unknown = no_vis
+                notes_unknown = no_vis
+                macos_all = unknown(no_vis)
             elif visibility == "PUBLIC":
                 macos_all = True
             else:
@@ -162,7 +209,7 @@ def facts(root, visibility=None, variables=None):
     if runner_unknown:
         runner = unknown(runner_unknown)
     else:
-        on_mac = bool(isinstance(xcode, dict) and xcode) or macos_all
+        on_mac = bool(isinstance(xcode, dict) and xcode) or macos_all is True
         runner = {"default": MACOS if on_mac else LINUX, "macos": MACOS if on_mac else None,
                   "macos_paths": macos_paths, "macos_always": macos_all,
                   "doctor": MACOS if macos_all else LINUX}
@@ -202,7 +249,7 @@ def facts(root, visibility=None, variables=None):
         if len(mods) > 1:
             notes.append(f"Go version taken from {mods[0]}; the app has several go.mod files.")
 
-    if not node and not go and not (isinstance(xcode, dict) and xcode and not is_unknown(xcode)):
+    if not node and not go and not xcode:
         notes.append("No Node or Go found: the workflows set up no toolchain.")
 
     # --- holds, Terraform, mutation -----------------------------------------------------------
@@ -237,7 +284,7 @@ def facts(root, visibility=None, variables=None):
                   "source_env": unknown("read from the repository's GitHub environments, which app facts is not given")}
 
     # --- the dev deploy -----------------------------------------------------------------------
-    names = [m.group(1) for m in (re.match(r"""^name:\s*['"]?([^'"]*)['"]?\s*$""", l) for l in workflows.splitlines()) if m]
+    names = [n for n in map(workflow_name, workflows.splitlines()) if n is not None]
     deploy = next((n for n in names if re.search(r"deploy.*dev|dev.*deploy", n, re.I)), None)
 
     # --- verify skills ------------------------------------------------------------------------
@@ -268,7 +315,7 @@ def facts(root, visibility=None, variables=None):
         rules = []
         if runner["macos_paths"]:
             rules.append("ios-runner")
-        if macos_all:
+        if macos_all is True:
             rules.append("macos-all-work")
         if azure["reader"]:
             rules.append("azure-read")
@@ -293,20 +340,20 @@ def facts(root, visibility=None, variables=None):
         "opt_ins": opt_ins if opt_ins is not None else unknown(no_vars),
         "azure": azure,
         "rules": rules,
-        "notes": notes,
+        "notes": unknown(notes_unknown) if notes_unknown else notes,
     }
 
 
 def main(argv):
     args = argv[1:]
     root, visibility, variables = None, None, None
-    usage = "usage: app-facts.py <checkout> [--visibility PUBLIC|PRIVATE] [--vars <file>] [--var NAME=VALUE ...]"
+    usage = "usage: app-facts.py <checkout> [--visibility PUBLIC|PRIVATE|INTERNAL] [--vars <file>] [--var NAME=VALUE ...]"
     while args:
         a = args.pop(0)
         if a == "--visibility" and args:
             visibility = args.pop(0).upper()
-            if visibility not in ("PUBLIC", "PRIVATE"):
-                print(f"app-facts: --visibility is PUBLIC or PRIVATE, not {visibility}", file=sys.stderr)
+            if visibility not in ("PUBLIC", "PRIVATE", "INTERNAL"):
+                print(f"app-facts: --visibility is PUBLIC, PRIVATE or INTERNAL, not {visibility}", file=sys.stderr)
                 return 2
         elif a == "--vars" and args:
             with open(args.pop(0)) as f:
@@ -326,7 +373,7 @@ def main(argv):
     if root is None or not os.path.isdir(root):
         print(usage, file=sys.stderr)
         return 2
-    json.dump(facts(root, visibility, variables), sys.stdout, indent=2)
+    json.dump(clean(facts(root, visibility, variables)), sys.stdout, indent=2)
     print()
     return 0
 
