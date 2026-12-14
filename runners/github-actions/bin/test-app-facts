@@ -211,6 +211,19 @@ RULES = [("ios-runner", "${{ steps.notes.outputs.text }}"), ("macos-all-work", "
          ("vercel-preview", "Web changes are proven on a Vercel preview"), ("claude-login", "with-claude-login <command>")]
 
 
+def bypass_view(s):
+    held, secrets = [], set()
+    for name, wf in s.items():
+        if not name.startswith(".github/workflows/"):
+            continue
+        for job in (yaml.safe_load(wf).get("jobs") or {}).values():
+            for st in job.get("steps") or []:
+                if st.get("name") == "Vercel preview bypass":
+                    held.append(name[len(".github/workflows/"):])
+                    secrets |= set(re.findall(r"secrets\.(\w+)", str(st.get("env"))))
+    return [sorted(secrets), sorted(set(held))] if held else None
+
+
 def installer_view(text):
     s = sections(text)
     agent = yaml.safe_load(s[".github/workflows/agent.yml"])
@@ -250,6 +263,8 @@ def installer_view(text):
         "dev_deploy": run_on[0],
         "vercel": vercel,
         "vercel_config": next((m.group(1) for m in re.finditer(r"^note: Vercel app \(([^)]*)\):", text, re.M)), None),
+        # The workflows with a Vercel bypass step, and the secret it reads (#219).
+        "bypass": bypass_view(s),
         "rules": [n for n, needle in RULES if needle in prompt],
         "notes": [l[len("note: "):] for l in text.splitlines() if l.startswith("note: ") and not l.startswith("note: Vercel app (")],
     }
@@ -313,6 +328,7 @@ def facts_view(f):
         "dev_deploy": f["dev_deploy_workflow"],
         "vercel": [v["dir"], {"node-version-file": v["node"]["file"]} if "file" in v["node"] else {"node-version": v["node"]["value"]}] if v else None,
         "vercel_config": v["config"] if v else None,
+        "bypass": [[v["bypass"]["secret"]], sorted(v["bypass"]["workflows"])] if v else None,
         "rules": f["rules"],
         "notes": f["notes"],
     }

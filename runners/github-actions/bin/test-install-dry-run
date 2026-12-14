@@ -1120,13 +1120,15 @@ CURL
     run_step bypass "${bypass_env[@]}"; rc=$?
     fill_case "bypass: stores the project's existing bypass secret as the repository secret" \
       bash -c '(( $1 == 0 )) && grep -qx "VERCEL_AUTOMATION_BYPASS_SECRET=ExistingBypassSecret000000000000" "$2/values" && ! grep -q "PATCH" "$2/curl-calls" \
+               && grep -qx "::add-mask::ExistingBypassSecret000000000000" "$3" \
                && [[ "$(grep -c "ExistingBypassSecret" "$3")" == "$(grep -c "^::add-mask::ExistingBypassSecret000000000000$" "$3")" ]]' _ "$rc" "$T/fill-envs" "$T/step.out"
     # The project has none: one is generated.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
     printf '%s\n' "ShareLink00000000000000000000000 shareable-link" > "$T/fill-envs/bypasses"
     run_step bypass "${bypass_env[@]}"; rc=$?
     fill_case "bypass: generates one when the project has none, and stores it" \
-      bash -c '(( $1 == 0 )) && grep -qx "VERCEL_AUTOMATION_BYPASS_SECRET=GeneratedBypassSecret0000000000x" "$2/values" && grep -q "PATCH" "$2/curl-calls"' _ "$rc" "$T/fill-envs"
+      bash -c '(( $1 == 0 )) && grep -qx "VERCEL_AUTOMATION_BYPASS_SECRET=GeneratedBypassSecret0000000000x" "$2/values" && grep -q "PATCH" "$2/curl-calls" \
+               && grep -qx "::add-mask::GeneratedBypassSecret0000000000x" "$3"' _ "$rc" "$T/fill-envs" "$T/step.out"
     # The repository already has it: Vercel is not called and the secret is left alone.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"; echo VERCEL_AUTOMATION_BYPASS_SECRET > "$T/fill-envs/repo-secrets"
     run_step bypass "${bypass_env[@]}"; rc=$?
@@ -1480,7 +1482,11 @@ if (( ! UPDATE )); then
       else echo "ok    bypass: $app has no vercel.json, no bypass"; fi
       continue
     fi
-    bad="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1; setup = 0; claude = 0; redact = 0}
+    # Only the jobs that open a deployment hold it (#219): not architecture, docs, update-branch, nor promote's
+    # prove (no Claude step). The awk skips those workflows, checked to hold nothing below.
+    nobypass='agent-architecture.yml|agent-docs.yml|agent-update-branch.yml|agent-promote.yml'
+    held="$(awk -v nb="/($nobypass)\$" '/^===== / {wf = $2} wf ~ nb && /secrets\.VERCEL_AUTOMATION_BYPASS_SECRET|- name: Vercel preview bypass$|- name: Keep the Vercel bypass secret/ {print wf}' "$g" | sort -u)"
+    bad="$(awk -v nb="/($nobypass)\$" '/^===== / {wf = $2; skip = (wf ~ nb)} skip {next} /^  [A-Za-z0-9_-]+:$/ {job = $1; setup = 0; claude = 0; redact = 0}
                 /^      - id: / {id = $3}
                 /^      - / {step = $0}
                 /- name: Vercel preview bypass$/ {setup = 1}
@@ -1489,16 +1495,20 @@ if (( ! UPDATE )); then
                 /- name: Keep the Vercel bypass secret out of the transcript$/ {if (redact) print wf " " job " takes the bypass out of the same transcript twice"; redact = 1; rif = 1}
                 /- name: (Check the result|Report the usage|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the bypass is taken out"}
                 /secrets\.VERCEL_AUTOMATION_BYPASS_SECRET/ && step != "      - name: Vercel preview bypass" {print wf " " job " reads the bypass secret outside the bypass step: " $0}' "$g" | sort -u)"
-    jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1} /uses: anthropics\/claude-code-action/ {print wf " " job}' "$g" | sort -u | wc -l | tr -d ' ')"
+    jobs="$(awk -v nb="/($nobypass)\$" '/^===== / {wf = $2} wf ~ nb {next} /^  [A-Za-z0-9_-]+:$/ {job = $1} /uses: anthropics\/claude-code-action/ {print wf " " job}' "$g" | sort -u | wc -l | tr -d ' ')"
     steps="$(grep -c -- '- name: Vercel preview bypass$' "$g")"
     rules="$(awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g")"
-    if [[ -n "$bad" ]]; then echo "FAIL  bypass: $app: $bad"; FAILED=1
+    if [[ -n "$held" ]]; then echo "FAIL  bypass: $app: a job that opens no deployment holds the bypass: $held"; FAILED=1
+    elif ! grep -q '^===== .github/workflows/agent-architecture.yml$' "$g" || ! grep -q '^===== .github/workflows/agent-docs.yml$' "$g" \
+         || ! grep -q '^===== .github/workflows/agent-update-branch.yml$' "$g"; then
+      echo "FAIL  bypass: $app: agent-architecture.yml, agent-docs.yml or agent-update-branch.yml is not rendered, so their check proves nothing"; FAILED=1
+    elif [[ -n "$bad" ]]; then echo "FAIL  bypass: $app: $bad"; FAILED=1
     elif (( steps != jobs )); then echo "FAIL  bypass: $app: $steps bypass steps for $jobs jobs that run Claude"; FAILED=1
     elif ! grep -qF 'curl -H @${{ runner.temp }}/vercel-bypass/header' <<<"$rules" || ! grep -qF 'x-vercel-set-bypass-cookie=true' <<<"$rules" \
          || ! grep -qF 'x-vercel-protection-bypass' <<<"$rules" || ! grep -qF 'with-vercel-bypass <command>' <<<"$rules"; then
       echo "FAIL  bypass: $app: agent.yml does not tell the agent how to send the bypass"; FAILED=1
     else
-      echo "ok    bypass: $app: every job that runs Claude gets the bypass before it, and each transcript is scrubbed ($jobs jobs)"
+      echo "ok    bypass: $app: every job that opens a deployment gets the bypass before Claude, each transcript is scrubbed ($jobs jobs), and architecture, docs, update-branch and promote hold none"
     fi
   done
 
@@ -1552,6 +1562,48 @@ if (( ! UPDATE )); then
   else
     echo "ok    bypass: without the secret the scrub does nothing"
   fi
+
+  # The evidence artifact is uploaded unencrypted (#219): in each job that uploads it, a step just
+  # before the upload replaces the secret, raw and URL-encoded, in every text file, and empties the
+  # folder and fails when a file it cannot read still holds it. vercel-dev has a verify skill, so
+  # agent.yml and agent-review.yml upload evidence.
+  bad="$(awk '/^===== / {wf = $2} /^      - / {prev = last; last = $0}
+              /uses: actions\/upload-artifact/ {up = 1; next} up && /name: agent-evidence-/ {up = 0; n++; if (prev != "      - name: Keep the Vercel bypass secret out of the evidence") print wf " uploads evidence without the scrub just before"}
+              /^ +[a-z]/ && !/^ +(if|with|name):/ {up = 0} END {if (n < 2) print "only " n + 0 " evidence uploads"}' "$GOLDEN/vercel-dev.txt")"
+  if [[ -n "$bad" ]]; then echo "FAIL  bypass: evidence: $bad"; FAILED=1
+  else echo "ok    bypass: evidence: each evidence upload has the bypass scrub just before it"; fi
+  if grep -q 'out of the evidence' "$GOLDEN/neither.txt" "$GOLDEN/web.txt"; then echo "FAIL  bypass: evidence: an app without vercel.json gets the evidence scrub"; FAILED=1; fi
+  awk -v n="- name: Keep the Vercel bypass secret out of the evidence" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/vercel-dev.txt" > "$T/vevidence.sh"
+  esec='Ev/Test+Sec=ret&'"$RANDOM"
+  enc="$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$esec")"
+  lower="$(python3 -c 'import re, sys; print(re.sub("%[0-9A-F]{2}", lambda m: m.group().lower(), sys.argv[1]))' "$enc")"
+  plus="$(python3 -c 'import sys, urllib.parse as u; print(u.quote_plus(sys.argv[1]))' "$esec")"
+  ert="$T/evidence temp"; mkdir -p "$ert/vercel-bypass" "$ert/agent-evidence/journey"
+  printf '%s' "$esec" > "$ert/vercel-bypass/secret"
+  printf 'secret: %s\n' "$esec" > "$ert/agent-evidence/notes.txt"
+  printf 'GET https://p.vercel.app/?x-vercel-protection-bypass=%s&x-vercel-set-bypass-cookie=true\n' "$enc" > "$ert/agent-evidence/journey/urls.log"
+  printf '{"url": "https://p.vercel.app/?x-vercel-protection-bypass=%s", "lower": "%s"}\n' "$plus" "$lower" > "$ert/agent-evidence/journey/har.json"
+  printf '\x89PNG\r\n\x1a\n\0\0pixels' > "$ert/agent-evidence/shot.png"
+  out="$(RUNNER_TEMP="$ert" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
+  if (( rc != 0 )) || grep -rqF -e "$esec" -e "$enc" -e "$plus" -e "$lower" "$ert/agent-evidence" \
+     || ! grep -q 'x-vercel-protection-bypass=\*\*\*&' "$ert/agent-evidence/journey/urls.log" || [[ "$(grep -c '::warning::' <<<"$out")" != 3 ]] \
+     || [[ "$(tail -c 6 "$ert/agent-evidence/shot.png")" != pixels ]]; then
+    echo "FAIL  bypass: evidence: the secret, raw, in a URL query and URL-encoded, is not scrubbed from every text file (exit $rc): $out"; FAILED=1
+  else
+    echo "ok    bypass: evidence: the secret, raw, in a URL query and URL-encoded, is replaced with *** in every text file, and a screenshot is left alone"
+  fi
+  printf 'PK\0\0%s' "$esec" > "$ert/agent-evidence/trace.zip"
+  out="$(RUNNER_TEMP="$ert" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
+  if (( rc == 0 )) || [[ -e "$ert/agent-evidence" ]] || ! grep -q '::error::.*trace.zip' <<<"$out"; then
+    echo "FAIL  bypass: evidence: a file the scrub cannot read still holds the secret, but the step passes or leaves the folder to upload (exit $rc): $out"; FAILED=1
+  else
+    echo "ok    bypass: evidence: a file the scrub cannot read holding the secret fails the step, and nothing is left to upload"
+  fi
+  mkdir -p "$T/evidence-none/agent-evidence"; echo "$esec" > "$T/evidence-none/agent-evidence/notes.txt"
+  out="$(RUNNER_TEMP="$T/evidence-none" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
+  if (( rc != 0 )) || [[ -n "$out" ]]; then echo "FAIL  bypass: evidence: without the bypass the scrub should do nothing: exit $rc, printed: $out"; FAILED=1
+  else echo "ok    bypass: evidence: without the bypass the scrub does nothing"; fi
 fi
 
 # The called workflows (ADR 0008) get the checks above on rendered text: the model IDs and
