@@ -8,7 +8,7 @@
 #                                              agent-review.yml's merge job; REVIEW_SCRIPTS: the
 #                                              folder that job read from GitHub's API
 #
-# It runs on a runner no reviewer ran on (issue #210): a reviewer's Bash could replace `gh` or
+# It runs on a runner no reviewer ran on: a reviewer's Bash could replace `gh` or
 # `bash` in a folder on PATH, use sudo, change gh's config or leave a process running, and nothing
 # after it on the same runner could be trusted. So it reads nothing the review job left on disk:
 # the review job's outputs come in as variables (CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN and

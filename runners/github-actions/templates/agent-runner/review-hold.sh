@@ -18,7 +18,7 @@
 # replaces), the diff (a pull request too large for `gh pr diff` gets the compare API's) and the
 # review's own fixes (holds.py fix-lines --repo) come from GitHub's API too, never from the
 # checkout's git, which the reviewer can change. After the reviews it runs in agent-review.yml's
-# merge job, on a runner no reviewer ran on (issue #210).
+# merge job, on a runner no reviewer ran on.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
@@ -141,8 +141,6 @@ fi
 # What the diff itself does (holds.py, from the base branch): destructive migrations,
 # Terraform plans that destroy or replace stateful resources, loosened checks.
 if ! gh pr diff "$PR" --repo "$REPO" > "$RUNNER_TEMP/pr.diff" 2>/dev/null; then
-  # Too large for `gh pr diff`: the compare API's diff of the same branches. Never the checkout's
-  # git, which a reviewer can change; and after the reviews there is no checkout to read.
   gh api -H "Accept: application/vnd.github.diff" \
     "repos/$REPO/compare/$(jq -rn --arg b "$BASE" --arg h "$HEAD_REF" '"\($b | @uri)...\($h | @uri)"')" > "$RUNNER_TEMP/pr.diff" 2>/dev/null \
     || { echo "its diff could not be read, so nothing checked it"; exit 0; }

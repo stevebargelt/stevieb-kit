@@ -432,7 +432,7 @@ git init -q "$RH/work" && git -C "$RH/work" -c user.name=t -c user.email=t@t com
 first_clean=$(sed -n 's/^first=//p' "$T/words.out"); reviewed_head=$(sed -n 's/^head=//p' "$T/words.out")
 # The merge job: a new runner with its own HOME and RUNNER_TEMP. Its env is the job's own, with the
 # review job's outputs (`needs.review.outputs.*`) put in as the runner would.
-declare -A outputs=([claude]=success [second]=skipped [review-start]=feedc0de [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]=feedc0de)
+declare -A outputs=([claude]=success [second]=skipped [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head")
 mapfile -t job_env < <(jq -r '.merge.env | to_entries[] | "\(.key)=\(.value)"' <<<"$jobs")
 menv=()
 for kv in "${job_env[@]}"; do
@@ -451,10 +451,10 @@ mstep() {  # mstep <id or name>: one merge-job step, as the runner runs it on th
 }
 : > "$T/merge.log"
 mstep scripts; dir=$(sed -n 's/^dir=//p' "$T/merge.out")
-mstep "Enforce the holds" REVIEW_SCRIPTS="$dir"; head_sha=$(sed -n 's/^head=//p' "$T/merge.out")
-grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" HEAD_SHA="$head_sha"
+mstep "Enforce the holds" REVIEW_SCRIPTS="$dir" HEAD_OID="$reviewed_head"; head_sha=$(sed -n 's/^head=//p' "$T/merge.out")
+grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" HEAD_SHA="$head_sha" HEAD_OID="$reviewed_head"
 [[ "$first_clean" == clean && "$reviewed_head" == "$(git -C "$RH/work" rev-parse HEAD)" && "$dir" == "$MH/temp/"* && ! -s "$T/planted.log" ]] \
-  && grep -qx 'gh pr merge 7 --repo o/r --auto --squash --match-head-commit feedc0de' "$T/gh.log" \
+  && grep -qx "gh pr merge 7 --repo o/r --auto --squash --match-head-commit $reviewed_head" "$T/gh.log" \
   && grep -q 'gh api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/agent-runner/review-rules.sh' "$T/gh.log" \
   && ok || no "first-clean: '$first_clean'; reviewed head: '$reviewed_head'; dir: '$dir'; planted: $(cat "$T/planted.log"); $(cat "$T/merge.out" "$T/merge.log" "$T/gh.log")"
 
