@@ -43,6 +43,7 @@ case "$*" in
   "pr view"*"--json isDraft"*) echo "${DRAFT:-true}" ;;
   "pr view"*"--json mergeable"*) echo "${MERGEABLE:-MERGEABLE}" ;;
   "pr view"*"--json state"*) echo "${STATE:-OPEN}" ;;
+  "pr view"*"--json headRefOid"*) echo feedc0de ;;
   "pr view"*"--json autoMergeRequest,isDraft"*)
     printf '{"autoMergeRequest": %s, "isDraft": %s}\n' "$([[ "${AUTO:-false}" == true ]] && echo '{}' || echo null)" "${DRAFT:-true}" ;;
   "pr view"*"--json autoMergeRequest"*) echo "${AUTO:-false}" ;;
@@ -191,8 +192,8 @@ grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.
   && block fixes | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"' \
   && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
   && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"' \
-  && grep -A5 -- '- name: Enforce the holds$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
-  && grep -A5 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"' \
+  && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
+  && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"' \
   && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
   && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
 
@@ -211,16 +212,18 @@ O2="$T/origin2.git"; W2="$T/work2"; git init -q --bare "$O2"; git clone -q "$O2"
   && git add . && git commit -qm main && git push -q origin main && git checkout -qb feat && git push -q origin feat)
 fresh; rm -f "$T/rt"/*
 (cd "$W2" && jobenv bash "$TPL/review-rules.sh") >"$T/stdout" 2>"$T/stderr"
-# The stand-in reviewer: every script it can reach now lets the pull request through.
+# The stand-in reviewer: every script it can reach now lets the pull request through, and it
+# says the pull request is clean.
 for f in "$T/rt"/review-*.sh "$T/rt/holds.py"; do printf 'exit 0\n' > "$f"; done
+echo clean > "$T/rt/first-review-clean"
 (cd "$W2" && git checkout -q --detach && for f in .github/agent-runner/review-*.sh; do printf 'exit 0\n' > "$f"; done \
   && git commit -qam rewritten && git tag origin/main && git update-ref refs/remotes/origin/main HEAD && git checkout -q feat)
 # The workflow's own steps: the read after the reviews, then "Enforce the holds", from agent-review.yml.
 block scripts-after | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/read-again.sh"
-grep -A5 -- '- name: Enforce the holds$' "$Y" | sed -n 's/^ *run: //p' > "$T/enforce.sh"
+grep -A8 -- '- name: Enforce the holds$' "$Y" | sed -n 's/^ *run: //p' > "$T/enforce.sh"
 (cd "$W2" && jobenv bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
 dir=$(sed -n 's/^dir=//p' "$T/out")
-(cd "$W2" && jobenv REVIEW_SCRIPTS="$dir" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+(cd "$W2" && jobenv REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
 [[ -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
   && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -qx 'Why: its Merge Danger says one-way door.' "$T/comment" \

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # review-fixes.sh — whether the review's own fixes need a second review: more than
-# REVIEW_FIX_LINES lines of code outside tests and docs. Then auto-merge goes off, the checkout
+# REVIEW_FIX_LINES lines of code outside tests and docs. Then auto-merge goes off if an earlier
+# run left it on (the workflow's merge step turns it on only when the second review writes its
+# "clean" file and nothing holds), the checkout
 # moves to the new head with the base branch's instruction files, and the outputs start it.
 #
 #   bash "$RUNNER_TEMP/review-fixes.sh"        as the step with id `fixes`
@@ -30,6 +32,8 @@ fi
 bash "$here/review-base-docs.sh" restore
 git reset -q --hard FETCH_HEAD
 bash "$here/review-base-docs.sh" use
+# Only the second review itself may say its fixes are clean.
+rm -f "$RUNNER_TEMP/second-review-clean"
 echo "SECOND_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 # The second review's own review is the one submitted after now.
 echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
