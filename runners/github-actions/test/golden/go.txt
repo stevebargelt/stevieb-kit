@@ -2270,10 +2270,14 @@ jobs:
           persist-credentials: false
 
       # The script comes from the base branch, never the pull request: an agent may change it,
-      # and the ask step below runs it with the owner's token. The pull request that first
-      # installs it finds none on the base branch, and this job fails until it is merged.
+      # and the ask step below runs it with the owner's token. A base branch without it means this
+      # pull request installs this workflow itself (an agent cannot change .github/workflows/):
+      # the check then passes, saying so, and the install on main still refuses a stale copy.
       - name: Read the staged-copy script from the base branch
-        run: git show "origin/${BASE_REF}:.github/agent-runner/staged-copies.sh" > "$RUNNER_TEMP/staged-copies.sh"
+        run: >-
+          git show "origin/${BASE_REF}:.github/agent-runner/staged-copies.sh" > "$RUNNER_TEMP/staged-copies.sh"
+          || echo 'echo "no staged-copies.sh on the base branch: this pull request installs it, nothing to check"'
+          > "$RUNNER_TEMP/staged-copies.sh"
 
       - name: Check the staged workflows are not stale
         id: check
@@ -3500,6 +3504,16 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # promote.sh as the default branch holds it, beside this workflow: the commit dev runs may
+      # predate it (a deploy that finished after the reinstall that brought it in).
+      - name: Read promote.sh from the default branch
+        if: steps.dev.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=$BRANCH"
+          -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/promote.sh"
       - name: Standing suite against dev
         id: suite
         if: steps.dev.outputs.sha != ''
@@ -3509,7 +3523,7 @@ jobs:
         env:
           DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
           DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}
-        run: bash .github/agent-runner/promote.sh suite
+        run: bash "$RUNNER_TEMP/promote.sh" suite
       - name: Record dev-proven
         if: steps.dev.outputs.sha != ''
         env:

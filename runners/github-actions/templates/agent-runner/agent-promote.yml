@@ -86,6 +86,16 @@ jobs:
           persist-credentials: false
 
 @@SETUP@@
+      # promote.sh as the default branch holds it, beside this workflow: the commit dev runs may
+      # predate it (a deploy that finished after the reinstall that brought it in).
+      - name: Read promote.sh from the default branch
+        if: steps.dev.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=$BRANCH"
+          -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/promote.sh"
       - name: Standing suite against dev
         id: suite
         if: steps.dev.outputs.sha != ''
@@ -95,7 +105,7 @@ jobs:
         env:
           DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
           DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}
-        run: bash .github/agent-runner/promote.sh suite
+        run: bash "$RUNNER_TEMP/promote.sh" suite
       - name: Record dev-proven
         if: steps.dev.outputs.sha != ''
         env:

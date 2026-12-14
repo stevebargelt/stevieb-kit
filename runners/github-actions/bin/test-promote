@@ -263,7 +263,20 @@ psh tell DECISION='{"action":"wait"}' GH_TOKEN=tok
 pcheck "promote.sh tell: with the token it hands promote.py tell the decision" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "tell {\"action\":\"wait\"}" ]]'
 pcheck "agent-promote.yml's suite, next and tell steps call promote.sh, and the installer copies it with promote.py" \
-  '(for s in suite next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
+  '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" suite" "$WF" && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
+# The commit dev runs may predate promote.sh (a deploy that finished after the reinstall that
+# brought it in), so the prove job reads it from the default branch, before the suite runs it.
+if python3 - "$WF" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+prove = re.search(r"\n  prove:\n(.*?)\n  approve:\n", text, re.S).group(1)
+read = prove.find('contents/.github/agent-runner/promote.sh?ref=$BRANCH')
+suite = prove.find('run: bash "$RUNNER_TEMP/promote.sh" suite')
+sys.exit(0 if 0 <= read < suite and "BRANCH: ${{ github.event.repository.default_branch }}" in prove[:suite]
+         and "-H 'Accept: application/vnd.github.raw' > \"$RUNNER_TEMP/promote.sh\"" in prove else 1)
+PY
+then echo "ok    agent-promote.yml: the prove job's suite runs promote.sh read from the default branch, not the dev commit's"
+else echo "FAIL  agent-promote.yml: the prove job's suite runs promote.sh read from the default branch, not the dev commit's"; fails=$((fails + 1)); fi
 
 # tell revert against a local origin: main is base, then the offending commit, then a later one.
 # The revert branch must hold exactly the revert of the offending commit on main, pushed to

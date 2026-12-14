@@ -10,7 +10,8 @@
 #
 # Nothing leaves this machine: the steps' GitHub URL is pointed at a bare repository in a temp
 # directory, and `gh` is a stand-in that writes its arguments to a log. Run it after changing
-# those steps, before bin/install-agent-action.
+# those steps, before bin/install-agent-action. Needs ruby (to read the steps' wiring out of the
+# YAML).
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -192,12 +193,38 @@ wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
   { "stale" => %(git show "origin/${BASE_REF}:.github/agent-runner/staged-copies.sh" > "$RUNNER_TEMP/staged-copies.sh"),
     "install" => %(cp .github/agent-runner/staged-copies.sh "$RUNNER_TEMP/staged-copies.sh") }.each do |job, want|
     steps = y["jobs"][job]["steps"]
-    i = steps.index { |s| s["run"].to_s.strip == want } or (puts "#{job}: no step #{want}"; next)
+    i = steps.index { |s| s["run"].to_s.strip.start_with?(want) } or (puts "#{job}: no step #{want}"; next)
     first = steps.index { |s| s["run"].to_s.include?("staged-copies.sh\" ") }
     puts "#{job}: the script is read after a step runs it" if first && first < i
   end
   ' "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
 [[ -z "$wrong" ]] && ok || no "$(echo "$wrong" | paste -sd, -)"
+
+# The stale job's read step, run as the workflow runs it: the base branch's script when it has one;
+# without one (the pull request that installs this workflow) a check that passes, saying so.
+ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
+  File.write(ARGV[1], y["jobs"]["stale"]["steps"].find { |s| s["name"].to_s.start_with?("Read the staged-copy script") }["run"])' \
+  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/read.sh" || exit 1
+read_step() { # <ref>: runs the read step, then the check it read, at <ref>; RC is the check's
+  rm -rf "$W/run" "$T/rt"; mkdir -p "$T/rt"; git clone -q "$ORIGIN" "$W/run" 2>/dev/null
+  ( cd "$W/run" && git checkout -q --detach "$(tip "$1")" && export RUNNER_TEMP="$T/rt" BASE_REF=main \
+    && bash -e "$T/read.sh" && GITHUB_OUTPUT="$T/out" bash "$RUNNER_TEMP/staged-copies.sh" check ) > "$T/step.log" 2>&1
+  RC=$?
+}
+CASE="the stale job passes, saying why, when the base branch has no staged-copies.sh yet"
+world; : > "$T/gh.log"; read_step feat
+if [[ $RC -ne 0 ]]; then no "exit $RC, wanted 0"
+elif ! grep -q 'no staged-copies.sh on the base branch: this pull request installs it' "$T/step.log"; then no "it does not say why"
+else ok; fi
+
+CASE="the stale job runs the base branch's staged-copies.sh when it has one"
+world; dev git checkout -q main; mkdir -p "$DEV/.github/agent-runner"
+cp "$HOME_REPO/templates/agent-runner/staged-copies.sh" "$DEV/.github/agent-runner/"
+dev git add -A; dev git commit -q -m "install the script"; dev git push -q origin main
+: > "$T/gh.log"; read_step feat
+if ! cmp -s "$T/rt/staged-copies.sh" "$HOME_REPO/templates/agent-runner/staged-copies.sh"; then no "RUNNER_TEMP does not hold the base branch's copy"
+elif ! grep -q 'staged and current: .github/staged-workflows/ci.yml' "$T/step.log"; then no "the check did not run: $(cat "$T/step.log")"
+else ok; fi
 
 # --- The install, on a push to main ---
 
