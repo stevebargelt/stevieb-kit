@@ -47,8 +47,7 @@ must wait for the owner, or nothing when none applies:
       changed on the branch itself (first parent: not main's commits a merge brought in): the
       review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
       review run on the new head before anything merges. With --repo, the commits come from
-      GitHub's API instead of the checkout's git (agent-review.yml's merge job has no checkout
-      a reviewer could have changed).
+      GitHub's API instead of the checkout's git.
 
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.

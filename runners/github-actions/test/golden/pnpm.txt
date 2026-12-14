@@ -1226,6 +1226,9 @@ jobs:
       (needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: agent-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}

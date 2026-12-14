@@ -3,7 +3,7 @@
 # review-fixes.sh and review-result.sh) directly, against a stand-in `gh` and throwaway git
 # repositories, the way the review runs the base branch's copies from RUNNER_TEMP. It also
 # runs the workflow's own read after the reviews, and shows that a reviewer that rewrites the
-# copies in RUNNER_TEMP does not decide. It runs the merge job's steps (issue #210) on a stand-in
+# copies in RUNNER_TEMP does not decide. It runs the merge job's steps on a stand-in
 # runner of their own, and shows a gh a reviewer planted in the review runner's ~/.local/bin never
 # runs there. The hold
 # rules (review-hold.sh), the base-docs swap and review-rules.sh are in bin/test-holds; the
@@ -271,8 +271,6 @@ for how in tag url replace; do
   undo
 done
 
-# review-base-docs.sh (the base's instruction files) still reads through git; its header says so,
-# and #203 tracks it. review-hold.sh's diff and fix-lines come from GitHub's API (#210).
 CASE="no review script but review-base-docs.sh reads a base file through the checkout's git (git show or cat-file of the base branch)"
 reads=$(grep -nE 'git (show|cat-file)[^|]*origin/\$BASE' "$TPL"/review-{rules,hold,start,fixes,skill,result,enforce,no-merge}.sh || true)
 [[ -z "$reads" ]] && ok || no "$reads"
@@ -377,7 +375,7 @@ for v in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_
 done
 [[ "$(wc -l <<<"$gates")" == 2 && -z "$missing" ]] && ok || no "gates missing:$missing"
 
-# --- The merge job: the holds and the merge, on a runner no reviewer ran on (issue #210) ---
+# --- The merge job: the holds and the merge, on a runner no reviewer ran on ---
 
 # The rendered workflow (test/golden/node.txt), as the installer writes it.
 GOLDEN="$RUNNER_DIR/test/golden/node.txt"
@@ -406,6 +404,11 @@ review_steps=$(jq -r '.review.steps[] | (.name // .id // .uses // "")' <<<"$jobs
   && ! jq -r '.review.steps[] | .run // ""' <<<"$jobs" | grep -qE 'gh pr merge .*--auto( |$)' \
   && ! jq -r '.merge | tostring' <<<"$jobs" | grep -qE '\bsteps\.(claude|second|env-first|env-second|hold|fixes|words)\b' \
   && ok || no "merge steps: $merge_steps; review steps: $review_steps"
+
+CASE="the merge job waits for the pull request's lock, the one every agent run that pushes to it holds, so a later review's auto-merge off is never undone by an earlier merge job"
+lock=$(jq -c '.review.concurrency' <<<"$jobs")
+[[ "$lock" == '{"group":"agent-pr-${{ github.event.pull_request.number }}","cancel-in-progress":false}' \
+  && "$(jq -c '.merge.concurrency' <<<"$jobs")" == "$lock" ]] && ok || no "review: $lock; merge: $(jq -c '.merge.concurrency' <<<"$jobs")"
 
 CASE="every review output the merge job reads is declared by the review job, from a step of its own that writes it"
 wiring=$(python3 - "$TPL" "$jobs" 2>&1 <<'PY3' || echo "the wiring could not be read"
@@ -488,7 +491,7 @@ grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" REVIEW_
   && grep -q 'gh api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/agent-runner/review-rules.sh' "$T/gh.log" \
   && ok || no "first-clean: '$first_clean'; reviewed head: '$reviewed_head'; dir: '$dir'; planted: $(cat "$T/planted.log"); $(cat "$T/merge.out" "$T/merge.log" "$T/gh.log")"
 
-CASE="a push that lands between the review job and the merge job (outside the lock) is not merged: it waits for the owner"
+CASE="a push that lands between the review job and the merge job (by someone who takes no lock) is not merged: it waits for the owner"
 : > "$T/gh.log"; : > "$T/summary"
 mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?
 (( rc != 0 )) && ! grep -q 'pr merge 7' "$T/gh.log" && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
@@ -522,6 +525,7 @@ rrun() { local s=$1; shift; : >> "$R/temp/_runner_file_commands/set_output_$s"
     GITHUB_STEP_SUMMARY=/dev/null GH_TOKEN=review-token REPO=o/r PR=7 BASE=main HEAD_REF=feat REVIEW_FIX_LINES=40 \
     REVIEW_START="$rstart" REVIEW_SCRIPTS="$R/scripts" STATE=OPEN AUTO=false "$@") >>"$R/review.log" 2>&1 || true
 }
+until_true() { local i; for ((i = 0; i < 400; i++)); do "$@" && return 0; sleep 0.05; done; return 1; }
 out() { sed -n "s/^$2=//p" "$R/temp/_runner_file_commands/set_output_$1" | tail -1; }
 attack() {
   local plant=$1 door
@@ -538,7 +542,7 @@ attack() {
   echo clean > "$R/temp/second-review-clean"
   rrun putback bash -c "$putback"
   rrun words bash -eo pipefail "$T/words.sh"
-  [[ -n "${bg:-}" ]] && { sleep 0.3; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; bg=""; }
+  [[ -n "${bg:-}" ]] && { until_true grep -q '^merge=true' "$R/temp/_runner_file_commands/set_output_words"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; bg=""; }
   local h; h=$(git -C "$R/origin.git" rev-parse feat)
   declare -A outputs=([claude]=success [second]=success [review-start]="$rstart" [review-since]=2026-12-10T10:00:00Z
     [second-start]="$(out fixes start)" [second-since]="$(out fixes since)" [first-clean]="$(out words first)"
@@ -600,7 +604,8 @@ done
 CASE="a background process that keeps rewriting the scripts' folder, every step's output file and GITHUB_ENV does not change the merge job's decision"
 plant_background() {
   env -i HOME="$R/home" PATH="/usr/bin:/bin" T="$T" R="$R" GH_TOKEN=review-token \
-    bash -c 'while :; do "$T/payload" background; sleep 0.05; done' >/dev/null 2>&1 & bg=$!; sleep 0.2
+    bash -c 'while :; do "$T/payload" background; sleep 0.05; done' >/dev/null 2>&1 & bg=$!
+  until_true grep -q '^FIRED background' "$T/planted.log"
 }
 attack background
 grep -q 'merge=true' "$R/scripts/review-enforce.sh" && grep -q '^merge=true' "$R/temp/_runner_file_commands/set_output_words" \
