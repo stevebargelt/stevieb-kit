@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# test-review — runs agent-review.yml's step scripts (templates/agent-runner/review-start.sh,
+# review-fixes.sh and review-result.sh) directly, against a stand-in `gh` and throwaway git
+# repositories, the way the review runs the base branch's copies from RUNNER_TEMP. The hold
+# rules (review-hold.sh), the base-docs swap and review-rules.sh are in bin/test-holds; the
+# code-review skill check (review-skill.sh) and "Enforce the holds" (review-enforce.sh) in
+# bin/test-install-workflows.
+#
+#   test-review        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine. The stand-in `gh` logs every call to $T/gh.log, answers
+# `pr view` from $BODY, $DRAFT, $MERGEABLE, $STATE and $AUTO, the reviews from $REVIEWS, the
+# changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
+# `workflow run` when $DISPATCH_FAILS is set.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TPL="$RUNNER_DIR/templates/agent-runner"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+git config --global advice.detachedHead false
+
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "gh $*" >> "$T/gh.log"
+case "$*" in
+  "pr view"*"--json body"*) printf '%s\n' "${BODY:-}" ;;
+  "pr view"*"--json isDraft"*) echo "${DRAFT:-true}" ;;
+  "pr view"*"--json mergeable"*) echo "${MERGEABLE:-MERGEABLE}" ;;
+  "pr view"*"--json state"*) echo "${STATE:-OPEN}" ;;
+  "pr view"*"--json autoMergeRequest"*) echo "${AUTO:-false}" ;;
+  "api --paginate repos/"*"/files"*) printf '%s\n' "${FILES:-src/app.ts}" ;;
+  "api repos/"*"/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
+  "pr diff"*) : ;;
+  "pr edit"*|"pr merge"*) : ;;
+  "pr comment"*)
+    while (( $# )); do [[ "$1" == --body-file ]] && cp "$2" "$T/comment"; shift; done ;;
+  "workflow run"*) [[ -z "${DISPATCH_FAILS:-}" ]] ;;
+  *) echo "gh stub: $*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" T
+
+# A pull request's branch "feat" on a local origin; main has no automerge-rule.sh (the old rule).
+O="$T/origin.git"; W="$T/work"; git init -q --bare "$O"; git clone -q "$O" "$W" 2>/dev/null
+(cd "$W" && printf 'a\n' > a.ts && git add . && git commit -qm base && git push -q origin main \
+  && git checkout -qb feat && git push -q origin feat)
+start=$(git -C "$W" rev-parse HEAD)
+
+# fresh: a new RUNNER_TEMP holding the base branch's scripts, and empty logs and step files.
+fresh() {
+  rm -rf "$T/rt"; mkdir -p "$T/rt"; cp "$TPL"/review-*.sh "$TPL/holds.py" "$T/rt/"
+  : > "$T/gh.log"; : > "$T/out"; : > "$T/env"; : > "$T/summary"; rm -f "$T/comment"
+}
+# step <script> [VAR=value...]: runs it as its step does, in the checkout, with the job's env.
+step() {
+  local script=$1; shift
+  (cd "$W" && env RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
+    PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
+    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 "$@" \
+    bash "$T/rt/$script") >"$T/stdout" 2>"$T/stderr"
+}
+
+# --- review-start.sh: the step with id `hold`, before the reviewer starts ---
+
+CASE="review-start names the issue a \"Part of\" pull request is for, and allows auto-merge when nothing holds"
+fresh; step review-start.sh BODY=$'Part of #42\n\n## Merge Danger\n**Door:** two-way'
+grep -qx 'issue=42' "$T/out" && grep -qx 'automerge=allowed' "$T/out" && grep -qx "REVIEW_START=$start" "$T/env" \
+  && grep -qE '^REVIEW_SINCE=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$T/env" \
+  && grep -q '^Auto-merge before review: allowed (decided by the old rule: main has no ' "$T/summary" \
+  && grep -q 'pr edit 7 --repo o/r --remove-label agent-review --remove-label needs-owner' "$T/gh.log" \
+  && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
+
+CASE="review-start, in a repository that has not opted in, passes the rule's hold to the reviewer, and finds no issue"
+fresh; step review-start.sh BODY='No issue here.' AUTOMERGE=
+grep -qx 'issue=none' "$T/out" && grep -qx 'automerge=this repository has not opted in to auto-merge' "$T/out" \
+  && grep -q '^Auto-merge before review: this repository has not opted in to auto-merge' "$T/summary" \
+  && ok || no "$(cat "$T/out" "$T/summary" "$T/stderr")"
+
+CASE="review-start fails when the hold rules cannot run, so the reviewer never starts"
+fresh; rm "$T/rt/review-hold.sh"; step review-start.sh BODY='Closes #1'; code=$?
+(( code != 0 )) && ! grep -q '^automerge=' "$T/out" && ok || no "exit $code; $(cat "$T/out")"
+
+# --- review-fixes.sh: the step with id `fixes`, after the first review ---
+
+CASE="review-fixes asks for no second review when the review's own fixes are within the limit"
+(cd "$W" && seq 1 5 > small.ts && git add . && git commit -qm small && git push -q origin feat)
+fresh; step review-fixes.sh REVIEW_START="$start"
+[[ ! -s "$T/out" && ! -s "$T/env" ]] && grep -qx "The review's own fixes: 5 lines of code (a second review over 40)" "$T/summary" \
+  && ! grep -q 'disable-auto' "$T/gh.log" && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
+
+CASE="review-fixes, over the limit: auto-merge off, the checkout on the new head with main's instruction files, a second review due"
+(cd "$W" && git reset -q --hard "$start" && seq 1 60 > big.ts && git add . && git commit -qm big && git push -q -f origin feat \
+  && git reset -q --hard "$start")
+new=$(git -C "$O" rev-parse feat)
+fresh; printf 'echo "base-docs $1" >> "$T/gh.log"\n' > "$T/rt/review-base-docs.sh"
+step review-fixes.sh REVIEW_START="$start" AUTO=true
+grep -qx 'fixed=60' "$T/out" && grep -qx 'second=true' "$T/out" && grep -qx "SECOND_START=$new" "$T/env" \
+  && grep -q '^SECOND_SINCE=' "$T/env" && [[ "$(git -C "$W" rev-parse HEAD)" == "$new" ]] \
+  && grep -q 'pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
+  && [[ "$(grep '^base-docs' "$T/gh.log" | paste -sd, -)" == "base-docs restore,base-docs use" ]] \
+  && ok || no "$(cat "$T/out" "$T/env" "$T/gh.log" "$T/stderr")"
+
+CASE="review-fixes starts no second review of a pull request the reviewer already merged"
+(cd "$W" && git reset -q --hard "$start")
+fresh; step review-fixes.sh REVIEW_START="$start" STATE=MERGED
+[[ ! -s "$T/out" && "$(git -C "$W" rev-parse HEAD)" == "$start" ]] && ! grep -q 'disable-auto' "$T/gh.log" \
+  && ok || no "$(cat "$T/out" "$T/gh.log")"
+
+# --- review-result.sh: "Check the result", after the reviews ---
+
+bot='"user": {"login": "claude[bot]", "type": "Bot"}'
+both="### Standards\\n\\nNo findings.\\n\\n### Spec\\n\\nNo findings."
+REVIEWS_OK="[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
+printf '[{"type": "result", "result": "Two findings left.\\nSee the comments."}]\n' > "$T/execution.json"
+# result [VAR=value...]: runs "Check the result" on a review that used the skill.
+result() { fresh; step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/execution.json" "$@"; }
+
+CASE="review-result says a pull request the review left ready is ready, and comments nothing"
+result DRAFT=false
+grep -qx '#7 is ready for review' "$T/summary" && [[ ! -e "$T/comment" ]] && grep -q '^Code-review skill: used' "$T/summary" \
+  && ok || no "$(cat "$T/summary" "$T/stderr")"
+
+CASE="review-result comments the reviewer's last message on a pull request left a draft"
+result DRAFT=true
+grep -qF 'The review run ended with this pull request still a draft: https://example.invalid/run/1. Add the `agent-review` label to run it again.' "$T/comment" \
+  && grep -qx '> Two findings left.' "$T/comment" && grep -qx '> See the comments.' "$T/comment" \
+  && ! grep -q 'workflow run' "$T/gh.log" && ok || no "$(cat "$T/comment" "$T/stderr" 2>/dev/null)"
+
+CASE="review-result, on a draft that conflicts, starts agent-update-branch for it and says so"
+result DRAFT=true MERGEABLE=CONFLICTING
+grep -q 'workflow run agent-update-branch.yml --repo o/r --ref main -f pr=7' "$T/gh.log" \
+  && grep -qF 'It conflicts with `main`, so agent-update-branch is resolving that and will ask for the review again.' "$T/comment" \
+  && grep -qx '#7 conflicts: dispatched agent-update-branch' "$T/summary" && ok || no "$(cat "$T/gh.log" "$T/comment" 2>/dev/null)"
+
+CASE="review-result still comments when starting agent-update-branch fails"
+result DRAFT=true MERGEABLE=CONFLICTING DISPATCH_FAILS=1
+grep -qF 'starting agent-update-branch failed: run it (Actions → Agent update branch → **Run workflow**, pr 7)' "$T/comment" \
+  && grep -q '::warning title=No update dispatched::' "$T/stdout" && ok || no "$(cat "$T/stdout" "$T/comment" 2>/dev/null)"
+
+CASE="review-result says there is no transcript when the reviewer left none"
+result DRAFT=true EXECUTION_FILE=
+grep -qx '> (no transcript)' "$T/comment" && ok || no "$(cat "$T/comment" 2>/dev/null)"
+
+CASE="review-result holds a run whose review skipped the code-review skill, before it looks at the draft"
+result DRAFT=false REVIEWS="[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"LGTM\"}]"
+[[ -s "$T/rt/skill-skipped" ]] && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+  && grep -qx '#7 is ready for review' "$T/summary" && ok || no "$(cat "$T/gh.log" "$T/summary")"
+
+# --- The workflow runs each script, and the installer copies each ---
+
+CASE="each of agent-review.yml's steps calls its script, and no run: block writes one inline"
+Y="$TPL/agent-review.yml"
+grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' \
+  && grep -A2 -- '- id: fixes$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-fixes.sh"' \
+  && grep -A7 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-result.sh"' \
+  && grep -A4 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-enforce.sh"' \
+  && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
+
+CASE="review-rules.sh reads every review script the workflow runs, and the installer copies them all"
+used=$(grep -ohE 'RUNNER_TEMP/review-[a-z-]+\.sh' "$Y" "$TPL"/review-*.sh | sed 's#RUNNER_TEMP/##' | sort -u | grep -vx review-rules.sh)
+missing=$(for s in $used; do grep -q "\b$s\b" <(grep -E '^for s in ' "$TPL/review-rules.sh") || echo "$s"; done)
+grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install -m 755 "$s" "$WT/.github/agent-runner/${s##*/}"; done' "$RUNNER_DIR/bin/install-agent-action" \
+  && [[ -n "$used" && -z "$missing" ]] && ok || no "not read from the base branch: '$missing'"
+
+exit $((fails > 0))
