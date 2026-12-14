@@ -595,7 +595,8 @@ if (( ! UPDATE )); then
       echo "ok    $app: no vercel.json, no preview workflow"
     elif ! grep -q 'secrets\.VERCEL_TOKEN' "$g"; then
       echo "FAIL  $app: agent-vercel-preview.yml never reads the token"; FAILED=1
-    elif ! grep -q 'vercel deploy --prebuilt --token' "$g" || grep -qE 'vercel (deploy|promote).*--prod' "$g"; then
+    elif ! grep -q 'vercel deploy --prebuilt --token' "$RUNNER_DIR/templates/agent-runner/vercel-preview.sh" \
+         || grep -qE 'vercel (deploy|promote).*--prod' "$g" "$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"; then
       echo "FAIL  $app: the preview is not deployed with vercel deploy --prebuilt, or something deploys prod"; FAILED=1
     elif [[ "$(awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g" | grep -c 'vercel-preview sha=')" != 1 ]]; then
       echo "FAIL  $app: agent.yml does not tell the agent to prove web changes against the preview URL"; FAILED=1
@@ -720,27 +721,111 @@ GH
   # The preview sits behind Vercel's login (Deployment Protection) without the bypass (#159).
   env_case "no bypass secret reads as missing, with the commands" 'VERCEL_ORG_ID\nVERCEL_PROJECT_ID' '' missing
 
-  # The settings step refuses to call Vercel without the token and both IDs: with an ID
-  # missing, vercel pull --yes would link a project of its own and deploy would upload there.
-  awk '/- name: Read the project.s Preview settings$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
-       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/vercel.txt" > "$T/settings.sh"
+  # vercel-preview.sh settings refuses to call Vercel without the token and both IDs: with an
+  # ID missing, vercel pull --yes would link a project of its own and deploy would upload there.
+  PREVIEW_SH="$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"
   mkdir -p "$T/vercel-bin"; printf '#!/bin/sh\ntouch "%s/vercel-called"\n' "$T" > "$T/vercel-bin/vercel"; chmod +x "$T/vercel-bin/vercel"
   settings_case() { # name, want (calls|refuses), token, org, project
     rm -f "$T/vercel-called"
     PATH="$T/vercel-bin:$PATH" RUNNER_TEMP="$T/runner" VERCEL_TOKEN="$3" VERCEL_ORG_ID="$4" VERCEL_PROJECT_ID="$5" \
-      bash "$T/settings.sh" > "$T/settings.out" 2>&1; local rc=$? got=refuses
+      bash "$PREVIEW_SH" settings > "$T/settings.out" 2>&1; local rc=$? got=refuses
     [[ -f "$T/vercel-called" ]] && got=calls
     if [[ "$got" == "$2" ]] && { [[ "$2" == calls ]] || (( rc != 0 )); }; then echo "ok    settings: $1"
     else echo "FAIL  settings: $1: it $got Vercel (exit $rc)"; sed 's/^/        /' "$T/settings.out"; FAILED=1; fi
   }
-  if ! grep -q 'vercel pull' "$T/settings.sh"; then
-    echo "FAIL  settings: could not find the Read the project's Preview settings step in test/golden/vercel.txt"; FAILED=1
-  else
-    settings_case "the token and both IDs call Vercel" calls tok org prj
-    settings_case "no token refuses" refuses "" org prj
-    settings_case "no VERCEL_ORG_ID refuses" refuses tok "" prj
-    settings_case "no VERCEL_PROJECT_ID refuses" refuses tok org ""
-  fi
+  settings_case "the token and both IDs call Vercel" calls tok org prj
+  settings_case "no token refuses" refuses "" org prj
+  settings_case "no VERCEL_ORG_ID refuses" refuses tok "" prj
+  settings_case "no VERCEL_PROJECT_ID refuses" refuses tok org ""
+  # deploy and comment, against stand-ins: vercel deploy prints $DEPLOY_OUT; gh logs each call to
+  # $T/pv/calls and answers the comment listing by applying the --jq it is given to the pull
+  # request's comments in $T/pv/comments.json, as gh does.
+  mkdir -p "$T/pv/bin"
+  cat > "$T/pv/bin/vercel" <<'VC'
+#!/bin/sh
+echo "vercel $*" | sed 's/--token=.*/--token=***/' >> "$PV/calls"; printf '%b\n' "$DEPLOY_OUT"
+VC
+  cat > "$T/pv/bin/gh" <<'GH'
+#!/bin/bash
+printf '%s\n' "gh $*" >> "$PV/calls"
+case "$*" in
+  "api repos/owner/vercel/issues/7/comments --paginate --jq "*) jq -r "$5" "$PV/comments.json" ;;
+esac
+GH
+  chmod +x "$T/pv/bin/vercel" "$T/pv/bin/gh"
+  pv() { # step, then env assignments -> $T/pv/out, $T/pv/calls, $T/pv/output; exit status
+    local s="$1"; shift; : > "$T/pv/calls"; : > "$T/pv/output"
+    env "$@" PV="$T/pv" PATH="$T/pv/bin:$PATH" GITHUB_OUTPUT="$T/pv/output" REPO=owner/vercel PR=7 \
+      bash "$PREVIEW_SH" "$s" > "$T/pv/out" 2>&1
+  }
+  pv_case() { # name, then a command that passes when the case did
+    local name="$1"; shift
+    if "$@"; then echo "ok    preview: $name"
+    else echo "FAIL  preview: $name"; sed 's/^/        /' "$T/pv/out" "$T/pv/calls"; FAILED=1; fi
+  }
+  pv deploy VERCEL_TOKEN=tok DEPLOY_OUT='Uploading\nhttps://app-abc.vercel.app'; rc=$?
+  pv_case "deploy uploads the prebuilt build, not prod, and writes its URL" \
+    bash -c '(( $1 == 0 )) && [[ "$(cat "$2/output")" == "url=https://app-abc.vercel.app" && "$(cat "$2/calls")" == "vercel deploy --prebuilt --token=***" ]]' _ "$rc" "$T/pv"
+  pv deploy VERCEL_TOKEN=tok DEPLOY_OUT='Error: something'; rc=$?
+  pv_case "deploy that prints no URL fails and writes none" \
+    bash -c '(( $1 != 0 )) && [[ ! -s "$2/output" ]] && grep -q "vercel deploy printed no URL: Error: something" "$2/out"' _ "$rc" "$T/pv"
+  SHA40=0123456789abcdef0123456789abcdef01234567
+  # Someone else's comment that looks like the preview's is never the one edited.
+  printf '%s' '[{"id":40,"user":{"login":"someone"},"body":"<!-- vercel-preview sha=x -->\\nfake"}]' > "$T/pv/comments.json"
+  pv comment SHA="$SHA40" URL=https://app-abc.vercel.app; rc=$?
+  pv_case "comment writes a new comment naming the head commit and the URL" \
+    bash -c '(( $1 == 0 )) && [[ "$(sed -n 2p "$2/calls")" == "gh api repos/owner/vercel/issues/7/comments -f body=<!-- vercel-preview sha=$3 -->" && "$(sed -n 3p "$2/calls")" == "Vercel preview of 0123456: https://app-abc.vercel.app" ]]' _ "$rc" "$T/pv" "$SHA40"
+  pv_case "comment never edits another author's comment that looks like the preview's" \
+    bash -c '(( $1 == 0 )) && ! grep -q -- "-X PATCH" "$2/calls"' _ "$rc" "$T/pv"
+  printf '%s' '[{"id":40,"user":{"login":"someone"},"body":"<!-- vercel-preview sha=x -->"},
+    {"id":41,"user":{"login":"github-actions[bot]"},"body":"<!-- vercel-preview sha=y -->"},
+    {"id":42,"user":{"login":"github-actions[bot]"},"body":"<!-- vercel-preview sha=z -->"},
+    {"id":43,"user":{"login":"github-actions[bot]"},"body":"another bot comment"},
+    {"id":44,"user":{"login":"someone"},"body":"<!-- vercel-preview sha=w -->"}]' > "$T/pv/comments.json"
+  pv comment SHA="$SHA40" URL=https://app-abc.vercel.app; rc=$?
+  pv_case "comment edits its newest own comment instead of writing another" \
+    bash -c '(( $1 == 0 )) && grep -q "^gh api -X PATCH repos/owner/vercel/issues/comments/42 -f body=" "$2/calls" && [[ "$(grep -c "^gh api" "$2/calls")" == 2 ]]' _ "$rc" "$T/pv"
+  # The wiring: the settings, deploy and comment steps call vercel-preview.sh, which every job
+  # that runs it first reads from the default branch (never the pull request's copy) with
+  # contents: read; no step of the preview or the bootstrap holds a script of its own but clean's
+  # deletion, which decides nothing and stays inline so no read can stand before it; and a Vercel
+  # app gets vercel-preview.sh.
+  wiring="$(python3 - "$GOLDEN/vercel.txt" "$GOLDEN/source-env/vercel.txt" <<'PY'
+import re, sys
+def workflow(path, name):
+    text = open(path).read()
+    return text.split("===== .github/workflows/" + name + "\n", 1)[1].split("\n===== ", 1)[0]
+for path, name, script in [(sys.argv[1], "agent-vercel-preview.yml", "vercel-preview.sh"),
+                           (sys.argv[2], "agent-vercel-bootstrap.yml", "vercel-bootstrap.sh")]:
+    wf = workflow(path, name)
+    for job in re.split(r"\n  (?=[a-z-]+:\n)", wf.split("\njobs:\n", 1)[1]):
+        jname = job.split(":", 1)[0]
+        use = job.find('run: bash "$RUNNER_TEMP/' + script + '"')
+        if use < 0:
+            continue
+        read = job.find("contents/.github/agent-runner/" + script + "?ref=$BRANCH")
+        if not (0 <= read < use and "BRANCH: ${{ github.event.repository.default_branch }}" in job[:use]
+                and "contents: read" in job):
+            print(f"{name} {jname}: runs {script} without reading it from the default branch first")
+    for step in re.findall(r"\n      - (?:name: ([^\n]*)\n)?(.*?)(?=\n      - |\n\n|\Z)", wf, re.S):
+        if step[0] == "Delete the run's artifacts" and name == "agent-vercel-preview.yml":
+            continue
+        if re.search(r"run: [|>]", step[1]) and "contents/.github/agent-runner/" not in step[1]:
+            print(f"{name}: the step {step[0]!r} holds a script of its own")
+want = {"settings": "settings", "deploy": "deploy", "Comment the preview URL": "comment"}
+wf = workflow(sys.argv[1], "agent-vercel-preview.yml")
+for what, step in want.items():
+    if 'run: bash "$RUNNER_TEMP/vercel-preview.sh" ' + step not in wf:
+        print(f"agent-vercel-preview.yml: {what} does not call vercel-preview.sh {step}")
+clean = wf.split("\n  clean:\n", 1)[-1]
+if "agent-runner/" in clean or 'gh api -X DELETE "repos/$REPO/actions/artifacts/$id"' not in clean:
+    print("agent-vercel-preview.yml: clean does not delete the run's artifacts inline, with no read before it")
+PY
+)"
+  if [[ -n "$wiring" ]]; then echo "FAIL  preview wiring"; sed 's/^/        /' <<<"$wiring"; FAILED=1
+  elif ! grep -qF '[[ -z "$VERCEL_JSON" ]] || install -m 755 "$TEMPLATES/vercel-preview.sh" "$WT/.github/agent-runner/vercel-preview.sh"' "$RUNNER_DIR/bin/install-agent-action"; then
+    echo "FAIL  preview wiring: the installer does not copy vercel-preview.sh for a Vercel app"; FAILED=1
+  else echo "ok    preview wiring: the preview and the bootstrap call their scripts, read from the default branch, and hold none of their own"; fi
 fi
 
 # The bootstrap (#150): when vercel-preview is incomplete and another environment holds the
@@ -864,17 +949,11 @@ jobs:
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
 
-  # The check and fill steps themselves, from the golden file, against a gh stand-in that keeps
+  # vercel-bootstrap.sh read and fill, the bootstrap's steps, against a gh stand-in that keeps
   # vercel-preview in $ENVDIR and records each value it is given in values (NAME=value): a secret
   # only from stdin, a variable from --body. Every call's arguments go to calls, which must never
   # hold the token, nor must anything the steps print. GH_FAIL makes one call fail as GitHub does.
-  step_body() { # step name prefix -> its run block
-    awk -v n="- name: $1" 'index($0, n) {on = 1} on && /^        run: \|$/ {body = 1; next}
-         body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$g"
-  }
-  step_body "Read the vercel-preview environment" > "$T/check.sh"
-  step_body "Fill vercel-preview from" > "$T/fill.sh"
-  step_body "Store the Vercel preview bypass secret" > "$T/bypass.sh"
+  BOOT_SH="$RUNNER_DIR/templates/agent-runner/vercel-bootstrap.sh"
   mkdir -p "$T/fill-bin"
   cat > "$T/fill-bin/gh" <<'GH'
 #!/bin/bash
@@ -907,11 +986,11 @@ esac
 GH
   chmod +x "$T/fill-bin/gh"
   TOK="vcp_s3cr3t-token-value"
-  run_step() { # script, then env assignments for it -> $T/step.out, exit status
+  run_step() { # read|fill|bypass, then env assignments for it -> $T/step.out, exit status
     local s="$1"; shift
     : > "$T/step-output"
     env "$@" PATH="$T/fill-bin:$PATH" ENVDIR="$T/fill-envs" RUNNER_TEMP="$T/fill-envs" GITHUB_OUTPUT="$T/step-output" \
-      REPO=owner/vercel bash "$s" > "$T/step.out" 2>&1
+      REPO=owner/vercel bash "$BOOT_SH" "$s" > "$T/step.out" 2>&1
   }
   fill_env=(GH_TOKEN=pat SOURCE=Vercel-production VERCEL_TOKEN="$TOK" VERCEL_ORG_ID=team_1 VERCEL_PROJECT_ID=prj_1)
   leaked() { grep -qF "$TOK" "$T/step.out" "$T/fill-envs/calls" "$T/fill-envs/curl-calls" 2>/dev/null; }
@@ -956,85 +1035,87 @@ esac
 CURL
   chmod +x "$T/fill-bin/curl"
   bypass_env=("${fill_env[@]}" VERCEL_TOKEN_WANT="$TOK")
-  if [[ ! -s "$T/check.sh" || ! -s "$T/fill.sh" ]]; then
-    echo "FAIL  fill: could not find the check and fill steps in test/golden/source-env/vercel.txt"; FAILED=1
+  if ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" read' <<<"$boot" \
+     || ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" fill' <<<"$boot"; then
+    echo "FAIL  fill: the bootstrap's read and fill steps do not call vercel-bootstrap.sh"; FAILED=1
   else
     # No vercel-preview: check says incomplete, fill creates it and sets all three, check then says complete.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
-    run_step "$T/check.sh" GH_TOKEN=pat
+    run_step read GH_TOKEN=pat
     fill_case "an empty repository reads as incomplete" grep -qx 'complete=false' "$T/step-output"
-    run_step "$T/fill.sh" "${fill_env[@]}"; rc=$?
+    run_step fill "${fill_env[@]}"; rc=$?
     fill_case "creates vercel-preview and sets the secret and both variables" \
       bash -c '(( $1 == 0 )) && grep -qx "VERCEL_TOKEN=$2" "$3/values" && grep -qx "VERCEL_ORG_ID=team_1" "$3/values" \
                && grep -qx "VERCEL_PROJECT_ID=prj_1" "$3/values" && grep -q "^gh api -X PUT repos/owner/vercel/environments/vercel-preview" "$3/calls"' _ "$rc" "$TOK" "$T/fill-envs"
-    run_step "$T/check.sh" GH_TOKEN=pat
+    run_step read GH_TOKEN=pat
     fill_case "a filled vercel-preview without the bypass secret reads as incomplete" grep -qx 'complete=false' "$T/step-output"
-    run_step "$T/bypass.sh" "${bypass_env[@]}"
-    run_step "$T/check.sh" GH_TOKEN=pat
+    run_step bypass "${bypass_env[@]}"
+    run_step read GH_TOKEN=pat
     fill_case "a filled vercel-preview with the bypass secret reads as complete" grep -qx 'complete=true' "$T/step-output"
     # A refused read fails check, naming the scopes, so fill never enters the source environment.
-    run_step "$T/check.sh" GH_TOKEN=pat GH_FAIL=read; rc=$?
+    run_step read GH_TOKEN=pat GH_FAIL=read; rc=$?
     fill_case "check fails on a refused read instead of reading it as incomplete" \
       bash -c '(( $1 != 0 )) && [[ ! -s "$2" ]] && grep -q "could not read the environment vercel-preview" "$3" && grep -qF "\"Secrets\" and \"Environments\"" "$3"' _ "$rc" "$T/step-output" "$T/step.out"
-    run_step "$T/check.sh" GH_TOKEN=; rc=$?
+    run_step read GH_TOKEN=; rc=$?
     fill_case "check fails without WORKFLOW_INSTALL_TOKEN" \
       bash -c '(( $1 != 0 )) && [[ ! -s "$2" ]] && grep -q "WORKFLOW_INSTALL_TOKEN secret is not set" "$3"' _ "$rc" "$T/step-output" "$T/step.out"
     # A token already there is left alone; only the missing variables are set.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs/vercel-preview"; echo VERCEL_TOKEN > "$T/fill-envs/vercel-preview/secrets"; : > "$T/fill-envs/vercel-preview/variables"
-    run_step "$T/fill.sh" "${fill_env[@]}"; rc=$?
+    run_step fill "${fill_env[@]}"; rc=$?
     fill_case "keeps a token already in vercel-preview" \
       bash -c '(( $1 == 0 )) && ! grep -q "secret set" "$2/calls" && ! grep -q -- "-X PUT" "$2/calls" && grep -qx "VERCEL_PROJECT_ID=prj_1" "$2/values"' _ "$rc" "$T/fill-envs"
     # A token without the scope fails, naming the permissions it needs.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
-    run_step "$T/fill.sh" "${fill_env[@]}" GH_FAIL=secret; rc=$?
+    run_step fill "${fill_env[@]}" GH_FAIL=secret; rc=$?
     fill_case "a token that cannot set secrets fails, naming the scopes" \
       bash -c '(( $1 != 0 )) && grep -q "could not set the secret VERCEL_TOKEN (failed to fetch public key: HTTP 403" "$2" && grep -qF "\"Secrets\" and \"Environments\"" "$2"' _ "$rc" "$T/step.out"
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
-    run_step "$T/fill.sh" "${fill_env[@]}" GH_FAIL=create; rc=$?
+    run_step fill "${fill_env[@]}" GH_FAIL=create; rc=$?
     fill_case "a token that cannot create the environment fails, naming Administration" \
       bash -c '(( $1 != 0 )) && grep -q "could not create the environment vercel-preview" "$2" && grep -qF "\"Administration\"" "$2"' _ "$rc" "$T/step.out"
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
-    run_step "$T/fill.sh" "${fill_env[@]}" GH_FAIL=read; rc=$?
+    run_step fill "${fill_env[@]}" GH_FAIL=read; rc=$?
     fill_case "a refused read is not taken for a missing environment" \
       bash -c '(( $1 != 0 )) && ! grep -q -- "-X PUT" "$2/calls" && grep -q "could not read the environment vercel-preview" "$3"' _ "$rc" "$T/fill-envs" "$T/step.out"
     # A source environment without an ID fails before calling GitHub.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
-    run_step "$T/fill.sh" "${fill_env[@]}" VERCEL_PROJECT_ID=; rc=$?
+    run_step fill "${fill_env[@]}" VERCEL_PROJECT_ID=; rc=$?
     fill_case "a source without VERCEL_PROJECT_ID fails, naming it" \
       bash -c '(( $1 != 0 )) && grep -q "the Vercel-production environment has no VERCEL_PROJECT_ID" "$2" && [[ ! -s "$3/calls" ]]' _ "$rc" "$T/step.out" "$T/fill-envs"
   fi
 
   # The bypass step on its own, against the curl stand-in above.
-  if [[ ! -s "$T/bypass.sh" ]]; then
-    echo "FAIL  bypass: could not find the Store the Vercel preview bypass secret step in test/golden/source-env/vercel.txt"; FAILED=1
+  if ! grep -qx '      - name: Store the Vercel preview bypass secret' <<<"$boot" \
+     || ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" bypass' <<<"$boot"; then
+    echo "FAIL  bypass: the bootstrap's Store the Vercel preview bypass secret step does not call vercel-bootstrap.sh bypass"; FAILED=1
   else
     # The project has one: it is stored as it is, nothing generated.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
     printf '%s\n' "ShareLink00000000000000000000000 shareable-link" "ExistingBypassSecret000000000000 automation-bypass" > "$T/fill-envs/bypasses"
-    run_step "$T/bypass.sh" "${bypass_env[@]}"; rc=$?
+    run_step bypass "${bypass_env[@]}"; rc=$?
     fill_case "bypass: stores the project's existing bypass secret as the repository secret" \
       bash -c '(( $1 == 0 )) && grep -qx "VERCEL_AUTOMATION_BYPASS_SECRET=ExistingBypassSecret000000000000" "$2/values" && ! grep -q "PATCH" "$2/curl-calls" \
                && [[ "$(grep -c "ExistingBypassSecret" "$3")" == "$(grep -c "^::add-mask::ExistingBypassSecret000000000000$" "$3")" ]]' _ "$rc" "$T/fill-envs" "$T/step.out"
     # The project has none: one is generated.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
     printf '%s\n' "ShareLink00000000000000000000000 shareable-link" > "$T/fill-envs/bypasses"
-    run_step "$T/bypass.sh" "${bypass_env[@]}"; rc=$?
+    run_step bypass "${bypass_env[@]}"; rc=$?
     fill_case "bypass: generates one when the project has none, and stores it" \
       bash -c '(( $1 == 0 )) && grep -qx "VERCEL_AUTOMATION_BYPASS_SECRET=GeneratedBypassSecret0000000000x" "$2/values" && grep -q "PATCH" "$2/curl-calls"' _ "$rc" "$T/fill-envs"
     # The repository already has it: Vercel is not called and the secret is left alone.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"; echo VERCEL_AUTOMATION_BYPASS_SECRET > "$T/fill-envs/repo-secrets"
-    run_step "$T/bypass.sh" "${bypass_env[@]}"; rc=$?
+    run_step bypass "${bypass_env[@]}"; rc=$?
     fill_case "bypass: keeps a bypass secret already in the repository" \
       bash -c '(( $1 == 0 )) && [[ ! -s "$2/curl-calls" ]] && ! grep -q "secret set" "$2/calls"' _ "$rc" "$T/fill-envs"
     # Vercel refuses: the step fails, naming the call and its status, and stores nothing.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
-    run_step "$T/bypass.sh" "${bypass_env[@]}" VERCEL_FAIL=403; rc=$?
+    run_step bypass "${bypass_env[@]}" VERCEL_FAIL=403; rc=$?
     fill_case "bypass: a refused Vercel call fails, naming its status" \
       bash -c '(( $1 != 0 )) && grep -q "HTTP 403" "$3" && grep -q "permission" "$3" && ! grep -q "secret set" "$2/calls"' _ "$rc" "$T/fill-envs" "$T/step.out"
     # A WORKFLOW_INSTALL_TOKEN that cannot set repository secrets fails, naming the scope.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
     printf '%s\n' "ExistingBypassSecret000000000000 automation-bypass" > "$T/fill-envs/bypasses"
-    run_step "$T/bypass.sh" "${bypass_env[@]}" GH_FAIL=repo-secret; rc=$?
+    run_step bypass "${bypass_env[@]}" GH_FAIL=repo-secret; rc=$?
     fill_case "bypass: a token that cannot set repository secrets fails, naming the scopes" \
       bash -c '(( $1 != 0 )) && grep -q "could not set the repository secret VERCEL_AUTOMATION_BYPASS_SECRET (failed to fetch public key: HTTP 403" "$2" && grep -qF "\"Secrets\"" "$2"' _ "$rc" "$T/step.out"
     # The Vercel token's header file does not outlive the step.
@@ -1058,23 +1139,25 @@ GH
     GH_LOG="$T/drop.log" ENVDIR="$T/envs" REPO_SECRETS="${REPO_SECRETS:-}" SOURCE_GH="$T/source-env-bin/gh" REAL_GH="$T/bin-real/gh" HOME="$T/home" \
       PATH="$T/drop-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" vercel </dev/null > "$T/drop.out" 2>&1 \
       || { echo "install failed:"; cat "$T/drop.out"; }
-    git -C "$T/origins/vercel.git" ls-tree --name-only ci/agent-runner .github/workflows/ 2>/dev/null
+    git -C "$T/origins/vercel.git" ls-tree --name-only ci/agent-runner .github/workflows/ .github/agent-runner/ 2>/dev/null
   }
   first="$(drop_install "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
   # The pull request merges, so main has the bootstrap. An install whose gh cannot list
   # environment secrets (403) sees no source, but must not drop the bootstrap before it ran.
   git -C "$T/origins/vercel.git" update-ref refs/heads/main refs/heads/ci/agent-runner 2>/dev/null
   unreadable="$(ENV_UNREADABLE=1 drop_install "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
-  if grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$unreadable"; then
+  if grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$unreadable" && grep -qx '.github/agent-runner/vercel-bootstrap.sh' <<<"$unreadable"; then
     echo "ok    bootstrap kept: an install that cannot read environment secrets keeps it"
   else
     echo "FAIL  bootstrap kept: an install that cannot read environment secrets dropped the bootstrap"; sed 's/^/        /' <<<"$unreadable"; FAILED=1
   fi
   # Then the bootstrap fills vercel-preview.
   second="$(REPO_SECRETS=$BYPASS drop_install "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
-  if ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$first"; then
-    echo "FAIL  bootstrap drop: the install did not write the bootstrap while vercel-preview was incomplete"; sed 's/^/        /' <<<"$first"; FAILED=1
-  elif grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$second" || ! grep -qx '.github/workflows/agent-vercel-preview.yml' <<<"$second"; then
+  if ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$first" || ! grep -qx '.github/agent-runner/vercel-bootstrap.sh' <<<"$first" \
+     || ! grep -qx '.github/agent-runner/vercel-preview.sh' <<<"$first"; then
+    echo "FAIL  bootstrap drop: the install did not write the bootstrap, vercel-bootstrap.sh and vercel-preview.sh while vercel-preview was incomplete"; sed 's/^/        /' <<<"$first"; FAILED=1
+  elif grep -qxE '.github/(workflows/agent-vercel-bootstrap.yml|agent-runner/vercel-bootstrap.sh)' <<<"$second" || ! grep -qx '.github/workflows/agent-vercel-preview.yml' <<<"$second" \
+       || ! grep -qx '.github/agent-runner/vercel-preview.sh' <<<"$second"; then
     echo "FAIL  bootstrap drop: the install after vercel-preview was set kept the bootstrap"; sed 's/^/        /' <<<"$second"; FAILED=1
   else
     echo "ok    bootstrap drop: written while vercel-preview is incomplete, dropped by the next install once it is set"
@@ -1171,7 +1254,8 @@ if (( ! UPDATE )); then
   # The wiring the decision's tests cannot see: what dev runs comes from the app's own deploy
   # workflow, and only the owner's comment on a promotion-hold issue approves a one-way door.
   promote_wf="$(awk '/^===== / {on = ($2 ~ /agent-promote/)} on' "$g")"
-  if ! grep -qF "DEPLOY_WF: 'Deploy to dev'" <<<"$promote_wf" || ! grep -qF 'gh run list -R "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WF"' <<<"$promote_wf"; then
+  if ! grep -qF "DEPLOY_WF: 'Deploy to dev'" <<<"$promote_wf" || ! grep -qF 'run: bash "$RUNNER_TEMP/promote.sh" dev' <<<"$promote_wf" \
+     || ! grep -qF 'gh run list -R "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WF"' "$RUNNER_DIR/templates/agent-runner/promote.sh"; then
     echo "FAIL  go: prove does not read the commit dev runs from the dev deploy (Deploy to dev)"; FAILED=1
   else
     echo "ok    go: prove records the commit the dev deploy (Deploy to dev) deployed, not main's head"
