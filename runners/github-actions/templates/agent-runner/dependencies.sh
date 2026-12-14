@@ -35,7 +35,7 @@ gh_read_3_tries() {
   for try in 1 2 3; do
     : > "$err"
     if out=$(cut_off_after_read_timeout_without_timeout_1 gh "$@" 2>>"$err"); then printf '%s\n' "$out"; return 0; fi
-    [[ -n "$final_codes" ]] && grep -qE "$final_codes" "$err" && return 4
+    [[ -n "$final_codes" ]] && grep -qE "$final_codes" "$err" && ! grep -qi 'rate limit' "$err" && return 4
     (( try < 3 )) && sleep "$retry_wait_seconds"
   done
   echo "dependencies.sh: could not read $what: $(tr '\n' ' ' < "$err")" >&2
