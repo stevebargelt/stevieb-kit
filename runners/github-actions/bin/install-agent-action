@@ -421,7 +421,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
         run: |
           set -euo pipefail
           # A secret set with a trailing newline would break the header and the transcript scrub.
-          SECRET="${SECRET//[$'\r\n']/}"
+          SECRET="$(printf '%s' "$SECRET" | tr -d '\r\n')"
           [[ -n "$SECRET" ]] || { echo "::warning::VERCEL_AUTOMATION_BYPASS_SECRET is not set, so Vercel previews behind Deployment Protection cannot be opened (agent-vercel-bootstrap.yml sets it)"; exit 0; }
           d="$RUNNER_TEMP/vercel-bypass"; mkdir -p "$d" "$RUNNER_TEMP/bin"; chmod 700 "$d"
           (umask 077; printf '%s' "$SECRET" > "$d/secret"; printf 'x-vercel-protection-bypass: %s' "$SECRET" > "$d/header")
