@@ -453,7 +453,7 @@ mstep() {  # mstep <id or name>: one merge-job step, as the runner runs it on th
 : > "$T/merge.log"
 mstep scripts; dir=$(sed -n 's/^dir=//p' "$T/merge.out")
 mstep "Enforce the holds" REVIEW_SCRIPTS="$dir"; head_sha=$(sed -n 's/^head=//p' "$T/merge.out")
-grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" HEAD_SHA="$head_sha"
+grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA="$head_sha"
 [[ "$first_clean" == clean && "$reviewed_head" == "$(git -C "$RH/work" rev-parse HEAD)" && "$dir" == "$MH/temp/"* && ! -s "$T/planted.log" ]] \
   && grep -qx 'gh pr merge 7 --repo o/r --auto --squash --match-head-commit feedc0de' "$T/gh.log" \
   && grep -q 'gh api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/agent-runner/review-rules.sh' "$T/gh.log" \
@@ -461,7 +461,7 @@ grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" HEAD_SH
 
 CASE="a push that lands between the review job and the merge job (outside the lock) is not merged: it waits for the owner"
 : > "$T/gh.log"; : > "$T/summary"
-mstep "Merge when nothing holds" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?
+mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?
 (( rc != 0 )) && ! grep -q 'pr merge 7' "$T/gh.log" && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -q 'head moved to feedc0de after the review ended on 0ldc0de' "$T/summary" \
   && ok || no "rc: $rc; $(cat "$T/gh.log" "$T/summary")"
