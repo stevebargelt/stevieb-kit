@@ -189,7 +189,7 @@ case="review: a check that never set a cause still fails the run"
 case="review: the result step runs only when Claude ran, the merge job also when the review job ended before it could say; the failure step only when not"
 r=$(step agent-review.yml review "Check the result" if)
 f=$(step agent-review.yml review "Fail when Claude did not review" if); a=$(step agent-review.yml review ran if)
-# The holds run in the merge job, which holds a review job that did not finish or a reviewer's failed environment check itself (issue #213).
+# The holds run in the merge job, which holds a review job that did not finish or a reviewer's failed environment check itself.
 h=$(python3 - "$GOLDEN" <<'PY2'
 import sys, yaml
 text, on = [], False
@@ -202,7 +202,7 @@ print(" ".join(yaml.safe_load("".join(text))["jobs"]["merge"]["if"].split()))
 PY2
 )
 if [[ "$r" == "always() && steps.ran.outputs.cause == 'ran'" &&
-      "$h" == "!cancelled() && needs.review.result != 'skipped' && (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == '')" &&
+      "$h" == "!cancelled() && needs.review.result != 'skipped' && (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == 'no-result' || needs.review.outputs.cause == '')" &&
       "$f" == "always() && steps.ran.outputs.cause != 'ran'" && "$a" == "always()" ]]; then pass "$case"
 else fail "$case" "check: $r"$'\n'"holds: $h"$'\n'"fail: $f"$'\n'"ran: $a"; fi
 

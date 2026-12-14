@@ -8,14 +8,13 @@
 #                                              agent-review.yml's merge job; REVIEW_SCRIPTS: the
 #                                              folder that job read from GitHub's API
 #
-# It runs on a runner no reviewer ran on (issue #210): a reviewer's Bash could replace `gh` or
+# It runs on a runner no reviewer ran on: a reviewer's Bash could replace `gh` or
 # `bash` in a folder on PATH, use sudo, change gh's config or leave a process running, and nothing
 # after it on the same runner could be trusted. So it reads nothing the review job left on disk:
 # the review job's outputs come in as variables (CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN and
 # SECOND_CLEAN, the reviews' "clean" word, REVIEW_START, REVIEW_SINCE, SECOND_START and
-# SECOND_SINCE, and REVIEW_RESULT, ENV_FIRST and ENV_SECOND: the review job's result and its
-# environment checks), and it checks the code-review skill again from GitHub's API (review-skill.sh
-# quiet). Reads PR and REPO too, and what review-hold.sh reads. Outputs
+# SECOND_SINCE, REVIEW_RESULT, ENV_FIRST and ENV_SECOND), and it checks the code-review skill
+# again from GitHub's API (review-skill.sh quiet). Reads PR and REPO too, and what review-hold.sh reads. Outputs
 # (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
 # holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #

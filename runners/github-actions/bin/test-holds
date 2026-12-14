@@ -599,8 +599,6 @@ CASE="review-hold.sh holds a root whose plan fails (no read access to its state,
 out=$(run_hold infra/envs/dev/main.tf TF_FAIL=1)
 [[ "$out" == "its Terraform plan for infra_envs_dev could not run, so nothing showed what it changes" ]] && ok || no "$out"
 
-# The merge job (issue #213): TF_PLANS holds the plan job's JSON, made on PLANNED_HEAD. Terraform
-# never runs there, so no provider or module of the pull request's runs where the merge runs.
 hold_head=$(git --git-dir="$HO" rev-parse feat); P="$T/plan-job"; rm -rf "$P"; mkdir -p "$P"
 cp "$FIX/plan-replace-db.json" "$P/infra_envs_dev.json"
 
@@ -699,9 +697,11 @@ out=$(run_hold fix.ts REVIEW_START="$hold_base")
 git -C "$H" remote set-url origin "$HO"
 [[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
 
-CASE="review-hold.sh holds the review's fixes when GitHub cannot serve their commits"
-out=$(run_hold fix.ts REVIEW_START=0000000000000000000000000000000000000000)
-[[ "$out" == "the review's own fixes could not be read, so nothing measured them" ]] && ok || no "$out"
+CASE="review-hold.sh holds the review's fixes, after the first review or the second, when GitHub cannot serve their commits (it counts nothing then)"
+a=$(run_hold fix.ts REVIEW_START=0000000000000000000000000000000000000000)
+b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START=0000000000000000000000000000000000000000 SECOND_OUTCOME=success SECOND_CLEAN=clean)
+want="the review's own fixes could not be read, so nothing measured them"
+[[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'"
 
 CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
 out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)

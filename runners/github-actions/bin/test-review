@@ -472,8 +472,6 @@ printf '#!/bin/sh\necho "PLANTED-GH $*" >> "%s/planted.log"\nexit 1\n' "$T" > "$
 rm -f "$MH/home/.local/bin/gh"
 grep -q '^PLANTED-GH api' "$T/planted.log" && ok || no "the planted gh did not run: $(cat "$T/planted.log")"
 
-# --- The plan job, and the merge job's own holds (issue #213) ---
-
 CASE="the merge job runs no code from the pull request: no Terraform, only the plan job's JSON, planned on a head it names before Terraform starts"
 merge_uses=$(jq -r '.merge.steps[] | .uses // empty | sub("@.*"; "")' <<<"$jobs" | paste -sd, -)
 plan_steps=$(jq -r '.plan.steps[] | (.id // .uses // .name | sub("@.*"; ""))' <<<"$jobs" | paste -sd, -)
@@ -481,9 +479,11 @@ enforce_env=$(jq -r '.merge.steps[] | select(.name == "Enforce the holds") | .en
 [[ "$merge_uses" == actions/checkout,actions/download-artifact ]] \
   && ! jq -r '.merge.steps[] | .run // ""' <<<"$jobs" | grep -qiE '\bterraform\b' \
   && [[ "$enforce_env" == '${{ runner.temp }}/plan-job' ]] \
-  && [[ "$(jq -r '.merge.steps[] | select(.uses // "" | startswith("actions/download-artifact")) | .with.path' <<<"$jobs")" == "$enforce_env" ]] \
+  && [[ "$(jq -r '.merge.steps[] | select(.uses // "" | startswith("actions/download-artifact")) | [.if, .with.path, .with["artifact-ids"], .with["merge-multiple"]] | join("|")' <<<"$jobs")" \
+        == "needs.plan.result == 'success' && needs.plan.outputs.plans != ''|$enforce_env|\${{ needs.plan.outputs.plans }}|true" ]] \
+  && [[ "$(jq -r '.plan.outputs.plans' <<<"$jobs")" == '${{ steps.upload.outputs.artifact-id }}' && "$(jq -r '.plan.steps[-1].id' <<<"$jobs")" == upload ]] \
   && [[ "$(jq -r '.merge.env.PLANNED_HEAD' <<<"$jobs")" == '${{ needs.plan.outputs.head }}' ]] \
-  && [[ "$plan_steps" == actions/checkout,head,hashicorp/setup-terraform,scripts,*,actions/upload-artifact ]] \
+  && [[ "$plan_steps" == actions/checkout,head,hashicorp/setup-terraform,scripts,*,upload ]] \
   && [[ "$(jq -r '.plan.outputs.head' <<<"$jobs")" == '${{ steps.head.outputs.sha }}' ]] \
   && [[ "$(jq -c '.plan.permissions' <<<"$jobs")" == '{"contents":"read","pull-requests":"read"}' ]] \
   && jq -r '.plan.steps[] | .run // ""' <<<"$jobs" | grep -qF 'bash "${REVIEW_SCRIPTS:?}/review-hold.sh" plan' \

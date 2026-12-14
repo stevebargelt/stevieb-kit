@@ -448,7 +448,7 @@ name: Agent review
 # request ready for review once the review is clean. Merging is the workflow's, never the
 # agent's: a hook refuses every command of the agent's that would merge or turn on auto-merge
 # (meatgeekv2 #961: the reviewer merged a held pull request before the holds ran). The holds and
-# the merge run in their own job, `merge`, on a runner no reviewer ran on (issue #210). After
+# the merge run in their own job, `merge`, on a runner no reviewer ran on. After
 # "Enforce the holds" there, the workflow's own step turns on auto-merge with the Claude App's token,
 # so the pull request merges itself when the required checks pass, only when the run's review
 # counts (it has the code-review skill's sections), the pull request is ready, the auto-merge
@@ -546,9 +546,6 @@ jobs:
     needs: pick
     runs-on: ${{ needs.pick.outputs.runner }}
     timeout-minutes: 90
-    # What the merge job takes from this job: whether Claude ran, each reviewer's outcome and
-    # environment check, where the reviews started (written before any reviewer ran) and their
-    # "clean" word. Nothing else: no script, file or program from this runner.
     outputs:
       cause: ${{ steps.ran.outputs.cause }}
       claude: ${{ steps.claude.outcome }}
@@ -638,7 +635,7 @@ jobs:
       # ~/.local/bin) and has sudo, so a reviewer can still replace a program a later step runs or
       # change gh's config (~/.config/gh), and a process it leaves running can write files after
       # the check. That is why the holds and the merge run in the merge job, on another runner
-      # that never ran a reviewer (issue #210), which holds the pull request when either check is not true.
+      # that never ran a reviewer, which holds the pull request when either check is not true.
       - id: env-before
         name: Keep the environment before the review
         shell: /usr/bin/python3 -I {0}
@@ -1289,10 +1286,6 @@ jobs:
           REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"
 
-      # The reviews' own word that they are clean (the files their prompts tell them to write), for
-      # the merge job, which reads nothing from this runner's disk. Each is "clean" or empty. And
-      # the commit the review ended on (head): the merge job merges only that commit, since it runs
-      # outside the pull request's lock and a push can land between the two jobs.
       - id: words
         name: Pass the reviews' word on to the merge job
         if: always() && steps.ran.outputs.cause == 'ran'
@@ -1322,6 +1315,7 @@ jobs:
       pull-requests: read
     outputs:
       head: ${{ steps.head.outputs.sha }}
+      plans: ${{ steps.upload.outputs.artifact-id }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -1355,23 +1349,19 @@ jobs:
           REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-hold.sh" plan
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-plans-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/plans/*.json
           retention-days: 7
           if-no-files-found: ignore
 
-  # The holds and the merge, on a fresh runner no reviewer ran on (issue #210). A reviewer runs
-  # Bash as the review runner's user: it can put a `gh` or `bash` in a folder already on PATH
-  # (~/.local/bin, ~/.cargo/bin, ~/go/bin), use sudo, change gh's config (~/.config/gh) or leave
-  # a process running, so nothing after a reviewer on that runner can be trusted to decide a
-  # merge. This job runs no reviewer and no code of the pull request's.
   merge:
     needs: [review, plan]
     if: >-
       !cancelled() && needs.review.result != 'skipped' &&
-      (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == '')
+      (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == 'no-result' || needs.review.outputs.cause == '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1406,10 +1396,11 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: needs.plan.result == 'success'
+        if: needs.plan.result == 'success' && needs.plan.outputs.plans != ''
         continue-on-error: true
         with:
-          name: agent-plans-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.plan.outputs.plans }}
+          merge-multiple: true
           path: ${{ runner.temp }}/plan-job
 
       # The base branch's copies, from GitHub's API, into a folder of this runner's own.

@@ -4,8 +4,7 @@
 # the check after it (review-enforce.sh) run this same file.
 #
 #   bash "$RUNNER_TEMP/review-hold.sh"
-#   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: only the Terraform plans, into
-#                                              RUNNER_TEMP/plans, and no holds
+#   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: Terraform plans only, no holds
 #
 # Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS and
 # REVIEW_FIX_LINES, in the merge job TF_PLANS and PLANNED_HEAD (the plan job's plans and the
@@ -21,7 +20,7 @@
 # replaces), the diff (a pull request too large for `gh pr diff` gets the compare API's) and the
 # review's own fixes (holds.py fix-lines --repo) come from GitHub's API too, never from the
 # checkout's git, which the reviewer can change. After the reviews it runs in agent-review.yml's
-# merge job, on a runner no reviewer ran on (issue #210).
+# merge job, on a runner no reviewer ran on.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
@@ -55,7 +54,6 @@ gh_file() {
 plan_roots() {
   local files=$1 tf_dirs modules=false root name out lock now
   rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
-  # Roots that cannot be worked out return 1, and hold: an empty list would plan nothing and hold nothing.
   tf_dirs=$(tf_dirs_of '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' "$files") || return 1
   tf_file_dirs=$(tf_dirs_of '\.tf$' "$files") || return 1
   grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
@@ -186,8 +184,6 @@ fi
 # What the diff itself does (holds.py, from the base branch): destructive migrations,
 # Terraform plans that destroy or replace stateful resources, loosened checks.
 if ! gh pr diff "$PR" --repo "$REPO" > "$RUNNER_TEMP/pr.diff" 2>/dev/null; then
-  # Too large for `gh pr diff`: the compare API's diff of the same branches. Never the checkout's
-  # git, which a reviewer can change; and after the reviews there is no checkout to read.
   gh api -H "Accept: application/vnd.github.diff" \
     "repos/$REPO/compare/$(jq -rn --arg b "$BASE" --arg h "$HEAD_REF" '"\($b | @uri)...\($h | @uri)"')" > "$RUNNER_TEMP/pr.diff" 2>/dev/null \
     || { echo "its diff could not be read, so nothing checked it"; exit 0; }
