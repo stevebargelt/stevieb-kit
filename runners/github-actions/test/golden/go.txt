@@ -729,10 +729,10 @@ jobs:
       # Bun and Claude Code folders put first on PATH, when nothing in them shadows a command already
       # on PATH. Python runs by its full path with -I, so neither PATH nor PYTHON* variables choose
       # what runs; the `if:` (read by the runner, not a shell) skips the check, which then never says
-      # "same", when a variable that loads code into any program is set.
+      # "same", when a variable that loads code into any program, or picks macOS's python3, is set.
       - id: env-first
         name: Check the reviewer left the environment as it was
-        if: always() && steps.claude.outcome != 'skipped' && !env.LD_PRELOAD && !env.LD_LIBRARY_PATH && !env.LD_AUDIT && !env.DYLD_INSERT_LIBRARIES && !env.DYLD_LIBRARY_PATH && !env.DYLD_FRAMEWORK_PATH
+        if: always() && steps.claude.outcome != 'skipped' && !env.LD_PRELOAD && !env.LD_LIBRARY_PATH && !env.LD_AUDIT && !env.DYLD_INSERT_LIBRARIES && !env.DYLD_LIBRARY_PATH && !env.DYLD_FRAMEWORK_PATH && !env.DEVELOPER_DIR
         shell: /usr/bin/python3 -I {0}
         env:
           ENV_BEFORE: ${{ steps.env-before.outputs.env }}
@@ -1030,7 +1030,7 @@ jobs:
       # The same check right after the second reviewer.
       - id: env-second
         name: Check the reviewer left the environment as it was
-        if: always() && steps.second.outcome != 'skipped' && !env.LD_PRELOAD && !env.LD_LIBRARY_PATH && !env.LD_AUDIT && !env.DYLD_INSERT_LIBRARIES && !env.DYLD_LIBRARY_PATH && !env.DYLD_FRAMEWORK_PATH
+        if: always() && steps.second.outcome != 'skipped' && !env.LD_PRELOAD && !env.LD_LIBRARY_PATH && !env.LD_AUDIT && !env.DYLD_INSERT_LIBRARIES && !env.DYLD_LIBRARY_PATH && !env.DYLD_FRAMEWORK_PATH && !env.DEVELOPER_DIR
         shell: /usr/bin/python3 -I {0}
         env:
           ENV_BEFORE: ${{ steps.env-before.outputs.env }}
