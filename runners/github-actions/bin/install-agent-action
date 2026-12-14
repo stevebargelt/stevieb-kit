@@ -726,9 +726,11 @@ install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerg
 # decision of its own: agent.yml's release of blocked issues, restart after a partial pull request,
 # gate, runner pick and result check (bin/test-agent-scripts); @claude's answer when Claude did not
 # run (bin/test-agent-ran); the branch update's find, refresh, plain update and result check
-# (bin/test-update-branch). Each job reads them from the default branch.
+# (bin/test-update-branch). agent-review.yml's runner pick (pick-runner.sh) and its failure when
+# Claude did not review (not-reviewed.sh, bin/test-agent-ran), outside review-rules.sh, which can
+# be what failed. Each job reads them from the default branch.
 for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
-         update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
+         update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh; do
   install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
 done
 # Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
