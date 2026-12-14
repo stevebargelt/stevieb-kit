@@ -323,6 +323,63 @@ if (( ! UPDATE )); then
   (( rc == 1 )) && echo "ok    model IDs: aliases only"
 fi
 
+# Every action a template uses is pinned to a full commit SHA (`uses: owner/action@<sha> # v4.1.0`),
+# as an app whose workflow lint runs zizmor requires (unpinned-uses). The only templates that
+# may keep a tag pin are the reviewed ones install-agent-action adds to an app's .github/zizmor.yml
+# under unpinned-uses; a new template with a tag pin fails here instead of in the app's lint.
+if (( ! UPDATE )); then
+  tag_pinned_ok="$(grep -E '^want = \{"unpinned-uses":' "$RUNNER_DIR/bin/install-agent-action" \
+    | sed 's/"dangerous-triggers".*//' | grep -oE '"[a-z0-9-]+\.yml"' | tr -d '"')"
+  unpinned_uses() { # template dir -> "file:line: uses: ..." for each tag-pinned action in a template not on the list
+    local f
+    for f in "$1"/*.yml; do
+      grep -qxF "$(basename "$f")" <<<"$tag_pinned_ok" && continue
+      grep -nE '^[[:space:]]*(- )?uses:' "$f" | grep -vE "uses:[[:space:]]*[\"']?(\./|docker://)" \
+        | grep -vE '@[0-9a-f]{40}["'"'"']?([[:space:]]|$)' | sed "s|^|$(basename "$f"):|"
+    done
+  }
+  if [[ -z "$tag_pinned_ok" ]]; then
+    echo "FAIL  pinned actions: could not read install-agent-action's zizmor unpinned-uses list"; FAILED=1
+  else
+    bad="$(unpinned_uses "$RUNNER_DIR/templates/agent-runner")"
+    if [[ -n "$bad" ]]; then
+      echo "FAIL  pinned actions: pin each action to a full commit SHA with its tag in a comment (uses: actions/checkout@<sha> # v5.0.0)"
+      sed 's/^/        /' <<<"$bad"; FAILED=1
+    else
+      echo "ok    pinned actions: every template pins its actions to a commit SHA, or is on the reviewed zizmor list"
+    fi
+    # The check catches a tag pin in a new template, and passes a SHA pin with its tag in a comment.
+    mkdir -p "$T/pins"
+    printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v5\n' > "$T/pins/agent-new.yml"
+    if [[ -n "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: catches uses: actions/checkout@v5"
+    else echo "FAIL  pinned actions: misses uses: actions/checkout@v5"; FAILED=1; fi
+    printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: ./.github/actions/local\n' > "$T/pins/agent-new.yml"
+    if [[ -z "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: passes a SHA pin and a local action"
+    else echo "FAIL  pinned actions: refuses a SHA pin or a local action"; FAILED=1; fi
+  fi
+
+  # An app's .github/zizmor.yml: the installer's edit (only the real run makes it) adds each
+  # reviewed exception once, joining the section already there or starting one, and lists
+  # agent-vercel-preview.yml under adhoc-packages only for an app with vercel.json.
+  awk '/python3 - "\$WT\/.github\/zizmor.yml"/ {on = 1; next} /^PY$/ {on = 0} on' "$RUNNER_DIR/bin/install-agent-action" > "$T/zizmor-edit.py"
+  printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
+    '  unpinned-uses:' '    ignore:' '      - agent.yml' '      - agent-checks.yml' > "$T/zizmor.yml"
+  section() { awk -v r="  $2:" '$0 == r {on = 1; next} /^  [a-z]/ {on = 0} on && /^      - / {print $2}' "$1"; }
+  cp "$T/zizmor.yml" "$T/zizmor-vercel.yml"
+  python3 "$T/zizmor-edit.py" "$T/zizmor-vercel.yml" 0 1 && python3 "$T/zizmor-edit.py" "$T/zizmor-vercel.yml" 0 1
+  cp "$T/zizmor.yml" "$T/zizmor-plain.yml"; python3 "$T/zizmor-edit.py" "$T/zizmor-plain.yml" 0 0
+  if [[ "$(section "$T/zizmor-vercel.yml" adhoc-packages)" != agent-vercel-preview.yml ]]; then
+    echo "FAIL  zizmor.yml: agent-vercel-preview.yml is not under adhoc-packages for a Vercel app:"; sed 's/^/        /' "$T/zizmor-vercel.yml"; FAILED=1
+  elif [[ -n "$(section "$T/zizmor-plain.yml" adhoc-packages)" ]]; then
+    echo "FAIL  zizmor.yml: adhoc-packages is ignored for an app without vercel.json"; FAILED=1
+  elif [[ -n "$(section "$T/zizmor-vercel.yml" unpinned-uses | sort | uniq -d)" ]] \
+       || [[ "$(section "$T/zizmor-vercel.yml" unpinned-uses | sort)" != "$(tr ' ' '\n' <<<"$tag_pinned_ok" | grep -vx agent-promote.yml | sort)" ]]; then
+    echo "FAIL  zizmor.yml: unpinned-uses does not list each tag-pinned agent workflow once:"; sed 's/^/        /' "$T/zizmor-vercel.yml"; FAILED=1
+  else
+    echo "ok    zizmor.yml: each reviewed exception once, adhoc-packages only for a Vercel app"
+  fi
+fi
+
 # A merge installs staged workflows (agent-install-workflows.yml runs on push to main and checks
 # pull requests): no golden file has the old install-workflows label or its approval trigger.
 if (( ! UPDATE )); then

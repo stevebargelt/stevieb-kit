@@ -665,21 +665,37 @@ install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generat
 # The promotion decision agent-promote.yml runs.
 (( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
-# by file. The newer agent workflows join the agent entries already there: tag pins like the
-# others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).
+# by file. The agent workflows join the agent entries already there: the ones that keep tag pins
+# (unpinned-uses; every other template pins each action to a commit SHA, which
+# bin/test-install-dry-run enforces), agent-checks' workflow_run and issue_comment triggers
+# (by design), and agent-vercel-preview.yml's global Vercel CLI (adhoc-packages, by design:
+# zizmor flags a global install even at an exact version). A rule the file has no section for
+# gets one, so the app's lint passes on the workflows installed here.
 if [[ -f "$WT/.github/zizmor.yml" ]]; then
-  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" <<'PY'
+  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" "$([[ -n "$VERCEL_JSON" ]] && echo 1 || echo 0)" <<'PY'
 import re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
 promote = sys.argv[2] == "1"
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml", "agent-verify-upkeep.yml"] + (["agent-promote.yml"] if promote else []),
-        "dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else [])}
+vercel = sys.argv[3] == "1"
+want = {"unpinned-uses": ["agent.yml", "agent-mention.yml", "agent-review.yml", "agent-update-branch.yml", "agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml", "agent-verify-upkeep.yml"] + (["agent-promote.yml"] if promote else []),
+        "dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else []),
+        "adhoc-packages": ["agent-vercel-preview.yml"] if vercel else []}
 who = "agent-checks.yml and agent-promote.yml run" if promote else "agent-checks.yml runs"
-why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action)."}
+why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action).",
+       "adhoc-packages": "      # DESIGN: agent-vercel-preview.yml installs the Vercel CLI globally in each job;\n      # no lockfile covers a global CLI (install-agent-action)."}
+# A new section's comment; joining a section already there, the tag pins add none, like before.
+first = dict(why, **{"unpinned-uses": "      # DEBT: the agent workflows that keep tag pins (install-agent-action)."})
 for rule, files in want.items():
+    if not files:
+        continue
     try:
         i = lines.index(f"  {rule}:")
     except ValueError:
+        # No section for this rule yet: start one under rules:, before the first rule.
+        if "rules:" not in lines:
+            continue
+        r = lines.index("rules:")
+        lines[r + 1:r + 1] = [f"  {rule}:", "    ignore:"] + first[rule].split("\n") + [f"      - {f}" for f in files] + [""]
         continue
     j, last = i + 1, None
     while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
