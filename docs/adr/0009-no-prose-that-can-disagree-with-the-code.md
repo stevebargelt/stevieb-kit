@@ -1,6 +1,6 @@
 # Code carries no prose comments, and a doc that describes the system is checked or deleted
 
-Prose that sits beside code drifts from it, and the review pays for the drift. In a sample of 261 review findings on agent pull requests (the Kit and one app, December 2026), the largest class was a comment or doc claiming what the code does not do: 54 findings, 25 in comments and 25 in markdown docs. Of the 25 comments, 22 restated the code or described something in another file; 3 explained an odd choice. About 15% of the non-blank lines in both repositories were comments. So the Kit's baseline standard removes the prose instead of asking the review to keep it true.
+Prose that sits beside code drifts from it, and the review pays for the drift. In a sample of 261 review findings on agent pull requests (the Kit and one app, December 2026), the largest class was a comment or doc claiming what the code does not do: 54 findings, among them 25 in comments and 25 in markdown docs. Of the 25 comments, 22 restated the code or described something in another file; 3 explained an odd choice. About 15% of the non-blank lines in both repositories were comments. So the Kit's baseline standard removes the prose instead of asking the review to keep it true.
 
 ## The rules
 
