@@ -193,7 +193,7 @@ printf '# Glossary\n\n**Kit:** mine.\n**Home repo** : mine too.' > "$H/GLOSSARY.
 "$SCAFFOLD" "$H" --context personal --kit-clone k --pstack-marketplace m --pstack-plugin p@p \
   --models-file "$M" --write --accept AGENTS.md --accept GLOSSARY.md > /dev/null 2>&1
 check "existing pointers: one with no app list gains one with no --app" grep -qx '## Apps' "$H/AGENTS.md"
-check "glossary: a term bolded another way is not repeated" test "$(grep -ci '^\*\*kit' "$H/GLOSSARY.md")" = 1
+check "glossary: a term bolded another way is not repeated" test "$(grep -ciE '^\*\*kit(\*\*)? ?:' "$H/GLOSSARY.md")" = 1
 check "glossary: a home term with a space before its colon is not repeated" test "$(grep -ci '^\*\*home repo' "$H/GLOSSARY.md")" = 1
 check "glossary: the home's last line is ended, then a blank line before the added terms" \
   test "$(grep -A1 -x '\*\*Home repo\*\* : mine too.' "$H/GLOSSARY.md" | tail -n 1)" = ""
