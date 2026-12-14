@@ -27,6 +27,10 @@ name: CI
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
 #     review reads its rules, its own scripts and the instruction files the pull request
 #     changes from main (runners/github-actions/bin/test-holds);
+#   - the same hold rules, and the automerge rule, pass on macOS too (the `macos` job below): an app's
+#     review runs there for iOS work, under BSD sed, grep and awk, and a hold rule those tools refuse
+#     must hold, never let the change through (the Kit's issue #195). It is not the required
+#     check, so a red `macos` job does not stop a merge: it shows on the pull request and on main;
 #   - the review's step scripts (review-start.sh, review-fixes.sh, review-result.sh), run directly
 #     against a stand-in `gh` and throwaway repositories: the hold step names the issue and the
 #     auto-merge rule, large reviewer fixes start a second review on the new head, a run that
@@ -161,3 +165,20 @@ jobs:
       - name: The Kit's verify skill drives pulse, and the runner is wired to it
         working-directory: tools/pulse
         run: ./test-verify-skill
+
+  # The review's hold rules under macOS's BSD tools, where an app's review runs for iOS work.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # holds.py's staged-workflow policy reads YAML with PyYAML, which ubuntu-latest has and
+      # macOS's python3 may not.
+      - name: PyYAML for holds.py
+        run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+      - name: hold rules test (macOS)
+        run: runners/github-actions/bin/test-holds
+      - name: automerge-rule test (macOS)
+        run: runners/github-actions/bin/test-automerge-rule
