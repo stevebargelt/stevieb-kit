@@ -506,7 +506,7 @@ cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 # RUNNER_TEMP, as the review does: the script reads holds.py from its own folder.
 run_hold() {
   printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"; cp "$TPL/review-hold.sh" "$T/rt/"
-  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S:$PATH" API="$T/api/contents" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN -u TF_PLANS -u PLANNED_HEAD PATH="$S:$PATH" API="$T/api/contents" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
     RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
     HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/rt/review-hold.sh") 2>"$T/hold.err"
 }
@@ -528,6 +528,35 @@ out=$(run_hold infra/modules/db/main.tf TF_PLAN="$FIX/plan-replace-db.json")
 CASE="review-hold.sh holds a root whose plan fails (no read access to its state, or prevent_destroy)"
 out=$(run_hold infra/envs/dev/main.tf TF_FAIL=1)
 [[ "$out" == "its Terraform plan for infra_envs_dev could not run, so nothing showed what it changes" ]] && ok || no "$out"
+
+# The merge job (issue #213): TF_PLANS holds the plan job's JSON, made on PLANNED_HEAD. Terraform
+# never runs there, so no provider or module of the pull request's runs where the merge runs.
+hold_head=$(git --git-dir="$HO" rev-parse feat); P="$T/plan-job"; rm -rf "$P"; mkdir -p "$P"
+cp "$FIX/plan-replace-db.json" "$P/infra_envs_dev.json"
+
+CASE="review-hold.sh with TF_PLANS reads the plan job's JSON and runs no Terraform: a replaced database still holds"
+out=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ "$out" == "its Terraform plan replaces azurerm_postgresql_flexible_server.db" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh with TF_PLANS holds a root the plan job left no JSON for, and runs no Terraform"
+out=$(run_hold infra/envs/prod/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ "$out" == "its Terraform plan for infra_envs_prod could not run, so nothing showed what it changes" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh with TF_PLANS holds plans made on another commit than the head it reads the holds on"
+cp "$FIX/plan-update.json" "$P/infra_envs_dev.json"
+out=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD=0ldc0de)
+[[ "$out" == "its Terraform plan for infra_envs_dev could not run, so nothing showed what it changes" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh with TF_PLANS and the plan made on the head: an update does not hold"
+out=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ -z "$out" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh plan (the plan job) writes each changed root's plan JSON and decides no hold"
+printf '%s\n' infra/envs/dev/main.tf > "$T/gh/files"
+out=$(cd "$H" && env -u TF_PLANS PATH="$S:$PATH" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-replace-db.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r \
+  TF_ROOTS="infra/envs/dev infra/envs/prod" bash "$T/rt/review-hold.sh" plan 2>&1)
+[[ -z "$out" && "$(cat "$T/tf.log")" == "init infra/envs/dev" && -f "$T/rt/plans/infra_envs_dev.json" && ! -e "$T/rt/plans/infra_envs_dev.failed" && ! -e "$T/rt/plans/infra_envs_prod.json" ]] \
+  && cmp -s "$T/rt/plans/infra_envs_dev.json" "$FIX/plan-replace-db.json" && ok || no "printed: '$out'; planned: $(cat "$T/tf.log"); plans: $(ls "$T/rt/plans")"
 
 CASE="review-hold.sh holds Terraform in a folder that is no installed root (a root added since), even inside one"
 out=$(run_hold $'infra/envs/stage/main.tf\ninfra/envs/dev/stage/main.tf')

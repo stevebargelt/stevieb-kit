@@ -186,10 +186,10 @@ runstep agent-review.yml review "Fail when Claude did not review"
 case="review: a check that never set a cause still fails the run"
 [[ $code -eq 1 ]] && grep -q '^## Not reviewed' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
-case="review: the result step and the merge job run only when Claude ran; the failure step only when not"
+case="review: the result step runs only when Claude ran, the merge job also when the review job ended before it could say; the failure step only when not"
 r=$(step agent-review.yml review "Check the result" if)
 f=$(step agent-review.yml review "Fail when Claude did not review" if); a=$(step agent-review.yml review ran if)
-# The holds run in the merge job, which also waits for each reviewer's environment check (env-first, env-second).
+# The holds run in the merge job, which holds a review job that did not finish or a reviewer's failed environment check itself (issue #213).
 h=$(python3 - "$GOLDEN" <<'PY2'
 import sys, yaml
 text, on = [], False
@@ -202,7 +202,7 @@ print(" ".join(yaml.safe_load("".join(text))["jobs"]["merge"]["if"].split()))
 PY2
 )
 if [[ "$r" == "always() && steps.ran.outputs.cause == 'ran'" &&
-      "$h" == "!cancelled() && needs.review.outputs.cause == 'ran' && needs.review.outputs.env-first == 'true' && (needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')" &&
+      "$h" == "!cancelled() && needs.review.result != 'skipped' && (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == '')" &&
       "$f" == "always() && steps.ran.outputs.cause != 'ran'" && "$a" == "always()" ]]; then pass "$case"
 else fail "$case" "check: $r"$'\n'"holds: $h"$'\n'"fail: $f"$'\n'"ran: $a"; fi
 

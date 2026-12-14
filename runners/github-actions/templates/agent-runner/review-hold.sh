@@ -4,9 +4,12 @@
 # the check after it (review-enforce.sh) run this same file.
 #
 #   bash "$RUNNER_TEMP/review-hold.sh"
+#   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: only the Terraform plans, into
+#                                              RUNNER_TEMP/plans, and no holds
 #
 # Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS and
-# REVIEW_FIX_LINES, and after the review REVIEW_START, SECOND_START, SECOND_OUTCOME and
+# REVIEW_FIX_LINES, in the merge job TF_PLANS and PLANNED_HEAD (the plan job's plans and the
+# commit it planned), and after the review REVIEW_START, SECOND_START, SECOND_OUTCOME and
 # SECOND_CLEAN (the second review's "clean" word, which the review job passes on). Writes
 # RUNNER_TEMP/owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the
 # rule that decided) and rule-hold.txt (that rule's hold, if any).
@@ -35,6 +38,51 @@ gh_file() {
     2>&1 >"$3") && return 0
   [[ "$err" == *"HTTP 404"* ]] && return 2 || return 1
 }
+# Terraform: plan each root the pull request changes and read the plan JSON, not the
+# author's description of it. A root that cannot plan holds. The providers and the plan
+# file stay in RUNNER_TEMP, out of the checkout the reviewer commits from (a plan file
+# can hold secrets), and a lock file init wrote is removed again.
+# A root is planned when the pull request changes Terraform in it; every root is planned
+# when it changes a module (under modules/), which any root may use.
+# With TF_PLANS set (the merge job), nothing is planned here: init and plan run the pull
+# request's own providers and modules, so they run in the plan job, and this copies only each
+# root's plan JSON from TF_PLANS, made on PLANNED_HEAD. A root with no JSON there, or plans made
+# on another commit than the head the holds read, holds as a plan that could not run.
+plan_roots() {
+  local files=$1 tf_dirs modules=false root name out lock now
+  rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
+  tf_dirs=$(grep -E '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' <<<"$files" \
+    | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
+  grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
+  if [[ -n "${TF_PLANS:-}" ]]; then
+    now=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null) || now=""
+  fi
+  for root in ${TF_ROOTS:-}; do
+    [[ "$modules" == true ]] || grep -qxF "$root" <<<"$tf_dirs" || continue
+    name=${root//\//_}; [[ "$root" != . ]] || name=top
+    out="$RUNNER_TEMP/plans/$name"; lock="$root/.terraform.lock.hcl"
+    if [[ -n "${TF_PLANS:-}" ]]; then
+      if [[ -n "$now" && "$now" == "${PLANNED_HEAD:-}" && -f "$TF_PLANS/$name.json" && ! -L "$TF_PLANS/$name.json" ]]; then
+        cp "$TF_PLANS/$name.json" "$out.json"
+      else : > "$out.failed"; fi
+      continue
+    fi
+    # init may write or rewrite the lock file: it goes back as it was after the plan.
+    rm -f "$RUNNER_TEMP/lock.hcl"; [[ ! -e "$lock" ]] || cp "$lock" "$RUNNER_TEMP/lock.hcl"
+    tf() { TF_DATA_DIR="$RUNNER_TEMP/tf/$name" terraform -chdir="$root" "$@"; }
+    if command -v terraform >/dev/null \
+      && tf init -input=false -lock=false >"$out.log" 2>&1 \
+      && tf plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
+      && tf show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
+    else rm -f "$out.json"; : > "$out.failed"; fi
+    if [[ -e "$RUNNER_TEMP/lock.hcl" ]]; then cp "$RUNNER_TEMP/lock.hcl" "$lock"; else rm -f "$lock"; fi
+  done
+}
+# `review-hold.sh plan` (the plan job): only the plans, into RUNNER_TEMP/plans, and no holds.
+if [[ "${1:-}" == plan ]]; then
+  plan_roots "$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')"
+  exit 0
+fi
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
 # It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
@@ -128,30 +176,7 @@ if ! gh pr diff "$PR" --repo "$REPO" > "$RUNNER_TEMP/pr.diff" 2>/dev/null; then
     "repos/$REPO/compare/$(jq -rn --arg b "$BASE" --arg h "$HEAD_REF" '"\($b | @uri)...\($h | @uri)"')" > "$RUNNER_TEMP/pr.diff" 2>/dev/null \
     || { echo "its diff could not be read, so nothing checked it"; exit 0; }
 fi
-# Terraform: plan each root the pull request changes and read the plan JSON, not the
-# author's description of it. A root that cannot plan holds. The providers and the plan
-# file stay in RUNNER_TEMP, out of the checkout the reviewer commits from (a plan file
-# can hold secrets), and a lock file init wrote is removed again.
-# A root is planned when the pull request changes Terraform in it; every root is planned
-# when it changes a module (under modules/), which any root may use.
-rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
-tf_dirs=$(grep -E '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' <<<"$files" \
-  | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
-modules=false; grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
-for root in ${TF_ROOTS:-}; do
-  [[ "$modules" == true ]] || grep -qxF "$root" <<<"$tf_dirs" || continue
-  name=${root//\//_}; [[ "$root" != . ]] || name=top
-  out="$RUNNER_TEMP/plans/$name"; lock="$root/.terraform.lock.hcl"
-  # init may write or rewrite the lock file: it goes back as it was after the plan.
-  rm -f "$RUNNER_TEMP/lock.hcl"; [[ ! -e "$lock" ]] || cp "$lock" "$RUNNER_TEMP/lock.hcl"
-  tf() { TF_DATA_DIR="$RUNNER_TEMP/tf/$name" terraform -chdir="$root" "$@"; }
-  if command -v terraform >/dev/null \
-    && tf init -input=false -lock=false >"$out.log" 2>&1 \
-    && tf plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
-    && tf show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
-  else rm -f "$out.json"; : > "$out.failed"; fi
-  if [[ -e "$RUNNER_TEMP/lock.hcl" ]]; then cp "$RUNNER_TEMP/lock.hcl" "$lock"; else rm -f "$lock"; fi
-done
+plan_roots "$files"
 # Terraform in a folder that is neither a root the installer found (a root added since)
 # nor a module is never planned, so it holds as a plan that could not run. So does a
 # module change in an app with no root to plan it.
