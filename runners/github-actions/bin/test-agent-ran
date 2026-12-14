@@ -269,6 +269,24 @@ PY
 )
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
 
+case="review: the failure step runs not-reviewed.sh, read from the default branch after Claude runs"
+order=$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-review.yml"
+    elif on: text.append(line)
+steps = yaml.safe_load("".join(text))["jobs"]["review"]["steps"]
+ids = [s.get("id") or s.get("name") for s in steps]
+a, f = "The runner's scripts after the agent", "Fail when Claude did not review"
+cp = steps[ids.index(a)] if a in ids else {}
+print(bool(cp) and ids.index("claude") < ids.index(a) < ids.index(f) and cp.get("if") == steps[ids.index(f)].get("if"),
+      "contents/.github/agent-runner/not-reviewed.sh" in cp.get("run", ""),
+      steps[ids.index(f)]["run"] == 'bash "$RUNNER_TEMP/after-agent/not-reviewed.sh"')
+PY
+)
+[[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
+
 # agent.yml: the issue's run. Its Check the result reads the cause.
 agent_env() { export GH_TOKEN=x ISSUE=5 RUN_URL=https://example.invalid/run GITHUB_RUN_ID=1; }
 reset; agent_env; export CAUSE=behind WHY="w."
