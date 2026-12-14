@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# test-verify-upkeep — runs the plan step of templates/agent-runner/agent-verify-upkeep.yml against
-# scratch repositories: when the weekly upkeep skips, when it runs, and on which runner. Then it
-# reads the workflow's triggers and the upkeep job's plugins and model.
+# test-verify-upkeep — runs verify-upkeep.sh plan, the plan step of
+# templates/agent-runner/agent-verify-upkeep.yml, against scratch repositories: when the weekly
+# upkeep skips, when it runs, and on which runner. Then it reads the workflow's triggers and the
+# upkeep job's plugins and model. Last, verify-doctor.sh, agent-verify-doctor.yml's steps: which
+# verify skills the Doctor reads, and its result as the job's conclusion.
 #
 #   test-verify-upkeep        prints one line per case; exits 1 if any case fails
 #
@@ -18,9 +20,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
 # The template as YAML: its @@...@@ slots, which the installer fills, are not YAML.
 sed -e 's/^@@APPEND@@//' -e '/^@@/d' "$TEMPLATE" > "$T/workflow.yml"
-ruby -ryaml -e 'y = YAML.load_file(ARGV[0])
-  File.write(ARGV[1], y["jobs"]["plan"]["steps"].find { |s| s["id"] == "plan" }["run"])' \
-  "$T/workflow.yml" "$T/plan.sh" || exit 1
+SCRIPTS="$RUNNER_DIR/templates/agent-runner"
 
 mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
@@ -57,7 +57,7 @@ plan() {
   : > "$T/out"; : > "$T/summary"
   ( cd "$R" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" \
       REPO=o/r BRANCH=main MACOS_RUNNER="${MACOS_RUNNER-}" PRS="${PRS:-[]}" OPEN_PRS="${OPEN_PRS:-[]}" GH_FAILS="${GH_FAILS:-}" \
-      bash "$T/plan.sh" ) > "$T/step.log" 2>&1
+      bash "$SCRIPTS/verify-upkeep.sh" plan ) > "$T/step.log" 2>&1
   RC=$?
 }
 out() { sed -n "s/^$1=//p" "$T/out"; }
@@ -166,8 +166,69 @@ CASE="it pins each action to a commit SHA, so zizmor passes it in an app that ru
 unpinned=$(grep -nE '^[[:space:]]*(- )?uses:' "$TEMPLATE" | grep -vE '@[0-9a-f]{40} # v[0-9.]+$' || true)
 [[ -z "$unpinned" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "tag-pinned: $unpinned"; }
 
+CASE="the plan step runs verify-upkeep.sh plan, given the repository, branch and MACOS_RUNNER"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); s = y["jobs"]["plan"]["steps"].find { |s| s["id"] == "plan" }
+  puts "run: #{s["run"].inspect}" unless s["run"].to_s.strip == "bash .github/agent-runner/verify-upkeep.sh plan"
+  %w[GH_TOKEN REPO BRANCH MACOS_RUNNER].each { |k| puts "no env #{k}" unless (s["env"] || {}).key?(k) }' \
+  "$T/workflow.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$(paste -sd, - <<<"$wrong")"; }
+
 CASE="install-agent-action installs it"
 grep -qE '^AGENT_WORKFLOWS=\(.* agent-verify-upkeep\.yml( |\))' "$RUNNER_DIR/bin/install-agent-action" && ok \
   || { : > "$T/step.log"; : > "$T/gh.log"; no "agent-verify-upkeep.yml is not in AGENT_WORKFLOWS"; }
+
+CASE="install-agent-action copies verify-upkeep.sh and verify-doctor.sh beside the other scripts"
+missing=""
+for f in verify-upkeep.sh verify-doctor.sh; do
+  grep -qF "\"\$TEMPLATES/$f\" \"\$WT/.github/agent-runner/$f\"" "$RUNNER_DIR/bin/install-agent-action" || missing+=" $f"
+done
+[[ -z "$missing" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "not copied:$missing"; }
+
+# --- The verify Doctor (agent-verify-doctor.yml) ---
+
+doctor() { # <skills|result>: run in $R
+  : > "$T/out"; : > "$T/summary"
+  ( cd "$R" && GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T/rt" \
+      bash "$SCRIPTS/verify-doctor.sh" "$1" ) > "$T/step.log" 2>&1
+  RC=$?
+}
+: > "$T/gh.log"; mkdir -p "$T/rt"
+
+CASE="the Doctor reads every verify skill, sorted, and no other skill"
+world; mkdir -p "$R/.claude/skills/verify-api" "$R/.claude/skills/other"
+: > "$R/.claude/skills/verify-api/SKILL.md"; : > "$R/.claude/skills/other/SKILL.md"; doctor skills
+[[ $RC -eq 0 && "$(out path)" == ".claude/skills/verify-api/SKILL.md .claude/skills/verify-app/SKILL.md" ]] && ok \
+  || no "exit $RC, path=$(out path)"
+
+CASE="the Doctor fails, saying so, without a verify skill"
+world ""; doctor skills
+[[ $RC -ne 0 && -z "$(out path)" ]] && grep -q 'Doctor: FAIL: no verify skill' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="the Doctor fails, saying so, without even a .claude/skills folder"
+world ""; rm -rf "$R/.claude"; doctor skills
+[[ $RC -eq 1 ]] && grep -q 'Doctor: FAIL: no verify skill' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="the Doctor's result passes on PASS"
+world; printf 'PASS\n' > "$T/rt/doctor.txt"; doctor result
+[[ $RC -eq 0 ]] && grep -qx 'Doctor: PASS' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="the Doctor's result fails on FAIL, naming the check, and reads only the first line"
+printf 'FAIL: sign-in needs VERIFY_TOKEN_COMMAND\nPASS\n' > "$T/rt/doctor.txt"; doctor result
+[[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: sign-in needs VERIFY_TOKEN_COMMAND' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="the Doctor's result fails when the agent wrote no result"
+rm -f "$T/rt/doctor.txt"; doctor result
+[[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: the agent wrote no result' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
+CASE="agent-verify-doctor.yml's steps call verify-doctor.sh, the result always once there are skills"
+sed -e 's/^@@APPEND@@//' -e '/^@@/d' -e 's/runs-on: @@DOCTOR_RUNS_ON@@/runs-on: x/' \
+  "$RUNNER_DIR/templates/agent-runner/agent-verify-doctor.yml" > "$T/doctor.yml"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); steps = y["jobs"]["doctor"]["steps"]
+  sk = steps.find { |s| s["id"] == "skill" } or abort "no step skill"
+  puts "skill runs #{sk["run"].inspect}" unless sk["run"].to_s.strip == "bash .github/agent-runner/verify-doctor.sh skills"
+  r = steps.find { |s| s["name"] == "The Doctor'"'"'s result" } or abort "no result step"
+  puts "result runs #{r["run"].inspect}" unless r["run"].to_s.strip == "bash .github/agent-runner/verify-doctor.sh result"
+  puts "result if: #{r["if"]}" unless r["if"] == "always() && steps.skill.outputs.path != '"''"'"' "$T/doctor.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || { : > "$T/step.log"; no "$(paste -sd, - <<<"$wrong")"; }
 
 exit $FAILED
