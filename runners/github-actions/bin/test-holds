@@ -534,7 +534,7 @@ hold=$(sed -nE "s/^HOLD='([^']*)'$/\1/p" "$RUNNER_DIR/bin/install-agent-action")
 ! grep -qE '(migrations|supabase)/' <<<"$(grep -E "HOLD\+=" "$RUNNER_DIR/bin/install-agent-action")" \
   && [[ "$hold" == '^\.github/workflows/' ]] && ok || no "HOLD: '$hold'"
 
-# --- The Kit's own runner changes (issue #139, gate 3): every runner file is listed held or free ---
+# --- The Kit's own runner changes (issue #139, gate 3): every runner file is listed held, kept or free ---
 
 KIT="$RUNNER_DIR/../.."
 KIT_RULE="$KIT/.github/agent-runner/kit-runner-holds.py"
@@ -584,6 +584,14 @@ for p in runners/github-actions/bin/new-tool runners/github-actions/new-file run
   [[ "$(check_with "$p" 'echo hi\n')" == "$p: listed neither held, kept nor free in .github/agent-runner/kit-runner-files.txt" ]] || missed+=" $p"
 done
 [[ -z "$missed" ]] && ok || no "passed:$missed"
+
+CASE="a hunk line holding a form feed before 'diff --git' is content, not a header; a CRLF diff reads the same"
+d="$T/ff.diff"
+printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+\fdiff --git a/%s/x b/%s/x\n' "$FX" "$FX" "$FX" "$FX" "$TPL" "$TPL" > "$d"
+out=$(runner "$FX" "$d")
+crlf=$(edit "$FX" a b); sed -i 's/$/\r/' "$crlf"
+out+=$(runner "$FX" "$crlf" | sed 's/^/[crlf] /')
+[[ -z "$out" ]] && ok || no "$out"
 
 CASE="a new script under templates/ is held from its first commit (as #184 and #185 add): check passes it, the rule holds it"
 missed=""

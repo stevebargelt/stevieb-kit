@@ -1,5 +1,5 @@
 # kit-runner-files.txt: every file under runners/github-actions/ and the Kit's .github/agent-runner/,
-# held or free (the Kit's issue #139, gate 3; docs/adr/0008). The Kit's review runs main's copy of
+# held, kept or free (the Kit's issue #139, gate 3; docs/adr/0008). The Kit's review runs main's copy of
 # kit-runner-holds.py with main's copy of this list on each pull request's changed files:
 #
 #   - a changed file listed held waits for the owner;

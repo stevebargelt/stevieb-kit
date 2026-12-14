@@ -97,7 +97,10 @@ def diff_files(diff):
     """Every file name a unified diff names, both names of a renamed one, and the names it removes:
     a deleted file, and a renamed file's old name."""
     names, gone, current, in_hunk = [], set(), None, False
-    for line in diff.splitlines():
+    # Lines end at "\n" only: splitlines() also splits on a form feed or "\r" inside a hunk line,
+    # which would read that line's tail as a header.
+    for line in diff.removesuffix("\n").split("\n"):
+        line = line.removesuffix("\r")
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
             # A quoted name, or one holding " b/", cannot be split for certain.
