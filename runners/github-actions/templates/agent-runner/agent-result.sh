@@ -6,7 +6,7 @@
 # finish (CAUSE is not `ran`) fails, whatever it finds; one whose copy of the workflow was behind the
 # default branch's is started again from the default branch's copy (Kit #103).
 #
-#   .github/agent-runner/agent-result.sh
+#   bash "$RUNNER_TEMP/agent-runner/agent-result.sh"     (from the default branch, not the checkout)
 #
 # Environment: REPO, ISSUE, RUN_URL, EXECUTION_FILE, CAUSE, WHY (from agent-ran.sh), DEFAULT_BRANCH,
 # GITHUB_RUN_ID, RUNNER_TEMP, GITHUB_STEP_SUMMARY.
