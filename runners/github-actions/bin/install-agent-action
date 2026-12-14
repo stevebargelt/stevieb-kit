@@ -88,6 +88,11 @@ set -euo pipefail
 # stand-in) is the one used.
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
+# heredoc NAME <<'YAML' ... YAML: NAME gets the text, less its last newline, as "$(cat <<'YAML'"
+# would give it. Not $(cat <<...): bash 3.2, the one macOS ships, does not parse a here-document
+# with an apostrophe in it inside $( ).
+heredoc() { IFS= read -r -d '' "$1" || true; printf -v "$1" '%s' "${!1%$'\n'}"; }
+
 # The Kit's GitHub Actions runner: its templates and its baseline coding standards.
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATES="$RUNNER_DIR/templates/agent-runner"
@@ -162,13 +167,17 @@ if has '\.xcodeproj/'; then
     # of the workflows that trigger on that folder (MeatGeek's ios.yml adds its API spec).
     xcdir="$(dirname "$xcproj")"
     [[ "$xcdir" == . ]] && xcdir="$(dirname "$(grep -E '\.swift$' <<<"$FILES" | head -1)")"
+    # A folder as a literal in an extended regex: `My(App` must not be read as a group.
+    ere() { sed -E 's#[][\.^$|?*+(){}]#\\&#g'; }
+    xcdir_re="$(ere <<<"$xcdir")"
     paths="$xcdir"
     for f in $({ grep -E '^\.github/workflows/[^/]+\.ya?ml$' <<<"$FILES" || true; } | { grep -vE '/agent[^/]*\.ya?ml$' || true; }); do
       wf="$(git -C "$CLONE" show "$BASE:$f")"
-      grep -qE "^[[:space:]]*-[[:space:]]*['\"]?$xcdir/\*\*" <<<"$wf" || continue
+      grep -qE "^[[:space:]]*-[[:space:]]*['\"]?$xcdir_re/\*\*" <<<"$wf" || continue
       paths+=$'\n'"$(sed -nE "s#^[[:space:]]*-[[:space:]]*['\"]?([^'\" ]+)/\*\*['\"]?[[:space:]]*\$#\1#p" <<<"$wf")"
     done
-    MACOS_PATHS="$(sort -u <<<"$paths" | grep -v '^$' | sed 's#^#^#; s#$#/#; s#\.#\\.#g' | paste -sd'|' -)"
+    # Byte order (LC_ALL=C), so a Mac and Linux write the same list.
+    MACOS_PATHS="$(LC_ALL=C sort -u <<<"$paths" | grep -v '^$' | ere | sed 's#^#^#; s#$#/#' | paste -sd'|' -)"
     SETUP+="      - name: Resolve Swift packages
         if: runner.os == 'macOS'
         run: xcodebuild -resolvePackageDependencies -project $xcproj -clonedSourcePackagesDirPath \"\$RUNNER_TEMP/SourcePackages\" -disablePackageRepositoryCache -skipPackagePluginValidation
@@ -296,7 +305,7 @@ fi
 HOLD='^\.github/workflows/'
 # The app's Terraform roots, which the review plans when a pull request changes them: every
 # folder with a .tf file that is not a module (under modules/), "." for the repository's top.
-TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | grep -vE '(^|/)modules/' | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u | paste -sd' ' - || true)"
+TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | grep -vE '(^|/)modules/' | sed -E -e 's#/[^/]*$##' -e t -e 's#.*#.#' | LC_ALL=C sort -u | paste -sd' ' - || true)"
 # Mutation testing (wiki/mutation-testing.md): its config decides what is reported, so the owner reviews it.
 has '(^|/)stryker\.(conf|config)\.' && HOLD+='|(^|/)stryker\.'
 has '^tools/mutation/' && HOLD+='|^tools/mutation/'
@@ -322,7 +331,8 @@ fi
 if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
   [[ -n "$HELPERS" && -f "$HELPERS/azread" ]] || { echo "$REPO has AZURE_READER_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no azread: set it to the home's bin/" >&2; exit 1; }
   azread_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/azread")"
-  azure_step="$(cat <<'YAML'
+  azure_step=""
+  heredoc azure_step <<'YAML'
       - name: Read-only Azure for the agent
         continue-on-error: true
         env:
@@ -339,7 +349,6 @@ if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || tru
           chmod +x "$RUNNER_TEMP/bin/azread"
           echo "Resource groups the agent can read:"; "$RUNNER_TEMP/bin/azread" --granted
 YAML
-)"
   SETUP+="${azure_step/@@AZREAD_BODY@@/"$azread_body"}"$'\n\n'
   RULES+=" Read Azure (logs, Application Insights, metrics, resource settings) with \${{ runner.temp }}/bin/azread <az arguments>, read-only: --granted lists the resource groups you can read, resource list -g <group> -o table their resources, and monitor app-insights query -g <group> --app <name> --offset 24h --analytics-query '<kusto>' queries logs (without --offset it searches only the last hour, whatever the query says). When an issue asks what the logs or metrics show, query them."
 fi
@@ -352,7 +361,8 @@ fi
 if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
   [[ -n "$HELPERS" && -f "$HELPERS/agent-verify-token" ]] || { echo "$REPO has AZURE_AGENT_VERIFY_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no agent-verify-token: set it to the home's bin/" >&2; exit 1; }
   avt_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/agent-verify-token")"
-  verify_step="$(cat <<'YAML'
+  verify_step=""
+  heredoc verify_step <<'YAML'
       - name: Agent verify identity
         continue-on-error: true
         env:
@@ -374,7 +384,6 @@ if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null 
           { echo "VERIFY_TOKEN_COMMAND=$RUNNER_TEMP/bin/agent-verify-token"; echo "AGENT_VERIFY_KIT_DIR=$d/kit"; } >> "$GITHUB_ENV"
           "$RUNNER_TEMP/bin/agent-verify-token" >/dev/null && echo "agent verify identity: token OK"
 YAML
-)"
   SETUP+="${verify_step/@@AVT_BODY@@/"$avt_body"}"$'\n\n'
   RULES+=" You can drive the real app against dev as your own test user: VERIFY_TOKEN_COMMAND (\${{ runner.temp }}/bin/agent-verify-token) prints a fresh API token for it, and AGENT_VERIFY_KIT_DIR (\${{ runner.temp }}/agent-verify/kit) holds its test kit. When the repository has a verify skill under .claude/skills, use it to prove a user-facing change in the real app and put its evidence in the pull request. Never print the token or copy it into a file, log, comment or pull request."
 fi
@@ -476,7 +485,8 @@ fi
 # result check, the encrypted artifact) the token is replaced in it with ***.
 REDACT=""
 if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == true ]]; then
-  login_step="$(cat <<'YAML'
+  login_step=""
+  heredoc login_step <<'YAML'
       # A Claude login for the app the agent runs (the Kit's docs/adr/0007): the runner's token,
       # in a mode-600 file that with-claude-login hands to the command it runs.
       - name: Claude login for the app
@@ -494,9 +504,9 @@ if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == 
           echo "CLAUDE_LOGIN_COMMAND=$RUNNER_TEMP/bin/with-claude-login" >> "$GITHUB_ENV"
           echo "Claude login for the app: $RUNNER_TEMP/bin/with-claude-login <command>"
 YAML
-)"
   SETUP+="$login_step"$'\n\n'
-  REDACT="$(cat <<'YAML'
+  REDACT=""
+  heredoc REDACT <<'YAML'
       # The token the app was handed must not leave the runner: it is replaced with *** in the
       # transcript before the result check reads it or it is saved (the Kit's docs/adr/0007).
       - name: Keep the Claude token out of the transcript
@@ -514,7 +524,7 @@ YAML
             echo "Claude token: not in the transcript"
           fi
 YAML
-)"$'\n'
+  REDACT+=$'\n'
   RULES+=" The app may call Claude, and you can run it end to end: run the app, its tests, or any command that needs a Claude login (claude itself, the app's dev server, a prototype's scripts) as \${{ runner.temp }}/bin/with-claude-login <command>, which hands that command the runner's Claude token; CLAUDE_LOGIN_COMMAND names the same wrapper. \${{ runner.temp }}/bin/with-claude-login claude auth status shows it logged in. When the repository has a verify skill under .claude/skills, use it to prove a change in the running app. Never print the token, read its file, or copy it into a file, log, comment or pull request."
 fi
 # The Vercel preview's bypass secret (#159) is taken out of each transcript the same way, after
