@@ -136,8 +136,9 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -322,7 +323,7 @@ jobs:
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -590,8 +591,9 @@ jobs:
       - id: hold
         run: bash "$RUNNER_TEMP/review-start.sh"
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -846,7 +848,7 @@ jobs:
           exit 1
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -999,7 +1001,7 @@ jobs:
                enforces the holds, and a hook refuses merge commands.
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.second.outputs.execution_file != ''
         env:
@@ -1400,8 +1402,9 @@ jobs:
           ref: ${{ steps.pr.outputs.branch }}
           fetch-depth: 0
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -1454,7 +1457,7 @@ jobs:
             what conflicts and why.
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -1601,8 +1604,9 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -1750,7 +1754,7 @@ jobs:
         run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -2056,8 +2060,9 @@ jobs:
           SEEN: ${{ steps.seen.outputs.cache-hit }}
         run: bash .github/agent-runner/agent-checks.sh go
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -2144,7 +2149,7 @@ jobs:
           key: owner-checks-seen-${{ steps.todo.outputs.fp }}
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -2245,8 +2250,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -2295,7 +2301,7 @@ jobs:
             4. Reply to the owner's comment in one line: the bug's number, and whether an agent has started on it.
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -2432,8 +2438,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -2501,7 +2508,7 @@ jobs:
                why you skipped, then one line per candidate you considered. Say the same in your reply.
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -2628,8 +2635,9 @@ jobs:
           if [[ -f docs/doc-map.md ]]; then echo "present=true" >> "$GITHUB_OUTPUT"
           else echo "No docs/doc-map.md: run /create-doc-map first." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -2686,7 +2694,7 @@ jobs:
             environment), and say the same in your reply.
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -2808,8 +2816,9 @@ jobs:
       - id: skill
         run: bash .github/agent-runner/verify-doctor.sh skills
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -2858,7 +2867,7 @@ jobs:
         run: bash .github/agent-runner/verify-doctor.sh result
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
@@ -3062,8 +3071,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -3130,7 +3140,7 @@ jobs:
             environment), and say the same in your reply.
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:

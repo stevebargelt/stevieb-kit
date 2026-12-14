@@ -412,8 +412,9 @@ if [[ -n "$VERCEL_JSON" ]]; then
   # and it is replaced with *** in each transcript before anything reads it. GitHub masks it in
   # the run log, as it does every secret.
   SETUP+="$(cat <<'YAML'
-      # The Vercel preview's Protection Bypass for Automation (the Kit's #159): it lets a request
-      # past Vercel's login to view a preview, never deploy. In mode-600 files under RUNNER_TEMP.
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
       - name: Vercel preview bypass
         continue-on-error: true
         env:
@@ -532,7 +533,7 @@ fi
 if [[ -n "$VERCEL_JSON" ]]; then
   REDACT+="$(cat <<'YAML'
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
-      # transcript before the result check reads it or it is saved (the Kit's #159).
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
