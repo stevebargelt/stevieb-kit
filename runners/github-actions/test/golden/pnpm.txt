@@ -2524,12 +2524,14 @@ name: Agent verify doctor
 
 # Runs the app's Verification setup check in the runner: an agent follows the Doctor section of
 # each of the app's verify skills (.claude/skills/verify-*/SKILL.md) on main and reports pass or
-# fail. The job passes only when every Doctor passed. agent-review reads this workflow's runs on main
-# (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE decides
-# auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
-# run passed and is no older than the last change to the skill.
-# Runs when the skill changes on main (a deleted skill fails, so the rule holds) and by hand
-# ("Run workflow"). Without a verify skill it never runs on its own, so it never counts as a pass.
+# fail. The job passes only when every Doctor passed. agent-review reads this workflow's dispatched
+# runs on main (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE
+# decides auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
+# dispatched run passed and is no older than the last change to the skill.
+# Runs by hand ("Run workflow") and when the skill changes on main (a deleted skill fails, so the rule
+# holds): claude-code-action refuses a push, so the push run's dispatch job only starts a dispatched
+# run on main, where the agent runs. Without a verify skill it never runs on its own, so it never
+# counts as a pass.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   push:
