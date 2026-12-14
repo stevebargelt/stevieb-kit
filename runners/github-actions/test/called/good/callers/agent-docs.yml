@@ -1,0 +1,13 @@
+name: Agent docs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  docs:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main
+    secrets: inherit

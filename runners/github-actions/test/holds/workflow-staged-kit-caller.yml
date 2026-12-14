@@ -1,0 +1,11 @@
+name: Docs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main

@@ -1,0 +1,25 @@
+# A called workflow that calls only scripts (fixture for bin/test-check-called).
+name: Agent docs (called)
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run the docs pass
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          # One call, its arguments continued over lines.
+          "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/docs.sh" \
+            --issue "$ISSUE"
+      - run: ./scripts/report.sh
