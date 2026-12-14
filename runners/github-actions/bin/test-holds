@@ -523,6 +523,34 @@ CASE="hold.sh holds an owner step that only contains the staged step's words bes
 printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Set the FOO secret, then read the staged workflow in the diff, then merge.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
 out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
 [[ "$out" == "the pull request has steps for the owner" ]] && ok || no "$out"
+
+# --- Owner steps that are .claude/ edits wait for a session agent, not the owner (issue #139 gate 4) ---
+
+# label: the label hold.sh chose for its hold (needs-owner unless it wrote another).
+label() { cat "$T/rt/hold-label" 2>/dev/null || echo needs-owner; }
+session_steps='1. Apply this diff to `.claude/settings.json` (the runner cannot write `.claude/`):\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"env": {}}\n```\n2. Check `.claude/settings.json` parses: `jq . .claude/settings.json`.\n'
+
+CASE="hold.sh holds .claude/ owner steps for a session agent (needs-session), not the owner"
+printf "Closes #1\n\n## 🙋 Owner: do this before merging\n${session_steps}\n## Merge Danger\n\n**Door:** two-way\n" > "$T/gh/body"
+out=$(run_hold a.ts)
+[[ "$out" == "its owner steps are .claude/ edits, for a session agent to apply" && "$(label)" == needs-session ]] \
+  && ok || no "printed: '$out'; label: $(label); stderr: $(cat "$T/hold.err")"
+
+CASE="hold.sh holds for the owner when a .claude/ step sits beside any other step"
+printf "Closes #1\n\n## 🙋 Owner: do this before merging\n${session_steps}3. Set the FOO secret.\n\n## Merge Danger\n\n**Door:** two-way\n" > "$T/gh/body"
+out=$(run_hold a.ts)
+[[ "$out" == "the pull request has steps for the owner" && "$(label)" == needs-owner ]] && ok || no "printed: '$out'; label: $(label)"
+
+CASE="hold.sh holds for the owner when .claude/ steps come with another hold (a one-way door)"
+printf "Closes #1\n\n## 🙋 Owner: do this before merging\n${session_steps}\n## Merge Danger\n\n**Door:** one-way\n" > "$T/gh/body"
+out=$(run_hold a.ts)
+[[ "$out" == "its Merge Danger says one-way door" && "$(label)" == needs-owner ]] && ok || no "printed: '$out'; label: $(label)"
+
+CASE="hold.sh holds for the owner when the .claude/ steps come with a later hold (large unreviewed fixes)"
+printf "Closes #1\n\n## 🙋 Owner: do this before merging\n${session_steps}\n## Merge Danger\n\n**Door:** two-way\n" > "$T/gh/body"
+out=$(run_hold fix.ts REVIEW_START="$hold_base")
+[[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" && "$(label)" == needs-owner ]] \
+  && ok || no "printed: '$out'; label: $(label)"
 printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
 
 # --- Installed workflow changes stay held by path; staged ones, Terraform and migrations do not ---

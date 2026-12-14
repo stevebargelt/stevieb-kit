@@ -305,7 +305,10 @@ jobs:
                that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
+               blank lines inside it. A change to a file under `.claude/`, which the runner may not write, is a step for a session agent, not
+               the owner: the file and the change as a fenced diff, with `.claude/` named on every line of the step outside
+               the fence (its `Why not automated:` line says "the runner may not write `.claude/`"). With only such
+               steps, the pull request waits with `needs-session` for a session agent to apply them. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
                ## Evidence
@@ -315,7 +318,8 @@ jobs:
                why; the evidence is before and after (the test that failed and now passes, the command and its
                output), plus one line per behaviour the owner would notice, naming its proof; Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
                rewritten data, a destructive infrastructure change, anything a revert does not undo) and
-               **Blast Radius:** what could break and for whom. A one-way door holds the merge for the owner.
+               **Blast Radius:** what could break and for whom. A one-way door holds the merge for a person or session
+               agent with the owner's say-so.
 
                ## Checks after merge
                Proofs that can only happen after merging. One `- ` item each, starting with where it happens:

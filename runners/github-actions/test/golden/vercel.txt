@@ -278,7 +278,10 @@ jobs:
                that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
+               blank lines inside it. A change to a file under `.claude/`, which the runner may not write, is a step for a session agent, not
+               the owner: the file and the change as a fenced diff, with `.claude/` named on every line of the step outside
+               the fence (its `Why not automated:` line says "the runner may not write `.claude/`"). With only such
+               steps, the pull request waits with `needs-session` for a session agent to apply them. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
                ## Evidence
@@ -288,7 +291,8 @@ jobs:
                why; the evidence is before and after (the test that failed and now passes, the command and its
                output), plus one line per behaviour the owner would notice, naming its proof; Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
                rewritten data, a destructive infrastructure change, anything a revert does not undo) and
-               **Blast Radius:** what could break and for whom. A one-way door holds the merge for the owner.
+               **Blast Radius:** what could break and for whom. A one-way door holds the merge for a person or session
+               agent with the owner's say-so.
 
                ## Checks after merge
                Proofs that can only happen after merging. One `- ` item each, starting with where it happens:
@@ -520,8 +524,10 @@ name: Agent review
 # and nothing holds it, it turns on auto-merge, so the pull request merges itself when the
 # required checks pass. The rule (.github/agent-runner/automerge-rule.sh): the variable
 # AGENT_AUTOMERGE=true until the app's Verification setup (its verify skill's Doctor) first
-# passes in the runner; from then on, only a passing, current Doctor run. Held for the owner,
-# with the needs-owner label and a comment repeating the owner's steps. A hold stays only where
+# passes in the runner; from then on, only a passing, current Doctor run. Held for a person or
+# session agent with the owner's say-so, with the needs-owner label and a comment repeating the
+# owner's steps; when the only owner steps are .claude/ edits (which the runner may not write) and
+# nothing else holds, for a session agent to apply them, with needs-session. A hold stays only where
 # no machine can stand in for the owner (the Kit's docs/adr/0006): steps in the body's
 # "🙋 Owner: do this before merging" section (what merging needs first), a workflow change
 # (a held path) or a staged workflow that fails the staged-workflow policy (holds.py
@@ -754,13 +760,18 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/hold.sh" <<'EOF'
           set -euo pipefail
+          # The label a hold gets: needs-owner, unless the end of this script writes another.
+          rm -f "$RUNNER_TEMP/hold-label"
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
           # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
           # It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
           # the first blank line after its steps, the next heading, a Closes line, a --- rule, the
           # generated-by footer or "Checks after merge" (older bodies: "Check by hand").
-          # Its steps go, verbatim, into the hold comment.
+          # Its steps go, verbatim, into the hold comment. Inside a fenced block (a diff for a session
+          # agent to apply), a blank line, a `---` or a `#` line is part of the step, not its end.
           awk 'tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/ {on=1; sub(/^.*([Mm]erging|[Ll]eft undone)[*: ]*/, ""); print; next}
+               on && /^[[:space:]]*(```|~~~)/ {fence=!fence; seen=1; print; next}
+               on && fence {print; next}
                on && seen && /^[[:space:]]*$/ {on=0}
                on && /[^[:space:]]/ {seen=1}
                on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on' <<<"$body" \
@@ -784,7 +795,19 @@ jobs:
           # owner step: the staged-workflow policy below reads the workflow in the owner's place. Only a
           # line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
           grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" || true
-          ! grep -qE '\w' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
+          # Steps that are all .claude/ edits (the Kit's issue #139) need no owner: the runner may not
+          # write .claude/, so a session agent applies them, and the pull request waits for one with
+          # needs-session (written to hold-label; any other hold is needs-owner). They are .claude/
+          # edits when every line outside a fenced block names .claude/; the fenced blocks are the diff.
+          # This hold is decided last: any other hold below comes first, and is the owner's.
+          session=""
+          if grep -qE '\w' "$RUNNER_TEMP/other-steps.md"; then
+            if awk '/^[[:space:]]*(```|~~~)/ {fence=!fence; next} fence || !/[^[:space:]]/ {next} !/\.claude\// {bad=1} END {exit bad || fence}' "$RUNNER_TEMP/other-steps.md"; then
+              session="its owner steps are .claude/ edits, for a session agent to apply"
+            else
+              echo "the pull request has steps for the owner"; exit 0
+            fi
+          fi
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
           # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
           # a large pull request's iOS or held files past that would get through.
@@ -888,13 +911,15 @@ jobs:
           fi
           if [[ -n "${SECOND_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
             fixed=$(python3 "$RUNNER_TEMP/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
-            (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
+            (( fixed <= REVIEW_FIX_LINES )) || { echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"; exit 0; }
           elif [[ -n "${REVIEW_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
             # No second review started (the first review failed or timed out after pushing, or
             # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
             fixed=$(python3 "$RUNNER_TEMP/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
-            (( fixed <= REVIEW_FIX_LINES )) || echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"
+            (( fixed <= REVIEW_FIX_LINES )) || { echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"; exit 0; }
           fi
+          # Nothing else holds: .claude/ steps wait for a session agent, not the owner.
+          if [[ -n "$session" ]]; then echo needs-session > "$RUNNER_TEMP/hold-label"; echo "$session"; fi
           EOF
           # Whether the review used the code-review skill: a review this run posted (claude[bot]'s, since
           # REVIEW_SINCE) has both of its sections, a "Standards" heading and a "Spec" heading. Half
@@ -939,7 +964,7 @@ jobs:
       - id: hold
         run: |
           set -euo pipefail
-          gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
+          gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner --remove-label needs-session >/dev/null 2>&1 || true
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
           # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
           # issue still has that issue as its spec, and its verify evidence is named for it.
@@ -1046,6 +1071,9 @@ jobs:
                  Challenge every step that is left: automate it on this branch; or file a `ready-for-agent` issue for
                  the automation, link it in Evidence and remove the step; or keep it with a `Why not automated:` line
                  naming the owner's real account, hardware or taste it needs. A step with none of these is a finding.
+                 A `.claude/` edit (the runner may not write `.claude/`) is a session agent's step, not the owner's: the
+                 file and the change as a fenced diff, with `.claude/` named on every line of the step outside the fence,
+                 and the `Why not automated:` line saying the runner may not write `.claude/`. Rewrite one written otherwise.
                  The staged workflow step needs no such line. Steps that remain hold the merge. Keep the steps one list with
                  no blank lines inside it, and a `##` heading after the section. If there are none, the section
                  is the single line "Nothing, merges itself when green." (An older body's "Left undone" section
@@ -1068,7 +1096,7 @@ jobs:
                one-way, nothing above loosens its checks, the review you posted in step 2 has both `### Standards` and
                `### Spec` headings, and the repository's auto-merge rule allows it (it says
                `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). Otherwise leave it: the workflow adds
-               `needs-owner` and comments the owner's steps. Before turning auto-merge on, run
+               `needs-owner` (or `needs-session`, when the only steps are `.claude/` edits) and comments the steps. Before turning auto-merge on, run
                `git fetch -q origin ${{ github.event.pull_request.head.ref }} && python3 ${{ runner.temp }}/holds.py fix-lines ${{ env.REVIEW_START }} FETCH_HEAD`:
                it prints how many lines of code your own fixes changed. Over ${{ env.REVIEW_FIX_LINES }}, leave auto-merge
                off (with green checks it would merge at once): a second review reads them first and turns it on.
@@ -1468,18 +1496,28 @@ jobs:
           note=""
           if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi
           [[ "$draft" == false ]] || exit 0
-          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
+          # Who the hold waits for (the Kit's issue #139): .claude/ owner steps and nothing else, a
+          # session agent (needs-session) to apply them; any other hold, a person or a session agent
+          # with the owner's say-so (needs-owner).
+          label=$(cat "$RUNNER_TEMP/hold-label" 2>/dev/null || echo needs-owner)
+          [[ -z "$skipped" ]] || label=needs-owner
+          if [[ "$label" == needs-session ]]; then
+            who="a session agent" next_step="A session agent applies the .claude/ steps, then merges it."
+          else
+            label=needs-owner who="a person or session agent with the owner's say-so" next_step="Read it, then merge it."
+          fi
+          gh pr edit "$PR" --repo "$REPO" --add-label "$label"
           # The implementing agent wrote its Owner section before any hold, so a held pull
           # request can still say it merges itself. Say what is true instead.
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-          fixed=$(REASON="$reason" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for the owner: $ENV{REASON}. Read it, then merge it yourself./' <<<"$body")
+          fixed=$(WHO="$who" REASON="$reason" NEXT_STEP="$next_step" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for $ENV{WHO}: $ENV{REASON}. $ENV{NEXT_STEP}/' <<<"$body")
           if [[ "$fixed" != "$body" ]]; then
             printf '%s\n' "$fixed" > "$RUNNER_TEMP/body.md"
             gh pr edit "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/body.md"
           fi
           [[ -z "$skipped" || -n "$held" ]] || exit 0
           {
-            echo "## 🙋 Needs the owner before merging"; echo
+            echo "## 🙋 Needs $who before merging"; echo
             echo "Why: $reason.$note"
             if grep -qE '\w' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
           } > "$RUNNER_TEMP/hold.md"
@@ -3809,6 +3847,7 @@ jobs:
     "agent-working",
     "agent-review",
     "needs-owner",
+    "needs-session",
     "owner-checks",
     "grill-ready",
     "source:architecture-review"
