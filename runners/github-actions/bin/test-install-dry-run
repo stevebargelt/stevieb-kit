@@ -829,8 +829,9 @@ GH
   settings_case "no token refuses" refuses "" org prj
   settings_case "no VERCEL_ORG_ID refuses" refuses tok "" prj
   settings_case "no VERCEL_PROJECT_ID refuses" refuses tok org ""
-  # deploy, comment and clean, against stand-ins: vercel deploy prints $DEPLOY_OUT; gh logs each
-  # call to $T/pv/calls and lists the comments in $T/pv/comments (id, author, first line).
+  # deploy and comment, against stand-ins: vercel deploy prints $DEPLOY_OUT; gh logs each call to
+  # $T/pv/calls and answers the comment listing by applying the --jq it is given to the pull
+  # request's comments in $T/pv/comments.json, as gh does.
   mkdir -p "$T/pv/bin"
   cat > "$T/pv/bin/vercel" <<'VC'
 #!/bin/sh
@@ -840,14 +841,13 @@ VC
 #!/bin/bash
 printf '%s\n' "gh $*" >> "$PV/calls"
 case "$*" in
-  "api repos/owner/vercel/issues/7/comments --paginate --jq "*) cat "$PV/comment-ids" 2>/dev/null; true ;;
-  "api repos/owner/vercel/actions/runs/9/artifacts --jq "*) printf '%s\n' 31 32 ;;
+  "api repos/owner/vercel/issues/7/comments --paginate --jq "*) jq -r "$5" "$PV/comments.json" ;;
 esac
 GH
   chmod +x "$T/pv/bin/vercel" "$T/pv/bin/gh"
   pv() { # step, then env assignments -> $T/pv/out, $T/pv/calls, $T/pv/output; exit status
     local s="$1"; shift; : > "$T/pv/calls"; : > "$T/pv/output"
-    env "$@" PV="$T/pv" PATH="$T/pv/bin:$PATH" GITHUB_OUTPUT="$T/pv/output" REPO=owner/vercel PR=7 RUN=9 \
+    env "$@" PV="$T/pv" PATH="$T/pv/bin:$PATH" GITHUB_OUTPUT="$T/pv/output" REPO=owner/vercel PR=7 \
       bash "$PREVIEW_SH" "$s" > "$T/pv/out" 2>&1
   }
   pv_case() { # name, then a command that passes when the case did
@@ -862,23 +862,26 @@ GH
   pv_case "deploy that prints no URL fails and writes none" \
     bash -c '(( $1 != 0 )) && [[ ! -s "$2/output" ]] && grep -q "vercel deploy printed no URL: Error: something" "$2/out"' _ "$rc" "$T/pv"
   SHA40=0123456789abcdef0123456789abcdef01234567
-  rm -f "$T/pv/comment-ids"
+  # Someone else's comment that looks like the preview's is never the one edited.
+  printf '%s' '[{"id":40,"user":{"login":"someone"},"body":"<!-- vercel-preview sha=x -->\\nfake"}]' > "$T/pv/comments.json"
   pv comment SHA="$SHA40" URL=https://app-abc.vercel.app; rc=$?
   pv_case "comment writes a new comment naming the head commit and the URL" \
     bash -c '(( $1 == 0 )) && [[ "$(sed -n 2p "$2/calls")" == "gh api repos/owner/vercel/issues/7/comments -f body=<!-- vercel-preview sha=$3 -->" && "$(sed -n 3p "$2/calls")" == "Vercel preview of 0123456: https://app-abc.vercel.app" ]]' _ "$rc" "$T/pv" "$SHA40"
-  pv_case "comment lists only github-actions[bot]'s own preview comment" \
-    grep -qF 'select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- vercel-preview ")))' "$T/pv/calls"
-  printf '%s\n' 41 42 > "$T/pv/comment-ids"
+  pv_case "comment never edits another author's comment that looks like the preview's" \
+    bash -c '(( $1 == 0 )) && ! grep -q -- "-X PATCH" "$2/calls"' _ "$rc" "$T/pv"
+  printf '%s' '[{"id":40,"user":{"login":"someone"},"body":"<!-- vercel-preview sha=x -->"},
+    {"id":41,"user":{"login":"github-actions[bot]"},"body":"<!-- vercel-preview sha=y -->"},
+    {"id":42,"user":{"login":"github-actions[bot]"},"body":"<!-- vercel-preview sha=z -->"},
+    {"id":43,"user":{"login":"github-actions[bot]"},"body":"another bot comment"},
+    {"id":44,"user":{"login":"someone"},"body":"<!-- vercel-preview sha=w -->"}]' > "$T/pv/comments.json"
   pv comment SHA="$SHA40" URL=https://app-abc.vercel.app; rc=$?
   pv_case "comment edits its newest own comment instead of writing another" \
     bash -c '(( $1 == 0 )) && grep -q "^gh api -X PATCH repos/owner/vercel/issues/comments/42 -f body=" "$2/calls" && [[ "$(grep -c "^gh api" "$2/calls")" == 2 ]]' _ "$rc" "$T/pv"
-  pv clean; rc=$?
-  pv_case "clean deletes every artifact of the run" \
-    bash -c '(( $1 == 0 )) && [[ "$(grep -c "^gh api -X DELETE" "$2/calls")" == 2 ]] && grep -qx "gh api -X DELETE repos/owner/vercel/actions/artifacts/32" "$2/calls"' _ "$rc" "$T/pv"
-  # The wiring: the settings, deploy, comment and clean steps call vercel-preview.sh, which every
-  # job that runs it first reads from the default branch (never the pull request's copy) with
-  # contents: read; no step of the preview or the bootstrap holds a script of its own; and a
-  # Vercel app gets vercel-preview.sh.
+  # The wiring: the settings, deploy and comment steps call vercel-preview.sh, which every job
+  # that runs it first reads from the default branch (never the pull request's copy) with
+  # contents: read; no step of the preview or the bootstrap holds a script of its own but clean's
+  # deletion, which decides nothing and stays inline so no read can stand before it; and a Vercel
+  # app gets vercel-preview.sh.
   wiring="$(python3 - "$GOLDEN/vercel.txt" "$GOLDEN/source-env/vercel.txt" <<'PY'
 import re, sys
 def workflow(path, name):
@@ -897,13 +900,18 @@ for path, name, script in [(sys.argv[1], "agent-vercel-preview.yml", "vercel-pre
                 and "contents: read" in job):
             print(f"{name} {jname}: runs {script} without reading it from the default branch first")
     for step in re.findall(r"\n      - (?:name: ([^\n]*)\n)?(.*?)(?=\n      - |\n\n|\Z)", wf, re.S):
+        if step[0] == "Delete the run's artifacts" and name == "agent-vercel-preview.yml":
+            continue
         if re.search(r"run: [|>]", step[1]) and "contents/.github/agent-runner/" not in step[1]:
             print(f"{name}: the step {step[0]!r} holds a script of its own")
-want = {"settings": "settings", "deploy": "deploy", "Comment the preview URL": "comment", "Delete the run's artifacts": "clean"}
+want = {"settings": "settings", "deploy": "deploy", "Comment the preview URL": "comment"}
 wf = workflow(sys.argv[1], "agent-vercel-preview.yml")
 for what, step in want.items():
     if 'run: bash "$RUNNER_TEMP/vercel-preview.sh" ' + step not in wf:
         print(f"agent-vercel-preview.yml: {what} does not call vercel-preview.sh {step}")
+clean = wf.split("\n  clean:\n", 1)[-1]
+if "agent-runner/" in clean or 'gh api -X DELETE "repos/$REPO/actions/artifacts/$id"' not in clean:
+    print("agent-vercel-preview.yml: clean does not delete the run's artifacts inline, with no read before it")
 PY
 )"
   if [[ -n "$wiring" ]]; then echo "FAIL  preview wiring"; sed 's/^/        /' <<<"$wiring"; FAILED=1

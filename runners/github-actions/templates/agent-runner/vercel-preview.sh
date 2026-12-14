@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# vercel-preview.sh — the steps of agent-vercel-preview.yml that decide something. Each job reads
-# this file from the default branch into $RUNNER_TEMP (never from the pull request, whose code
-# must not run beside the Vercel token), and runs it from there:
+# vercel-preview.sh — the steps of agent-vercel-preview.yml that decide something. The settings
+# and deploy jobs read this file from the default branch into $RUNNER_TEMP (never from the pull
+# request, whose code must not run beside the Vercel token), and run it from there:
 #
 #   vercel-preview.sh settings   refuses without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID
 #                                (without both IDs vercel pull --yes would link a project of its
@@ -12,7 +12,6 @@
 #   vercel-preview.sh comment    writes the preview's comment on pull request PR of REPO
 #                                (`<!-- vercel-preview sha=SHA -->` and URL), editing this
 #                                workflow's own comment when there is one
-#   vercel-preview.sh clean      deletes every artifact of run RUN of REPO
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 set -euo pipefail
 
@@ -47,14 +46,7 @@ comment() {
   fi
 }
 
-clean() {
-  local id
-  for id in $(gh api "repos/$REPO/actions/runs/$RUN/artifacts" --jq '.artifacts[].id'); do
-    gh api -X DELETE "repos/$REPO/actions/artifacts/$id"
-  done
-}
-
 case "${1:-}" in
-  settings|deploy|comment|clean) "$1" ;;
-  *) echo "usage: vercel-preview.sh settings|deploy|comment|clean" >&2; exit 2 ;;
+  settings|deploy|comment) "$1" ;;
+  *) echo "usage: vercel-preview.sh settings|deploy|comment" >&2; exit 2 ;;
 esac
