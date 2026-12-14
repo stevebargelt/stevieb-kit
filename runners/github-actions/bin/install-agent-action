@@ -226,7 +226,7 @@ if has '^package\.json$'; then
   case "$pm" in
     pnpm)
       # pnpm/action-setup reads the version from packageManager, and refuses a second one.
-      pmsetup="      - uses: pnpm/action-setup@v4"$'\n'
+      pmsetup="      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0"$'\n'
       [[ -z "$declared" ]] && pmsetup+="        with:"$'\n'"          version: 10"$'\n'
       pmsetup+=$'\n'
       if has '^pnpm-lock\.yaml$'; then install="pnpm install --frozen-lockfile"; cache="          cache: pnpm"$'\n'
@@ -238,7 +238,7 @@ if has '^package\.json$'; then
       if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
       else install="npm install"; fi ;;
   esac
-  SETUP+="${pmsetup}      - uses: actions/setup-node@v5
+  SETUP+="${pmsetup}      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           $nodever
           package-manager-cache: false
@@ -250,7 +250,7 @@ fi
 
 GOMOD="$(grep -E '(^|/)go\.mod$' <<<"$FILES" | head -1 || true)"
 if [[ -n "$GOMOD" ]]; then
-  SETUP+="      - uses: actions/setup-go@v5
+  SETUP+="      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: $GOMOD
           cache: false
@@ -486,7 +486,7 @@ TRANSCRIPT='      # What the run cost, as an agent-usage annotation on the job; 
           esac
           curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != '"''"'
         with:
           name: agent-transcript-@LABEL@-${{ github.run_id }}-${{ github.run_attempt }}
@@ -666,21 +666,46 @@ install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generat
 # The promotion decision agent-promote.yml runs.
 (( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
-# by file. The newer agent workflows join the agent entries already there: tag pins like the
-# others (unpinned-uses), and agent-checks' workflow_run and issue_comment triggers (by design).
+# by file. The agent workflows join the agent entries already there: agent-checks' workflow_run
+# and issue_comment triggers (by design), and agent-vercel-preview.yml's global Vercel CLI
+# (adhoc-packages, by design: zizmor flags a global install even at an exact version). A rule
+# the file has no section for gets one, so the app's lint passes on the workflows installed here.
+# Every template pins each action to a commit SHA (bin/test-install-dry-run enforces it), so the
+# Kit's templates an earlier install listed under unpinned-uses come off it, and the rule goes
+# when no entry is left: the app's lint then checks their pins too.
 if [[ -f "$WT/.github/zizmor.yml" ]]; then
-  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" <<'PY'
-import re, sys
+  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" "$([[ -n "$VERCEL_JSON" ]] && echo 1 || echo 0)" "$TEMPLATES" <<'PY'
+import os, re, sys
 p = sys.argv[1]; lines = open(p).read().split("\n")
 promote = sys.argv[2] == "1"
-want = {"unpinned-uses": ["agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml", "agent-settings-check.yml", "agent-verify-upkeep.yml"] + (["agent-promote.yml"] if promote else []),
-        "dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else [])}
+vercel = sys.argv[3] == "1"
+templates = {f for f in os.listdir(sys.argv[4]) if f.endswith(".yml")}
+# The unpinned-uses section, when there is one: drop the Kit's templates, and its DEBT comment.
+if "  unpinned-uses:" in lines:
+    i = lines.index("  unpinned-uses:")
+    j = i + 1
+    while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
+        j += 1
+    kit = lambda l: l.strip()[2:] in templates if l.strip().startswith("- ") else "tag pins (install-agent-action)" in l
+    body = [l for l in lines[i + 1:j] if not kit(l)]
+    # Nothing of the app's own left: the whole rule goes, with the blank line after it.
+    lines[i:j] = [lines[i]] + body if any(l.strip().startswith("- ") for l in body) else []
+want = {"dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else []),
+        "adhoc-packages": ["agent-vercel-preview.yml"] if vercel else []}
 who = "agent-checks.yml and agent-promote.yml run" if promote else "agent-checks.yml runs"
-why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action)."}
+why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action).",
+       "adhoc-packages": "      # DESIGN: agent-vercel-preview.yml installs the Vercel CLI globally in each job;\n      # no lockfile covers a global CLI (install-agent-action)."}
 for rule, files in want.items():
+    if not files:
+        continue
     try:
         i = lines.index(f"  {rule}:")
     except ValueError:
+        # No section for this rule yet: start one under rules:, before the first rule.
+        if "rules:" not in lines:
+            continue
+        r = lines.index("rules:")
+        lines[r + 1:r + 1] = [f"  {rule}:", "    ignore:"] + why[rule].split("\n") + [f"      - {f}" for f in files] + [""]
         continue
     j, last = i + 1, None
     while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
