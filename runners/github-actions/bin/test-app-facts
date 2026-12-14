@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""test-app-facts: the app facts (templates/agent-runner/app-facts.py, the Kit's #164) on every case
+under test/app-facts/.
+
+    test-app-facts            prints one line per check; exits 1 if any fails
+    test-app-facts --update   writes each case's expected.json from today's output instead
+
+A case is a folder holding case.json and expected.json. case.json names the app, either a fixture
+the installer's dry run uses ({"fixture": "node"}, under test/fixtures/) or the case's own app/
+folder, and what the repository says: {"visibility": "PRIVATE", "vars": {...}}. Either may be
+left out, to see the fact it decides reported as unknown. A fixture keeps .claude/ as dot-claude/.
+
+For each case:
+  - expected: app-facts.py's output on the app's checkout is the case's expected.json;
+  - agrees: when the case gives both visibility and vars, `install-agent-action <app> --dry-run`,
+    against a stand-in gh that answers with them, renders the same facts. Both are read into one
+    view (the toolchain steps of agent.yml's build job, the runner, holds and Terraform roots of
+    the review, the verify skills, the dev deploy, the workflows installed, the rules in the
+    agent's prompt, the notes), and the two views must be equal.
+Nothing leaves this machine. Run by test-install-dry-run, which CI runs.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+RUNNER_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+CASES = os.path.join(RUNNER_DIR, "test", "app-facts")
+FIXTURES = os.path.join(RUNNER_DIR, "test", "fixtures")
+FACTS = os.path.join(RUNNER_DIR, "templates", "agent-runner", "app-facts.py")
+INSTALLER = os.path.join(RUNNER_DIR, "bin", "install-agent-action")
+UPDATE = sys.argv[1:] == ["--update"]
+
+T = tempfile.mkdtemp()
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.path.join(T, "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+failed = 0
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, env=kw.pop("env", ENV), capture_output=True, text=True, **kw)
+
+
+def ok(msg):
+    print(f"ok    {msg}")
+
+
+def fail(msg, detail=""):
+    global failed
+    failed = 1
+    print(f"FAIL  {msg}")
+    for line in detail.splitlines():
+        print(f"        {line}")
+
+
+for k, v in (("user.name", "test"), ("user.email", "test@example.invalid"), ("init.defaultBranch", "main"),
+             (f"url.{T}/origins/.insteadOf", "https://github.com/owner/")):
+    run(["git", "config", "--global", k, v])
+
+
+def checkout(name, source):
+    """The app as the installer finds it: a clone of a bare origin, at github.com/owner/<name>."""
+    os.makedirs(os.path.join(T, "origins"), exist_ok=True)
+    run(["git", "init", "-q", "--bare", os.path.join(T, "origins", f"{name}.git")])
+    dest = os.path.join(T, "code", name)
+    run(["git", "clone", "-q", f"https://github.com/owner/{name}.git", dest])
+    shutil.copytree(source, dest, dirs_exist_ok=True)
+    if os.path.isdir(os.path.join(dest, "dot-claude")):
+        os.rename(os.path.join(dest, "dot-claude"), os.path.join(dest, ".claude"))
+    for cmd in (["git", "add", "-A"], ["git", "commit", "-q", "-m", "fixture"], ["git", "push", "-q", "origin", "main"]):
+        r = run(cmd, cwd=dest)
+        if r.returncode:
+            raise RuntimeError(f"could not build the app: {r.stderr}")
+    return dest
+
+
+def stand_in_gh(name, visibility, variables):
+    """A gh that answers the dry run's reads: the visibility, the variables, an app already locked down."""
+    d = os.path.join(T, f"{name}-bin")
+    os.makedirs(d, exist_ok=True)
+    arms = "".join(f'  "variable get {k}") printf "%s\\n" {json.dumps(v)} ;;\n' for k, v in variables.items())
+    graphql = json.dumps({"data": {"repository": {"id": "R_1", "visibility": visibility,
+                          "issueCreationPolicy": "COLLABORATORS_ONLY", "pullRequestCreationPolicy": "COLLABORATORS_ONLY",
+                          "interactionAbility": {"limit": "COLLABORATORS_ONLY"}}}})
+    with open(os.path.join(d, "gh"), "w") as f:
+        f.write(f"""#!/bin/sh
+case "$1 $2 $3" in
+  "repo view"*) echo {visibility} ;;
+{arms}  "api graphql"*) echo '{graphql}' ;;
+  *) exit 1 ;;
+esac
+""")
+    os.chmod(os.path.join(d, "gh"), 0o755)
+    return d
+
+
+# --- one view of the facts, read from the installer's dry run or from app-facts -----------------
+
+def sections(text):
+    out, name = {}, None
+    for line in text.splitlines(keepends=True):
+        if line.startswith("===== "):
+            name = line.split()[1]
+            out[name] = ""
+        elif name and not line.startswith(("note: ", "warning: ", "issue: ", "  | ", "lockdown: ", "settings: ")):
+            out[name] += line
+    return out
+
+
+def build_job(wf):
+    """agent.yml's job that runs Claude."""
+    for job in wf["jobs"].values():
+        if any("anthropics/claude-code-action" in (s.get("uses") or "") for s in job.get("steps", [])):
+            return job
+    raise RuntimeError("agent.yml has no job that runs Claude")
+
+
+def setup_steps(job):
+    out = []
+    for s in job["steps"]:
+        uses, run_, name = s.get("uses") or "", (s.get("run") or "").strip(), s.get("name") or ""
+        if uses.startswith("anthropics/claude-code-action"):
+            break
+        w = {k: str(v) for k, v in (s.get("with") or {}).items()}
+        if uses.startswith("pnpm/action-setup"):
+            out.append(["pnpm", w.get("version")])
+        elif uses.startswith("actions/setup-node"):
+            out.append(["node", w])
+        elif uses.startswith("actions/setup-go"):
+            out.append(["go", w])
+        elif run_ == "corepack enable":
+            out.append(["corepack"])
+        elif re.match(r"^(npm|pnpm|yarn) (ci|install)", run_):
+            out.append(["install", run_])
+        elif name == "Select Xcode":
+            out.append(["select-xcode", re.search(r'xcode-select -s "(.*)/Contents/Developer"', run_).group(1)])
+        elif name == "Resolve Swift packages":
+            out.append(["resolve", re.search(r"-project (\S+)", run_).group(1)])
+        elif name == "Build for testing":
+            m = re.search(r"-project (\S+) -scheme (\S+) -destination '([^']*)'", run_)
+            out.append(["build", m.group(1), m.group(2), m.group(3)])
+        elif s.get("id") == "notes":
+            out.append(["runner-notes", s["env"]["MACOS_PATHS"]])
+        elif name in ("Read-only Azure for the agent", "Agent verify identity", "Claude login for the app"):
+            out.append([name])
+    return out
+
+
+RULES = [("ios-runner", "${{ steps.notes.outputs.text }}"), ("macos-all-work", "(AGENT_RUNNER=macos)"),
+         ("azure-read", "/bin/azread <az arguments>"), ("agent-verify-identity", "VERIFY_TOKEN_COMMAND"),
+         ("vercel-preview", "Web changes are proven on a Vercel preview"), ("claude-login", "with-claude-login <command>")]
+
+
+def installer_view(text):
+    s = sections(text)
+    agent = yaml.safe_load(s[".github/workflows/agent.yml"])
+    job = build_job(agent)
+    review = s[".github/workflows/agent-review.yml"]
+    env = {}
+    for j in yaml.safe_load(review)["jobs"].values():
+        env.update(j.get("env") or {})
+    prompt = next(st["with"]["claude_args"] for st in job["steps"] if "claude_args" in (st.get("with") or {}))
+    checks = yaml.safe_load(s[".github/workflows/agent-checks.yml"])
+    run_on = (checks[True].get("workflow_run") or {}).get("workflows") or [None]
+    skills = re.search(r"The repository's verify skill, (.+?), drives", review)
+    doctor = yaml.safe_load(s[".github/workflows/agent-verify-doctor.yml"])
+    vercel = None
+    if ".github/workflows/agent-vercel-preview.yml" in s:
+        pv = yaml.safe_load(s[".github/workflows/agent-vercel-preview.yml"])
+        # The build job: it works in the web app's folder (the deploy job, in its own download).
+        steps = next(j["steps"] for j in pv["jobs"].values()
+                     if any(not str(st.get("working-directory", "${{")).startswith("${{") for st in j.get("steps", [])))
+        vdir = next(st["working-directory"] for st in steps if "working-directory" in st)
+        node = next(st["with"] for st in steps if (st.get("uses") or "").startswith("actions/setup-node"))
+        vercel = [vdir, {k: str(v) for k, v in node.items() if k.startswith("node-version")}]
+    return {
+        "workflows": sorted(n for n in s if n.startswith(".github/workflows/")),
+        "setup": setup_steps(job),
+        "macos_runner": agent["jobs"][next(k for k, j in agent["jobs"].items() if "MACOS_RUNNER" in (j.get("env") or {}))]["env"]["MACOS_RUNNER"],
+        "macos_paths": env.get("MACOS_PATHS"),
+        "macos_always": "runner=$MACOS_RUNNER   # AGENT_RUNNER=macos" in s[".github/workflows/agent.yml"],
+        "doctor": next(iter(doctor["jobs"].values()))["runs-on"],
+        "hold_paths": env.get("HOLD_PATHS"),
+        "tf_roots": env.get("TF_ROOTS"),
+        "mutation": "Then the mutation findings" in review,
+        "verify_skills": skills.group(1) if skills else None,
+        "dev_deploy": run_on[0],
+        "vercel": vercel,
+        "rules": [n for n, needle in RULES if needle in prompt],
+        "notes": [l[len("note: "):] for l in text.splitlines() if l.startswith("note: ") and not l.startswith("note: Vercel app (")],
+    }
+
+
+BASE_WORKFLOWS = ["agent.yml", "agent-review.yml", "agent-update-branch.yml", "agent-mention.yml", "agent-install-workflows.yml",
+                  "agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml",
+                  "agent-settings-check.yml", "agent-verify-upkeep.yml"]
+
+
+def facts_view(f):
+    """What the installer would render from these facts, read the way installer_view reads it."""
+    tc, runner = f["toolchain"], f["runner"]
+    setup = []
+    if tc["xcode"]:
+        x = tc["xcode"]
+        if x["xcode_app"]:
+            setup.append(["select-xcode", x["xcode_app"]])
+        setup.append(["resolve", x["project"]])
+        setup.append(["build", x["project"], x["scheme"], x["destination"]])
+    if tc["node"]:
+        n = tc["node"]
+        if n["package_manager"] == "pnpm":
+            setup.append(["pnpm", None if n["package_manager_version"] == "packageManager" else n["package_manager_version"]])
+        w = {"node-version-file": n["version"]["file"]} if "file" in n["version"] else {"node-version": n["version"]["value"]}
+        w["package-manager-cache"] = "False"
+        if n["cache"]:
+            w["cache"] = n["cache"]
+        setup.append(["node", w])
+        if n["package_manager"] == "yarn":
+            setup.append(["corepack"])
+        setup.append(["install", n["install"]])
+    if tc["go"]:
+        setup.append(["go", {"go-version-file": tc["go"]["version_file"], "cache": "False"}])
+    if runner["macos_paths"]:
+        setup.append(["runner-notes", runner["macos_paths"]])
+    if f["azure"]["reader"]:
+        setup.append(["Read-only Azure for the agent"])
+    if f["azure"]["verify_identity"]:
+        setup.append(["Agent verify identity"])
+    if f["opt_ins"]["claude_login"]:
+        setup.append(["Claude login for the app"])
+    workflows = list(BASE_WORKFLOWS)
+    if f["vercel"]:
+        workflows.append("agent-vercel-preview.yml")
+    if f["promotion"]:
+        workflows.append("agent-promote.yml")
+    v = f["vercel"]
+    return {
+        "workflows": sorted(".github/workflows/" + w for w in workflows),
+        "setup": setup,
+        "macos_runner": runner["macos"] or "",
+        "macos_paths": runner["macos_paths"],
+        "macos_always": runner["macos_always"],
+        "doctor": runner["doctor"],
+        "hold_paths": f["hold_paths"],
+        "tf_roots": " ".join(f["terraform_roots"]),
+        "mutation": f["mutation"],
+        "verify_skills": " and ".join(f"`{s['name']}` ({s['path']})" for s in f["verify_skills"]) or None,
+        "dev_deploy": f["dev_deploy_workflow"],
+        "vercel": [v["dir"], {"node-version-file": v["node"]["file"]} if "file" in v["node"] else {"node-version": v["node"]["value"]}] if v else None,
+        "rules": f["rules"],
+        "notes": f["notes"],
+    }
+
+
+def main():
+    cases = sorted(c for c in os.listdir(CASES) if os.path.isfile(os.path.join(CASES, c, "case.json")))
+    fixtures = sorted(d for d in os.listdir(FIXTURES) if os.path.isdir(os.path.join(FIXTURES, d)))
+    covered = {json.load(open(os.path.join(CASES, c, "case.json"))).get("fixture") for c in cases}
+    missing = [f for f in fixtures if f not in covered]
+    if missing:
+        fail("cases: no case for the installer's fixtures " + ", ".join(missing))
+    else:
+        ok(f"cases: every fixture of the installer's dry run has one ({len(fixtures)})")
+
+    for case in cases:
+        d = os.path.join(CASES, case)
+        spec = json.load(open(os.path.join(d, "case.json")))
+        source = os.path.join(FIXTURES, spec["fixture"]) if "fixture" in spec else os.path.join(d, "app")
+        try:
+            app = checkout(case, source)
+        except RuntimeError as e:
+            fail(f"{case}: {e}")
+            continue
+        cmd = [sys.executable, "-I", FACTS, app]
+        if "visibility" in spec:
+            cmd += ["--visibility", spec["visibility"]]
+        if "vars" in spec:
+            vf = os.path.join(T, f"{case}-vars.json")
+            json.dump(spec["vars"], open(vf, "w"))
+            cmd += ["--vars", vf]
+        r = run(cmd)
+        if r.returncode:
+            fail(f"{case}: app-facts failed", r.stderr)
+            continue
+        got = json.loads(r.stdout)
+        expected = os.path.join(d, "expected.json")
+        if UPDATE:
+            with open(expected, "w") as f:
+                f.write(r.stdout)
+            print(f"wrote {case}")
+        elif not os.path.isfile(expected):
+            fail(f"{case}: there is no expected.json (run bin/test-app-facts --update to write it)")
+        elif got != json.load(open(expected)):
+            diff = run(["diff", "-u", expected, "-"], input=r.stdout)
+            fail(f"{case}: app-facts differs from expected.json (run bin/test-app-facts --update if the change is meant)", diff.stdout)
+        else:
+            ok(f"{case}: expected")
+
+        if UPDATE or "visibility" not in spec or "vars" not in spec:
+            continue
+        gh = stand_in_gh(case, spec["visibility"], spec["vars"])
+        r = run([INSTALLER, case, "--dry-run"],
+                env={**ENV, "PATH": f"{gh}:{os.environ['PATH']}", "AGENT_CLONE_ROOT": os.path.join(T, "code")})
+        if r.returncode:
+            fail(f"{case}: the installer's dry run failed", r.stderr)
+            continue
+        want, have = installer_view(r.stdout), facts_view(got)
+        if want == have:
+            ok(f"{case}: agrees with the installer")
+        else:
+            detail = "\n".join(f"{k}: installer {json.dumps(want[k])}\n{' ' * len(k)}  app-facts {json.dumps(have[k])}"
+                               for k in want if want[k] != have.get(k))
+            fail(f"{case}: app-facts disagrees with what the installer renders", detail)
+
+    # Reads only the checkout and what it is given: no gh, no network, no token.
+    app = checkout("no-gh", os.path.join(FIXTURES, "node"))
+    nogh = os.path.join(T, "nogh-bin")
+    os.makedirs(nogh)
+    for tool in ("gh", "curl", "wget"):
+        with open(os.path.join(nogh, tool), "w") as f:
+            f.write(f"#!/bin/sh\necho called >> {T}/called\nexit 1\n")
+        os.chmod(os.path.join(nogh, tool), 0o755)
+    r = run([sys.executable, "-I", FACTS, app, "--visibility", "PRIVATE", "--var", "AGENT_RUNNER=macos"],
+            env={"PATH": f"{nogh}:/usr/bin:/bin", "HOME": T, "GIT_CONFIG_NOSYSTEM": "1"})
+    if r.returncode or os.path.exists(os.path.join(T, "called")) or "GH_TOKEN" in FACTS_SOURCE or "urllib" in FACTS_SOURCE:
+        fail("offline: app-facts calls gh or the network, or fails without a token", r.stderr)
+    else:
+        ok("offline: app-facts reads only the checkout and the variables it is given")
+
+
+FACTS_SOURCE = open(FACTS).read()
+try:
+    main()
+finally:
+    shutil.rmtree(T, ignore_errors=True)
+sys.exit(failed)

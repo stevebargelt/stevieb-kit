@@ -32,6 +32,10 @@ _Avoid_: session, workflow run
 One issue on its way from `ready-for-agent` to a merged pull request, together with that pull request. pulse gives each one a stage (queued, building, checks, ready, review, merging, owner, parked, merged) and how long it has been there.
 _Avoid_: card, ticket, job
 
+**App facts**:
+Everything an app differs by on the GitHub Actions runner, as data, worked out from the app's checkout and its repository's variables: the toolchain to set up, the runner and the paths that pick macOS, the verify skills, the Terraform roots, the web app on Vercel, the dev deploy and whether promotion applies, the opt-ins, and the rules an agent run is told about its app. What it cannot work out is reported as unknown, with the reason. `runners/github-actions/templates/agent-runner/app-facts.py` prints them.
+_Avoid_: config, placeholders, app settings
+
 **Stuck**:
 A pipeline item that will not move without the owner: either a nudge would move it (a label, a runner) or it needs the owner's decision (held for the owner, parked).
 _Avoid_: blocked (an issue waiting on another issue), stalled
