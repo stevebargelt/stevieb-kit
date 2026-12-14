@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# test-check-called — bin/check-called, the rules on the text of the Kit's called workflows and
+# callers (ADR 0008), against test/called/good and a broken copy of it per rule; then the
+# Kit's own called workflows and callers.
+#
+#   test-check-called   prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
+CHECK="$RUNNER_DIR/bin/check-called"
+GOOD="$RUNNER_DIR/test/called/good"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# check <dir>: check-called on a copy of the good fixture laid out under <dir>.
+check() { ( cd "$1" && "$CHECK" --called called --callers callers --workflows workflows 2>&1 ); }
+# broken <name>: a fresh copy of the good fixture to break, at $T/<name>.
+broken() { rm -rf "${T:?}/$1"; cp -R "$GOOD" "$T/$1"; }
+# fails_with <dir> <text>: check-called exits 1 and prints a line holding <text>.
+fails_with() {
+  local out rc; out=$(check "$1"); rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"$2"* ]]; then ok; else no "exit $rc: $out"; fi
+}
+# in_step <dir> <run line>: the called fixture's last step runs <run line> instead.
+in_step() { sed -i.bak "s#      - run: ./scripts/report.sh#      - run: $2#" "$1/called/agent-docs.yml"; rm -f "$1/called/agent-docs.yml.bak"; }
+
+CASE="a called workflow that only calls scripts, and a caller the same as the installer's, pass"
+out=$(check "$GOOD"); [[ $? == 0 && "$out" == "ok: 1 called workflows, 1 callers, 1 callers in the Kit" ]] && ok || no "$out"
+
+CASE="a step with a script of its own fails: two commands"
+broken two
+python3 - "$T/two/called/agent-docs.yml" <<'PY'
+import sys; p = sys.argv[1]; s = open(p).read()
+s = s.replace('            --issue "$ISSUE"\n', '            --issue "$ISSUE"\n          echo done\n'); open(p, "w").write(s)
+PY
+fails_with "$T/two" "job docs step 2 (Run the docs pass): a step holds a script of its own (it runs 2 commands)"
+
+for run in 'gh pr list' './a.sh \&\& ./b.sh' './a.sh | tee x' './a.sh > "$GITHUB_OUTPUT"' 'echo $(./a.sh)' 'python3 x.py' './a.sh; true'; do
+  CASE="a step with a script of its own fails: run: $(sed 's/\\//g' <<<"$run")"
+  broken one; in_step "$T/one" "$run"
+  fails_with "$T/one" "job docs step 3"
+done
+
+CASE="a step with a script in another shell fails"
+broken shell
+sed -i.bak 's#      - run: ./scripts/report.sh#      - shell: python\n        run: ./scripts/report.py#' "$T/shell/called/agent-docs.yml"
+fails_with "$T/shell" "a step holds a script of its own (shell: python)"
+
+CASE="a called workflow's uses: on a branch fails, and so does the Kit's called workflow at main from a called workflow"
+broken branch
+sed -i.bak 's#actions/checkout@11d5960a326750d5838078e36cf38b85af677262 \# v4.4.0#actions/checkout@main#' "$T/branch/called/agent-docs.yml"
+printf '  nested:\n    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@main\n' >> "$T/branch/called/agent-docs.yml"
+out=$(check "$T/branch"); rc=$?
+if (( rc == 1 )) && [[ "$out" == *"uses actions/checkout@main, not pinned"* && "$out" == *"uses stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@main, not pinned"* ]]; then ok; else no "exit $rc: $out"; fi
+
+CASE="a caller's uses: that only looks like the Kit's called workflow at main fails"
+for ref in stevebargelt/stevieb-kit-fork/.github/workflows/called-agent-docs.yml@main \
+           stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@dev \
+           stevebargelt/stevieb-kit/.github/workflows/agent-docs.yml@main; do
+  broken look; sed -i.bak "s#    uses: .*#    uses: $ref#" "$T/look/callers/agent-docs.yml"
+  out=$(check "$T/look"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"callers/agent-docs.yml: uses $ref, not pinned"* ]] || { no "$ref: exit $rc: $out"; continue 2; }
+done
+ok
+
+CASE="a caller with a job of steps fails: a caller holds triggers, permissions and secrets only"
+broken steps
+printf '  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./x.sh\n' >> "$T/steps/callers/agent-docs.yml"
+fails_with "$T/steps" "callers/agent-docs.yml: job extra is not a call to a workflow"
+
+CASE="a caller in the Kit that differs from the caller the installer writes fails"
+broken differs
+sed -i.bak 's#  id-token: write#  id-token: write\n  contents: write#' "$T/differs/workflows/agent-docs.yml"
+fails_with "$T/differs" "workflows/agent-docs.yml: differs from the caller the installer writes (callers/agent-docs.yml)"
+
+CASE="a caller in the Kit the installer does not write fails"
+broken missing
+cp "$T/missing/workflows/agent-docs.yml" "$T/missing/workflows/agent-review.yml"
+fails_with "$T/missing" "workflows/agent-review.yml: calls the Kit's called workflow, but the installer writes no caller of that name"
+
+CASE="the Kit's own called workflows and callers pass"
+out=$( cd "$KIT_DIR" && "$CHECK" 2>&1 ); [[ $? == 0 ]] && ok || no "$out"
+
+exit $(( fails > 0 ))

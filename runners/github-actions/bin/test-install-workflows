@@ -683,4 +683,8 @@ grep -q '^Auto-merge after review: the review skipped the code-review skill (no 
   && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
+# The Kit's publish job (bin/publish-called, ADR 0008) writes .github/workflows/ too, from the
+# called workflows' source: its own test, against a scratch repository.
+"$(dirname "$0")/test-publish-called" || FAILED=1
+
 exit $FAILED

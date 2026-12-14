@@ -73,6 +73,33 @@ CASE="the policy fails an action pinned to a branch"
 out=$(policy workflow-staged-unpinned.yml)
 [[ "$out" == "it uses an action not pinned to a tag or SHA (ci.yml: actions/setup-node@main)" ]] && ok || no "$out"
 
+CASE="the policy passes a caller's job running the Kit's called workflow at main (ADR 0008's one exception)"
+out=$(policy workflow-staged-kit-caller.yml docs.yml -); [[ -z "$out" ]] && ok || no "$out"
+
+CASE="the policy fails each look-alike of the exception: another repository, another ref, an uncalled name, a step"
+out=$(policy workflow-staged-kit-lookalike.yml docs.yml -)
+want="it uses an action not pinned to a tag or SHA (docs.yml: stevebargelt/stevieb-kit-fork/.github/workflows/called-agent-docs.yml@main, stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main-next, stevebargelt/stevieb-kit/.github/workflows/agent-docs.yml@main)"
+[[ "$out" == "$want" ]] && ok || no "$out"
+CASE="the policy fails a step that uses the exception's exact text (only a caller's job may)"
+grep -vE '^  (fork|branch|other):|^    uses:' "$FIX/workflow-staged-kit-lookalike.yml" > "$T/step.yml"
+out=$(python3 "$HOLDS" staged-workflow --name docs.yml --staged "$T/step.yml" 2>&1)
+[[ "$out" == "it uses an action not pinned to a tag or SHA (docs.yml: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main)" ]] && ok || no "$out"
+
+CASE="the policy fails a staged published called workflow: only the Kit's publish job writes called-*.yml"
+out=$(policy workflow-installed.yml called-agent-docs.yml -)
+[[ "$out" == "it writes a published called workflow (called-agent-docs.yml); change its source in the Kit's runners/github-actions/called/ instead" ]] && ok || no "$out"
+
+CASE="a change to the publishing of called workflows, or to the checks on their text, is a change to the review's rules"
+missed=""
+for p in runners/github-actions/bin/publish-called runners/github-actions/bin/check-called \
+         runners/github-actions/bin/test-publish-called runners/github-actions/bin/test-check-called \
+         .github/workflows/kit-publish-called.yml .github/staged-workflows/kit-publish-called.yml; do
+  printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+b\n' "$p" "$p" "$p" "$p" > "$T/rule.diff"
+  got=$(python3 "$HOLDS" check --diff "$T/rule.diff" --plans "$T" 2>&1)
+  [[ "$got" == "it changes the review's own rules ($p)" ]] || missed+=" [$p: $got]"
+done
+[[ -z "$missed" ]] && ok || no "not held:$missed"
+
 CASE="the policy fails any agent workflow, however harmless the change"
 out=$(policy workflow-installed.yml agent-review.yml)
 [[ "$out" == "it changes an agent workflow (agent-review.yml), which runs the agents and their review" ]] && ok || no "$out"

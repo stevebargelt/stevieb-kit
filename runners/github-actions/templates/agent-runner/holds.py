@@ -16,7 +16,8 @@ must wait for the owner, or nothing when none applies:
       - checks loosened: a test file deleted, a test removed or skipped, a coverage, mutation or
         other threshold lowered or removed, an assertion removed from a verify skill's journeys, or
         the review's own rules changed (.github/agent-runner/: this file and the scripts the
-        review runs; the review workflow; the coding standards).
+        review runs; the review workflow; the coding standards; in the Kit, the publishing of
+        its called workflows and the checks on their text).
 
   holds.py staged-workflow --name <file name> --staged <file> [--installed <file>]
       the policy a workflow staged under .github/staged-workflows/ must pass to merge without the
@@ -24,7 +25,9 @@ must wait for the owner, or nothing when none applies:
       secrets.*, permissions not widened and no job's beyond the workflow's (or beyond what
       that job already had on main), no new
       pull_request_target, workflow_run, issue_comment or repository_dispatch trigger, every
-      uses: pinned to a tag or SHA, and no agent workflow (agent*.yml). One line per rule it
+      uses: pinned to a tag or SHA (but a caller's job running the Kit's called workflow at
+      main, matched whole), no agent workflow (agent*.yml) and no published called workflow
+      (called-*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
   holds.py fix-lines <from> <to>
@@ -149,8 +152,12 @@ THRESHOLD_KEY = re.compile(
     r"minimum\w*|min[_-]?(?:lines|branches|functions|statements|score|percent)\w*|mutation\w*|\w*score", re.I)
 VERIFY_SKILL = re.compile(r"(^|/)skills/verify[^/]*/")
 ASSERTION = re.compile(r"\b(expect|assert\w*|toHave\w*|toBe\w*|toContain|toEqual|must|should|passes if|PASS)\b", re.I)
+# The review's own rules. In the Kit also the publishing of its called workflows and the checks
+# on their text (ADR 0008): a change to either is a change to the review's rules (#139's gate 3).
 REVIEW_RULES = re.compile(
-    r"(^|/)\.github/agent-runner/|(^|/)agent-review\.ya?ml$|(^|/)docs/agents/coding-standards\.md$|(^|/)CODING_STANDARDS\.md$")
+    r"(^|/)\.github/agent-runner/|(^|/)agent-review\.ya?ml$|(^|/)docs/agents/coding-standards\.md$|(^|/)CODING_STANDARDS\.md$"
+    r"|^runners/github-actions/bin/(publish-called|check-called|test-publish-called|test-check-called)$"
+    r"|^\.github/(staged-)?workflows/kit-publish-called\.ya?ml$")
 CONFIG = re.compile(r"(^|/)([^/]*\.(json|ya?ml|toml|ini|cfg|config\.[a-z]+|conf\.[a-z]+)|\.[a-z]+rc(\.[a-z]+)?|Makefile|[^/]*\.mk)$")
 
 
@@ -282,6 +289,11 @@ EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # A tag (v4, v1.2.3, 1.2) or a full commit SHA. A branch name (main, master, a feature branch) is neither.
 PINNED = re.compile(r"^(v?\d+(\.\d+)*([-+][\w.]+)?|[0-9a-f]{40})$")
 AGENT_WORKFLOW = re.compile(r"^agent[^/]*\.ya?ml$", re.I)
+# The Kit's called workflows at main: what every caller runs (the Kit's ADR 0008). Published
+# under .github/workflows/ as called-<name>.yml only by the Kit's publish job, from
+# runners/github-actions/called/.
+KIT_CALLED = re.compile(r"stevebargelt/stevieb-kit/\.github/workflows/called-[a-z0-9][a-z0-9-]*\.yml@main")
+PUBLISHED_CALLED = re.compile(r"^called-[^/]*\.ya?ml$", re.I)
 
 
 def load_workflow(text):
@@ -388,16 +400,30 @@ def secret_names(text, data):
 
 def uses_lines(data):
     """Every `uses:` in the workflow: each step's and each reusable workflow job's."""
+    return [ref for ref, _ in uses_refs(data)]
+
+
+def uses_refs(data):
+    """Every `uses:` in the workflow with where it is: (ref, True) for a reusable workflow job's,
+    (ref, False) for a step's."""
     out = []
     for job in (data.get("jobs") or {}).values():
         if not isinstance(job, dict):
             continue
         if isinstance(job.get("uses"), str):
-            out.append(job["uses"])
+            out.append((job["uses"], True))
         for step in job.get("steps") or []:
             if isinstance(step, dict) and isinstance(step.get("uses"), str):
-                out.append(step["uses"])
+                out.append((step["uses"], False))
     return out
+
+
+def loose_uses(data):
+    """The `uses:` not pinned to a tag or SHA. The one exception (the Kit's ADR 0008): a caller's
+    job that runs one of the Kit's own called workflows at main, matched whole. A step's `uses:`
+    of the same text is not a caller's and is held to the rule."""
+    return [ref for ref, is_job in uses_refs(data)
+            if unpinned(ref) and not (is_job and KIT_CALLED.fullmatch(ref))]
 
 
 def unpinned(ref):
@@ -419,6 +445,8 @@ def workflow_policy(name, staged, installed):
     workflow), one line each. No line: the staged workflow may merge without the owner."""
     if AGENT_WORKFLOW.match(name):
         return [f"it changes an agent workflow ({name}), which runs the agents and their review"]
+    if PUBLISHED_CALLED.match(name):
+        return [f"it writes a published called workflow ({name}); change its source in the Kit's runners/github-actions/called/ instead"]
     new = load_workflow(staged)
     old = load_workflow(installed) if installed is not None else {}
     if new is None or old is None:
@@ -450,7 +478,7 @@ def workflow_policy(name, staged, installed):
     risky = sorted((triggers(new.get("on")) - triggers(old.get("on"))) & set(RISKY_TRIGGERS))
     if risky:
         reasons.append(f"it adds a trigger that runs with secrets on others' input ({name}: {', '.join(risky)})")
-    loose = [u for u in uses_lines(new) if unpinned(u)]
+    loose = loose_uses(new)
     if loose:
         reasons.append(f"it uses an action not pinned to a tag or SHA ({name}: {', '.join(loose[:3])})")
     return reasons
