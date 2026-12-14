@@ -374,7 +374,8 @@ var HistoryFile = class {
 
 // holds.ts
 var HOLDS_DAYS = 14;
-var HOLD_HEADING = "## \u{1F64B} Needs the owner before merging";
+var HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person or session agent with the owner's say-so|a session agent) before merging\s*$/;
+var isHoldComment = (body) => HOLD_HEADING_LINE.test(body.split("\n", 1)[0]);
 var KIND_LABEL = {
   "staged-workflow": "a staged workflow to read",
   "held-path": "a held path",
@@ -417,7 +418,7 @@ function holdsOf(pulls, comments, now2) {
   const opened = pulls.filter((p) => Date.parse(p.created_at) >= since);
   const firstHold = /* @__PURE__ */ new Map();
   for (const c of comments) {
-    if (!c.body.startsWith(HOLD_HEADING)) continue;
+    if (!isHoldComment(c.body)) continue;
     const had = firstHold.get(c.number);
     if (!had || Date.parse(c.created_at) < Date.parse(had.created_at)) firstHold.set(c.number, c);
   }

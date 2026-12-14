@@ -201,7 +201,7 @@ jobs:
                `verify: not run, iOS needs the macOS runner` (iOS journeys run only on the macOS runner).
                On macOS (this run is on ${{ runner.os }}), run the iOS journeys for the screens the diff changes on a
                simulator, and write each as `verify: iOS <screen>: passed, <what it showed>`. The reviewer runs
-               them again on the final head; without a passing `verify: iOS` line, an iOS change waits for the owner.
+               them again on the final head; without a passing `verify: iOS` line, an iOS change waits for a person or session agent with the owner's say-so.
 @@VERIFY|@@
                This repository has no verify skill (.claude/skills/verify-*/SKILL.md), so the pull request's
                Evidence says so in one line, `verify: no verify skill in this repository`, and proves each
