@@ -256,9 +256,6 @@ PY
 )
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
 
-# The review's failure step runs not-reviewed.sh, read from the default branch after Claude
-# runs: review-rules.sh fails when the base lacks the review's scripts, and this step must still
-# comment; the agent could change a copy made before it ran.
 case="review: the failure step runs not-reviewed.sh, read from the default branch after Claude runs"
 order=$(python3 - "$GOLDEN" <<'PY'
 import sys, yaml

@@ -736,13 +736,8 @@ install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks
 install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
 # Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
-# What the steps of agent.yml, agent-mention.yml and agent-update-branch.yml run, so none holds a
-# decision of its own: agent.yml's release of blocked issues, restart after a partial pull request,
-# gate, runner pick and result check (bin/test-agent-scripts); @claude's answer when Claude did not
-# run (bin/test-agent-ran); the branch update's find, refresh, plain update and result check
-# (bin/test-update-branch). agent-review.yml's runner pick (pick-runner.sh) and its failure when
-# Claude did not review (not-reviewed.sh, bin/test-agent-ran), outside review-rules.sh, which can
-# be what failed. Each job reads them from the default branch.
+# What the agent workflows' steps run, each read from the default branch. not-reviewed.sh is not a
+# review-*.sh script: review-rules.sh, which reads those, can be what failed.
 for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh; do
   install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
