@@ -663,7 +663,7 @@ CASE="the only auto-merge in agent-review is the workflow's own step, after the 
 auto=$(grep -nE 'gh pr merge .*--auto( |$)' "$REVIEW" | grep -v -- '--disable-auto' || true)
 enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
 merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
-[[ $(grep -c . <<<"$auto") == 1 &&"$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
+[[ $(grep -c . <<<"$auto") == 1 && "$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
    && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at && ${auto%%:*} -gt merge_at ]] \
   && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
 
