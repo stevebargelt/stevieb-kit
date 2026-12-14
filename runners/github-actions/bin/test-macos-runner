@@ -95,6 +95,8 @@ exit 0
 GH
 chmod +x "$T/step-bin/gh"
 
+mkdir -p "$T/ws/.github"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/ws/.github/agent-runner"
+
 # runner_of <file> <workflow> <job> <step> [VAR=value...]: runs that step as GitHub does, with its
 # job's env, and prints the runner it picked (its runner= output).
 runner_of() {
@@ -106,9 +108,10 @@ runner_of() {
 import json, sys
 for k, v in (json.loads(sys.stdin.read() or "{}") or {}).items():
     if "${{" not in str(v): print(f"{k}\t{v}")')
-  env "${envs[@]}" PATH="$T/step-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" \
+  # From a checkout holding the runner's scripts, as the job's sparse checkout leaves it.
+  ( cd "$T/ws" && env "${envs[@]}" PATH="$T/step-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" \
     REPO=o/r GH_TOKEN=x ISSUE=7 PR=5 ONE="" RUN_URL=u "$@" \
-    bash --noprofile --norc -eo pipefail "$T/step.sh" > "$T/step.log" 2>&1 \
+    bash --noprofile --norc -eo pipefail "$T/step.sh" > "$T/step.log" 2>&1 ) \
     || { echo "(the step failed: $(tr '\n' ' ' < "$T/step.log"))"; return; }
   sed -n 's/^runner=//p' "$T/output"
 }
