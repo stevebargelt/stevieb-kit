@@ -106,9 +106,15 @@ fi
 evidence=$(awk '/^[[:space:]]*(```|~~~)/ {fence = !fence} h = (!fence && /^#+([[:space:]]|$)/) {match($0, /^#+/); d = RLENGTH}
                 h && tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; level=d; next}
                 h && d <= level {on=0} on' <<<"$body")
-# The last grep reads all its input (no -q): under pipefail, an early exit would kill the grep
-# before it with SIGPIPE on a long file list, fail the test and let the change through.
-if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' >/dev/null \
+# The iOS files are read in full (no -q, no head): under pipefail, an early exit would kill the
+# grep before it with SIGPIPE. A grep that fails (an unreadable MACOS_PATHS) holds: read as "no
+# iOS change", an unverified one would merge.
+ios_files=""
+if [[ -n "${MACOS_PATHS:-}" ]]; then
+  ios_files=$(found -E "$MACOS_PATHS" <<<"$files" | found -vE '\.(ya?ml|json|md)$') \
+    || { echo "its iOS paths could not be checked, so nothing checked it was verified on a simulator"; exit 0; }
+fi
+if [[ -n "$ios_files" ]] \
   && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
   echo "iOS change not verified on a simulator"; exit 0
 fi
