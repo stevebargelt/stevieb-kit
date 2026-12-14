@@ -173,6 +173,8 @@ How an app plugs in (owner, once per app, after the installer's pull request mer
 
 Changing the template later: edit `templates/agent-runner/`, then rerun the script for each app. On an app that is already up to date it changes nothing.
 
+Changing a called workflow (ADR 0008): edit its source in `runners/github-actions/called/<name>.yml` in an ordinary pull request. On the merge, the Kit's `kit-publish-called.yml` copies it to `.github/workflows/called-<name>.yml` in one commit with `WORKFLOW_INSTALL_TOKEN`, and every app's caller runs it from its next run; a merge that changes no called workflow publishes nothing. Never edit or stage a `called-*.yml` (the publish job puts it back, and the staged-workflow policy refuses it). Kit CI fails a called workflow whose step holds a script of its own rather than calling one, any `uses:` not pinned to a full commit SHA (but a caller's job running the Kit's `called-<name>.yml@main`), and a caller in the Kit that differs from the one in `runners/github-actions/callers/` (`bin/check-called`); the dry-run test's rules on rendered text read the called workflows too.
+
 ## Day to day
 
 | To | Do |

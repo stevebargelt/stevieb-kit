@@ -325,7 +325,7 @@ fi
 MODEL_ID='claude-((opus|sonnet|haiku|fable|instant)-)?v?[0-9][a-z0-9.:-]*'
 KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 if (( ! UPDATE )); then
-  for paths in "runners/github-actions/templates runners/github-actions/coding-standards.md skills" \
+  for paths in "runners/github-actions/templates runners/github-actions/called runners/github-actions/callers runners/github-actions/coding-standards.md skills" \
                "runners/github-actions/test/golden"; do
     # shellcheck disable=SC2086  # $paths is a list of repo paths without spaces
     hits="$(cd "$KIT_DIR" && grep -rnoE "$MODEL_ID" $paths 2>&1)"; rc=$?
@@ -345,11 +345,11 @@ fi
 # --setting-sources in a template's claude_args, or in what the installer appends to them, would
 # leave the skill out of the Skill tool (#85). The golden files hold the installer's output.
 if (( ! UPDATE )); then
-  if hits="$(cd "$KIT_DIR" && grep -rn -- '--setting-sources' runners/github-actions/templates runners/github-actions/test/golden)"; then
+  if hits="$(cd "$KIT_DIR" && grep -rn -- '--setting-sources' runners/github-actions/templates runners/github-actions/called runners/github-actions/callers runners/github-actions/test/golden)"; then
     echo "FAIL  setting sources: a workflow passes --setting-sources, so the Skill tool may not see the app's verify skill"
     sed 's/^/        /' <<< "$hits"; FAILED=1
   else
-    echo "ok    setting sources: no template or rendered workflow narrows them, so the Skill tool sees .claude/skills"
+    echo "ok    setting sources: no template, called workflow, caller or rendered workflow narrows them, so the Skill tool sees .claude/skills"
   fi
 fi
 
@@ -1552,6 +1552,53 @@ if (( ! UPDATE )); then
   else
     echo "ok    bypass: without the secret the scrub does nothing"
   fi
+fi
+
+# The called workflows (ADR 0008) get the checks above on rendered text: the model IDs and
+# setting sources with the templates, and here the Vercel token's and the prod secrets' rules,
+# on the called workflows laid out as a golden file is, under their source names. A caller hands
+# its secrets on with `secrets: inherit` by design, so the token's rules read the called
+# workflows only. The rules on their steps and `uses:` are bin/check-called's.
+if (( ! UPDATE )); then
+  called_text() { # called dir -> the called workflows as one golden-format text
+    local f; for f in "$1"/*.yml; do
+      [[ -e "$f" ]] || continue
+      printf '===== .github/workflows/%s\n' "$(basename "$f")"; cat "$f"
+    done
+  }
+  prod_leaks() { # golden-format file -> each job given the prod environment but promote's
+    awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
+         /environment: prod/ && !(wf == ".github/workflows/agent-promote.yml" && job == "promote:") {print "prod environment in " wf " job " job}' "$1"
+  }
+  called_rules() { # called dir -> one line per broken rule
+    called_text "$1" > "$T/called.txt"
+    token_leaks "$T/called.txt"; prod_leaks "$T/called.txt"
+  }
+  bad="$(called_rules "$RUNNER_DIR/called")"
+  if [[ -n "$bad" ]]; then
+    echo "FAIL  called workflows: the Vercel token could reach an agent, or prod's secrets a job but promote"; sed 's/^/        /' <<<"$bad"; FAILED=1
+  else
+    echo "ok    called workflows: the Vercel token and prod's secrets stay in the jobs allowed them"
+  fi
+  # The checks catch it in a called workflow: the token in an agent's job, every secret handed
+  # on, prod given to another job, a full model ID, narrowed setting sources.
+  mkdir -p "$T/called-bad"
+  printf 'jobs:\n  agent:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        env:\n          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}\n' > "$T/called-bad/agent.yml"
+  printf 'jobs:\n  review:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n' > "$T/called-bad/agent-review.yml"
+  printf 'jobs:\n  record:\n    environment: prod\n    runs-on: ubuntu-latest\n' > "$T/called-bad/agent-promote.yml"
+  bad="$(called_rules "$T/called-bad")"
+  missed=""
+  for want in "the token is outside" "every secret is handed on" "prod environment in .github/workflows/agent-promote.yml job record:"; do
+    [[ "$bad" == *"$want"* ]] || missed+=" [$want]"
+  done
+  printf 'claude_args: --model %s --setting-sources user\n' "claude-sonnet-$((4))-5" > "$T/called-bad/agent-docs.yml"
+  grep -qoE "$MODEL_ID" "$T/called-bad/agent-docs.yml" || missed+=" [model ID]"
+  grep -q -- '--setting-sources' "$T/called-bad/agent-docs.yml" || missed+=" [setting sources]"
+  if [[ -z "$missed" ]]; then echo "ok    called workflows: the checks catch a leaked token, inherited secrets, prod in another job, a model ID, narrowed setting sources"
+  else echo "FAIL  called workflows: the checks miss:$missed"; FAILED=1; fi
+  # check-called: no step holds a script of its own, every uses: is pinned, and every caller in
+  # the Kit is the caller the installer writes; its own test, then the Kit's files.
+  "$RUNNER_DIR/bin/test-check-called" || FAILED=1
 fi
 
 exit $FAILED
