@@ -5,7 +5,8 @@
 # "clean" file and nothing holds), the checkout
 # moves to the new head with the base branch's instruction files, and the outputs start it.
 #
-#   bash "$RUNNER_TEMP/review-fixes.sh"        as the step with id `fixes`
+#   bash "$REVIEW_SCRIPTS/review-fixes.sh"     as the step with id `fixes` (REVIEW_SCRIPTS: the
+#                                              folder read again after the reviewer)
 #
 # Outputs (GITHUB_OUTPUT): fixed and second=true, only when a second review is due. Sets
 # SECOND_START and SECOND_SINCE in GITHUB_ENV.

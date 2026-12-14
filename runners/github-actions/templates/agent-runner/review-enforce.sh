@@ -4,7 +4,8 @@
 # with a comment that repeats the owner's steps, so the notification has them. When none applies
 # to a ready pull request whose review counts, it hands its head to the merge step.
 #
-#   bash "$RUNNER_TEMP/review-enforce.sh"      as the step "Enforce the holds" (id enforce)
+#   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the step "Enforce the holds" (id enforce;
+#                                              REVIEW_SCRIPTS: the folder read again after the reviews)
 #
 # Reads PR, REPO, CLAUDE_OUTCOME and SECOND_OUTCOME, and what review-hold.sh reads. Outputs
 # (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
