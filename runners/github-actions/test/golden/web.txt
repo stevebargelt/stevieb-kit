@@ -800,9 +800,8 @@ jobs:
           def names(d):
               try: return set(os.listdir(d))
               except OSError: return set()
-          on_path = set().union(*(names(d) for d in old))
           for d in dict.fromkeys(added):
-              shadow = sorted(names(d) & on_path)
+              shadow = sorted(names(d) & set().union(*(names(o) for o in old if o != d)))
               if d not in tools:
                   changed.append(f"PATH ({d} put first)")
               elif shadow:
@@ -1111,9 +1110,8 @@ jobs:
           def names(d):
               try: return set(os.listdir(d))
               except OSError: return set()
-          on_path = set().union(*(names(d) for d in old))
           for d in dict.fromkeys(added):
-              shadow = sorted(names(d) & on_path)
+              shadow = sorted(names(d) & set().union(*(names(o) for o in old if o != d)))
               if d not in tools:
                   changed.append(f"PATH ({d} put first)")
               elif shadow:

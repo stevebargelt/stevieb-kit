@@ -16,7 +16,9 @@
 # files it compares (the auto-merge rule, each staged workflow and the installed copy it
 # replaces) come from GitHub's API too, never from the checkout's git, which the reviewer can
 # change. What it still reads through git: the diff of a pull request too large for the API,
-# and the review's own fixes (fix-lines).
+# and the review's own fixes (fix-lines). What it still reads from the checkout: the Terraform
+# it plans, and the Kit's called workflows that holds.py compares (a change to one holds anyway,
+# as a change to the review's rules).
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
