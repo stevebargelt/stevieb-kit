@@ -524,7 +524,8 @@ jobs:
 ===== .github/workflows/agent-review.yml
 name: Agent review
 
-# A fresh agent reviews each draft pull request the agent opens, before the owner sees it.
+# A fresh agent reviews each pull request the agent opens (a draft, or a review's ready
+# follow-up), before the owner sees it.
 # It posts its findings as inline review comments, pushes fixes, and marks the pull
 # request ready for review once the review is clean. Then, if the auto-merge rule allows it
 # and nothing holds it, it turns on auto-merge, so the pull request merges itself when the
@@ -580,12 +581,13 @@ permissions:
 
 jobs:
   # Picks the review's runner before it starts.
+  # Every pull request claude[bot] opens, draft or ready: a review whose pull request merged under
+  # it opens its fixes as a new one, and nothing else would review that (the Kit's #157).
   pick:
     if: >-
       vars.AGENT_PAUSED != 'true' && github.event.pull_request.state == 'open' &&
       github.event.pull_request.head.repo.full_name == github.repository && (
-      (github.event.action == 'opened' && github.event.pull_request.draft &&
-       github.event.pull_request.user.login == 'claude[bot]') ||
+      (github.event.action == 'opened' && github.event.pull_request.user.login == 'claude[bot]') ||
       (github.event.action == 'labeled' && github.event.label.name == 'agent-review'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1093,7 +1095,8 @@ jobs:
                it prints how many lines of code your own fixes changed. Over ${{ env.REVIEW_FIX_LINES }}, leave auto-merge
                off (with green checks it would merge at once): a second review reads them first and turns it on.
 
-            If it is still not clean after two rounds of fixes, leave the pull request as a draft and comment
+            If it is still not clean after two rounds of fixes, leave the pull request as a draft (one opened
+            ready goes back to draft: `gh pr ready ${{ github.event.pull_request.number }} --undo`) and comment
             on it with what is left and why.
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
