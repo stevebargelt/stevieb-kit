@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# test-owner-checks — runs templates/agent-runner/owner-checks.py add-pr against a stand-in `gh`.
+# test-owner-checks — runs templates/agent-runner/owner-checks.py add-pr against a stand-in `gh`,
+# then agent-checks.sh, agent-checks.yml's steps, against a stand-in owner-checks.py.
 #
 #   test-owner-checks        prints one line per case; exits 1 if any case fails
 #
@@ -92,6 +93,95 @@ else fail "$case" "automate-first rule at line '${auto}', owner-check runner at 
 case="the installed copy matches the template"
 if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/owner-checks.py"; then pass "$case"
 else fail "$case" "update .github/agent-runner/owner-checks.py from the template"; fi
+
+# --- agent-checks.sh: agent-checks.yml's steps around the tool ---
+# It calls owner-checks.py from its own folder: here a stand-in that logs its arguments and lists
+# the items in $AC/open, $AC/dev and $AC/waiting. `gh run view` prints $RAN, the deploy's jobs that ran.
+AC="$T/ac"; mkdir -p "$AC/bin" "$AC/tmp"
+cp "$HOME_REPO/templates/agent-runner/agent-checks.sh" "$AC/agent-checks.sh"
+cat > "$AC/owner-checks.py" <<'PY'
+import os, sys
+d = os.environ["AC"]
+open(os.path.join(d, "calls"), "a").write(" ".join(sys.argv[1:]) + "\n")
+a = sys.argv[1:]
+if a[:1] == ["issue"]: print(12)
+elif a[:1] == ["list"]:
+    f = "dev" if "dev" in a else ("waiting" if "waiting" in a else "open")
+    p = os.path.join(d, f)
+    if os.path.exists(p): sys.stdout.write(open(p).read())
+PY
+cat > "$AC/bin/gh" <<'GH'
+#!/usr/bin/env bash
+[[ "$1 $2" == "run view" ]] && echo "${RAN:-0}"
+exit 0
+GH
+chmod +x "$AC/bin/gh"
+# ac <step> [VAR=value...]: runs the step; sets $code, $out (its output) and $gho (GITHUB_OUTPUT)
+ac() {
+  local step=$1; shift
+  : > "$AC/calls"; : > "$AC/out"; : > "$AC/summary"
+  out=$(cd "$AC" && env PATH="$AC/bin:$PATH" AC="$AC" GITHUB_OUTPUT="$AC/out" GITHUB_STEP_SUMMARY="$AC/summary" \
+    RUNNER_TEMP="$AC/tmp" GITHUB_EVENT_NAME=schedule VARS='{}' WR_ID=5 WR_SHA=abc RUN= SEEN= BEFORE= PR= COMMENT= "$@" \
+    bash "$AC/agent-checks.sh" "$step" 2>&1); code=$?
+  gho=$(cat "$AC/out")
+}
+items() { printf '%s' "$2" > "$AC/$1"; } # <open|dev|waiting> <lines>
+calls() { paste -sd'|' "$AC/calls"; }
+
+case="agent-checks.sh list: a merged pull request's items join the issue; a comment is applied; else rank"
+ac list GITHUB_EVENT_NAME=pull_request PR=7; a=$(calls)
+ac list GITHUB_EVENT_NAME=issue_comment COMMENT='wait 7.1: hardware'; b=$(calls)
+ac list GITHUB_EVENT_NAME=issues; c=$(calls)
+if [[ "$a" == "add-pr 7" && "$b" == "comment wait 7.1: hardware" && "$c" == "rank" ]]; then pass "$case"
+else fail "$case" "pull_request: $a; issue_comment: $b; issues: $c"; fi
+
+case="agent-checks.sh todo: the daily run runs with a dev check, and writes the issue and the variables without secrets"
+items open $'7.1\n'; items dev $'7.1\n'; items waiting ''
+ac todo VARS='{"DEV_URL":"https://dev","API_TOKEN":"x","SOME_SECRET":"y","A_KEY":"z"}'
+if [[ $code -eq 0 && "$gho" == $'issue=12\nrun=true' && "$(calls)" == "sync --days 7|rank|issue|list --kind dev --state open|list --state open|list --state waiting" \
+      && "$(jq -c . "$AC/tmp/repo-vars.json")" == '{"DEV_URL":"https://dev"}' ]]; then pass "$case"
+else fail "$case" "exit $code: $gho / $(calls) / $(cat "$AC/tmp/repo-vars.json")"; fi
+
+case="agent-checks.sh todo: the daily run with one open owner item and nothing waiting does not run"
+items open $'7.1\n'; items dev ''; items waiting ''; ac todo
+if [[ $code -eq 0 && "$gho" == "issue=12" ]]; then pass "$case"; else fail "$case" "exit $code: $gho"; fi
+
+case="agent-checks.sh todo: the daily run runs for two open items, or one waiting"
+items open $'7.1\n7.2\n'; ac todo; a=$gho; items open ''; items waiting $'7.3\n'; ac todo; b=$gho
+if [[ "$a" == *run=true* && "$b" == *run=true* ]]; then pass "$case"; else fail "$case" "two open: $a; one waiting: $b"; fi
+
+case="agent-checks.sh todo: after a deploy with no dev checks, it does not run"
+items open $'7.1\n7.2\n'; items dev ''; items waiting ''; ac todo GITHUB_EVENT_NAME=workflow_run RAN=1
+if [[ $code -eq 0 && "$gho" == "issue=12" && "$out" == *"no dev checks"* ]]; then pass "$case"; else fail "$case" "exit $code: $gho / $out"; fi
+
+case="agent-checks.sh todo: after a deploy that skipped its acceptance, it does not run"
+items dev $'7.1\n'; ac todo GITHUB_EVENT_NAME=workflow_run RAN=0
+if [[ $code -eq 0 && "$gho" == "issue=12" && "$out" == *"skipped its acceptance"* ]]; then pass "$case"; else fail "$case" "exit $code: $gho / $out"; fi
+
+case="agent-checks.sh todo: after a deploy that deployed, it runs with the deploy and items' fingerprint"
+ac todo GITHUB_EVENT_NAME=workflow_run RAN=2; fp=$(sed -n 's/^fp=//p' <<<"$gho")
+ac todo GITHUB_EVENT_NAME=workflow_run RAN=2 WR_SHA=def; fp2=$(sed -n 's/^fp=//p' <<<"$gho")
+if [[ $code -eq 0 && "$gho" == *run=true* && ${#fp} -eq 16 && -n "$fp2" && "$fp" != "$fp2" ]]; then pass "$case"
+else fail "$case" "exit $code: $gho; fingerprints $fp, $fp2"; fi
+
+case="agent-checks.sh go: runs once todo says so, and skips, saying so, the same items after the same deploy"
+ac go RUN=true SEEN=; a=$gho; ac go RUN=true SEEN=true; b=$gho; s=$(cat "$AC/summary"); ac go RUN= SEEN=; c=$gho
+if [[ "$a" == run=true && -z "$b" && "$s" == *"already tried with nothing settled"* && -z "$c" ]]; then pass "$case"
+else fail "$case" "run: '$a'; seen: '$b' ($s); nothing: '$c'"; fi
+
+case="agent-checks.sh after: remembers the fingerprint only when the agent settled nothing"
+ac todo GITHUB_EVENT_NAME=workflow_run RAN=2; fp=$(sed -n 's/^fp=//p' <<<"$gho")
+rm -rf "$AC/tmp/owner-checks-seen"; ac after BEFORE="$fp"; a=$gho; saved=$(cat "$AC/tmp/owner-checks-seen/fp" 2>/dev/null)
+rm -rf "$AC/tmp/owner-checks-seen"; items open ''; ac after BEFORE="$fp"; b=$gho
+if [[ "$a" == unchanged=true && "$saved" == "$fp" && -z "$b" && ! -e "$AC/tmp/owner-checks-seen" ]]; then pass "$case"
+else fail "$case" "unchanged: '$a' (saved '$saved'); settled: '$b'"; fi
+
+case="agent-checks.yml's steps call agent-checks.sh, and the installer copies it beside owner-checks.py"
+wf="$HOME_REPO/templates/agent-runner/agent-checks.yml"
+missing=""
+for step in list todo go after; do grep -qx "        run: bash .github/agent-runner/agent-checks.sh $step" "$wf" || missing+=" $step"; done
+grep -qF '"$TEMPLATES/agent-checks.sh" "$WT/.github/agent-runner/agent-checks.sh"' "$HOME_REPO/bin/install-agent-action" || missing+=" (installer)"
+if [[ -z "$missing" ]]; then pass "$case"; else fail "$case" "missing:$missing"; fi
 
 (( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
