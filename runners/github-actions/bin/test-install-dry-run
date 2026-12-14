@@ -202,7 +202,8 @@ fi
 # (.claude/skills/verify-*/SKILL.md) gets prompts that name it and an upload of its evidence; an
 # app without one gets neither, only the one Evidence line `verify: no verify skill in this
 # repository` in both prompts. Every app's review holds an unverified iOS change (its review job
-# has MACOS_PATHS and its hold rules the iOS hold; bin/test-install-workflows runs them).
+# has MACOS_PATHS and its hold step runs review-start.sh, whose hold rules, review-hold.sh, have the
+# iOS hold; bin/test-install-workflows runs them).
 if (( ! UPDATE )); then
   for g in "$GOLDEN"/*.txt; do
     app="$(basename "$g" .txt)"
@@ -213,7 +214,8 @@ if (( ! UPDATE )); then
     fi
     review="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g")"
     if ! grep -qE "^      MACOS_PATHS: '" <<<"$(awk '/^  [a-z][a-z-]*:$/ {on = ($0 == "  review:")} on' <<<"$review")" \
-       || ! grep -qF 'echo "iOS change not verified on a simulator"' <<<"$review"; then
+       || ! grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' <<<"$review" \
+       || ! grep -qF 'echo "iOS change not verified on a simulator"' "$RUNNER_DIR/templates/agent-runner/review-hold.sh"; then
       echo "FAIL  $app: agent-review.yml's hold rules do not hold an unverified iOS change"; FAILED=1
     fi
     if [[ -z "$skills" ]]; then
@@ -263,8 +265,9 @@ if (( ! UPDATE )); then
         || bad+=" $wf's prompt does not write the map drift line;"
     done
     # The reviewer's evidence is named for the issue the hold step reads from the body, which
-    # for a pull request that finishes part of an issue says "Part of #<n>", not "Closes".
-    line="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g" | grep -m1 -E '^ +issue=\$\(grep ')"
+    # for a pull request that finishes part of an issue says "Part of #<n>", not "Closes". The
+    # hold step runs review-start.sh, which reads it.
+    line="$(grep -m1 -E '^ *issue=\$\(grep ' "$RUNNER_DIR/templates/agent-runner/review-start.sh")"
     for b in 'Part of #85' 'Closes #85' 'Part of  #85' 'Part  of #85'; do
       got="$(body="$b"; eval "${line#"${line%%[! ]*}"}"; echo "${issue:-none}")"
       [[ "$got" == 85 ]] || bad+=" agent-review.yml reads issue '$got' from '$b', not 85;"

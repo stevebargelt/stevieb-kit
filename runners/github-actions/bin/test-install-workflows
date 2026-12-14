@@ -24,22 +24,10 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 cp "$HOME_REPO/templates/agent-runner/staged-copies.sh" "$T/staged-copies.sh"
 for cmd in install check ask; do printf 'exec bash %q %s\n' "$T/staged-copies.sh" "$cmd" > "$T/$cmd.sh"; done
 mv "$T/install.sh" "$T/move.sh"
-# agent-review.yml's hold rules: the heredoc its "Write the hold rules" step writes. Read as text,
-# not YAML: the template's @@...@@ slots, which the installer fills, are not YAML.
-awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
-  "$HOME_REPO/templates/agent-runner/agent-review.yml" > "$T/hold.sh"
-[[ -s "$T/hold.sh" ]] || { echo "FAIL  could not find the hold rules in agent-review.yml"; exit 1; }
-# Its code-review skill check, the step's second heredoc.
-awk '/cat > "\$RUNNER_TEMP\/review-skill.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
-  "$HOME_REPO/templates/agent-runner/agent-review.yml" > "$T/review-skill.sh"
-[[ -s "$T/review-skill.sh" ]] || { echo "FAIL  could not find the code-review skill check in agent-review.yml"; exit 1; }
-# A review step's script: the lines of its `run: |` block, up to the first blank line.
-step_run() {
-  awk -v name="$1" '$0 ~ "- (name|id): " name "$" {f=1; next} f && /run: \|/ {on=1; next}
-    on && /^[[:space:]]*$/ {exit} on {sub(/^          /, ""); print}' "$HOME_REPO/templates/agent-runner/agent-review.yml"
-}
-step_run "Enforce the holds" > "$T/enforce.sh"; step_run "Check the result" > "$T/result.sh"; step_run hold > "$T/hold-step.sh"
-[[ -s "$T/enforce.sh" && -s "$T/result.sh" && -s "$T/hold-step.sh" ]] || { echo "FAIL  could not find the review steps in agent-review.yml"; exit 1; }
+# agent-review.yml's scripts (review-hold.sh, the hold rules; review-skill.sh, its code-review
+# skill check; review-enforce.sh, "Enforce the holds"), where the review puts them: RUNNER_TEMP,
+# which is $T here.
+cp "$HOME_REPO"/templates/agent-runner/review-*.sh "$T/" || { echo "FAIL  could not copy the review's scripts"; exit 1; }
 # The rules it runs on the diff, which the workflow reads from the base branch into RUNNER_TEMP.
 cp "$HOME_REPO/templates/agent-runner/holds.py" "$T/holds.py"
 
@@ -453,17 +441,17 @@ HOLD_PATHS=$(ruby -e 'puts File.read(ARGV[0])[/^HOLD=\x27([^\x27]*)\x27/, 1]' "$
 CASE="agent-review holds a pull request that changes an installed workflow from auto-merge"
 : > "$T/step.log"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$WF/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$WF/ci.yml" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ "$reason" == "it changes $WF/ci.yml" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review holds a staged workflow the policy cannot read, rather than let it merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ "$reason" == "its staged workflows could not be read, so the policy could not decide" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 # --- The iOS hold: a change to iOS source waits for the owner until a simulator proves it ---
@@ -471,7 +459,7 @@ reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comme
 IOS_PATHS='^ios/|^api-spec/'
 ios_hold() { # <MACOS_PATHS> <files> <body> -> the hold reason
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-    PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" MACOS_PATHS="$1" FILES="$2" BODY="$3" bash "$T/hold.sh" 2>>"$T/step.log")
+    PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" MACOS_PATHS="$1" FILES="$2" BODY="$3" bash "$T/review-hold.sh" 2>>"$T/step.log")
 }
 EV=$'Closes #1\n\n## Evidence\n'
 CASE="the iOS hold holds an iOS source change with no verify line"
@@ -549,7 +537,7 @@ reason=$(ios_hold "" ios/App/Home.swift "${EV}- verify: no verify skill in this 
 
 CASE="agent-review does not hold a pull request that stages a skill"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 # --- The code-review skill check: a run whose reviews lack Standards and Spec is held ---
 
@@ -632,18 +620,17 @@ skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"},
 # --- The wiring: the steps around the check ---
 
 CASE="agent-review's fixes step sets SECOND_SINCE, and the second reviewer must post Standards and Spec, and never merges"
-step_run fixes > "$T/fixes-step.sh"
 awk '/You are the second reviewer/ {on=1} on && /@@TRANSCRIPT@second/ {exit} on' "$HOME_REPO/templates/agent-runner/agent-review.yml" \
   | tr -s ' \n' ' ' > "$T/second.txt"
-grep -qF 'echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/fixes-step.sh" \
+grep -qF 'echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/review-fixes.sh" \
   && ! grep -q 'Post nothing' "$T/second.txt" && grep -qF 'Post the review, always' "$T/second.txt" \
   && grep -qF 'under the headings `### Standards` and `### Spec`' "$T/second.txt" \
   && grep -qF 'Never merge it and never turn on auto-merge' "$T/second.txt" && ! grep -qF -- '--auto --squash' "$T/second.txt" \
-  && ok || no "$(cat "$T/fixes-step.sh" "$T/second.txt")"
+  && ok || no "$(cat "$T/review-fixes.sh" "$T/second.txt")"
 
 CASE="agent-review's hold step sets REVIEW_SINCE, and \"Check the result\" runs the check"
-grep -qF 'echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/hold-step.sh" \
-  && grep -qF 'bash "$RUNNER_TEMP/review-skill.sh"' "$T/result.sh" && ok || no "$(cat "$T/hold-step.sh" "$T/result.sh")"
+grep -qF 'echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/review-start.sh" \
+  && grep -qF 'bash "$here/review-skill.sh"' "$T/review-result.sh" && ok || no "$(cat "$T/review-start.sh" "$T/review-result.sh")"
 
 # With green checks, a reviewer's own `gh pr merge --auto` merged at once, before the holds could
 # hold anything (meatgeekv2 #961): so step 5 never tells it to merge, and the workflow's step does.
@@ -664,7 +651,7 @@ enforce() {
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\n'"${4:-Nothing, merges itself when green.}"$'\n\n## Summary' VIEW="$2" \
-    bash "$T/enforce.sh" >/dev/null 2>>"$T/step.log")
+    bash "$T/review-enforce.sh" >/dev/null 2>>"$T/step.log")
 }
 
 CASE="agent-review's Enforce step, on a review that skipped the skill: auto-merge off, body says held, no second comment"
@@ -711,7 +698,7 @@ grep -q -- '--add-label needs-owner' "$T/gh.log" && ! grep -q -- '--add-label ne
   && ok || no "$(cat "$T/gh.log" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
 CASE="agent-review's hold step clears needs-session as well as needs-owner when the review runs again"
-grep -qF -- '--remove-label agent-review --remove-label needs-owner --remove-label needs-session' "$T/hold-step.sh" \
-  && ok || no "$(head -3 "$T/hold-step.sh")"
+grep -qF -- '--remove-label agent-review --remove-label needs-owner --remove-label needs-session' "$T/review-start.sh" \
+  && ok || no "$(grep remove-label "$T/review-start.sh")"
 
 exit $FAILED
