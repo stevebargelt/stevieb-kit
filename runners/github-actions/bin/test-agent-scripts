@@ -1,0 +1,373 @@
+#!/usr/bin/env bash
+# test-agent-scripts — agent.yml's jobs call scripts the installer copies into
+# .github/agent-runner/, not script inline in the workflow (Kit #166, ADR 0008). This runs each one
+# directly, against a stand-in `gh`, and checks that:
+#   - agent-release.sh starts the agent on each open ready-for-agent issue the closed one blocked
+#     (a blocked-by link, or a "Blocked by: #n" line), and on no other;
+#   - agent-restart.sh starts the agent again after a partial pull request merges, up to 3; past
+#     that it leaves the issue for the owner (needs-owner, a comment with the last "Left for the
+#     next run"); an issue already being worked is left alone;
+#   - agent-gate.sh starts only an open, ready-for-agent, unblocked issue no open pull request
+#     closes, says why it skips one, labels it agent-working, takes needs-owner off, and clears an
+#     agent-working left by a dead run;
+#   - pick-runner.sh picks macOS only for an issue that names the iOS app's paths or Swift work, or
+#     for all work when MACOS_ALWAYS is true, and Linux when the app has no macOS runner;
+#   - agent-result.sh lets a run end that opened a pull request (closing or partial), parked the
+#     issue, or saw it closed; parks the issue itself with the agent's last message otherwise; and
+#     fails a run in which Claude did not run;
+#   - the wiring: agent.yml's rendered steps call these scripts from the default branch's
+#     .github/agent-runner, and the installer copies every script a rendered step calls;
+#   - the steps that read the scripts: a result check's script is read from the default branch on
+#     GitHub after the agent ran, into an emptied folder, and the read fails when GitHub does not
+#     give it; refresh's copy reads the remote branch (not a tag of that name) and fails when the
+#     archive does.
+#
+#   test-agent-scripts        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine. The stand-in `gh` answers from JSON files in $FIX (issue-<n>.json,
+# blocked_by-<n>.json, blocking-<n>.json, comments-<n>.json, prs.json, issues.json, run.json),
+# through the script's own --jq run by jq, keeps each comment's body in $T/comment-<n>.md, fails
+# `workflow run` when DISPATCH_EXIT is set, and logs every call to $T/gh.log.
+# Run by test-install-dry-run, which CI runs, after the golden files are checked.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TEMPLATES="$RUNNER_DIR/templates/agent-runner"
+GOLDEN="$RUNNER_DIR/test/golden/node.txt"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+q="."; prev=""; body=""; bodyfile=""
+for a in "$@"; do
+  [[ "$prev" == --jq ]] && q="$a"
+  [[ "$prev" == --body ]] && body="$a"
+  [[ "$prev" == --body-file ]] && bodyfile="$a"
+  prev="$a"
+done
+answer() { if [[ -f "$FIX/$1" ]]; then jq -r "$q" < "$FIX/$1"; else jq -r "$q" <<<"${2:-[]}"; fi; }
+# A file's raw contents (gh api -H "Accept: application/vnd.github.raw" repos/o/r/contents/<path>?ref=…):
+# the template of that name, or a failure when CONTENTS_EXIT is set.
+if [[ "$1" == api && "$*" == *"/contents/"* ]]; then
+  [[ -z "${CONTENTS_EXIT:-}" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit "$CONTENTS_EXIT"; }
+  f="$*"; f="${f##*/contents/}"; f="${f%%\?*}"; cat "$TEMPLATES/${f##*/}"; exit
+fi
+case "$1 $2" in
+  "api "*/dependencies/blocked_by) n=${2%/dependencies/*}; answer "blocked_by-${n##*/}.json" ;;
+  "api "*/dependencies/blocking) n=${2%/dependencies/*}; answer "blocking-${n##*/}.json" ;;
+  "api "*/comments) n=${2%/comments}; answer "comments-${n##*/}.json" ;;
+  "api "*/actions/runs/*) answer run.json '{}' ;;
+  "api "*/issues/*) answer "issue-${2##*/}.json" '{}' ;;
+  "pr list") answer prs.json ;;
+  "issue list") answer issues.json ;;
+  "workflow run") exit "${DISPATCH_EXIT:-0}" ;;
+  "issue comment")
+    out="$T/comment-$3.md"
+    if [[ "$bodyfile" == - ]]; then cat > "$out"; elif [[ -n "$bodyfile" ]]; then cp "$bodyfile" "$out"; else printf '%s\n' "$body" > "$out"; fi ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" FIX="$T/fix" T TEMPLATES
+
+fails=0
+pass() { echo "ok    agent scripts: $1"; }
+fail() { echo "FAIL  agent scripts: $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+check() { # name; passes when the last command succeeded
+  if (( $? == 0 )); then pass "$1"; else fail "$1" "exit $code"$'\n'"$(cat "$T/out.log" "$GH_LOG" "$T/output" 2>/dev/null)"; fi
+}
+
+reset() {
+  rm -rf "$FIX" "$T"/comment-*.md "$T/parked.md"; mkdir -p "$FIX"
+  : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"
+  export REPO=o/r DEFAULT_BRANCH=main RUN_URL=https://example.invalid/run GITHUB_RUN_ID=1
+  export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
+  export MACOS_RUNNER="" MACOS_PATHS="" MACOS_ALWAYS=""
+  unset DISPATCH_EXIT CLOSED PR BODY ISSUE CAUSE WHY EXECUTION_FILE CONTENTS_EXIT
+}
+fix() { printf '%s\n' "$2" > "$FIX/$1"; }
+issue() { # n state labels-csv [body] [title] [state_reason]
+  local labels; labels=$(jq -cn --arg l "$3" '$l | split(",") | map(select(. != "")) | map({name: .})')
+  jq -n --arg s "$2" --argjson l "$labels" --arg b "${4:-}" --arg t "${5:-t}" --arg r "${6:-}" \
+    '{state: $s, labels: $l, body: $b, title: $t, state_reason: (if $r == "" then null else $r end)}' > "$FIX/issue-$1.json"
+}
+run() { # script [args...]: runs it as a step does (bash -eo pipefail); sets $code
+  bash --noprofile --norc -eo pipefail "$TEMPLATES/$1" "${@:2}" > "$T/out.log" 2>&1; code=$?
+}
+out() { sed -n "s/^$1=//p" "$T/output" | tail -1; }
+dispatched() { grep '^workflow run' "$GH_LOG" | sed 's/.* -f issue=//' | paste -sd ' ' -; }
+
+# --- agent-release.sh --------------------------------------------------------------------
+reset; export CLOSED=10
+fix blocking-10.json '[{"number":11},{"number":14}]'
+fix issues.json '[{"number":12,"body":"Blocked by: #10"},{"number":13,"body":"Blocked by: #100"},{"number":15,"body":"See #10"}]'
+issue 11 open ready-for-agent; issue 12 open ready-for-agent,bug; issue 13 open ready-for-agent
+issue 14 closed ready-for-agent; issue 15 open ready-for-agent
+run agent-release.sh
+[[ $code -eq 0 && "$(dispatched)" == "11 12" ]] && grep -q -- '--ref main -f issue=11' "$GH_LOG"
+check "release: starts each open ready-for-agent issue the closed one blocked, by link or Blocked by line, and no other"
+
+# --- agent-restart.sh --------------------------------------------------------------------
+part() { printf '{"number":%s,"body":"Part of #33\\n\\n## Left for the next run\\n- x"}' "$1"; }
+restart_reset() {
+  reset; issue 33 open "${1:-ready-for-agent}"
+  export PR=59 BODY=$'Part of #33\r\n\r\n## Summary\r\nthe board\r\n\r\n## Left for the next run\r\n- realtime sync\r\n- offline mode\r\n\r\n## Notes\r\nthe sketches\r\n\r\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\r\n'
+}
+restart_reset; fix prs.json "[$(part 55),$(part 57),$(part 59),{\"number\":60,\"body\":\"Part of #330\"}]"
+run agent-restart.sh
+[[ $code -eq 0 && "$(dispatched)" == 33 ]] && ! grep -qE '^issue (comment|edit)' "$GH_LOG"
+check "restart: 3 partial pull requests merged: starts the agent again, no comment or label"
+
+restart_reset; fix prs.json "[$(part 55),$(part 57),$(part 58),$(part 59)]"
+run agent-restart.sh
+comment=$(cat "$T/comment-33.md" 2>/dev/null)
+[[ $code -eq 0 ]] && ! grep -q '^workflow run' "$GH_LOG" \
+  && grep -qx 'issue edit 33 --repo o/r --remove-label ready-for-agent --add-label needs-owner' "$GH_LOG"
+check "restart: 4 merged: needs-owner on, ready-for-agent off, a comment, no run"
+[[ "$comment" == *"4 partial pull requests have merged for it (#55, #57, #58, #59)"* \
+   && "$comment" == *$'Left for the next run, from #59:\n\n- realtime sync\n- offline mode\n'* \
+   && "$comment" != *"## Summary"* && "$comment" != *"Notes"* && "$comment" != *"Generated with"* && "$comment" != *$'\r'* \
+   && "$comment" == *"Add \`ready-for-agent\` again"* && "$comment" == *"Split what is left into new issues"* ]]
+check "restart: 4 merged: the comment lists the pull requests, the last one's Left for the next run and both ways on"
+grep -q '#33 has 4 partial pull requests merged: leaving it for the owner' "$T/summary"
+check "restart: 4 merged: the step summary says so"
+
+restart_reset ready-for-agent,agent-working; fix prs.json "[$(part 59)]"
+run agent-restart.sh
+[[ $code -eq 0 ]] && ! grep -qE '^(workflow run|issue)' "$GH_LOG" && grep -q 'already being worked' "$T/out.log"
+check "restart: an issue already being worked is left alone"
+
+# --- agent-gate.sh -----------------------------------------------------------------------
+gate_reset() { reset; export ISSUE=33; issue 33 open "${1:-ready-for-agent}" "${2:-}"; }
+gate_reset; export ISSUE=x; run agent-gate.sh
+[[ $code -eq 1 ]] && grep -q '::error::issue must be a number' "$T/out.log"
+check "gate: an issue that is not a number fails"
+
+gate_reset; run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == true && "$(out issue)" == 33 && "$(out runner)" == ubuntu-latest ]] \
+  && grep -qx 'issue edit 33 --repo o/r --add-label agent-working' "$GH_LOG" && ! grep -q needs-owner "$GH_LOG" \
+  && grep -qx 'Agent started: https://example.invalid/run' "$T/comment-33.md"
+check "gate: a ready issue starts on Linux, labelled agent-working, with a comment linking the run, and no other label touched"
+
+gate_reset ready-for-agent,needs-owner; run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == true ]] && grep -qx 'issue edit 33 --repo o/r --remove-label needs-owner' "$GH_LOG"
+check "gate: ready-for-agent added again past the restart cap: the agent starts and needs-owner comes off"
+
+gate_reset ready-for-agent,agent-working; issue 33 closed ready-for-agent,agent-working; run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == false ]] && grep -qx 'issue edit 33 --repo o/r --remove-label agent-working' "$GH_LOG" \
+  && grep -q 'Not starting #33: it is closed' "$T/summary"
+check "gate: a closed issue is skipped, and an agent-working left by a dead run comes off"
+
+gate_reset bug; run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'it is not labelled ready-for-agent' "$T/summary" && ! grep -q '^issue comment' "$GH_LOG"
+check "gate: an issue without ready-for-agent is skipped without a comment"
+
+gate_reset ready-for-agent,ready-for-human; run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'it is labelled ready-for-human' "$T/summary"
+check "gate: a ready-for-human issue is skipped"
+
+gate_reset ready-for-agent $'Some text\n**Blocked by:** #8, #9'
+fix blocked_by-33.json '[{"number":7}]'
+issue 7 closed "" "" t completed; issue 8 open ""; issue 9 closed "" "" t not_planned
+run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'Not starting #33: blocked by #8(open, none) #9(closed, not_planned)' "$T/summary"
+check "gate: an issue blocked by an open issue, or one closed as not planned, is skipped, naming them"
+
+gate_reset ready-for-agent 'No blockers named here'; fix blocked_by-33.json '[{"number":6}]'; issue 6 open ""
+run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'Not starting #33: blocked by #6(open, none)' "$T/summary"
+check "gate: an issue blocked only by GitHub's blocked-by link (no Blocked by line) to an open issue is skipped"
+
+gate_reset ready-for-agent 'Blocked by: #7'; fix blocked_by-33.json '[{"number":7}]'; issue 7 closed "" "" t completed
+run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == true ]]
+check "gate: blockers all closed as completed: it starts"
+
+gate_reset; fix prs.json '[{"number":40,"body":"Part of #33"},{"number":41,"body":"Closes #33"}]'
+run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'pull request #41 already closes it' "$T/summary"
+check "gate: an open pull request that closes it means it is skipped; a partial one does not count"
+
+gate_reset ready-for-agent 'Fix ios/App/Main.swift'; export MACOS_RUNNER=macos-26 MACOS_PATHS='^ios/'
+run agent-gate.sh
+[[ $code -eq 0 && "$(out runner)" == macos-26 ]] && grep -q 'Runner: macos-26' "$T/summary"
+check "gate: the runner comes from pick-runner.sh, beside it"
+
+# --- pick-runner.sh ----------------------------------------------------------------------
+pick() { # body comment -> prints the runner
+  issue 33 open ready-for-agent "$1"; fix comments-33.json "[{\"body\":$(jq -Rn --arg c "$2" '$c')}]"
+  run pick-runner.sh issue 33; cat "$T/out.log"
+}
+reset; got=$(pick 'Fix ios/App/Main.swift' '')
+[[ "$got" == ubuntu-latest ]] && ! grep -q . "$GH_LOG"
+check "pick-runner: no macOS runner for the app: Linux, without reading the issue"
+reset; export MACOS_RUNNER=macos-26 MACOS_PATHS='^ios/|^Shared/'
+got="$(pick 'Change ios/App/Main.swift' ''),$(pick 'The web page' 'needs xcodebuild'),$(pick 'Fix the iOS alert in ios.yml workflow' ''),$(pick 'The web page' '')"
+[[ "$got" == "macos-26,macos-26,ubuntu-latest,ubuntu-latest" ]]
+check "pick-runner: macOS for an iOS path in the body or Swift work in a comment; Linux for an iOS alert or other work ($got)"
+reset; export MACOS_RUNNER=macos-26 MACOS_PATHS='' MACOS_ALWAYS=true; got=$(pick 'The web page' '')
+[[ "$got" == macos-26 ]]
+check "pick-runner: MACOS_ALWAYS (AGENT_RUNNER=macos): macOS for any work"
+reset; run pick-runner.sh branch 3
+[[ $code -eq 2 ]]
+check "pick-runner: anything but issue|pr <n> is a usage error"
+# pr: the stand-in answers `pr diff` with $DIFF, or fails when it is "too large".
+mkdir -p "$T/prbin"
+cat > "$T/prbin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+[[ "$1 $2" == "pr diff" ]] || exit 0
+[[ "$DIFF" != "too large" ]] || exit 1
+printf '%s\n' "$DIFF"
+GH
+chmod +x "$T/prbin/gh"
+prpick() { DIFF="$1" PATH="$T/prbin:$PATH" bash --noprofile --norc -eo pipefail "$TEMPLATES/pick-runner.sh" pr 5 2>&1; }
+reset; export MACOS_RUNNER=macos-26 MACOS_PATHS='^ios/'
+got="$(prpick 'ios/App/Main.swift'),$(prpick $'ios/openapi.yaml\nios/README.md\nweb/x.ts'),$(prpick 'web/x.ts'),$(prpick 'too large')"
+[[ "$got" == "macos-26,ubuntu-latest,ubuntu-latest,macos-26" ]]
+check "pick-runner: a pull request gets macOS for iOS source, not for yaml, json or md there or other paths, and for a diff too large to list ($got)"
+reset; export MACOS_RUNNER=macos-26 MACOS_PATHS='' MACOS_ALWAYS=true; got=$(prpick 'web/x.ts')
+[[ "$got" == macos-26 ]]
+check "pick-runner: a pull request with MACOS_ALWAYS: macOS for any change"
+
+# --- agent-result.sh ---------------------------------------------------------------------
+printf '[{"type":"system"},{"type":"result","result":"I could not reach the API.","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"az login"}}]}]' > "$T/exec.json"
+result_reset() { reset; export ISSUE=5 CAUSE=ran EXECUTION_FILE="$T/exec.json"; issue 5 open "${1:-ready-for-agent,agent-working}"; fix run.json '{"run_started_at":"2026-12-01T10:00:00Z"}'; }
+result_reset; fix prs.json '[{"url":"https://pr/9","body":"Closes #5"}]'; run agent-result.sh
+[[ $code -eq 0 ]] && grep -qx 'issue edit 5 --repo o/r --remove-label agent-working' "$GH_LOG" && ! grep -q '^issue comment' "$GH_LOG" \
+  && grep -q '#5: https://pr/9' "$T/summary"
+check "result: a pull request that closes the issue: the run ends green, agent-working off, no comment"
+
+result_reset; fix prs.json '[{"url":"https://pr/9","body":"Part of #5","state":"MERGED","mergedAt":"2026-12-01T10:30:00Z"},{"url":"https://pr/8","body":"Part of #5","state":"MERGED","mergedAt":"2026-11-01T10:30:00Z"}]'
+run agent-result.sh
+[[ $code -eq 0 ]] && grep -q '#5: part of it in https://pr/9' "$T/summary" && ! grep -q '^issue comment' "$GH_LOG"
+check "result: a partial pull request merged during the run counts as its pull request"
+
+result_reset; issue 5 closed ""; run agent-result.sh
+[[ $code -eq 0 ]] && grep -q 'closed during the run' "$T/summary" && ! grep -q '^issue comment' "$GH_LOG"
+check "result: an issue closed during the run ends green"
+
+result_reset ready-for-human; run agent-result.sh
+[[ $code -eq 0 ]] && grep -q 'parked by the agent' "$T/summary" && ! grep -q '^issue comment' "$GH_LOG"
+check "result: an issue the agent parked itself ends green, with no second comment"
+
+result_reset; run agent-result.sh
+c=$(cat "$T/comment-5.md" 2>/dev/null)
+[[ $code -eq 0 && "$c" == *"ended without a pull request: https://example.invalid/run"* && "$c" == *"> I could not reach the API."* \
+   && "$c" == *'- `Bash`: `az login`'* ]] \
+  && grep -qx 'issue edit 5 --repo o/r --remove-label ready-for-agent --add-label ready-for-human' "$GH_LOG"
+check "result: no pull request and not parked: it parks the issue with the agent's last message and its refused calls"
+
+result_reset; export CAUSE="" WHY=""; run agent-result.sh
+c=$(cat "$T/comment-5.md" 2>/dev/null)
+[[ $code -eq 1 && "$c" == *"Claude did not run or did not finish"* ]] && grep -q '::error title=Claude did not run::' "$T/out.log" \
+  && ! grep -q '^workflow run' "$GH_LOG"
+check "result: Claude did not run: the run ends red, and the parked issue says why"
+
+result_reset; export CAUSE=behind WHY="w."; DISPATCH_EXIT=1; export DISPATCH_EXIT; run agent-result.sh
+[[ $code -eq 1 ]] && grep -qx 'issue edit 5 --repo o/r --remove-label ready-for-agent --add-label ready-for-human' "$GH_LOG"
+check "result: behind, and the run from main could not be started: it parks the issue and ends red"
+
+# --- the wiring ----------------------------------------------------------------------------
+wiring=$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent.yml"
+    elif on and not line.startswith("note: "): text.append(line)
+jobs = yaml.safe_load("".join(text))["jobs"]
+bad = []
+def sparse(steps):
+    s = steps[0]
+    w = s.get("with", {})
+    return s.get("uses", "").startswith("actions/checkout@") and w.get("sparse-checkout") == ".github/agent-runner" \
+        and w.get("ref") == "${{ github.event.repository.default_branch }}" and w.get("persist-credentials") is False
+for job, script, sid in (("release", "agent-release.sh", None), ("restart", "agent-restart.sh", None), ("gate", "agent-gate.sh", "check")):
+    steps = jobs[job]["steps"]
+    if not sparse(steps): bad.append(f"{job}: does not check out .github/agent-runner from the default branch first")
+    runs = [s for s in steps if "run" in s]
+    if [s["run"] for s in runs] != [f".github/agent-runner/{script}"]: bad.append(f"{job}: runs {[s['run'] for s in runs]}")
+    if sid and runs and runs[0].get("id") != sid: bad.append(f"{job}: the step's id is not {sid}")
+steps = jobs["implement"]["steps"]
+ids = [s.get("id") or s.get("name") or s.get("run") for s in steps]
+cp = "The runner's scripts after the agent"
+if cp not in ids or not ids.index("claude") < ids.index(cp) < ids.index("Check the result") or steps[ids.index(cp)].get("if") != "always()":
+    bad.append("implement: does not read the result check's script from the default branch after the agent runs, whatever happened")
+if "The runner's scripts" in ids: bad.append("implement: copies scripts before the agent runs, which the agent could change")
+r = steps[ids.index("Check the result")]
+if r.get("run") != 'bash "$RUNNER_TEMP/after-agent/agent-result.sh"' or r.get("if") != "always()": bad.append(f"implement: Check the result runs {r.get('run')!r}")
+for k in ("REPO", "ISSUE", "RUN_URL", "EXECUTION_FILE", "CAUSE", "WHY", "DEFAULT_BRANCH"):
+    if k not in r.get("env", {}): bad.append(f"implement: Check the result has no {k}")
+for k in ("MACOS_RUNNER", "MACOS_PATHS", "MACOS_ALWAYS", "ISSUE", "RUN_URL"):
+    if k not in jobs["gate"].get("env", {}): bad.append(f"gate: no {k}")
+print("\n".join(bad))
+PY
+)
+code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner" "$wiring"; else pass "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner"; fi
+
+# --- the steps that read the scripts ---------------------------------------------------------
+step_of() { # workflow job step-name -> $T/step.sh, the rendered step's run
+  python3 - "$GOLDEN" "$@" > "$T/step.sh" <<'PY'
+import sys, yaml
+golden, wf, job, name = sys.argv[1:]
+text, on = [], False
+for line in open(golden):
+    if line.startswith("===== "): on = line.split()[1] == f".github/workflows/{wf}"
+    elif on and not line.startswith("note: "): text.append(line)
+print(next(s["run"] for s in yaml.safe_load("".join(text))["jobs"][job]["steps"] if s.get("name") == name))
+PY
+}
+runstep() { bash --noprofile --norc -e "$T/step.sh" > "$T/out.log" 2>&1; code=$?; }   # GitHub's default bash: no pipefail
+after="The runner's scripts after the agent"
+for wjs in "agent.yml implement agent-result.sh" "agent-mention.yml respond mention-not-run.sh" "agent-update-branch.yml resolve update-result.sh"; do
+  read -r wf job script <<<"$wjs"
+  reset; step_of "$wf" "$job" "$after"
+  mkdir -p "$T/after-agent"; echo 'echo planted by the agent' > "$T/after-agent/$script"; echo x > "$T/after-agent/other.sh"
+  runstep
+  [[ $code -eq 0 ]] && cmp -s "$T/after-agent/$script" "$TEMPLATES/$script" && [[ ! -e "$T/after-agent/other.sh" ]] \
+    && grep -qF "repos/o/r/contents/.github/agent-runner/$script?ref=refs/heads/main" "$GH_LOG"
+  check "after the agent: $wf $job reads $script from the default branch's head on GitHub into an emptied folder"
+  reset; step_of "$wf" "$job" "$after"; export CONTENTS_EXIT=1; runstep
+  [[ $code -ne 0 ]]
+  check "after the agent: $wf $job fails at the read when GitHub does not give $script"
+done
+
+# refresh has no agent: it copies the scripts from the local clone's remote branch, before the hook.
+reset; step_of agent-update-branch.yml refresh "The runner's scripts"
+g="$T/repo"; rm -rf "$g" "$T/agent-runner"; git init -q -b main "$g"
+mkdir -p "$g/.github/agent-runner"; echo 'echo branch' > "$g/.github/agent-runner/update-refresh.sh"
+git -C "$g" add -A; git -C "$g" -c user.name=t -c user.email=t@t commit -qm branch
+git -C "$g" update-ref refs/remotes/origin/main HEAD
+echo 'echo tag' > "$g/.github/agent-runner/update-refresh.sh"; git -C "$g" -c user.name=t -c user.email=t@t commit -qam tag
+git -C "$g" tag origin/main
+cd "$g" || exit 1; runstep; cd "$RUNNER_DIR" || exit 1
+[[ $code -eq 0 ]] && grep -qx 'echo branch' "$T/agent-runner/update-refresh.sh"
+check "refresh: the scripts come from the remote branch, not a tag named origin/main"
+# A tar that, like bsdtar, takes an empty archive without complaint: only pipefail catches the failure.
+mkdir -p "$T/lenient"; printf '#!/bin/sh\ncat >/dev/null\n' > "$T/lenient/tar"; chmod +x "$T/lenient/tar"
+rm -rf "$T/agent-runner"; export DEFAULT_BRANCH=nope; cd "$g" || exit 1; PATH="$T/lenient:$PATH" runstep; cd "$RUNNER_DIR" || exit 1
+[[ $code -ne 0 ]]
+check "refresh: a failed git archive fails the copy step, whatever tar makes of an empty archive"
+
+missing=""
+# Every script a rendered step calls, and pick-runner.sh, which agent-gate.sh calls beside it.
+for f in $({ grep -ohE 'agent-runner/[a-z-]+\.sh' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; } | sort -u); do
+  { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
+    || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action"; } && [[ -f "$TEMPLATES/$f" ]] || missing+=" $f"
+done
+code=0; [[ -z "$missing" ]]
+check "wiring: the installer copies every script a rendered step calls, and those they call${missing:+ (missing:$missing)}"
+
+missing=""
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
+         update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
+  [[ -x "$TEMPLATES/$f" ]] || missing+=" $f"
+done
+code=0; [[ -z "$missing" ]]
+check "wiring: every script is executable in the template folder (sparse checkout keeps the mode)"
+
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }
