@@ -28,9 +28,21 @@ _Avoid_: orchestrator, agent company, harness
 One time an agent runner drives a coding agent, on one issue or one pull request, for one job (build, review, a reply to `@claude`, a docs pass), from start to finish. On the GitHub Actions runner, one job that runs the Claude step.
 _Avoid_: session, workflow run
 
+**Called workflow**:
+One of the agent runner's workflows, kept in the Kit and run in an app's repository by that app's caller. An app holds no copy of it.
+_Avoid_: template, reusable workflow, shared workflow
+
+**Caller**:
+The small workflow file in an app's repository that runs one called workflow. It is the same file in every app, until the runner needs a new permission, secret or trigger.
+_Avoid_: stub, wrapper, shim
+
 **Pipeline item**:
 One issue on its way from `ready-for-agent` to a merged pull request, together with that pull request. pulse gives each one a stage (queued, building, checks, ready, review, merging, owner, parked, merged) and how long it has been there.
 _Avoid_: card, ticket, job
+
+**App facts**:
+Everything an app differs by on the GitHub Actions runner, as data, worked out from the app's checkout and its repository's variables: the toolchain to set up, the runner and the paths that pick macOS, the verify skills, the Terraform roots, the web app on Vercel, the dev deploy and whether promotion applies, the opt-ins, and the rules an agent run is told about its app. What it cannot work out is reported as unknown, with the reason. `runners/github-actions/templates/agent-runner/app-facts.py` prints them.
+_Avoid_: config, placeholders, app settings
 
 **Stuck**:
 A pipeline item that will not move without the owner: either a nudge would move it (a label, a runner) or it needs the owner's decision (held for the owner, parked).
