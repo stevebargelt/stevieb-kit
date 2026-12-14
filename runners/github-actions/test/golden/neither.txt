@@ -417,11 +417,8 @@ jobs:
       # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: ''
       MACOS_PATHS: ''
-      # true: all of this app's agent work runs on macOS (AGENT_RUNNER=macos).
       MACOS_ALWAYS: ''
     steps:
-      # The runner's scripts, from the default branch: macOS only when the pull request changes
-      # source under the iOS app's paths (pick-runner.sh pr).
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -628,9 +625,6 @@ jobs:
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
-      # The failure step's script, read from the default branch on GitHub once the agent has run,
-      # into a folder of its own: the base branch may lack the review's scripts (then review-rules.sh
-      # failed, and this is what says so), and the agent can change the checkout and RUNNER_TEMP.
       - name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
@@ -853,9 +847,6 @@ jobs:
           REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
 
-      # The only merge: auto-merge on the head the holds were read on, with the Claude App's token,
-      # and never without the first review's clean file (review-merge.sh). A failure is the owner's
-      # to finish.
       - name: Merge when nothing holds
         if: ${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' }}
         env:
