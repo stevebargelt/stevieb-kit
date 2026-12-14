@@ -432,8 +432,8 @@ fi
 
 # No template job reports a status check context an app commonly requires of its own CI (#155).
 # A job's context is its `name:`, else its id; a required context that an agent workflow's job
-# also reports can pass on that job instead of the app's CI gate. Each template's job ids start
-# with the workflow's own name instead (vercel-bootstrap-read). The one list of reserved contexts:
+# also reports can pass on that job instead of the app's CI gate. A job that would report one is
+# named after its workflow instead (vercel-bootstrap-read). The one list of reserved contexts:
 RESERVED_CONTEXTS="check test build lint"
 if (( ! UPDATE )); then
   reserved_jobs() { # template dir, or the golden dir -> "file: job <id|name>" for each job reporting a reserved context
@@ -441,18 +441,19 @@ if (( ! UPDATE )); then
     for f in "$1"/*.yml "$1"/*.txt; do
       [[ -f "$f" ]] || continue
       awk -v reserved="$RESERVED_CONTEXTS" -v file="$(basename "$f")" '
-        BEGIN {n = split(reserved, r, " "); for (i = 1; i <= n; i++) bad[r[i]] = 1}
+        BEGIN {n = split(reserved, r, " "); for (i = 1; i <= n; i++) is_reserved[r[i]] = 1}
         /^===== / {injobs = 0; next}
-        /^jobs:[[:space:]]*$/ {injobs = 1; next}
+        /^jobs:[[:space:]]*(#.*)?$/ {injobs = 1; next}
         /^[^[:space:]#]/ {injobs = 0}
-        injobs && /^  [^[:space:]#][^:]*:[[:space:]]*$/ {
-          job = $1; sub(/:$/, "", job); gsub(/["'"'"']/, "", job)
-          if (job in bad) print file ": job " job
+        {line = $0; sub(/[[:space:]]+#.*$/, "", line)} # a trailing comment hides nothing
+        injobs && line ~ /^  [^[:space:]#][^:]*:[[:space:]]*$/ {
+          job = line; sub(/^  /, "", job); sub(/:[[:space:]]*$/, "", job); gsub(/["'"'"']/, "", job)
+          if (job in is_reserved) print file ": job " job
           next
         }
-        injobs && /^    name:/ {
-          name = $0; sub(/^    name:[[:space:]]*/, "", name); sub(/[[:space:]]+#.*$/, "", name); gsub(/["'"'"']/, "", name)
-          if (name in bad) print file ": job " job " named " name
+        injobs && line ~ /^    name:/ {
+          name = line; sub(/^    name:[[:space:]]*/, "", name); gsub(/["'"'"']/, "", name)
+          if (name in is_reserved) print file ": job " job " named " name
         }' "$f"
     done
   }
@@ -473,6 +474,9 @@ if (( ! UPDATE )); then
   printf 'jobs:\n  new-read:\n    name: "check"\n    runs-on: ubuntu-latest\n' > "$T/reserved/agent-new.yml"
   if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job named check"
   else echo "FAIL  reserved contexts: misses a job named check"; FAILED=1; fi
+  printf 'jobs:\n  lint:  # a comment\n    runs-on: ubuntu-latest\n' > "$T/reserved/agent-new.yml"
+  if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job lint with a comment after it"
+  else echo "FAIL  reserved contexts: misses a job lint with a comment after it"; FAILED=1; fi
   printf 'jobs:\n  new-check:\n    name: New check\n    steps:\n      - name: check\n        run: true\n' > "$T/reserved/agent-new.yml"
   if [[ -z "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: passes new-check, and a step named check"
   else echo "FAIL  reserved contexts: refuses new-check, or a step named check"; FAILED=1; fi

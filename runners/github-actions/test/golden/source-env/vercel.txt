@@ -3595,9 +3595,8 @@ jobs:
 # `settings` and `deploy` jobs name; neither checks out or runs the pull request's code, and only
 # their steps that call Vercel (pull, deploy) get the token, never in a job's env. The app's own
 # build runs in the `vercel-preview-build` job (not `build`, a context apps require of their CI),
-# on its own runner, with no environment and no GitHub secrets
-# (only the Preview environment variables a preview build reads): code it
-# runs cannot reach a later step that holds the token (through $GITHUB_ENV, $GITHUB_PATH or a
+# on its own runner, with no environment and no GitHub secrets (only the Preview environment
+# variables a preview build reads): code it runs cannot reach a later step that holds the token (through $GITHUB_ENV, $GITHUB_PATH or a
 # patched CLI), because no later step on that runner holds it. No job here runs Claude.
 #   settings  vercel pull: the project's Preview settings and environment variables, as an artifact
 #   vercel-preview-build  vercel build of the head commit with those settings, as an artifact
