@@ -532,4 +532,124 @@ hold=$(sed -nE "s/^HOLD='([^']*)'$/\1/p" "$RUNNER_DIR/bin/install-agent-action")
 ! grep -qE '(migrations|supabase)/' <<<"$(grep -E "HOLD\+=" "$RUNNER_DIR/bin/install-agent-action")" \
   && [[ "$hold" == '^\.github/workflows/' ]] && ok || no "HOLD: '$hold'"
 
+# --- The Kit's own runner changes (issue #139, gate 3): a rule reads the diff in the owner's place ---
+
+KIT="$RUNNER_DIR/../.."
+KIT_RULE="$KIT/.github/agent-runner/kit-runner-holds.py"
+# runner <diff file>: what the Kit's runner rule prints for it.
+runner() { python3 "$KIT_RULE" --diff "$1" 2>&1; }
+# edit <path> <removed line> <added line>: a one-line diff of <path>, in $T/edit.diff.
+edit() {
+  printf 'diff --git a/%s b/%s\nindex 1111111..2222222 100644\n--- a/%s\n+++ b/%s\n@@ -1,3 +1,3 @@\n context\n-%s\n+%s\n context\n' \
+    "$1" "$1" "$1" "$1" "$2" "$3" > "$T/edit.diff"
+  echo "$T/edit.diff"
+}
+AIA=runners/github-actions/bin/install-agent-action
+
+CASE="the runner rule passes a replay of Kit #99 (the installer's toolchain setup, its tests, docs and golden files)"
+out=$(runner "$FIX/kit-runner-toolchain.diff"); [[ -z "$out" ]] && ok || no "$out"
+
+CASE="the runner rule holds a change to holds.py, however small, naming the rule"
+out=$(runner "$(edit runners/github-actions/templates/agent-runner/holds.py 'x = 1' 'x = 2')")
+[[ "$out" == "it changes the review's own rules (runners/github-actions/templates/agent-runner/holds.py)" ]] && ok || no "$out"
+
+CASE="the runner rule holds automerge-rule.sh, the review template, and the Kit's .github/agent-runner/ (itself among them)"
+missed=""
+for p in runners/github-actions/templates/agent-runner/automerge-rule.sh runners/github-actions/templates/agent-runner/agent-review.yml \
+         .github/agent-runner/kit-runner-holds.py .github/agent-runner/wait-checks.sh; do
+  [[ "$(runner "$(edit "$p" a b)")" == "it changes the review's own rules ($p)" ]] || missed+=" $p"
+done
+[[ -z "$missed" ]] && ok || no "passed:$missed"
+
+CASE="the runner rule holds holds.py renamed away"
+printf 'diff --git a/runners/github-actions/templates/agent-runner/holds.py b/runners/github-actions/templates/agent-runner/old-holds.py\nsimilarity index 100%%\nrename from runners/github-actions/templates/agent-runner/holds.py\nrename to runners/github-actions/templates/agent-runner/old-holds.py\n' > "$T/rename.diff"
+out=$(runner "$T/rename.diff")
+[[ "$out" == "it changes the review's own rules (runners/github-actions/templates/agent-runner/holds.py)" ]] && ok || no "$out"
+
+CASE="the runner rule holds a template that hands a job a new secret, naming the line"
+out=$(runner "$(edit runners/github-actions/templates/agent-runner/agent.yml '          FOO: bar' '          FOO: ${{ secrets.FOO }}')")
+[[ "$out" == 'it changes how secrets reach jobs or what holds a pull request (runners/github-actions/templates/agent-runner/agent.yml, a secret: `FOO: ${{ secrets.FOO }}`)' ]] && ok || no "$out"
+
+CASE="the runner rule holds the Claude login step, the transcript scrub, WORKFLOW_INSTALL_TOKEN and the installer's HOLD"
+missed=""
+while IFS='|' read -r what line; do
+  [[ "$(runner "$(edit "$AIA" 'x=1' "$line")")" == *"($AIA, $what: "* ]] || missed+=" [$line]"
+done <<'CASES'
+the Claude login for the app|      - name: Claude login for the app
+the transcript|            python3 -c 'scrub' "$f" "$EXECUTION_FILE"
+the transcript|      - name: Keep the Claude token out of the transcript
+the transcript|          KEY: ${{ vars.AGENT_LOG_KEY }}
+a secret|          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+a secret|          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+what holds a pull request|HOLD='^\.github/workflows/|^src/'
+what holds a pull request|          gh pr merge "$PR" --auto --squash
+CASES
+[[ -z "$missed" ]] && ok || no "passed:$missed"
+
+CASE="the runner rule counts a removed line too, and says how many more"
+printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,2 +1,1 @@\n-          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n-          KEY: ${{ vars.AGENT_LOG_KEY }}\n+x\n' "$AIA" "$AIA" "$AIA" "$AIA" > "$T/rm.diff"
+out=$(runner "$T/rm.diff")
+[[ "$out" == *"(runners/github-actions/bin/install-agent-action, a secret: \`TOKEN: \${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\`, and 1 more line)" ]] && ok || no "$out"
+
+CASE="the runner rule reads no comment, test, golden file or doc, which never run with a secret"
+out=""
+for d in "$(edit "$AIA" '# old' '# copies them with WORKFLOW_INSTALL_TOKEN')" \
+         "$(edit runners/github-actions/test/golden/node.txt a '          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}')" \
+         "$(edit runners/github-actions/bin/test-install-dry-run a 'grep secrets.FOO')" \
+         "$(edit runners/github-actions/docs/agent-runner-setup.md a 'Set WORKFLOW_INSTALL_TOKEN.')"; do
+  out+=$(runner "$d")
+done
+[[ -z "$out" ]] && ok || no "$out"
+
+CASE="the runner rule holds a diff it cannot read: empty, or a binary file in the runner"
+a=$(printf '' > "$T/empty.diff"; runner "$T/empty.diff")
+printf 'diff --git a/runners/github-actions/bin/tool b/runners/github-actions/bin/tool\nBinary files a/runners/github-actions/bin/tool and b/runners/github-actions/bin/tool differ\n' > "$T/bin.diff"
+b=$(runner "$T/bin.diff")
+[[ "$a" == "its diff could not be read (it is empty), so the Kit's runner rule could not decide" \
+  && "$b" == "it changes how secrets reach jobs or what holds a pull request (runners/github-actions/bin/tool, a binary file)" ]] && ok || no "$a / $b"
+
+# The Kit's own review: its hold.sh as the "Write the hold rules" step writes it, from the staged
+# copy while one waits to be installed, else the installed one.
+KIT_REVIEW="$KIT/.github/staged-workflows/agent-review.yml"
+[[ -f "$KIT_REVIEW" ]] || KIT_REVIEW="$KIT/.github/workflows/agent-review.yml"
+awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
+  "$KIT_REVIEW" > "$T/kit-hold.sh"
+kit_hold_paths=$(sed -nE "s/^ *HOLD_PATHS: '([^']*)'$/\1/p" "$KIT_REVIEW")
+K="$T/kit"; KO="$T/kit-origin.git"; git init -q --bare "$KO"; git clone -q "$KO" "$K" 2>/dev/null
+(cd "$K" && mkdir -p .github/agent-runner && cp "$KIT_RULE" .github/agent-runner/ \
+  && git add . && git commit -qm base && git push -q origin HEAD:main)
+# run_kit_hold <changed files> <diff file> [VAR=value...]: what the Kit's hold.sh prints.
+run_kit_hold() {
+  printf '%s\n' "$1" > "$T/gh/files"; cp "$2" "$T/gh/diff"; shift 2
+  (cd "$K" && env -u REVIEW_START PATH="$S:$PATH" GH_DIR="$T/gh" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
+    AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS="$kit_hold_paths" "$@" bash "$T/kit-hold.sh") 2>"$T/hold.err"
+}
+printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+toolchain_files=$(grep '^diff --git' "$FIX/kit-runner-toolchain.diff" | sed -E 's#^diff --git a/.* b/##')
+
+CASE="the Kit's review no longer holds runners/github-actions/ by path"
+! grep -qF 'runners/github-actions' <<<"$kit_hold_paths" && [[ "$kit_hold_paths" == *'\.github/workflows/'* ]] \
+  && ok || no "HOLD_PATHS: '$kit_hold_paths'"
+
+CASE="the Kit's review lets a Kit PR touching only the installer's toolchain setup merge itself (Kit #99 replayed)"
+out=$(run_kit_hold "$toolchain_files" "$FIX/kit-runner-toolchain.diff")
+[[ -z "$out" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="the Kit's review holds a Kit PR touching holds.py, naming the rule"
+out=$(run_kit_hold runners/github-actions/templates/agent-runner/holds.py "$(edit runners/github-actions/templates/agent-runner/holds.py 'x = 1' 'x = 2')")
+[[ "$out" == "it changes the review's own rules (runners/github-actions/templates/agent-runner/holds.py)" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="the Kit's review holds a runner change when main has no runner rule, or its diff cannot be read"
+a=$(run_kit_hold "$toolchain_files" "$FIX/kit-runner-toolchain.diff" BASE=nowhere)
+printf '#!/usr/bin/env bash\n[[ "$1 $2" != "pr diff" ]] || exit 1\nexec %q "$@"\n' "$S/gh" > "$T/gh-nodiff"; chmod +x "$T/gh-nodiff"
+mkdir -p "$T/nodiff"; cp "$T/gh-nodiff" "$T/nodiff/gh"
+b=$(printf '%s\n' "$toolchain_files" > "$T/gh/files"; cd "$K" && env -u REVIEW_START PATH="$T/nodiff:$S:$PATH" GH_DIR="$T/gh" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
+  AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS="$kit_hold_paths" bash "$T/kit-hold.sh" 2>/dev/null)
+[[ "$a" == "nowhere has no .github/agent-runner/kit-runner-holds.py, so nothing decided its runner change" \
+  && "$b" == "its diff could not be read, so the Kit's runner rule could not decide" ]] && ok || no "$a / $b"
+
+CASE="the Kit's review still holds its installed and staged workflows by path"
+out=$(run_kit_hold .github/staged-workflows/ci.yml "$(edit .github/staged-workflows/ci.yml a b)")
+[[ "$out" == "it changes .github/staged-workflows/ci.yml" ]] && ok || no "$out"
+
 exit $((fails > 0))

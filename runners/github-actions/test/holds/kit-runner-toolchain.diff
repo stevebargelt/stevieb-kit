@@ -1,0 +1,241 @@
+diff --git a/runners/github-actions/bin/install-agent-action b/runners/github-actions/bin/install-agent-action
+index 13c6d8c..d118214 100755
+--- a/runners/github-actions/bin/install-agent-action
++++ b/runners/github-actions/bin/install-agent-action
+@@ -153,13 +153,36 @@ if has '^package\.json$'; then
+   elif has '^\.node-version$'; then nodever="node-version-file: .node-version"
+   elif [[ -n "$(ci_env NODE_VERSION)" ]]; then nodever="node-version: \"$(ci_env NODE_VERSION)\""
+   else nodever="node-version: 24"; fi
+-  if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
+-  else install="npm install"; cache=""; fi
+-  SETUP+="      - uses: actions/setup-node@v5
++  # The app's own package manager installs its packages. setup-node v5 caches with the one
++  # package.json's packageManager names unless told not to, and dies when that one is not
++  # installed yet (riffbook, pnpm): package-manager-cache is off, and a cache is named only
++  # once its package manager is set up.
++  declared="$(git -C "$CLONE" show "$BASE:package.json" | sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"([a-z]+)@.*/\1/p' | head -1)"
++  pm="$declared"
++  [[ -z "$pm" ]] && has '^pnpm-lock\.yaml$' && pm=pnpm
++  [[ -z "$pm" ]] && has '^yarn\.lock$' && pm=yarn
++  pmsetup=""; cache=""; enable=""
++  case "$pm" in
++    pnpm)
++      # pnpm/action-setup reads the version from packageManager, and refuses a second one.
++      pmsetup="      - uses: pnpm/action-setup@v4"$'\n'
++      [[ -z "$declared" ]] && pmsetup+="        with:"$'\n'"          version: 10"$'\n'
++      pmsetup+=$'\n'
++      if has '^pnpm-lock\.yaml$'; then install="pnpm install --frozen-lockfile"; cache="          cache: pnpm"$'\n'
++      else install="pnpm install"; fi ;;
++    yarn)
++      enable="      - run: corepack enable"$'\n\n'
++      install="yarn install" ;;
++    *)
++      if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
++      else install="npm install"; fi ;;
++  esac
++  SETUP+="${pmsetup}      - uses: actions/setup-node@v5
+         with:
+           $nodever
++          package-manager-cache: false
+ ${cache}
+-      - run: $install
++${enable}      - run: $install
+ 
+ "
+ fi
+diff --git a/runners/github-actions/bin/test-install-dry-run b/runners/github-actions/bin/test-install-dry-run
+index 2014a61..dd7f81b 100755
+--- a/runners/github-actions/bin/test-install-dry-run
++++ b/runners/github-actions/bin/test-install-dry-run
+@@ -165,4 +165,76 @@ if (( ! UPDATE )); then
+   fi
+ fi
+ 
++# setup-node v5 caches with the package manager package.json names unless told not to, and
++# dies when that one is not installed yet (riffbook, pnpm, #98). In each golden file every
++# setup-node step turns package-manager-cache off; in the pnpm app pnpm is set up before
++# setup-node and installs the packages; an app with no package.json sets up no Node at all.
++if (( ! UPDATE )); then
++  for g in "$GOLDEN"/*.txt; do
++    app="$(basename "$g" .txt)"
++    steps="$(grep -c 'uses: actions/setup-node@' "$g")"
++    off="$(grep -A3 'uses: actions/setup-node@' "$g" | grep -c 'package-manager-cache: false')"
++    if (( steps != off )); then
++      echo "FAIL  $app: $((steps - off)) of $steps setup-node steps leave package-manager-cache on"; FAILED=1
++    else
++      echo "ok    $app: every setup-node step turns package-manager-cache off ($steps steps)"
++    fi
++  done
++  g="$GOLDEN/pnpm.txt"
++  if [[ ! -f "$g" ]]; then
++    echo "FAIL  pnpm: there is no test/golden/pnpm.txt"; FAILED=1
++  elif bad="$(awk '/^===== / {wf = $2; pnpm = 0} /^  [A-Za-z0-9_-]+:$/ {pnpm = 0}
++                  /uses: pnpm\/action-setup@/ {pnpm = 1}
++                  /uses: actions\/setup-node@/ && !pnpm {print wf}
++                  /- run: (npm|yarn) / {print wf}' "$g" | sort -u)"; [[ -n "$bad" ]]; then
++    echo "FAIL  pnpm: setup-node runs before pnpm is set up, or npm installs, in: $bad"; FAILED=1
++  elif ! grep -q -- '- run: pnpm install --frozen-lockfile' "$g"; then
++    echo "FAIL  pnpm: the packages are not installed with pnpm"; FAILED=1
++  else
++    echo "ok    pnpm: pnpm is set up before setup-node and installs the packages"
++  fi
++  for app in neither go; do
++    if grep -q 'uses: actions/setup-node@' "$GOLDEN/$app.txt"; then
++      echo "FAIL  $app: no package.json, but Node is set up"; FAILED=1
++    else
++      echo "ok    $app: no package.json, no Node set up"
++    fi
++  done
++
++  # Package managers with no golden file: a yarn app, and a pnpm app with a lockfile but no
++  # packageManager (pnpm/action-setup then needs a version, or it fails as #98 did). Each is
++  # rendered here and its agent.yml's package steps compared, in order, with what it needs.
++  pm_case() { # app, wanted steps (one per line), then the files as name=content
++    local app="$1" want="$2" got f; shift 2
++    git init -q --bare "$T/origins/$app.git"
++    git clone -q "$T/origins/$app.git" "$T/code/$app" 2>/dev/null
++    for f in "$@"; do printf '%s\n' "${f#*=}" > "$T/code/$app/${f%%=*}"; done
++    ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) \
++      || { echo "FAIL  $app: could not build the fixture"; FAILED=1; return; }
++    if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" "$app" --dry-run > "$T/$app.txt" 2> "$T/$app.err"; then
++      echo "FAIL  $app: the dry run failed"; sed 's/^/        /' "$T/$app.err"; FAILED=1; return
++    fi
++    got="$(awk '/^===== / {on = ($2 == ".github/workflows/agent.yml")} on' "$T/$app.txt" \
++      | grep -E 'uses: (pnpm/action-setup|actions/setup-node)@|^ +version: |package-manager-cache|^ +cache: |- run: (corepack|npm|pnpm|yarn) ' \
++      | sed -E 's/^ *(- )?//')"
++    if [[ "$got" == "$want" ]]; then
++      echo "ok    $app: package manager set up before it installs"
++    else
++      echo "FAIL  $app: package steps in agent.yml"; diff <(echo "$want") <(echo "$got") | sed 's/^/        /'; FAILED=1
++    fi
++  }
++  pm_case yarn "uses: actions/setup-node@v5
++package-manager-cache: false
++run: corepack enable
++run: yarn install" \
++    'package.json={"name": "yarn-app", "private": true}' 'yarn.lock=# yarn lockfile v1'
++  pm_case pnpm-undeclared "uses: pnpm/action-setup@v4
++version: 10
++uses: actions/setup-node@v5
++package-manager-cache: false
++cache: pnpm
++run: pnpm install --frozen-lockfile" \
++    'package.json={"name": "pnpm-app", "private": true}' "pnpm-lock.yaml=lockfileVersion: '9.0'"
++fi
++
+ exit $FAILED
+diff --git a/runners/github-actions/docs/agent-runner-setup.md b/runners/github-actions/docs/agent-runner-setup.md
+index 419202a..471a147 100644
+--- a/runners/github-actions/docs/agent-runner-setup.md
++++ b/runners/github-actions/docs/agent-runner-setup.md
+@@ -52,7 +52,7 @@ Every machine follows the Kit's `main` ([ADR 0005](../../../docs/adr/0005-every-
+   - The installed workflow first runs on `main`, not on the PR: a broken one shows as a red `main`. The PR's own workflow linters still read the staged file.
+   - A staged copy is stale when its workflow changed on `main` after the copy was written: the copy is the whole file, so installing it would undo that change (home #24). On the PR, the `stale` job fails while a copy that PR writes is stale and comments once, as the owner, asking `@claude` to write the copy again from `main`'s workflow. A stale copy merged anyway is never installed: the `install` job fails, installs nothing, and files one `ready-for-agent` issue to write it again; it fails on every push to `main` until that merges.
+   - `bin/test-install-workflows` runs both jobs' steps against scratch repositories, and shows `agent-review.yml`'s hold rules hold a PR that stages a workflow. Run it after changing them. Kit CI runs it too.
+-  - `bin/test-install-dry-run` runs the installer's dry run on the fixture apps in `test/fixtures/` (Node, Go, neither) and compares it with `test/golden/`. Kit CI runs it, so a template change fails until its golden files change with it: `bin/test-install-dry-run --update`, then read the diff.
++  - `bin/test-install-dry-run` runs the installer's dry run on the fixture apps in `test/fixtures/` (Node, pnpm, Go, neither) and compares it with `test/golden/`. Kit CI runs it, so a template change fails until its golden files change with it: `bin/test-install-dry-run --update`, then read the diff.
+   - **The old pull_request_target policy.** The label ran on `pull_request_target`, which GitHub blocks on a public repository unless an Actions policy allows it, so older installers created "Allow pull_request_target for agent-install-workflows" (Settings > Actions > Policies). It is an allow-list for this workflow, so it would block `push` and `pull_request`: `bin/install-agent-action` now deletes it.
+   - Neither job runs the PR's code: they read files with git, move them and push. Reading the YAML before merging is the review: once installed, the workflow runs with the repository's secrets.
+   - **Taking this version in an app.** Reinstall (step 2), then: delete the old label (`gh label delete install-workflows --repo stevebargelt/<app> --yes`); check `main`'s branch rules let the owner push (Settings > Branches or Rules: no "Do not allow bypassing" for administrators, or the owner on a ruleset's bypass list); and an app whose own CI fails a PR for holding a staged file (meatgeekv2's `staged-workflows` job) replaces that gate with this workflow's `stale` check, made required if it was.
+@@ -63,7 +63,7 @@ Every machine follows the Kit's `main` ([ADR 0005](../../../docs/adr/0005-every-
+ - **Every run reports its usage.** Right after the Claude step, "Report the usage" reads the action's `execution_file` and writes one annotation on the job, titled `agent-usage`: `{"turns":41,"costUsd":1.23,"input":812345,"output":20311,"durationMs":604000}`, from the final `result` message (`num_turns`, `total_cost_usd`, `duration_ms`, and `usage`: tokens in are input plus cache reads and writes). No model is named. A missing file or field writes nothing, and the step never fails the job. The Kit's pulse reads it (`tools/pulse/README.md`).
+ - **Every run saves its transcript.** The last steps of each job encrypt the action's `execution_file` with `age` to the `AGENT_LOG_KEY` repository variable (the public half of `~/.config/home/agent-logs.key`) and upload it as a 30-day artifact, `agent-transcript-<n>-<workflow>-<run>-<attempt>`. Encrypted because a public repository's artifacts are public and a transcript holds every tool output. The private key is backed up in 1Password (vault `Personal`, document `github action agent logs key`); on a new machine: `op document get "github action agent logs key" --vault Personal --out-file ~/.config/home/agent-logs.key && chmod 600 ~/.config/home/agent-logs.key`.
+ 
+-Toolchain setup comes from what the app's `main` has: Node (`.nvmrc`, `.node-version`, or CI's `NODE_VERSION`) and Go (`go.mod`). A **public** app with an Xcode project can run the agent on `macos-26`, using the Xcode its CI names in `XCODE_APP`, but only for work that touches the iOS app; everything else runs on Linux, because GitHub runs at most 5 macOS jobs at once ([ADR 0002](../../../docs/adr/0002-agent-runner-per-issue.md)). A private one stays on Linux, because macOS runner minutes cost 10× there.
++Toolchain setup comes from what the app's `main` has: Node (`.nvmrc`, `.node-version`, or CI's `NODE_VERSION`; packages installed with the package manager `package.json`'s `packageManager` or the lockfile names: npm, pnpm or yarn, and setup-node's `package-manager-cache` is off so it never needs that one before it is set up) and Go (`go.mod`). A **public** app with an Xcode project can run the agent on `macos-26`, using the Xcode its CI names in `XCODE_APP`, but only for work that touches the iOS app; everything else runs on Linux, because GitHub runs at most 5 macOS jobs at once ([ADR 0002](../../../docs/adr/0002-agent-runner-per-issue.md)). A private one stays on Linux, because macOS runner minutes cost 10× there.
+ 
+ ## Steps for a new app
+ 
+diff --git a/runners/github-actions/test/fixtures/pnpm/.nvmrc b/runners/github-actions/test/fixtures/pnpm/.nvmrc
+new file mode 100644
+index 0000000..a45fd52
+--- /dev/null
++++ b/runners/github-actions/test/fixtures/pnpm/.nvmrc
+@@ -0,0 +1 @@
++24
+diff --git a/runners/github-actions/test/fixtures/pnpm/package.json b/runners/github-actions/test/fixtures/pnpm/package.json
+new file mode 100644
+index 0000000..c841117
+--- /dev/null
++++ b/runners/github-actions/test/fixtures/pnpm/package.json
+@@ -0,0 +1,5 @@
++{
++  "name": "pnpm-app",
++  "private": true,
++  "packageManager": "pnpm@10.12.0"
++}
+diff --git a/runners/github-actions/test/fixtures/pnpm/pnpm-lock.yaml b/runners/github-actions/test/fixtures/pnpm/pnpm-lock.yaml
+new file mode 100644
+index 0000000..b0a073a
+--- /dev/null
++++ b/runners/github-actions/test/fixtures/pnpm/pnpm-lock.yaml
+@@ -0,0 +1 @@
++lockfileVersion: '9.0'
+diff --git a/runners/github-actions/test/golden/node.txt b/runners/github-actions/test/golden/node.txt
+index efa1fb9..c566db6 100644
+--- a/runners/github-actions/test/golden/node.txt
++++ b/runners/github-actions/test/golden/node.txt
+@@ -187,6 +187,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
+@@ -538,6 +539,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
+@@ -865,6 +867,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
+@@ -1025,6 +1028,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
+@@ -1480,6 +1484,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
+@@ -1646,6 +1651,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
+@@ -1806,6 +1812,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
+@@ -1971,6 +1978,7 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version-file: .nvmrc
++          package-manager-cache: false
+           cache: npm
+ 
+       - run: npm ci
