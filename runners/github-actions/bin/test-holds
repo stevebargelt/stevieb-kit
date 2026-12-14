@@ -42,7 +42,7 @@ holds() {
 policy() {
   local inst="${3:-workflow-installed.yml}" args=()
   [[ "$inst" == - ]] || args=(--installed "$FIX/$inst")
-  python3 "$HOLDS" staged-workflow --name "${2:-ci.yml}" --staged "$FIX/$1" "${args[@]}" 2>&1
+  python3 "$HOLDS" staged-workflow --name "${2:-ci.yml}" --staged "$FIX/$1" ${args[@]+"${args[@]}"} 2>&1
 }
 
 CASE="the policy passes a staged CI change that adds a lint step and a pinned macOS job"
@@ -97,7 +97,7 @@ out=$(python3 "$HOLDS" staged-workflow --name ci.yml --staged "$T/all.yml" --ins
 against() {
   local args=()
   [[ -z "${2:-}" ]] || args=(--installed "$2")
-  python3 "$HOLDS" staged-workflow --name ci.yml --staged "$1" "${args[@]}" 2>&1
+  python3 "$HOLDS" staged-workflow --name ci.yml --staged "$1" ${args[@]+"${args[@]}"} 2>&1
 }
 
 CASE="the policy counts a secret however it is spelt: any case, secrets.*, a YAML escape, quoted or flow-mapping inherit"
@@ -393,7 +393,8 @@ CASE="when the branch cannot be compared with main, the swap fails instead of re
 rm -rf "$T/rt2"; mkdir -p "$T/rt2"
 if (cd "$W" && BASE=unrelated RUNNER_TEMP="$T/rt2" bash "$TPL/review-base-docs.sh" use) >>"$T/docs2.log" 2>&1; then
   no "use exited 0: $(cat "$T/docs2.log")"
-elif grep -qF "'refs/remotes/origin/unrelated...HEAD']' returned non-zero" "$T/docs2.log" && [[ ! -s "$T/rt2/base-docs.list" ]] \
+# The failing command is named, not Python's wording around it, which changes between versions.
+elif grep -qF "refs/remotes/origin/unrelated...HEAD" "$T/docs2.log" && [[ ! -s "$T/rt2/base-docs.list" ]] \
   && [[ -z "$(cd "$W" && git status --porcelain)" ]]; then
   ok
 else
@@ -541,6 +542,14 @@ mv "$T/rt/holds.py" "$T/holds.py.away"; out=$(run_hold a.ts); mv "$T/holds.py.aw
 CASE="review-hold.sh holds large fixes from a first review that no second review followed"
 out=$(run_hold fix.ts REVIEW_START="$hold_base")
 [[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
+
+CASE="review-hold.sh holds, saying so, when the branch with the review's fixes cannot be fetched (it counts nothing then)"
+a=$(run_hold fix.ts REVIEW_START="$hold_base" HEAD_REF=gone)
+echo clean > "$T/rt/second-review-clean"
+b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success HEAD_REF=gone)
+rm -f "$T/rt/second-review-clean"
+want="the review's own fixes could not be counted (fetching gone failed), so nothing checked their size"
+[[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'; stderr: $(cat "$T/hold.err")"
 
 CASE="review-hold.sh does not hold 60 lines of first-review fixes once a second review found them clean"
 echo clean > "$T/rt/second-review-clean"
@@ -727,7 +736,7 @@ replay() {
     TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
     REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" REVIEW_SINCE=2026-12-14T15:00:00Z \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success "${vars[@]}" bash -c '
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success ${vars[@]+"${vars[@]}"} bash -c '
       bash "$RUNNER_TEMP/../review-skill.sh" >/dev/null || exit 1
       bash "$RUNNER_TEMP/review-enforce.sh" || exit 1
       if grep -q "^merge=true$" "$GITHUB_OUTPUT"; then

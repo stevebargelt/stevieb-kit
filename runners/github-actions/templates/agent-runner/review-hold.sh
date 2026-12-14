@@ -174,10 +174,15 @@ fi
 if [[ -n "${SECOND_START:-}" && "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" != clean ]]; then
   echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
 fi
-if [[ -n "${SECOND_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
+# The review's fixes are counted on the branch as pushed. A fetch that fails is not a branch
+# with no fixes: it holds, or a large fix nobody reviewed would merge.
+if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]] && ! git fetch -q origin "$HEAD_REF" 2>/dev/null; then
+  echo "the review's own fixes could not be counted (fetching $HEAD_REF failed), so nothing checked their size"; exit 0
+fi
+if [[ -n "${SECOND_START:-}" ]]; then
   fixed=$(python3 "$here/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
   (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
-elif [[ -n "${REVIEW_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
+elif [[ -n "${REVIEW_START:-}" ]]; then
   # No second review started (the first review failed or timed out after pushing, or
   # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
   fixed=$(python3 "$here/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
