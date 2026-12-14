@@ -1,25 +1,66 @@
-# A called workflow that calls only scripts (fixture for bin/test-check-called).
 name: Agent docs (called)
 
 on:
   workflow_call:
+    inputs:
+      issue:
+        type: number
+        required: true
+    secrets:
+      DOCS_TOKEN:
+        required: false
 
-permissions: {}
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: docs-${{ inputs.issue }}
+  cancel-in-progress: false
 
 jobs:
   docs:
+    name: Docs pass
     runs-on: ubuntu-latest
+    if: ${{ inputs.issue > 0 }}
+    timeout-minutes: 30
+    environment: dev
+    concurrency: docs
     permissions:
       contents: read
+    outputs:
+      verdict: ${{ steps.pass.outputs.verdict }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+          path: app
       - name: Run the docs pass
+        id: pass
+        if: always()
+        timeout-minutes: 10
+        continue-on-error: true
         env:
-          ISSUE: ${{ github.event.issue.number }}
+          ISSUE: ${{ inputs.issue }}
+          TOKEN: ${{ secrets.DOCS_TOKEN }}
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODE: draft
+          LIMIT: 3
         run: |
-          # One call, its arguments continued over lines.
-          "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/docs.sh" \
-            --issue "$ISSUE"
-      - run: ./scripts/report.sh
+          "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-gate.sh" --issue "$ISSUE" --mode=draft "$TOKEN"
+      - run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/pick-runner.sh"'
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          prompt: Write the docs.
+          claude_args: --model sonnet
+          settings: '{"env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "sonnet", "DOCS": "1"}, "permissions": {"allow": ["Read"]}}'
+
+  check:
+    needs: docs
+    permissions:
+      contents: read
+    uses: ./.github/workflows/called-agent-check.yml
+    with:
+      issue: ${{ inputs.issue }}
+    secrets: inherit

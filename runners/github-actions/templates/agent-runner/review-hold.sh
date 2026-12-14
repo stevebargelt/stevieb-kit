@@ -190,7 +190,7 @@ while IFS= read -r d; do
   else grep -qxF "$d" <<<"$(tr ' ' '\n' <<<"${TF_ROOTS:-}")" && continue; fi
   : > "$w/plans/${d//\//_}.failed"
 done <<<"$tf_file_dirs"
-reason=$(python3 "$here/holds.py" check --diff "$w/pr.diff" --plans "$w/plans" | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
+reason=$(python3 "$here/holds.py" check --diff "$w/pr.diff" --plans "$w/plans" --base "refs/remotes/origin/$BASE" | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
   || { echo "its hold rules could not run"; exit 0; }
 [[ -z "$reason" ]] || { echo "$reason"; exit 0; }
 # The review's large fixes merge only when their second review passed. That review's own
