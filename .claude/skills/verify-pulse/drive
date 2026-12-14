@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# drive: verify-pulse's journeys (SKILL.md). Runs drive.mjs with the Node of this machine and
+# tools/pulse's Playwright.
+#   drive --doctor
+#   drive <evidence-dir> <journey>... | all
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(git -C "$here" rev-parse --show-toplevel)"
+exec node "$here/drive.mjs" "$root" "$@"
