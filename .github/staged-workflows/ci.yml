@@ -76,6 +76,9 @@ name: CI
 #     (tools/pulse/test-login-agent);
 #   - pulse's live proof drives its page (`pulse --sample`, the committed bundle) in headless Chromium with
 #     Playwright and prints an `ok` line per check, then `PASS pulse live proof` (tools/pulse/live-proof);
+#   - the Kit's own verify skill, verify-pulse, passes its Doctor and every journey of its feature map against
+#     that page, and the Kit's agent.yml and agent-review.yml load it and upload its evidence
+#     (tools/pulse/test-verify-skill);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
 #   - the plugin's duplicate-issue hook, fed PreToolUse JSON with a stand-in `gh`, refuses a
@@ -171,6 +174,9 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           ./live-proof
+      - name: The Kit's verify skill drives pulse, and the runner is wired to it
+        working-directory: tools/pulse
+        run: ./test-verify-skill
 
   # The review's hold rules under macOS's BSD tools, where an app's review runs for iOS work, and
   # the installer's dry runs and the app facts test there (the Kit's #192): the installer runs on
