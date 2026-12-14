@@ -360,6 +360,73 @@ disable-model-invocation: true' "$skill_md" && rm -f "$skill_md.bak" \
   fi
 fi
 
+# Every action a template uses is pinned to a full commit SHA (`uses: owner/action@<sha> # v4.1.0`),
+# as an app whose workflow lint runs zizmor requires (unpinned-uses). No template is exempt:
+# install-agent-action adds none to an app's .github/zizmor.yml under unpinned-uses, so a tag pin
+# fails here instead of in the app's lint.
+if (( ! UPDATE )); then
+  unpinned_uses() { # template dir, or the golden dir -> "file:line: uses: ..." for each action not pinned to a SHA with its tag in a comment
+    local f
+    for f in "$1"/*.yml "$1"/*.txt; do
+      [[ -f "$f" ]] || continue
+      grep -nE '^[[:space:]]*(- )?uses:' "$f" | grep -vE "uses:[[:space:]]*[\"']?(\./|docker://)" \
+        | grep -vE '@[0-9a-f]{40}["'"'"']?[[:space:]]+# v[0-9][0-9.]*[[:space:]]*$' | sed "s|^|$(basename "$f"):|"
+    done
+  }
+  if grep -qE '"unpinned-uses": \[' "$RUNNER_DIR/bin/install-agent-action"; then
+    echo "FAIL  pinned actions: install-agent-action exempts templates from zizmor's unpinned-uses; pin their actions instead"; FAILED=1
+  fi
+  # The golden files hold what the installer renders, with the build steps it writes itself.
+  bad="$(unpinned_uses "$RUNNER_DIR/templates/agent-runner"; unpinned_uses "$RUNNER_DIR/test/golden")"
+  if [[ -n "$bad" ]]; then
+    echo "FAIL  pinned actions: pin each action to a full commit SHA with its tag in a comment (uses: actions/checkout@<sha> # v5.0.0)"
+    sed 's/^/        /' <<<"$bad"; FAILED=1
+  else
+    echo "ok    pinned actions: every template pins its actions to a commit SHA"
+  fi
+  # The check catches a tag pin in a new template, and passes a SHA pin with its tag in a comment.
+  mkdir -p "$T/pins"
+  printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v5\n' > "$T/pins/agent-new.yml"
+  if [[ -n "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: catches uses: actions/checkout@v5"
+  else echo "FAIL  pinned actions: misses uses: actions/checkout@v5"; FAILED=1; fi
+  printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n' > "$T/pins/agent-new.yml"
+  if [[ -n "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: catches a SHA pin with no tag comment"
+  else echo "FAIL  pinned actions: misses a SHA pin with no tag comment"; FAILED=1; fi
+  printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: ./.github/actions/local\n' > "$T/pins/agent-new.yml"
+  if [[ -z "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: passes a SHA pin and a local action"
+  else echo "FAIL  pinned actions: refuses a SHA pin or a local action"; FAILED=1; fi
+
+  # An app's .github/zizmor.yml: the installer's edit (only the real run makes it) adds each
+  # reviewed exception once, joining the section already there or starting one, and lists
+  # agent-vercel-preview.yml under adhoc-packages only for an app with vercel.json. It takes the
+  # Kit's templates off unpinned-uses, which an earlier install put there, keeping the app's own
+  # entries, and drops the rule when none are left, so the app's lint checks the pins too.
+  awk '/python3 - "\$WT\/.github\/zizmor.yml"/ {on = 1; next} /^PY$/ {on = 0} on' "$RUNNER_DIR/bin/install-agent-action" > "$T/zizmor-edit.py"
+  zizmor_edit() { python3 "$T/zizmor-edit.py" "$1" "$2" "$3" "$RUNNER_DIR/templates/agent-runner"; }
+  printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
+    '  unpinned-uses:' '    ignore:' '      # DEBT: the agent workflows that keep tag pins (install-agent-action).' \
+    '      - agent.yml' '      - agent-checks.yml' '      - app-legacy.yml' '' \
+    '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor.yml"
+  section() { awk -v r="  $2:" '$0 == r {on = 1; next} /^  [a-z]/ {on = 0} on && /^      - / {print $2}' "$1"; }
+  cp "$T/zizmor.yml" "$T/zizmor-vercel.yml"
+  zizmor_edit "$T/zizmor-vercel.yml" 0 1 && zizmor_edit "$T/zizmor-vercel.yml" 0 1
+  cp "$T/zizmor.yml" "$T/zizmor-plain.yml"; zizmor_edit "$T/zizmor-plain.yml" 0 0
+  grep -vxF '      - app-legacy.yml' "$T/zizmor.yml" > "$T/zizmor-agents-only.yml"; zizmor_edit "$T/zizmor-agents-only.yml" 1 0
+  if [[ "$(section "$T/zizmor-vercel.yml" adhoc-packages)" != agent-vercel-preview.yml ]]; then
+    echo "FAIL  zizmor.yml: agent-vercel-preview.yml is not under adhoc-packages for a Vercel app:"; sed 's/^/        /' "$T/zizmor-vercel.yml"; FAILED=1
+  elif [[ -n "$(section "$T/zizmor-plain.yml" adhoc-packages)" ]]; then
+    echo "FAIL  zizmor.yml: adhoc-packages is ignored for an app without vercel.json"; FAILED=1
+  elif [[ "$(section "$T/zizmor-vercel.yml" unpinned-uses)" != app-legacy.yml ]]; then
+    echo "FAIL  zizmor.yml: unpinned-uses should keep only the app's own entry:"; sed 's/^/        /' "$T/zizmor-vercel.yml"; FAILED=1
+  elif grep -qE '^  unpinned-uses:|DEBT: the agent workflows' "$T/zizmor-agents-only.yml" \
+       || [[ "$(section "$T/zizmor-agents-only.yml" template-injection)" != app-deploy.yml ]] \
+       || ! python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$T/zizmor-agents-only.yml" 2>/dev/null; then
+    echo "FAIL  zizmor.yml: with only the Kit's templates on it, unpinned-uses is not dropped cleanly:"; sed 's/^/        /' "$T/zizmor-agents-only.yml"; FAILED=1
+  else
+    echo "ok    zizmor.yml: each reviewed exception once, adhoc-packages only for a Vercel app, no Kit template on unpinned-uses"
+  fi
+fi
+
 # A merge installs staged workflows (agent-install-workflows.yml runs on push to main and checks
 # pull requests): no golden file has the old install-workflows label or its approval trigger.
 if (( ! UPDATE )); then
@@ -765,14 +832,14 @@ if (( ! UPDATE )); then
       echo "FAIL  $app: package steps in agent.yml"; diff <(echo "$want") <(echo "$got") | sed 's/^/        /'; FAILED=1
     fi
   }
-  pm_case yarn "uses: actions/setup-node@v5
+  pm_case yarn "uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
 package-manager-cache: false
 run: corepack enable
 run: yarn install" \
     'package.json={"name": "yarn-app", "private": true}' 'yarn.lock=# yarn lockfile v1'
-  pm_case pnpm-undeclared "uses: pnpm/action-setup@v4
+  pm_case pnpm-undeclared "uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 version: 10
-uses: actions/setup-node@v5
+uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
 package-manager-cache: false
 cache: pnpm
 run: pnpm install --frozen-lockfile" \

@@ -162,9 +162,9 @@ wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0])
   "$T/workflow.yml" 2>&1)
 [[ -z "$wrong" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "$wrong"; }
 
-CASE="install-agent-action lets zizmor pass its unpinned actions in an app that runs zizmor"
-grep -qE '"unpinned-uses": \[[^]]*"agent-verify-upkeep\.yml"' "$RUNNER_DIR/bin/install-agent-action" && ok \
-  || { : > "$T/step.log"; : > "$T/gh.log"; no "agent-verify-upkeep.yml is not in the zizmor unpinned-uses list"; }
+CASE="it pins each action to a commit SHA, so zizmor passes it in an app that runs zizmor"
+unpinned=$(grep -nE '^[[:space:]]*(- )?uses:' "$TEMPLATE" | grep -vE '@[0-9a-f]{40} # v[0-9.]+$' || true)
+[[ -z "$unpinned" ]] && ok || { : > "$T/step.log"; : > "$T/gh.log"; no "tag-pinned: $unpinned"; }
 
 CASE="install-agent-action installs it"
 grep -qE '^AGENT_WORKFLOWS=\(.* agent-verify-upkeep\.yml( |\))' "$RUNNER_DIR/bin/install-agent-action" && ok \
