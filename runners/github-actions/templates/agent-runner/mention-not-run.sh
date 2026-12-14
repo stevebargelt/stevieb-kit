@@ -19,7 +19,8 @@ why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.
 stamp='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 cause=${CAUSE:-}
 if [[ "$cause" == no-result && "${TRIGGER_AT:-}" =~ $stamp ]] &&
-   head=$(gh pr view "$NUMBER" --repo "$REPO" --json headRefName --jq .headRefName 2>/dev/null) && [[ -n "$head" ]] &&
+   head=$(gh pr view "$NUMBER" --repo "$REPO" --json headRefName,isCrossRepository \
+     --jq 'select(.isCrossRepository | not) | .headRefName' 2>/dev/null) && [[ -n "$head" ]] &&
    pushed=$(gh api "repos/$REPO/activity?ref=refs/heads/$head&per_page=1" --jq '.[0].timestamp' 2>/dev/null) &&
    [[ "$pushed" =~ $stamp && ! "$pushed" < "$TRIGGER_AT" ]]; then
   cause=moved
