@@ -582,7 +582,7 @@ jobs:
       # ~/.local/bin) and has sudo, so a reviewer can still replace a program a later step runs or
       # change gh's config (~/.config/gh), and a process it leaves running can write files after
       # the check. Only a job on another
-      # runner that never ran a reviewer closes those (issue #203).
+      # runner that never ran a reviewer closes those (issue #210).
       - id: env-before
         name: Keep the environment before the review
         shell: /usr/bin/python3 -I {0}
