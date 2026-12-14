@@ -1,0 +1,36 @@
+{
+  "visibility": "PUBLIC",
+  "toolchain": {
+    "xcode": null,
+    "node": {
+      "version": {
+        "file": ".nvmrc"
+      },
+      "package_manager": "pnpm",
+      "package_manager_version": "packageManager",
+      "install": "pnpm install --frozen-lockfile",
+      "cache": "pnpm"
+    },
+    "go": null
+  },
+  "runner": {
+    "unknown": "no repository variables were given, and AGENT_RUNNER, AGENT_CLAUDE_LOGIN and the Azure variables decide it"
+  },
+  "verify_skills": [],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "unknown": "no repository variables were given, and AGENT_RUNNER, AGENT_CLAUDE_LOGIN and the Azure variables decide it"
+  },
+  "azure": {
+    "unknown": "no repository variables were given, and AGENT_RUNNER, AGENT_CLAUDE_LOGIN and the Azure variables decide it"
+  },
+  "rules": {
+    "unknown": "no repository variables were given, and AGENT_RUNNER, AGENT_CLAUDE_LOGIN and the Azure variables decide it"
+  },
+  "notes": []
+}
