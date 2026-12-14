@@ -104,6 +104,7 @@ without one, is not an item, whatever labels it kept. Each **pipeline item** get
 |---|---|---|
 | `merged` | a PR that closes it merged in the last 24 h | `merged_at` |
 | `owner` | open PR labelled `needs-owner` | that label |
+| `session` | open PR labelled `needs-session` (agent-review's hold when its only owner steps are `.claude/` edits, for a session agent to apply, then merge) | that label |
 | `parked` | issue labelled `ready-for-human` | that label |
 | `merging` | open PR with auto-merge set | PR updated |
 | `review` | open PR labelled `agent-review`, or an `Agent review` run on it | that label, or the run's start |
@@ -117,7 +118,9 @@ for over 30 min with no agent run (any `Agent…` workflow, working or waiting) 
 requests (an issue built before says `Back in the queue for 40m after a partial PR`, or `after an agent
 run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
 runner's agent-promote.yml files when a dev proof fails, so prod stays on its last promoted commit) is stuck
-(med) at once, in any stage before `merged`. The thresholds are
+(med) at once, in any stage before `merged`. A `session` item carries `Held for a session agent: <reason>` (the
+reason from the pull request's body) the same way, but it waits on a session agent, not the owner: the page
+keeps it out of the verdict and Needs you, and shows it in its own column. The thresholds are
 `STUCK_AFTER_MS` in `pipeline.ts`; each stuck item carries the `gh` command that unsticks it.
 
 **This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
@@ -223,7 +226,7 @@ that these keys are exactly the ones a reading has.
     "title": "Retry webhook on 502",
     "pr": 52,                               // the open pull request, else the latest merged one, else null
     "prs": [48, 52],                        // its open pull requests and those merged in the last 24 h (Closes or Part of #n), oldest first
-    "stage": "checks",                      // queued | building | checks | ready | review | merging | owner | parked | merged
+    "stage": "checks",                      // queued | building | checks | ready | review | merging | owner | session | parked | merged
     "since": "2026-01-02T09:50:00Z",        // entered this stage
     "blockedBy": [],                        // open issue numbers
     "checks": "green",                      // none | pending | green | red, or null (no open PR)
@@ -262,13 +265,13 @@ Top to bottom:
   worked inside the window; agent runs finished and waiting under it, then **$N agent spend**: the sum of
   `usage.costUsd` over the agent runs that ended in the last 24 h, with "(N runs not reported)" for those
   whose `usage` is null).
-- **Needs you**: a row per stuck item, `high` first, then the longest stuck: a red or amber severity bar,
+- **Needs you**: a row per stuck item (not `session`), `high` first, then the longest stuck: a red or amber severity bar,
   the project with `#issue · PR #n`, why with the title, and the `gh` command that unsticks it with a
   **Copy** button. "Nothing is stuck." when there is none.
 - **Pipeline**: a row per project with items, a column per stage group (Queued, Building, PR checks, Review
-  = `review` + `ready`, **Needs you** = `owner` + `parked`, Merging, Merged 24h), each with its count. A
-  chip per item, oldest first, shows `#issue` and its time in the stage: red edge stuck (`high`), amber
-  needs you (`med`), blue edge an agent run is working on it, dashed blocked, dimmed merged. Hovering
+  = `review` + `ready`, **Needs you** = `owner` + `parked`, Session agent = `session`, Merging, Merged 24h), each with its
+  count. A chip per item, oldest first, shows `#issue` and its time in the stage: red edge stuck (`high`),
+  amber needs you (`med`; a `session` chip has no edge, and its tooltip says why it waits), blue edge an agent run is working on it, dashed blocked, dimmed merged. Hovering
   shows its title, PR, blockers, time and why it is stuck, in one shared tooltip.
 - **Now**: a card per working or waiting agent run (its `#issue` and `PR #n` on the job line; a wait over
   30 min in red) and per working or idle session. Under each, a monospace "right now" line: a working
@@ -326,9 +329,10 @@ history entry, so Back does not reopen it). Each 10 s refresh fetches it again a
 no longer in the reading shows "Not in the current reading"; when pulse does not answer, the drawer says so.
 
 - **Issue** (a pipeline item): links to the issue and its PR; when stuck, a red (`high`) or amber (`med`)
-  alert with why and the `fix` command with Copy; **Path to merge**, a stepper from `ready-for-agent` to
-  Merged (done steps green with their time from `events`, the current one "for 2h 10m", red when stuck
-  `high`, amber `med`, green when merged); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
+  alert with why and the `fix` command with Copy (a `session` item's alert says "Waits on a session agent", not
+  "Needs you"); **Path to merge**, a stepper from `ready-for-agent` to Merged (done steps green with their time
+  from `events`, the current one "for 2h 10m", red when stuck `high`, amber `med`, green when merged; a
+  `session` item's step is "Held for a session agent: <reason>", not amber); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
   with its duration, a failing one in red); **Agent runs for #n**, the last 5, each opening its own drawer.
 - **Agent run**: its job, state, `HH:MM–HH:MM` and duration; links to the job log, the issue's drawer
   (only when the run is on a pipeline item: a run carries no issue number of its own) and the PR; **Right now**, the step in progress; **Usage**, its turns, tokens in, tokens out and

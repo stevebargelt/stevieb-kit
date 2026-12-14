@@ -26,7 +26,7 @@ describe('the page with pulse --sample', () => {
 
   it('opens the hero with the verdict, then working now, issues in flight, merged in 24 h and runner time', () => {
     const hero = html.slice(html.indexOf('<section id="hero">'), html.indexOf('<section id="needs">'));
-    const stuck = state.items.filter((i) => i.stuck);
+    const stuck = state.items.filter((i) => i.stuck && i.stage !== 'session');
     const high = stuck.filter((i) => i.stuck!.sev === 'high').length;
     expect(hero).toContain(`<div class="verdict bad"><b>${stuck.length} stuck</b><span>${high} blocked on nothing but a nudge · ${stuck.length - high} need your decision</span></div>`);
     expect(hero).toMatch(/<b>4<\/b><span>working now<\/span><small>2 agent runs · 2 sessions \(\+2 subagents\)<\/small>/);
@@ -53,6 +53,10 @@ describe('the page with pulse --sample', () => {
     expect(meds.length).toBeGreaterThan(1);
     expect(meds).toEqual([...meds].sort((a, b) => a - b));
     expect(needs).toContain('<div class="proj">acorn</div><div class="what">#39 · PR #52</div>');
+    // A needs-session pull request waits on a session agent, not the owner (#206).
+    expect(state.items.find((i) => i.id === 'example/cedar-api#26')?.stage).toBe('session');
+    expect(needs).not.toContain('example/cedar-api#26');
+    expect(needs).not.toContain('Held for a session agent');
     expect(needs).toContain('<code>gh pr edit 52 --repo example/acorn --add-label agent-review</code><button type="button" data-copy="gh pr edit 52 --repo example/acorn --add-label agent-review">Copy</button>');
   });
 
@@ -60,12 +64,17 @@ describe('the page with pulse --sample', () => {
     const pipe = html.slice(html.indexOf('<section id="pipeline">'), html.indexOf('<section id="now">'));
     expect(pipe).toContain('<h2>Pipeline <small>ready-for-agent → run → draft PR → agent-review → merge</small></h2>');
     const heads = [...pipe.matchAll(/<div class="colh( you)?"><span>([^<]+)<\/span><b>(\d+)<\/b>/g)].map((m) => `${m[2]}${m[1] ? '!' : ''} ${m[3]}`);
-    expect(heads).toEqual(['Queued 4', 'Building 2', 'PR checks 2', 'Review 4', 'Needs you! 2', 'Merging 1', 'Merged 24h 6']);
+    expect(heads).toEqual(['Queued 4', 'Building 2', 'PR checks 2', 'Review 4', 'Needs you! 2', 'Session agent 1', 'Merging 1', 'Merged 24h 6']);
     expect([...pipe.matchAll(/<div class="rowh">([^<]+)</g)].map((m) => m[1])).toEqual(['acorn', 'birch-app', 'cedar-api', 'driftwood']);
     const chips = new Map([...pipe.matchAll(/<span class="chip([^"]*)" data-open="([^"]+)" data-tip="([^"]*)"><b>#(\d+)<\/b><span>([^<]+)<\/span>/g)].map((m) => [m[2], { cls: m[1].trim(), tip: m[3], age: m[5] }]));
     expect(chips.size).toBe(state.items.length);
     expect(chips.get('example/acorn#39')).toMatchObject({ cls: 'stuck', age: '2h 10m' });
     expect(chips.get('example/birch-app#15')?.cls).toBe('warn');
+    // In its own column, not amber: it waits on a session agent, and says why (#206).
+    expect(chips.get('example/cedar-api#26')?.cls).toBe('');
+    expect(chips.get('example/cedar-api#26')?.tip).toBe('#26 Format on save hook\nPR #60\nin stage 50m\nHeld for a session agent: its owner steps are .claude/ edits, for a session agent to apply');
+    const cedar = pipe.slice(pipe.indexOf('<div class="rowh">cedar-api</div>'), pipe.indexOf('<div class="rowh">driftwood</div>'));
+    expect([...cedar.matchAll(/<div class="cell">(.*?)<\/div>/gs)][5][1]).toContain('data-open="example/cedar-api#26"');
     expect(chips.get('example/acorn#44')?.cls).toBe('live');
     expect(chips.get('example/birch-app#21')?.cls).toBe('blocked');
     expect(chips.get('example/acorn#36')?.cls).toBe('done');
@@ -361,6 +370,10 @@ describe('wire', () => {
 });
 
 describe('renderPage', () => {
+  it('sizes the Pipeline grid for its eight stage columns', () => {
+    expect(renderPage(sampleState(now), now.getTime())).toContain('#pipeline .grid{display:grid;grid-template-columns:130px repeat(8,1fr)');
+  });
+
   it('ships wire and the shared tooltip element', () => {
     const page = renderPage(sampleState(now), now.getTime());
     expect(page).toContain('<div id="tip" hidden></div>');
@@ -415,6 +428,14 @@ describe('renderDrawer with pulse --sample', () => {
     expect(merged[5][2]).toBe(new Date(now.getTime() - 3 * 3600_000).toTimeString().slice(0, 5));
     expect(trail(draw('example/driftwood#9')).find((s) => s[0] === 'warn')?.[1]).toBe('Agent run builds it');
     expect(draw('example/cedar-api#25')).toContain('<li class="failed"><span class="icon" data-tip="failed">✕</span><span class="name">test (node 20)</span>');
+  });
+
+  it('shows a needs-session item as waiting on a session agent, with the reason, not as needing the owner (#206)', () => {
+    const html = draw('example/cedar-api#26');
+    expect(html).toContain('<div class="alert med"><b>Waits on a session agent</b> · Held for a session agent: its owner steps are .claude/ edits, for a session agent to apply');
+    expect(html).not.toContain('<b>Needs you</b>');
+    const steps = trail(html.slice(html.indexOf('<ol class="trail">'), html.indexOf('</ol>')));
+    expect(steps[4]).toEqual(['now', 'Held for a session agent: its owner steps are .claude/ edits, for a session agent to apply', 'for 50m']);
   });
 
   it('lists an issue’s agent runs, each opening its own drawer', () => {

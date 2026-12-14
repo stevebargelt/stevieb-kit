@@ -48,9 +48,9 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   // The item an agent run is on: one of the pull requests it runs on, else (a run on no PR) the issue whose title it carries.
   const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.prs.includes(r.pr) : i.title === r.title));
 
-  // Hero: the verdict, then four numbers.
+  // Hero: the verdict, then four numbers. A session item waits on a session agent, not the owner: not stuck here.
   const stuck = items
-    .filter((i) => i.stuck)
+    .filter((i) => i.stuck && i.stage !== 'session')
     .sort((a, b) => (a.stuck!.sev === b.stuck!.sev ? Date.parse(a.since) - Date.parse(b.since) : a.stuck!.sev === 'high' ? -1 : 1));
   const high = stuck.filter((i) => i.stuck!.sev === 'high').length;
   const inFlight = items.filter((i) => i.stage !== 'merged');
@@ -111,13 +111,14 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
     ['checks', 'PR checks', ['checks']],
     ['review', 'Review', ['review', 'ready']],
     ['you', 'Needs you', ['owner', 'parked']],
+    ['session', 'Session agent', ['session']],
     ['merging', 'Merging', ['merging']],
     ['merged', 'Merged 24h', ['merged']],
   ];
   const working = runsWorking.map(itemOf);
   const chip = (i: (typeof items)[number]) => {
     const cls = [
-      i.stuck ? (i.stuck.sev === 'high' ? 'stuck' : 'warn') : '',
+      i.stuck && i.stage !== 'session' ? (i.stuck.sev === 'high' ? 'stuck' : 'warn') : '',
       i.stage === 'merged' ? 'done' : '',
       i.blockedBy.length ? 'blocked' : '',
       working.includes(i) ? 'live' : '',
@@ -128,7 +129,7 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
       (i.pr === null ? '' : `\nPR #${i.pr}`) +
       (i.blockedBy.length ? `\nblocked by ${i.blockedBy.map((n) => `#${n}`).join(', ')}` : '') +
       (i.stage === 'merged' ? `\nmerged ${age} ago` : `\nin stage ${age}`) +
-      (i.stuck ? `\n⚠ ${i.stuck.why}` : '');
+      (i.stuck ? `\n${i.stage === 'session' ? '' : '⚠ '}${i.stuck.why}` : '');
     return `<span class="chip${cls.map((c) => ` ${c}`).join('')}" data-open="${esc(i.id)}" data-tip="${esc(tip)}"><b>#${esc(i.issue)}</b><span>${esc(age)}</span></span>`;
   };
   const projects = [...new Set(items.map((i) => i.project))].sort();
@@ -430,15 +431,19 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
       'Agent run builds it',
       it.pr === null ? 'Draft PR · checks' : `Draft PR #${esc(it.pr)} · checks ${esc(it.checks ?? 'done')}`,
       '<code>agent-review</code> reviews',
-      it.stage === 'owner' ? `Held for you${held ? `: ${esc(held)}` : ''}` : it.stage === 'parked' ? 'Parked: <code>ready-for-human</code>' : 'Auto-merge',
+      it.stage === 'owner'
+        ? `Held for you${held ? `: ${esc(held)}` : ''}`
+        : it.stage === 'session'
+          ? esc(it.stuck?.why ?? 'Held for a session agent')
+          : it.stage === 'parked' ? 'Parked: <code>ready-for-human</code>' : 'Auto-merge',
       'Merged',
     ];
-    const AT: Record<string, number> = { queued: 0, building: 1, checks: 2, ready: 3, review: 3, merging: 4, owner: 4, parked: it.pr === null ? 1 : 4, merged: 5 };
+    const AT: Record<string, number> = { queued: 0, building: 1, checks: 2, ready: 3, review: 3, merging: 4, owner: 4, session: 4, parked: it.pr === null ? 1 : 4, merged: 5 };
     const at = AT[it.stage] ?? 0;
     // Each step's time is the latest event that marks it.
     const MARK = ['labelled ready-for-agent', 'labelled agent-working', 'opened pull request', 'labelled agent-review', 'auto-merge', 'merged'];
     const when = (i: number) => [...it.events].reverse().find((e) => e.what.includes(MARK[i]))?.at;
-    const nowCls = it.stage === 'merged' ? 'done' : it.stuck ? (it.stuck.sev === 'high' ? 'bad' : 'warn') : 'now';
+    const nowCls = it.stage === 'merged' ? 'done' : it.stuck && it.stage !== 'session' ? (it.stuck.sev === 'high' ? 'bad' : 'warn') : 'now';
     return `<ol class="trail">${labels
       .map((l, i) => {
         const t = i < at ? when(i) : undefined;
@@ -454,7 +459,7 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
   if (d.kind === 'issue') {
     const it = d.item;
     const alert = it.stuck
-      ? `<div class="alert ${esc(it.stuck.sev)}"><b>${it.stuck.sev === 'high' ? 'Stuck' : 'Needs you'}</b> · ${esc(it.stuck.why)}` +
+      ? `<div class="alert ${esc(it.stuck.sev)}"><b>${it.stage === 'session' ? 'Waits on a session agent' : it.stuck.sev === 'high' ? 'Stuck' : 'Needs you'}</b> · ${esc(it.stuck.why)}` +
         `<div class="cmd"><code>${esc(it.stuck.fix)}</code><button type="button" data-copy="${esc(it.stuck.fix)}">Copy</button></div></div>`
       : '';
     const checks =
@@ -606,7 +611,7 @@ h2 .count{background:#2a2a2a;color:#efefef;border-radius:10px;padding:0 8px;font
 .cmd code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#cfcfcf}
 .cmd button{background:#2a2a2a;color:#efefef;border:1px solid #3a3a3a;border-radius:5px;font-size:12px;padding:3px 8px;cursor:pointer}
 .allclear{color:#3fb950;margin:0}
-#pipeline .grid{display:grid;grid-template-columns:130px repeat(7,1fr);gap:1px;background:#2c2c2c;border:1px solid #2c2c2c;border-radius:8px;overflow:hidden}
+#pipeline .grid{display:grid;grid-template-columns:130px repeat(8,1fr);gap:1px;background:#2c2c2c;border:1px solid #2c2c2c;border-radius:8px;overflow:hidden}
 #pipeline .grid>div{background:#191919;padding:8px;min-height:40px}
 #pipeline .colh{font-size:12px;color:#9c9c9c;display:flex;justify-content:space-between;align-items:baseline;background:#131313!important}
 #pipeline .colh b{color:#efefef}#pipeline .colh.you b,#pipeline .colh.you span{color:#e0a526}
