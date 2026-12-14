@@ -1217,6 +1217,13 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-macos-runner" || FAILED=1
 fi
 
+# The app facts (templates/agent-runner/app-facts.py, Kit #164): on every fixture above and the
+# cases under test/app-facts/, each case's expected output, and the same facts this installer renders
+# (bin/test-app-facts).
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-app-facts" || FAILED=1
+fi
+
 # The Claude login for the app (docs/adr/0007): off by default, so no golden file has it. With the
 # repository variable AGENT_CLAUDE_LOGIN at true the installer gives every job that runs Claude
 # the login step before Claude starts, gated on the same variable at run time, and a step that

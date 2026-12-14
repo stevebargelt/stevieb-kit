@@ -1,0 +1,46 @@
+{
+  "visibility": "PRIVATE",
+  "toolchain": {
+    "xcode": null,
+    "node": {
+      "version": {
+        "file": ".nvmrc"
+      },
+      "package_manager": "npm",
+      "package_manager_version": null,
+      "install": "npm ci",
+      "cache": "npm"
+    },
+    "go": null
+  },
+  "runner": {
+    "default": "ubuntu-latest",
+    "macos": null,
+    "macos_paths": "",
+    "macos_always": false,
+    "doctor": "ubuntu-latest"
+  },
+  "verify_skills": [
+    {
+      "name": "verify-node",
+      "path": ".claude/skills/verify-node/SKILL.md",
+      "skill_tool_can_load": true
+    }
+  ],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": false,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [],
+  "notes": []
+}
