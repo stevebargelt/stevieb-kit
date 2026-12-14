@@ -8,7 +8,7 @@ Now each app holds one **caller** per runner workflow: a small file, the same in
 - **An app has no copy of the runner's scripts or of the baseline coding standards.** Each run reads them from the Kit at the commit it was called at (`job.workflow_repository`, `job.workflow_sha`). The app keeps what is its own: `CODING_STANDARDS.md`, which the review still applies, and its `refresh-generated` hook. A run ignores the `kit-baseline` block in `CODING_STANDARDS.md` and applies the Kit's current baseline; the block stays for sessions.
 - **The source stays in `runners/github-actions/`**, where an agent can change it. GitHub runs a called workflow only from `.github/workflows/`, where the Claude App may not push, so a job on each merge to `main` copies the source there with `WORKFLOW_INSTALL_TOKEN`.
 - **The Kit is its own first app.** It uses the same caller at `@main`, so a Kit pull request that changes the review is reviewed by `main`'s review, and a bad merge shows in the Kit's next run.
-- **A Kit pull request that changes a called workflow, or a script the review runs, holds for the owner.** No reinstall pull request stands behind it any more.
+- **A Kit pull request that changes the runner merges after review and a green `check`, unless it changes the review's rules or how secrets reach jobs.** That is the hold rule issue #139 sets for runner changes, and this decision adds none of its own, though no reinstall pull request stands behind a runner change any more.
 - **A called workflow holds no logic of its own.** Every decision (which toolchain, which runner, what holds, what to wait for) is in a script with a test Kit CI runs. The workflows are linted and otherwise only call those scripts. The installer's golden files go with the rendering they tested.
 
 ## Considered Options
@@ -21,7 +21,7 @@ Now each app holds one **caller** per runner workflow: a small file, the same in
 
 ## Consequences
 
-- A bad merge reaches every app at once, and runs there with that app's secrets. The fix is a revert, which reaches them the same way; `AGENT_PAUSED` stops one app.
+- A bad merge reaches every app at once, and runs there with that app's secrets, read by no person first. What stands against it is the review, the rule that a called workflow holds no logic, the hold on review rules and secret handling, and the Kit running each change first. The fix is a revert, which reaches every app the same way; `AGENT_PAUSED` stops one app.
 - The rule that every `uses:` is pinned to a tag or commit gets one exception, named exactly: the Kit's own called workflows at `@main`. It applies in the Kit's staged-workflow policy and in any app that lints its workflows.
 - A caller grants every permission the runner uses, and each called job narrows them. A new permission, secret or trigger, or a new runner workflow, still needs one install round across the apps: the caller changes.
 - The helpers an Azure app's runs need (`azread`, `agent-verify-token`) move from the owner's home into the Kit, with anything of the owner's accounts read from repository variables.
