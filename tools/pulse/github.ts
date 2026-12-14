@@ -1,4 +1,4 @@
-// Reading GitHub: the owner's agent-runner repositories and their agent runs over the last 24 hours.
+// Reading GitHub: the owner's agent-runner repositories and their agent runs over the last 24 hours, and each one's holds line over 14 days.
 // Every request sends If-None-Match; a 304 costs no rate limit, and the cached body is reused.
 
 import {
@@ -19,7 +19,8 @@ import {
   type PipelineItem,
 } from './pipeline.js';
 import { KEEP_MS } from './history.js';
-import type { Prod, RepoRule } from './state.js';
+import type { Holds, Prod, RepoRule } from './state.js';
+import { holdsOf, HOLDS_DAYS, type HoldComment, type HoldPull } from './holds.js';
 import type { GhInteractionLimit, RepoLimit } from './lockdown.js';
 import { isAgentWorkflowRun, parseUsage, toAgentRuns, toStep, type AgentRun, type GhAnnotation, type GhJob, type GhRun, type Step, type Usage } from './runs.js';
 
@@ -50,6 +51,10 @@ const MAX_CLOSED_PAGES = 4;
 export const PARALLEL = 4;
 /** The default branch's newest commits read for the last promoted one: as many as agent-promote.yml's promote.py reads. */
 export const PROD_DEPTH = 50;
+/** Each repository's holds line is read at most this often: it is never part of the 30-second and 60-second reads. */
+export const HOLDS_EVERY_MS = 3600_000;
+/** The holds line reads pull requests and comments 100 a page, at most this many pages of each per repository. */
+export const MAX_HOLD_PAGES = 10;
 
 /** `fn` over `xs`, at most `limit` at a time, its results in the order of `xs`. The first rejection rejects the
  * whole: no call starts after it, and it rejects once the calls already started have settled. */
@@ -146,6 +151,8 @@ export class GitHubSource {
   /** The repositories with promotion (agent-promote.yml), each with its default branch. */
   private promoting = new Map<string, string>();
   private prod = new Map<string, Prod>();
+  private holds = new Map<string, Holds>();
+  private holdsReadAt = new Map<string, number>();
   private limits: RepoLimit[] = [];
   private limitsReadAt = -Infinity;
   private doneJobs = new Map<number, GhJob[]>();
@@ -170,7 +177,8 @@ export class GitHubSource {
   get repoRules(): RepoRule[] {
     return this.repos.map((repo) => {
       const prod = this.promoting.has(repo) ? this.prod.get(repo) : undefined;
-      return { repo, rule: this.rules.get(repo) ?? 'old', ...(prod ? { prod } : {}) };
+      const holds = this.holds.get(repo);
+      return { repo, rule: this.rules.get(repo) ?? 'old', ...(prod ? { prod } : {}), ...(holds ? { holds } : {}) };
     });
   }
 
@@ -265,6 +273,49 @@ export class GitHubSource {
       return last ? [[repo, last]] : [];
     }));
     if (failed.length) throw new Error(failed.map((e) => e.message).join('; '));
+  }
+
+  /** The holds line (holds.ts) of each repository not read in the last hour: its pull requests opened in the last 14
+   * days and their comments since then. Call after `listRepos`; it only reads. A repository whose read fails keeps its
+   * last line and is tried again an hour later, the others still update, and then it rejects with each failure's
+   * message (joined by `; `). */
+  async readHolds(now: Date): Promise<void> {
+    const due = this.repos.filter((repo) => now.getTime() - (this.holdsReadAt.get(repo) ?? -Infinity) >= HOLDS_EVERY_MS);
+    for (const repo of due) this.holdsReadAt.set(repo, now.getTime());
+    const got = await mapLimit(due, PARALLEL, async (repo): Promise<Holds | Error> => {
+      try {
+        return await this.readHoldsOf(repo, now);
+      } catch (e) {
+        return e instanceof Error ? e : new Error(String(e));
+      }
+    });
+    due.forEach((repo, i) => {
+      const g = got[i];
+      if (!(g instanceof Error)) this.holds.set(repo, g);
+    });
+    for (const repo of this.holds.keys()) if (!this.repos.includes(repo)) this.holds.delete(repo);
+    const failed = got.filter((g): g is Error => g instanceof Error);
+    if (failed.length) throw new Error(failed.map((e) => e.message).join('; '));
+  }
+
+  private async readHoldsOf(repo: string, now: Date): Promise<Holds> {
+    const since = new Date(now.getTime() - HOLDS_DAYS * DAY);
+    // Newest created first, until a page reaches back past the 14 days.
+    const pulls: HoldPull[] = [];
+    for (let page = 1; page <= MAX_HOLD_PAGES; page++) {
+      const body = (await this.gh.get<HoldPull[]>(`/repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`)).body ?? [];
+      pulls.push(...body.map(({ number, created_at, merged_at }) => ({ number, created_at, merged_at })));
+      if (body.length < 100 || Date.parse(body[body.length - 1].created_at) < since.getTime()) break;
+    }
+    // Every comment updated since then: a hold on a pull request opened since then was written after it.
+    const comments: HoldComment[] = [];
+    for (let page = 1; page <= MAX_HOLD_PAGES; page++) {
+      const body = (await this.gh.get<{ issue_url: string; created_at: string; body: string | null }[]>(`/repos/${repo}/issues/comments?since=${since.toISOString()}&per_page=100&page=${page}`)).body ?? [];
+      comments.push(...body.map((c) => ({ number: Number(c.issue_url.split('/').pop()), created_at: c.created_at, body: c.body ?? '' })));
+      if (body.length < 100) return holdsOf(pulls, comments, now);
+    }
+    // The comments come oldest first, so the newest holds are past the last page: a line from them would undercount.
+    throw new Error(`${repo}: more than ${MAX_HOLD_PAGES * 100} comments in ${HOLDS_DAYS} days, so its holds line would undercount`);
   }
 
   private async readProdOf(repo: string, branch: string): Promise<Prod> {

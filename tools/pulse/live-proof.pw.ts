@@ -1,6 +1,7 @@
 // pulse's live proof (#100): the page as the owner drives it, in headless Chromium against `pulse --sample` run from
 // the committed bundle on a free PULSE_PORT. Each test is one of the browser checks it replaced (63.1, 64.1,
-// 65.1 / 66.2, 75.1, 81.1) and prints an `ok` line; tools/pulse/live-proof prints `PASS pulse live proof` after them.
+// 65.1 / 66.2, 75.1, 81.1) or a later one (109.1, 182.1, 206.1) and prints an `ok` line; tools/pulse/live-proof
+// prints `PASS pulse live proof` after them.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
@@ -187,12 +188,39 @@ test('75.1: an issue whose Part of PR is in agent review sits in Review with no 
   ok('75.1 acorn #33 (Part of #43, PR #46 in agent review) is in the Review column with no Queued row in Needs you');
 });
 
+test('206.1: a needs-session pull request sits in the Session agent column with its reason, not in Needs you', async ({ page }) => {
+  await open(page);
+  // cedar-api #26: PR #60 labelled needs-session, its only owner steps .claude/ edits.
+  const session = page.locator('xpath=//section[@id="pipeline"]//div[@class="rowh" and text()="cedar-api"]/following-sibling::div[6]');
+  await expect(page.locator('#pipeline .colh').nth(6)).toContainText('Session agent');
+  await expect(session.locator('.chip[data-open="example/cedar-api#26"]')).toBeVisible();
+  await expect(page.locator('#needs .row[data-open="example/cedar-api#26"]')).toHaveCount(0);
+  await session.locator('.chip[data-open="example/cedar-api#26"]').click();
+  await expect(drawer(page).locator('.alert')).toContainText('Waits on a session agent · Held for a session agent: its owner steps are .claude/ edits');
+  await expect(drawer(page).locator('.trail li.now')).toContainText('Held for a session agent');
+  ok('206.1 cedar-api #26 (PR #60, needs-session) is in the Session agent column, not in Needs you, and its drawer says it waits on a session agent and why');
+});
+
 test('109.1: a promoting repository’s row says what prod runs', async ({ page }) => {
   await open(page);
   await expect(page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.prod')).toHaveText('prod runs 3f9c2e1, promoted 1h 35m ago, 2 commits behind');
   await expect(page.locator('#repos li', { hasText: 'owner/birch-app' }).locator('.prod')).toHaveText('prod runs none of the newest 50 commits');
   await expect(page.locator('#repos li', { hasText: 'owner/cedar-api' }).locator('.prod')).toHaveCount(0);
   ok('109.1 acorn’s Repositories row shows prod runs 3f9c2e1, 2 commits behind; a repository without promotion shows no prod');
+});
+
+test('182.1: each repository’s row has its holds line, and hovering it shows the reasons and their waits', async ({ page }) => {
+  await open(page);
+  const acorn = page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.holds');
+  await expect(acorn).toHaveText('held 9 of 20 pull requests in 14 days (45%)');
+  await expect(page.locator('#repos li', { hasText: 'owner/birch-app' }).locator('.holds')).toHaveText('held 0 of 6 pull requests in 14 days (0%)');
+  await expect(page.locator('#repos li', { hasText: 'owner/driftwood' }).locator('.holds')).toHaveText('no pull requests in 14 days');
+  await acorn.hover();
+  const tip = page.locator('#tip');
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText('a staged workflow to read: 4 held, median 26h 30m to merge (4 merged)');
+  await expect(tip).toContainText('iOS change not verified on a simulator: 1 held, none merged yet');
+  ok('182.1 acorn’s row says held 9 of 20 pull requests in 14 days (45%), and its tooltip lists the reasons with their median waits');
 });
 
 test('81.1: before the first pipeline read finishes, the page already shows Now and Reading the pipeline…', async ({ page }) => {

@@ -50,6 +50,12 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   `prod-promoted` status is success (agent-promote.yml records it when it promotes). A failed read is one
   `promotion:` line in `errors` (each failing repository's message, joined by `; `); that repository keeps its
   last reading, and the others still update.
+- Each repository's **holds line** (see [The holds line](#the-holds-line)), at most once an hour per repository: it rides
+  the 60-second read but reads nothing until a repository's hour is up, so most ticks add no request. Its pull requests newest created first
+  (`/repos/{repo}/pulls?state=all&sort=created&direction=desc&per_page=100`, paged until one is older than 14 days)
+  and every comment since 14 days ago (`/repos/{repo}/issues/comments?since=…&per_page=100`, paged), at most 10
+  pages of each (comments that fill all 10 are a failed read, not an undercount). A failed read is one `holds:` line in `errors`; that repository keeps its last line and is read
+  again an hour later, and the others still update.
 - Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
@@ -98,6 +104,7 @@ without one, is not an item, whatever labels it kept. Each **pipeline item** get
 |---|---|---|
 | `merged` | a PR that closes it merged in the last 24 h | `merged_at` |
 | `owner` | open PR labelled `needs-owner` | that label |
+| `session` | open PR labelled `needs-session` (agent-review's hold when its only owner steps are `.claude/` edits, for a session agent to apply, then merge) | that label |
 | `parked` | issue labelled `ready-for-human` | that label |
 | `merging` | open PR with auto-merge set | PR updated |
 | `review` | open PR labelled `agent-review`, or an `Agent review` run on it | that label, or the run's start |
@@ -111,7 +118,11 @@ for over 30 min with no agent run (any `Agent…` workflow, working or waiting) 
 requests (an issue built before says `Back in the queue for 40m after a partial PR`, or `after an agent
 run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
 runner's agent-promote.yml files when a dev proof fails, so prod stays on its last promoted commit) is stuck
-(med) at once, in any stage before `merged`. The thresholds are
+(med) at once, in any stage before `merged`. A `session` item carries `Held for a session agent: <reason>` (the
+reason from the pull request's body's `Held for a session agent: … A session agent …` line, else what the label
+means: `its owner steps are .claude/ edits, for a session agent to apply`) the same way, but it waits on a session
+agent, not the owner: the page keeps it out of the verdict and Needs you, and shows it in its own column. A frozen
+promotion or red checks on a `session` item come first and are the owner's, in Needs you as usual. The thresholds are
 `STUCK_AFTER_MS` in `pipeline.ts`; each stuck item carries the `gh` command that unsticks it.
 
 **This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
@@ -168,9 +179,16 @@ that these keys are exactly the ones a reading has.
   "repoCount": 3,                           // repositories with the agent runner
   "repos": [{ "repo": "owner/acorn", "rule": "old", // each one's auto-merge rule: "old" (AGENT_AUTOMERGE) until its
                                             // Verification setup's Doctor (agent-verify-doctor.yml) passed, then "verification"
-    "prod": { "sha": "3f9c2e1a…", "at": "2026-01-02T10:25:00Z", "behind": 2 } }], // only with promotion: its last
+    "prod": { "sha": "3f9c2e1a…", "at": "2026-01-02T10:25:00Z", "behind": 2 }, // only with promotion: its last
                                             // promoted commit, when, and the commits newer on the default branch;
                                             // sha and at null when none of the newest 50 is promoted
+    "holds": { "days": 14, "opened": 20, "held": 9, // the holds line, once read: pull requests opened in the 14 days,
+                                            // and how many of them a hold stopped
+      "reasons": [{ "kind": "staged-workflow", "reason": "a staged workflow to read", // by reason, the most held first;
+                                            // kind: staged-workflow, held-path, owner-steps, one-way, loosened, review
+                                            // or other (then reason is the Why: line itself)
+        "held": 4, "merged": 4, "medianWaitHours": 26.5 }] } }], // merged: those of them merged; the median hours
+                                            // from the hold to the merge over those, null when none
   "rateRemaining": 4987,                    // GitHub's x-ratelimit-remaining, or null
   "errors": ["github: GitHub 502 for /user/repos"], // one line per failing source
   "runs": [{
@@ -210,7 +228,7 @@ that these keys are exactly the ones a reading has.
     "title": "Retry webhook on 502",
     "pr": 52,                               // the open pull request, else the latest merged one, else null
     "prs": [48, 52],                        // its open pull requests and those merged in the last 24 h (Closes or Part of #n), oldest first
-    "stage": "checks",                      // queued | building | checks | ready | review | merging | owner | parked | merged
+    "stage": "checks",                      // queued | building | checks | ready | review | merging | owner | session | parked | merged
     "since": "2026-01-02T09:50:00Z",        // entered this stage
     "blockedBy": [],                        // open issue numbers
     "checks": "green",                      // none | pending | green | red, or null (no open PR)
@@ -249,13 +267,13 @@ Top to bottom:
   worked inside the window; agent runs finished and waiting under it, then **$N agent spend**: the sum of
   `usage.costUsd` over the agent runs that ended in the last 24 h, with "(N runs not reported)" for those
   whose `usage` is null).
-- **Needs you**: a row per stuck item, `high` first, then the longest stuck: a red or amber severity bar,
+- **Needs you**: a row per stuck item (not `session`), `high` first, then the longest stuck: a red or amber severity bar,
   the project with `#issue · PR #n`, why with the title, and the `gh` command that unsticks it with a
   **Copy** button. "Nothing is stuck." when there is none.
 - **Pipeline**: a row per project with items, a column per stage group (Queued, Building, PR checks, Review
-  = `review` + `ready`, **Needs you** = `owner` + `parked`, Merging, Merged 24h), each with its count. A
-  chip per item, oldest first, shows `#issue` and its time in the stage: red edge stuck (`high`), amber
-  needs you (`med`), blue edge an agent run is working on it, dashed blocked, dimmed merged. Hovering
+  = `review` + `ready`, **Needs you** = `owner` + `parked`, Session agent = `session`, Merging, Merged 24h), each with its
+  count. A chip per item, oldest first, shows `#issue` and its time in the stage: red edge stuck (`high`),
+  amber needs you (`med`; a `session` chip has no edge, and its tooltip says why it waits), blue edge an agent run is working on it, dashed blocked, dimmed merged. Hovering
   shows its title, PR, blockers, time and why it is stuck, in one shared tooltip.
 - **Now**: a card per working or waiting agent run (its `#issue` and `PR #n` on the job line; a wait over
   30 min in red) and per working or idle session. Under each, a monospace "right now" line: a working
@@ -281,7 +299,28 @@ Top to bottom:
   (agent-review's `.github/agent-runner/automerge-rule.sh`): **old rule (AGENT_AUTOMERGE)** until the
   repository's verify skill has passed its Doctor in the runner, then **follows Verification setup**. A
   repository with promotion adds what prod runs: `prod runs 3f9c2e1, promoted 1h 35m ago, 2 commits behind`,
-  or `prod runs none of the newest 50 commits`.
+  or `prod runs none of the newest 50 commits`. Every row adds its [holds line](#the-holds-line):
+  `held 9 of 20 pull requests in 14 days (45%)`; hovering it lists the reasons, each with how many it held and its
+  median wait to the merge (`a staged workflow to read: 4 held, median 26h 30m to merge (4 merged)`).
+
+### The holds line
+
+How much a repository's agent-review holds, and why: the check that the hold rules let what is safe merge itself.
+
+- **What it counts**: the pull requests opened in the last 14 days, and how many of them were held.
+- **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs the owner before
+  merging`), whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
+  request held more than once counts once, by its first hold comment.
+- **Why**: the comment's `Why:` line, grouped into a few kinds: **a staged workflow to read** (the staged-workflow
+  policy's reasons, a held path under `.github/staged-workflows/`, or owner steps that are only "Read the staged
+  workflow in the diff, then merge."), **a held path** (`it changes <paths>`), **other owner steps** (any other
+  step, even listed with the staged workflow's), **a one-way door** (the Merge Danger, a migration rewritten or
+  destroying data, or a Terraform plan that destroys or replaces a stateful resource), **a loosened check** (a lowered threshold, a removed or skipped test, journeys
+  that assert less, the review's own rules), **a review that did not finish or whose fixes were too large**
+  (including one that skipped the code-review skill), and anything else, shown as the `Why:` line itself (a
+  comment with none shows as `no Why: line`).
+- **Wait**: per reason, the median hours from the first hold comment to the merge, over the held pull requests
+  that merged.
 
 ### The drawer
 
@@ -292,9 +331,10 @@ history entry, so Back does not reopen it). Each 10 s refresh fetches it again a
 no longer in the reading shows "Not in the current reading"; when pulse does not answer, the drawer says so.
 
 - **Issue** (a pipeline item): links to the issue and its PR; when stuck, a red (`high`) or amber (`med`)
-  alert with why and the `fix` command with Copy; **Path to merge**, a stepper from `ready-for-agent` to
-  Merged (done steps green with their time from `events`, the current one "for 2h 10m", red when stuck
-  `high`, amber `med`, green when merged); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
+  alert with why and the `fix` command with Copy (a `session` item held only for its session agent says "Waits on
+  a session agent", not "Needs you"); **Path to merge**, a stepper from `ready-for-agent` to Merged (done steps green with their time
+  from `events`, the current one "for 2h 10m", red when stuck `high`, amber `med`, green when merged; a
+  `session` item's step is "Held for a session agent: <reason>", not amber); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
   with its duration, a failing one in red); **Agent runs for #n**, the last 5, each opening its own drawer.
 - **Agent run**: its job, state, `HH:MM–HH:MM` and duration; links to the job log, the issue's drawer
   (only when the run is on a pipeline item: a run carries no issue number of its own) and the PR; **Right now**, the step in progress; **Usage**, its turns, tokens in, tokens out and
