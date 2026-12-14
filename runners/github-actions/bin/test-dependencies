@@ -96,6 +96,21 @@ case="blocked-by: the issue's body cannot be read: exit 1, saying so"
 
 reset
 issue 7 open "" "Blocked by: #3"
+GH_404="issues/7 --jq" deps_run blocked-by 7
+tries=$(grep -c 'issues/7 --jq' "$GH_LOG")
+case="blocked-by: the issue's body answers 404: a failure like any other, tried 3 times, saying which read"
+[[ $code -eq 1 && -z "$out" && $tries -eq 3 && "$err" == *"could not read #7's body"*"HTTP 404"* ]] \
+  && pass "$case" || fail "$case" "exit $code, $tries tries: $out / $err"
+
+reset
+issue 7 open "" "Blocked by: #3"
+GH_404="issue list" deps_run blocking 3
+case="blocking: the ready issues answer 404: exit 1, saying which read"
+[[ $code -eq 1 && -z "$out" && "$err" == *"could not read the open ready-for-agent issues"*"HTTP 404"* ]] \
+  && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+issue 7 open "" "Blocked by: #3"
 deps 7 blocked_by "4"
 GH_404="dependencies/blocked_by" deps_run blocked-by 7
 tries=$(grep -c 'dependencies/blocked_by' "$GH_LOG")

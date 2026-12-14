@@ -30,13 +30,16 @@ BLOCKED_BY='^[^[:alnum:]_]*blocked by[^[:alnum:]_]*:'
 
 err=$(mktemp); trap 'rm -f "$err"' EXIT
 
-# gh_read <what> <gh args...>: gh's output, tried 3 times. Exit 1 on failure, saying what failed.
-# Exit 4 when the last try answered 404.
+# gh_read [--404-ok] <what> <gh args...>: gh's output, tried 3 times. Exit 1 on failure, saying
+# what failed. With --404-ok, a 404 exits 4 at once and says nothing: the caller decides what it
+# means. Without it, a 404 is a failure like any other.
 gh_read() {
-  local what="$1" out try; shift
+  local ok404=0 what out try
+  [[ "$1" == --404-ok ]] && { ok404=1; shift; }
+  what="$1"; shift
   for try in 1 2 3; do
     if out=$(gh "$@" 2>"$err"); then printf '%s\n' "$out"; return 0; fi
-    grep -q 'HTTP 404' "$err" && return 4
+    (( ok404 )) && grep -q 'HTTP 404' "$err" && return 4
     (( try < 3 )) && sleep "$retry_wait"
   done
   echo "dependencies.sh: could not read $what: $(tr '\n' ' ' < "$err")" >&2
@@ -46,7 +49,7 @@ gh_read() {
 # native <blocked_by|blocking>: the issue's dependencies in GitHub's API, or none on a 404.
 native() {
   local rc=0
-  gh_read "#$issue's $1 dependencies" api "repos/$REPO/issues/$issue/dependencies/$1" --paginate --jq '.[].number' || rc=$?
+  gh_read --404-ok "#$issue's $1 dependencies" api "repos/$REPO/issues/$issue/dependencies/$1" --paginate --jq '.[].number' || rc=$?
   if (( rc == 4 )); then
     echo "dependencies.sh: $REPO has no issue dependencies API (HTTP 404): counting none there, reading only Blocked by lines" >&2
     return 0
