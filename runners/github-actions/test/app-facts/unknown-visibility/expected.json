@@ -30,7 +30,7 @@
   "rules": {
     "unknown": "the repository's visibility was not given: macOS runs only in a public repository"
   },
-  "notes": [
-    "No Node or Go found: the workflows set up no toolchain."
-  ]
+  "notes": {
+    "unknown": "the repository's visibility was not given: macOS runs only in a public repository"
+  }
 }

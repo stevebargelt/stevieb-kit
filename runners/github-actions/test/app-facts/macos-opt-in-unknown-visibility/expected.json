@@ -1,0 +1,36 @@
+{
+  "visibility": {
+    "unknown": "not given"
+  },
+  "toolchain": {
+    "xcode": null,
+    "node": null,
+    "go": null
+  },
+  "runner": {
+    "unknown": "the repository's visibility was not given: macOS runs only in a public repository"
+  },
+  "verify_skills": [],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": {
+      "unknown": "the repository's visibility was not given: macOS runs only in a public repository"
+    },
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": {
+    "unknown": "the repository's visibility was not given: macOS runs only in a public repository"
+  },
+  "notes": {
+    "unknown": "the repository's visibility was not given: macOS runs only in a public repository"
+  }
+}

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# publish-called — the Kit's publish job (.github/workflows/kit-publish-called.yml, ADR 0008):
+# on each push to main, makes the published called workflows the same as their source.
+#
+#   publish-called      run from a checkout of the Kit. Reads REPO, BRANCH, OWNER and GH_TOKEN
+#                       (the owner's WORKFLOW_INSTALL_TOKEN); ORIGIN, when set, is the remote to
+#                       fetch from and push to in place of github.com/$REPO (the test's)
+#
+# Each runners/github-actions/called/<name>.yml is published byte for byte as
+# .github/workflows/called-<name>.yml, and a called-*.yml there with no source is removed. The
+# copy carries the called- prefix because the Kit is its own first app: its caller of the same
+# name is .github/workflows/<name>.yml. When everything published already matches its source,
+# it does nothing, so a merge that changes no called workflow publishes nothing, and so does
+# this job's own push. Otherwise it makes one commit and pushes it to BRANCH; main moving between
+# its fetch and its push makes it start again from main's newest commit, three times at most.
+#
+# Before each attempt it runs bin/check-called --called-only on the commit it would publish from,
+# and publishes nothing when a rule fails: what CI lets through is what may be published, and a
+# commit on main that CI failed is not. A source that is a symlink is refused here too (its
+# target would be published).
+#
+# Nothing else writes called-*.yml: the staged-workflow policy refuses a staged one (holds.py).
+# It checks commits out as it goes, so the whole script is read before it runs (the braces).
+{
+set -euo pipefail
+
+SOURCE=runners/github-actions/called
+CHECK="$(cd "$(dirname "$0")" && pwd)/check-called"
+PUBLISHED=.github/workflows
+
+# Brings .github/workflows/called-*.yml in line with the source, in the working tree and index.
+sync() {
+  shopt -s nullglob
+  local f name
+  mkdir -p "$PUBLISHED"
+  for f in "$SOURCE"/*.yml; do
+    [[ ! -L "$f" ]] || { echo "::error::Not published: $f is a symlink"; exit 1; }
+    name=$(basename "$f")
+    cp "$f" "$PUBLISHED/called-$name"
+    git add -- "$PUBLISHED/called-$name"
+  done
+  for f in "$PUBLISHED"/called-*.yml "$PUBLISHED"/called-*.yaml; do
+    name=$(basename "$f"); name=${name#called-}
+    [[ -f "$SOURCE/$name" ]] || git rm -q -- "$f"
+  done
+  shopt -u nullglob
+}
+
+: "${REPO:?}" "${BRANCH:?}" "${OWNER:?}"
+if [[ -z "${ORIGIN:-}" ]]; then
+  [[ -n "${GH_TOKEN:-}" ]] || { echo "::error::the WORKFLOW_INSTALL_TOKEN secret is not set"; exit 1; }
+  ORIGIN="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+fi
+
+for attempt in 1 2 3; do
+  git fetch -q "$ORIGIN" "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+  git checkout -q --detach "origin/${BRANCH}"
+  [[ ! -L "$SOURCE" ]] || { echo "::error::Not published: $SOURCE is a symlink"; exit 1; }
+  if ! report=$("$CHECK" --called-only --called "$SOURCE" 2>&1); then
+    echo "::error::Not published: the called workflows on ${BRANCH} fail bin/check-called:"
+    echo "$report"
+    exit 1
+  fi
+  sync
+  changed=$(git diff --cached --no-renames --name-status -- "$PUBLISHED")
+  if [[ -z "$changed" ]]; then
+    echo "every published called workflow matches its source on ${BRANCH}: nothing to publish"
+    exit 0
+  fi
+  list=$(git diff --cached --no-renames --name-only -- "$PUBLISHED" | xargs -n1 basename | paste -sd, - | sed 's/,/, /g')
+  git -c user.name="$OWNER" -c user.email="$OWNER@users.noreply.github.com" \
+    commit -q -m "ci: publish the called workflows ($list)"
+  if git push -q "$ORIGIN" "HEAD:refs/heads/${BRANCH}"; then
+    echo "published: $list"
+    echo "Published into \`.github/workflows/\`: $list" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit 0
+  fi
+  echo "The push was refused (attempt $attempt): ${BRANCH} moved. Starting again from its newest commit."
+done
+echo "::error::Not published: the push to ${BRANCH} was refused three times (this log says why)."
+exit 1
+}

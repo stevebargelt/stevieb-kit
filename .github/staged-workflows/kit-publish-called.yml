@@ -1,0 +1,47 @@
+# Publishes the Kit's called workflows (ADR 0008). Their source is runners/github-actions/called/,
+# where an agent may push; GitHub runs a called workflow only from .github/workflows/, where the
+# Claude App may not. On each push to main, runners/github-actions/bin/publish-called copies each
+# source byte for byte to .github/workflows/called-<name>.yml, removes a copy whose source is
+# gone, and pushes one commit with the owner's WORKFLOW_INSTALL_TOKEN, or pushes nothing when
+# every copy already matches (so its own push ends there). Nothing else writes called-*.yml.
+#
+# It runs main's copy of the script, never a pull request's: it runs on push to main only.
+# The owner's token is given only to the step that uses it.
+#
+# WORKFLOW_INSTALL_TOKEN: the token agent-install-workflows.yml uses, a fine-grained personal
+# access token of the owner's with read and write access to Contents and Workflows on this
+# repository. main's branch rules must let the owner push to it.
+#
+# A change to this file or to bin/publish-called is a change to the review's own rules
+# (holds.py's REVIEW_RULES, #139's gate 3).
+name: Kit publish called workflows
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    # One run at a time. Each publishes from main's newest commit, and starts again when main
+    # moves under its push (the staged-workflow install pushes to main too).
+    concurrency:
+      group: kit-publish-called
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Publish the called workflows
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: runners/github-actions/bin/publish-called
