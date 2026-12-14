@@ -550,7 +550,7 @@ grep -qF 'echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "
 
 CASE="agent-review's hold step sets REVIEW_SINCE, and \"Check the result\" runs the check"
 grep -qF 'echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/review-start.sh" \
-  && grep -qF 'bash "$RUNNER_TEMP/review-skill.sh"' "$T/review-result.sh" && ok || no "$(cat "$T/review-start.sh" "$T/review-result.sh")"
+  && grep -qF 'bash "$here/review-skill.sh"' "$T/review-result.sh" && ok || no "$(cat "$T/review-start.sh" "$T/review-result.sh")"
 
 # With green checks, the reviewer's own `gh pr merge --auto` merges at once, before the check can
 # hold anything: so the prompt's step 5 allows auto-merge only when the review has both headings.

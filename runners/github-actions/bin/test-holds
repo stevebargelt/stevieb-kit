@@ -187,7 +187,7 @@ grep -q '(( fixed > REVIEW_FIX_LINES )) || exit 0' <<<"$wiring" \
   && ! grep -q "echo \"the review's own fixes changed" <<<"$wiring" \
   && grep -q 'gh pr merge "$PR" --repo "$REPO" --disable-auto' <<<"$wiring" \
   && grep -q 'SECOND_OUTCOME: ${{ steps.second.outcome }}' <<<"$wiring" \
-  && grep -A2 -- '- id: fixes' "$REVIEW" | grep -qF 'run: bash "$RUNNER_TEMP/review-fixes.sh"' \
+  && grep -A4 -- '- id: fixes' "$REVIEW" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"' \
   && ok || no "the fixes step, the second review step or its outcome check is missing from agent-review.yml"
 
 CASE="a pull request whose diff is plain code, a new test and a version bump does not hold"
@@ -295,9 +295,10 @@ scripts=$(cd "$TPL" && for f in review-*.sh; do [[ $f == review-rules.sh ]] || c
 
 CASE="agent-review runs the base branch's review-rules.sh, never the branch's"
 grep -A5 "name: Read the review's rules from the base branch" "$REVIEW" \
-  | grep -qF 'git show "origin/$BASE:.github/agent-runner/review-rules.sh" > "$RUNNER_TEMP/review-rules.sh"' \
+  | grep -qF 'git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$RUNNER_TEMP/review-rules.sh"' \
   && grep -A6 "name: Read the review's rules from the base branch" "$REVIEW" | grep -qF 'bash "$RUNNER_TEMP/review-rules.sh"' \
-  && ok || no "the step does not read review-rules.sh from origin/\$BASE"
+  && ! grep -E 'git (show|cat-file|diff)' "$REVIEW" "$TPL"/review-*.sh | grep -qE '[" ]origin/\$' \
+  && ok || no "the step does not read review-rules.sh from refs/remotes/origin/\$BASE, or a read names origin/\$BASE"
 
 CASE="where the base branch has no holds.py, the branch's copy is not used in its place"
 (cd "$W" && git checkout -q main && git rm -q .github/agent-runner/holds.py && git commit -qm drop && git push -q origin main \
@@ -372,10 +373,10 @@ back="$(cd "$W" && cat docs/agents/review.md .claude/rules/testing.md .claude/ru
   && ok || no "seen: '$seen' gone: '$gone' committed: '$committed' back: '$back' $(cat "$T/imp.log")"
 
 CASE="both reviews run with main's instruction files, and the branch's copies come back after"
-use=$(cat "$REVIEW" "$TPL/review-fixes.sh" | grep -c 'bash "$RUNNER_TEMP/review-base-docs.sh" use')
+use=$(cat "$REVIEW" "$TPL/review-fixes.sh" | grep -cE 'bash "\$(RUNNER_TEMP|here)/review-base-docs.sh" use')
 grep -B3 'bash "$RUNNER_TEMP/review-base-docs.sh" use' "$REVIEW" | grep -q 'id: base-docs' \
-  && [[ "$use" == 2 ]] && grep -q '|| bash "$RUNNER_TEMP/review-base-docs.sh" restore' "$REVIEW" \
-  && grep -A2 '^bash "$RUNNER_TEMP/review-base-docs.sh" restore$' "$TPL/review-fixes.sh" | tail -1 | grep -q 'review-base-docs.sh" use' \
+  && [[ "$use" == 2 ]] && grep -q '|| bash "$REVIEW_SCRIPTS/review-base-docs.sh" restore' "$REVIEW" \
+  && grep -A2 '^bash "$here/review-base-docs.sh" restore$' "$TPL/review-fixes.sh" | tail -1 | grep -q 'review-base-docs.sh" use' \
   && [[ $(grep -c 'CLAUDE.local.md, `.claude/`, `.mcp.json`' "$REVIEW") == 2 ]] \
   && [[ $(grep -c 'runner.temp }}/base-docs.list`; a fix to a listed file is never committed\|runner.temp }}/base-docs.list` (`tr' "$REVIEW") == 2 ]] \
   && grep -A1 "name: Put back the branch's instruction files" "$REVIEW" | grep -q 'if: always()$' \
@@ -391,7 +392,7 @@ CASE="when the branch cannot be compared with main, the swap fails instead of re
 rm -rf "$T/rt2"; mkdir -p "$T/rt2"
 if (cd "$W" && BASE=unrelated RUNNER_TEMP="$T/rt2" bash "$TPL/review-base-docs.sh" use) >>"$T/docs2.log" 2>&1; then
   no "use exited 0: $(cat "$T/docs2.log")"
-elif grep -qF "'origin/unrelated...HEAD']' returned non-zero" "$T/docs2.log" && [[ ! -s "$T/rt2/base-docs.list" ]] \
+elif grep -qF "'refs/remotes/origin/unrelated...HEAD']' returned non-zero" "$T/docs2.log" && [[ ! -s "$T/rt2/base-docs.list" ]] \
   && [[ -z "$(cd "$W" && git status --porcelain)" ]]; then
   ok
 else
@@ -449,12 +450,13 @@ hold_base=$(git -C "$H" rev-parse HEAD)
 mkdir -p "$T/gh" "$T/rt"; printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
 cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 # run_hold <changed files, one per line> [VAR=value...]: what review-hold.sh prints for them (its
-# stderr in $T/hold.err). The runner's own review variables are cleared first.
+# stderr in $T/hold.err). The runner's own review variables are cleared first. It runs from
+# RUNNER_TEMP, as the review does: the script reads holds.py from its own folder.
 run_hold() {
-  printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"
+  printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"; cp "$TPL/review-hold.sh" "$T/rt/"
   (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
     RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
-    HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$TPL/review-hold.sh") 2>"$T/hold.err"
+    HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/rt/review-hold.sh") 2>"$T/hold.err"
 }
 
 CASE="review-hold.sh plans only the Terraform root a pull request changes, and an update does not hold"

@@ -641,12 +641,13 @@ jobs:
       # pull request cannot change the rules that review it: the hold rules (holds.py), the
       # coding standards the reviewer applies and the review's own scripts (review-rules.sh).
       # (This workflow is main's already: a pull request can only stage a workflow, and a staged
-      # agent workflow is always held.)
+      # agent workflow is always held.) Each read names refs/remotes/origin/$BASE, which a tag
+      # called origin/<branch> cannot shadow.
       - name: Read the review's rules from the base branch
         run: |
           set -euo pipefail
-          git fetch -q origin "$BASE"
-          git show "origin/$BASE:.github/agent-runner/review-rules.sh" > "$RUNNER_TEMP/review-rules.sh"
+          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
+          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$RUNNER_TEMP/review-rules.sh"
           bash "$RUNNER_TEMP/review-rules.sh"
 
       - name: Set up Terraform for the plan
@@ -965,13 +966,29 @@ jobs:
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore
+      # The reviewer could write to RUNNER_TEMP, and so to the scripts review-rules.sh put there.
+      # Every script that runs after a reviewer is the base branch's, read again once it stopped
+      # into a new folder, and run from that folder (the step's REVIEW_SCRIPTS).
+      - id: scripts-first
+        name: Read the review's scripts again after the review
+        if: always() && steps.claude.outcome == 'success' && steps.ran.outputs.cause == 'ran'
+        run: |
+          set -euo pipefail
+          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
+          dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
+          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"
+          bash "$dir/review-rules.sh" "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
       # The review's own fixes get a second review on the new head when they change more than
       # REVIEW_FIX_LINES lines of code outside tests and docs (meatgeekv2 #739 changed retry
       # semantics; #758's fix hung the iOS UI test). Auto-merge waits for it: turned off here,
       # back on only when the second review passes and nothing holds.
       - id: fixes
         if: always() && steps.claude.outcome == 'success' && steps.ran.outputs.cause == 'ran'
-        run: bash "$RUNNER_TEMP/review-fixes.sh"
+        env:
+          REVIEW_SCRIPTS: ${{ steps.scripts-first.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"
 
       - id: second
         if: always() && steps.fixes.outputs.second == 'true'
@@ -1087,9 +1104,33 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+      # Read again after the last reviewer (the second, when one ran), for every step below.
+      - id: scripts-after
+        name: Read the review's scripts again after the reviews
+        if: always()
+        run: |
+          set -euo pipefail
+          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
+          dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
+          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"
+          bash "$dir/review-rules.sh" "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      # When the scripts could not be read again, nothing below may let the pull request through:
+      # auto-merge goes off and the owner decides.
+      - name: Hold when the review's scripts could not be read again
+        if: always() && steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome != 'success'
+        run: |
+          gh pr merge "$PR" --repo "$REPO" --disable-auto || true
+          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
+          echo "::error title=Held::The review's scripts could not be read again from $BASE, so its holds could not run"
+          exit 1
+
       - name: Put back the branch's instruction files
         if: always()
-        run: '[[ ! -f "$RUNNER_TEMP/review-base-docs.sh" ]] || bash "$RUNNER_TEMP/review-base-docs.sh" restore'
+        env:
+          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+        run: '[[ ! -f "$REVIEW_SCRIPTS/review-base-docs.sh" ]] || bash "$REVIEW_SCRIPTS/review-base-docs.sh" restore'
 
       # A run must leave the pull request ready for review, or a comment saying why not.
       - name: Check the result
@@ -1098,7 +1139,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: bash "$RUNNER_TEMP/review-result.sh"
+          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"
 
       # The same hold rules, from the code, on the body as the review left it. When one
       # applies: turn auto-merge off if the agent turned it on, and hand a ready pull request
@@ -1107,7 +1149,8 @@ jobs:
         if: always() && steps.ran.outputs.cause == 'ran'
         env:
           SECOND_OUTCOME: ${{ steps.second.outcome }}
-        run: bash "$RUNNER_TEMP/review-enforce.sh"
+          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
 
 ===== .github/workflows/agent-update-branch.yml
 name: Agent update branch

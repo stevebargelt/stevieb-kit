@@ -8,16 +8,20 @@
 # Reads PR, REPO and SECOND_OUTCOME, and what review-hold.sh reads.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. Installed beside the other runner
-# scripts by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
+# read again into a new folder, so the reviewer cannot change it either.
+# Installed beside the other runner scripts by the Kit's
+# runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-install-workflows.
 
 set -euo pipefail
+# The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ "$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)" == OPEN ]] || exit 0
 # A review that skipped the code-review skill holds it, and has its own comment already;
 # the other holds still count, and still get theirs.
 skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
-held=$(bash "$RUNNER_TEMP/review-hold.sh")
+held=$(bash "$here/review-hold.sh")
 reason=$held
 if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
 view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)

@@ -19,8 +19,10 @@
 # names them, NUL-separated.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. Installed beside the other runner
-# scripts by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
+# read again into a new folder, so the reviewer cannot change it either.
+# Installed beside the other runner scripts by the Kit's
+# runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
 
 set -euo pipefail
@@ -32,9 +34,9 @@ exclude="$(git rev-parse --git-path info/exclude)"
 exclude_pattern() { printf '/%s\n' "$(printf '%s' "$1" | sed 's/[][*?\\]/\\&/g; s/ $/\\ /')"; }
 case "$1" in
   use)
-    git fetch -q origin "$BASE"
+    git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
     # NUL-delimited: a quoted path ("caf\303\251/CLAUDE.md") would slip past the match.
-    python3 - "origin/$BASE" > "$list" <<'PY'
+    python3 - "refs/remotes/origin/$BASE" > "$list" <<'PY'
 import os, posixpath, re, subprocess, sys
 ref = sys.argv[1]
 def git(*args):
@@ -77,8 +79,8 @@ PY
       else
         exclude_pattern "$f" >> "$exclude"
       fi
-      if git cat-file -e "origin/$BASE:$f" 2>/dev/null; then
-        mkdir -p "$(dirname "$f")"; git show "origin/$BASE:$f" > "$f"
+      if git cat-file -e "refs/remotes/origin/$BASE:$f" 2>/dev/null; then
+        mkdir -p "$(dirname "$f")"; git show "refs/remotes/origin/$BASE:$f" > "$f"
       else
         rm -f "$f"
       fi

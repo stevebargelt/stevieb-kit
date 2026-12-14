@@ -32,7 +32,9 @@ name: CI
 #     auto-merge rule, large reviewer fixes start a second review on the new head, a run that
 #     leaves a draft comments why (and starts agent-update-branch on a conflict); and every
 #     agent-review.yml step calls its script, which review-rules.sh reads from main and the
-#     installer copies (runners/github-actions/bin/test-review);
+#     installer copies; a one-way door holds; and a reviewer that rewrites the scripts in
+#     RUNNER_TEMP does not decide, because every step after a reviewer runs a copy read again
+#     from main (runners/github-actions/bin/test-review);
 #   - the runner's request-review.sh, against a stand-in `gh`, adds agent-review only when no
 #     agent-review run for the pull request is queued or in progress, its installed copy matches
 #     the template, and the installer and the agent workflows call it

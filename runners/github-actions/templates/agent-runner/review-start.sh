@@ -13,6 +13,8 @@
 # Tested by the Kit's runners/github-actions/bin/test-review.
 
 set -euo pipefail
+# The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
@@ -21,7 +23,7 @@ issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part[[:space:]]+of)[[:
 echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
 # Where the review starts: a second review runs when the review's own commits after it
 # change too much.
-reason=$(bash "$RUNNER_TEMP/review-hold.sh")
+reason=$(bash "$here/review-hold.sh")
 echo "REVIEW_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 # The reviews this run posts are the ones submitted after now.
 echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"

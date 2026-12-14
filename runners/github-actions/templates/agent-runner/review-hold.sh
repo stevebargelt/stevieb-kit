@@ -11,11 +11,15 @@
 # rule that decided) and rule-hold.txt (that rule's hold, if any).
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. Installed beside the other runner
-# scripts by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
+# read again into a new folder, so the reviewer cannot change it either.
+# Installed beside the other runner scripts by the Kit's
+# runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
 
 set -euo pipefail
+# The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
 # It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
@@ -32,8 +36,9 @@ awk 'tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
 # base branch's copy, so a pull request cannot rewrite or delete the rule that decides its own
 # merge (ADR 0006). A base with no copy yet keeps the old rule.
-if git show "origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$RUNNER_TEMP/automerge-rule.sh" 2>/dev/null; then
-  decided=$(bash "$RUNNER_TEMP/automerge-rule.sh")
+rule=$(mktemp "$RUNNER_TEMP/automerge-rule.XXXXXX")
+if git show "refs/remotes/origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$rule" 2>/dev/null; then
+  decided=$(bash "$rule")
 else
   decided="old rule: $BASE has no .github/agent-runner/automerge-rule.sh"$'\n'
   [[ "$AUTOMERGE" == true ]] || decided+="this repository has not opted in to auto-merge"
@@ -59,17 +64,17 @@ held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
 # every action pinned, no agent workflow. A file it cannot read holds.
 staged=$(grep -E '^\.github/staged-workflows/' <<<"$files" || true)
 if [[ -n "$staged" ]]; then
-  git fetch -q origin "$BASE" "$HEAD_REF" 2>/dev/null || { echo "its staged workflows could not be read, so the policy could not decide"; exit 0; }
+  git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" "+refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF" 2>/dev/null || { echo "its staged workflows could not be read, so the policy could not decide"; exit 0; }
   policy=""
   while IFS= read -r f; do
     name=${f##*/}
     # A staged file the branch deleted installs nothing.
-    git cat-file -e "origin/$HEAD_REF:$f" 2>/dev/null || continue
+    git cat-file -e "refs/remotes/origin/$HEAD_REF:$f" 2>/dev/null || continue
     if [[ ! "$name" =~ \.ya?ml$ ]]; then policy+="it stages $f, which is not a workflow file"$'\n'; continue; fi
-    git show "origin/$HEAD_REF:$f" > "$RUNNER_TEMP/staged.yml"
+    git show "refs/remotes/origin/$HEAD_REF:$f" > "$RUNNER_TEMP/staged.yml"
     installed=""
-    if git show "origin/$BASE:.github/workflows/$name" > "$RUNNER_TEMP/installed.yml" 2>/dev/null; then installed="$RUNNER_TEMP/installed.yml"; fi
-    policy+=$(python3 "$RUNNER_TEMP/holds.py" staged-workflow --name "$name" --staged "$RUNNER_TEMP/staged.yml" --installed "$installed" 2>/dev/null \
+    if git show "refs/remotes/origin/$BASE:.github/workflows/$name" > "$RUNNER_TEMP/installed.yml" 2>/dev/null; then installed="$RUNNER_TEMP/installed.yml"; fi
+    policy+=$(python3 "$here/holds.py" staged-workflow --name "$name" --staged "$RUNNER_TEMP/staged.yml" --installed "$installed" 2>/dev/null \
       || echo "the staged-workflow policy could not run on $name")$'\n'
   done <<<"$staged"
   policy=$(grep . <<<"$policy" | head -3 | paste -sd ';' - | sed 's/;/; /g' || true)
@@ -97,8 +102,8 @@ fi
 # Terraform plans that destroy or replace stateful resources, loosened checks.
 if ! gh pr diff "$PR" --repo "$REPO" > "$RUNNER_TEMP/pr.diff" 2>/dev/null; then
   # Too large for the API: the same diff from git.
-  git fetch -q origin "$BASE" "$HEAD_REF" 2>/dev/null \
-    && git diff "origin/$BASE...origin/$HEAD_REF" > "$RUNNER_TEMP/pr.diff" \
+  git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" "+refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF" 2>/dev/null \
+    && git diff "refs/remotes/origin/$BASE...refs/remotes/origin/$HEAD_REF" > "$RUNNER_TEMP/pr.diff" \
     || { echo "its diff could not be read, so nothing checked it"; exit 0; }
 fi
 # Terraform: plan each root the pull request changes and read the plan JSON, not the
@@ -134,7 +139,7 @@ while IFS= read -r d; do
   else grep -qxF "$d" <<<"$(tr ' ' '\n' <<<"${TF_ROOTS:-}")" && continue; fi
   : > "$RUNNER_TEMP/plans/${d//\//_}.failed"
 done < <(grep -E '\.tf$' <<<"$files" | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
-reason=$(python3 "$RUNNER_TEMP/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | head -3 | paste -sd ';' - | sed 's/;/; /g') \
+reason=$(python3 "$here/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | head -3 | paste -sd ';' - | sed 's/;/; /g') \
   || { echo "its hold rules could not run"; exit 0; }
 [[ -z "$reason" ]] || { echo "$reason"; exit 0; }
 # The review's large fixes merge only when their second review passed. That review's own
@@ -149,11 +154,11 @@ if [[ -n "${SECOND_START:-}" ]] \
   echo "the second review of the review's own fixes left auto-merge off (its comment says why)"; exit 0
 fi
 if [[ -n "${SECOND_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
-  fixed=$(python3 "$RUNNER_TEMP/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
+  fixed=$(python3 "$here/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
   (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
 elif [[ -n "${REVIEW_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
   # No second review started (the first review failed or timed out after pushing, or
   # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
-  fixed=$(python3 "$RUNNER_TEMP/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
+  fixed=$(python3 "$here/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
   (( fixed <= REVIEW_FIX_LINES )) || echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"
 fi

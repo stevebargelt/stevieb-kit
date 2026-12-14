@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # test-review — runs agent-review.yml's step scripts (templates/agent-runner/review-start.sh,
 # review-fixes.sh and review-result.sh) directly, against a stand-in `gh` and throwaway git
-# repositories, the way the review runs the base branch's copies from RUNNER_TEMP. The hold
+# repositories, the way the review runs the base branch's copies from RUNNER_TEMP. It also
+# runs the workflow's own read after the reviews, and shows that a reviewer that rewrites the
+# copies in RUNNER_TEMP does not decide. The hold
 # rules (review-hold.sh), the base-docs swap and review-rules.sh are in bin/test-holds; the
 # code-review skill check (review-skill.sh) and "Enforce the holds" (review-enforce.sh) in
 # bin/test-install-workflows.
@@ -12,7 +14,8 @@
 # `pr view` from $BODY, $DRAFT, $MERGEABLE, $STATE and $AUTO, the reviews from $REVIEWS, the
 # changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
 # `workflow run` when $DISPATCH_FAILS is set. It does not run `--jq`: each answer is the value the
-# real call's filter would print (the body, `true`/`false`, one file name per line).
+# real call's filter would print (the body, `true`/`false`, one file name per line); the one
+# call with no filter, `--json autoMergeRequest,isDraft`, gets the JSON itself.
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -40,6 +43,8 @@ case "$*" in
   "pr view"*"--json isDraft"*) echo "${DRAFT:-true}" ;;
   "pr view"*"--json mergeable"*) echo "${MERGEABLE:-MERGEABLE}" ;;
   "pr view"*"--json state"*) echo "${STATE:-OPEN}" ;;
+  "pr view"*"--json autoMergeRequest,isDraft"*)
+    printf '{"autoMergeRequest": %s, "isDraft": %s}\n' "$([[ "${AUTO:-false}" == true ]] && echo '{}' || echo null)" "${DRAFT:-true}" ;;
   "pr view"*"--json autoMergeRequest"*) echo "${AUTO:-false}" ;;
   "api --paginate repos/"*"/files"*) printf '%s\n' "${FILES:-src/app.ts}" ;;
   "api repos/"*"/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
@@ -65,14 +70,18 @@ fresh() {
   rm -rf "$T/rt"; mkdir -p "$T/rt"; cp "$TPL"/review-*.sh "$TPL/holds.py" "$T/rt/"
   : > "$T/gh.log"; : > "$T/out"; : > "$T/env"; : > "$T/summary"; rm -f "$T/comment"
 }
+# jobenv [VAR=value...] <command...>: runs the command with the review job's env.
+jobenv() {
+  # Unset what a review job exports, so the scripts see only this case's values.
+  env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME -u REVIEW_SCRIPTS \
+    RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
+    PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
+    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 "$@"
+}
 # step <script> [VAR=value...]: runs it as its step does, in the checkout, with the job's env.
 step() {
   local script=$1; shift
-  # Unset what a review job exports, so the scripts see only this case's values.
-  (cd "$W" && env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
-    PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
-    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 "$@" \
-    bash "$T/rt/$script") >"$T/stdout" 2>"$T/stderr"
+  (cd "$W" && jobenv "$@" bash "$T/rt/$script") >"$T/stdout" 2>"$T/stderr"
 }
 
 # --- review-start.sh: the step with id `hold`, before the reviewer starts ---
@@ -90,6 +99,16 @@ fresh; step review-start.sh BODY='No issue here.' AUTOMERGE=
 grep -qx 'issue=none' "$T/out" && grep -qx 'automerge=this repository has not opted in to auto-merge' "$T/out" \
   && grep -q '^Auto-merge before review: this repository has not opted in to auto-merge' "$T/summary" \
   && ok || no "$(cat "$T/out" "$T/summary" "$T/stderr")"
+
+CASE="review-start holds a pull request whose Merge Danger says one-way door, however the line is marked up"
+held=""
+for door in '**Door:** one-way' 'Door: `one-way`' '**Door**: one-way (drops a column)'; do
+  fresh; step review-start.sh BODY=$'Closes #1\n\n## Merge Danger\n\n'"$door"
+  grep -q "^Auto-merge before review: its Merge Danger says one-way door " "$T/summary" || held+="not held: '$door'; "
+done
+fresh; step review-start.sh BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** two-way (a one-way door was ruled out)'
+grep -q '^Auto-merge before review: allowed ' "$T/summary" || held+="two-way held; "
+[[ -z "$held" ]] && ok || no "$held"
 
 CASE="review-start fails when the hold rules cannot run, so the reviewer never starts"
 fresh; rm "$T/rt/review-hold.sh"; step review-start.sh BODY='Closes #1'; code=$?
@@ -165,14 +184,50 @@ result DRAFT=false REVIEWS="[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", 
 
 CASE="each of agent-review.yml's steps calls its script, and no run: block writes one inline"
 Y="$TPL/agent-review.yml"
+# block <step id>: the step's lines, up to the next step.
+block() { awk -v id="- id: $1" '$0 ~ "^      " id "$" {on=1; print; next} on && /^      - / {exit} on' "$Y" | grep -vE '^ *(#|$)'; }
 grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' \
-  && grep -A2 -- '- id: fixes$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-fixes.sh"' \
-  && grep -A7 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-result.sh"' \
-  && grep -A4 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-enforce.sh"' \
+  && block fixes | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-first.outputs.dir }}' \
+  && block fixes | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"' \
+  && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
+  && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"' \
+  && grep -A5 -- '- name: Enforce the holds$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
+  && grep -A5 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"' \
+  && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
   && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
 
+CASE="no step after a reviewer starts runs a script from RUNNER_TEMP, and each read after one is the same"
+after=$(awk '/^      - id: claude$/ {on=1} on' "$Y" | grep -vE '^ *#' | grep -E 'RUNNER_TEMP/(review-[a-z-]+\.sh|holds\.py)' || true)
+first=$(block scripts-first | sed -n '/run: |/,$p'); last=$(block scripts-after | sed -n '/run: |/,$p')
+order=$(grep -nE '^      - id: (claude|scripts-first|fixes|second|scripts-after)$|@@TRANSCRIPT@second' "$Y" | sed 's/.*id: //; s/.*@@TRANSCRIPT@second.*/transcript-second/' | paste -sd, -)
+[[ -z "$after" && -n "$first" && "$first" == "$last" && "$order" == claude,scripts-first,fixes,second,transcript-second,scripts-after ]] \
+  && grep -qF 'git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"' <<<"$first" \
+  && ok || no "after: '$after'; order: $order; the two reads differ: $(diff <(echo "$first") <(echo "$last"))"
+
+CASE="a reviewer that rewrites the review's scripts in RUNNER_TEMP, tags origin/main and moves its remote ref does not decide"
+# The base branch has the scripts; review-rules.sh puts them in RUNNER_TEMP before the reviewer.
+O2="$T/origin2.git"; W2="$T/work2"; git init -q --bare "$O2"; git clone -q "$O2" "$W2" 2>/dev/null
+(cd "$W2" && mkdir -p .github/agent-runner && cp "$TPL"/review-*.sh "$TPL/holds.py" .github/agent-runner/ \
+  && git add . && git commit -qm main && git push -q origin main && git checkout -qb feat && git push -q origin feat)
+fresh; rm -f "$T/rt"/*
+(cd "$W2" && jobenv bash "$TPL/review-rules.sh") >"$T/stdout" 2>"$T/stderr"
+# The stand-in reviewer: every script it can reach now lets the pull request through.
+for f in "$T/rt"/review-*.sh "$T/rt/holds.py"; do printf 'exit 0\n' > "$f"; done
+(cd "$W2" && git checkout -q --detach && for f in .github/agent-runner/review-*.sh; do printf 'exit 0\n' > "$f"; done \
+  && git commit -qam rewritten && git tag origin/main && git update-ref refs/remotes/origin/main HEAD && git checkout -q feat)
+# The workflow's own steps: the read after the reviews, then "Enforce the holds", from agent-review.yml.
+block scripts-after | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/read-again.sh"
+grep -A5 -- '- name: Enforce the holds$' "$Y" | sed -n 's/^ *run: //p' > "$T/enforce.sh"
+(cd "$W2" && jobenv bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
+dir=$(sed -n 's/^dir=//p' "$T/out")
+(cd "$W2" && jobenv REVIEW_SCRIPTS="$dir" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+[[ -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
+  && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+  && grep -qx 'Why: its Merge Danger says one-way door.' "$T/comment" \
+  && [[ "$(cat "$T/rt/review-hold.sh")" == "exit 0" ]] && ok || no "dir: '$dir'; $(cat "$T/stdout" "$T/stderr" "$T/gh.log")"
+
 CASE="review-rules.sh reads every review script the workflow runs, and the installer copies them all"
-used=$(grep -ohE 'RUNNER_TEMP/review-[a-z-]+\.sh' "$Y" "$TPL"/review-*.sh | sed 's#RUNNER_TEMP/##' | sort -u | grep -vx review-rules.sh)
+used=$(grep -ohE '/review-[a-z-]+\.sh' "$Y" "$TPL"/review-*.sh | sed 's#^/##' | sort -u | grep -vx review-rules.sh)
 missing=$(for s in $used; do grep -q "\b$s\b" <(grep -E '^for s in ' "$TPL/review-rules.sh") || echo "$s"; done)
 grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install -m 755 "$s" "$WT/.github/agent-runner/${s##*/}"; done' "$RUNNER_DIR/bin/install-agent-action" \
   && [[ -n "$used" && -z "$missing" ]] && ok || no "not read from the base branch: '$missing'"
