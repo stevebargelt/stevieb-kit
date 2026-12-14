@@ -74,6 +74,8 @@ runstep() {
 reset() {
   : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"; rm -f "$T"/*.md "$T/ran.txt"
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
+  # agent.yml's implement job copies the runner's scripts here before the agent runs.
+  rm -rf "$T/agent-runner"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/agent-runner"
   export REPO=o/r DEFAULT_BRANCH=main GITHUB_WORKFLOW_SHA=f00 EXECUTION_FILE=""
   unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY
 }
