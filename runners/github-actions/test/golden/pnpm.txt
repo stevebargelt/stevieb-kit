@@ -2253,7 +2253,8 @@ jobs:
 # An installed workflow first runs on main, not on the pull request: a broken one shows as a red
 # main. The pull request's own linters still read the staged file.
 # Both jobs run none of the pull request's code: they read files with git, move them and push,
-# with .github/agent-runner/staged-copies.sh as the base branch (stale) or main (install) holds it.
+# with .github/agent-runner/staged-copies.sh as the default branch holds it (never the
+# pull request's or its base's copy: an agent can push either).
 # The owner's token is given only to the steps that use it (the stale job's comment, the install's
 # move), never in a job's env: a step added later does not get it.
 #
@@ -2289,14 +2290,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The script comes from the base branch, never the pull request: an agent may change it,
-      # and the ask step below runs it with the owner's token. A base branch without it means this
-      # pull request installs this workflow itself (an agent cannot change .github/workflows/):
-      # the check then passes, saying so, and the install on main still refuses a stale copy.
-      - name: Read the staged-copy script from the base branch
+      # The script comes from the default branch, never the pull request nor its base: an agent
+      # may change either (a pull request chooses its base, and an agent can push a branch that
+      # rewrites the script), and the ask step below runs it with the owner's token. A default
+      # branch without it means this pull request installs this workflow itself (an agent cannot
+      # change .github/workflows/): the check then passes, saying so, and the install on main
+      # still refuses a stale copy.
+      - name: Read the staged-copy script from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          git show "origin/${BASE_REF}:.github/agent-runner/staged-copies.sh" > "$RUNNER_TEMP/staged-copies.sh"
-          || echo 'echo "no staged-copies.sh on the base branch: this pull request installs it, nothing to check"'
+          git show "origin/${DEFAULT_BRANCH}:.github/agent-runner/staged-copies.sh" > "$RUNNER_TEMP/staged-copies.sh"
+          || echo 'echo "no staged-copies.sh on the default branch: this pull request installs it, nothing to check"'
           > "$RUNNER_TEMP/staged-copies.sh"
 
       - name: Check the staged workflows are not stale
