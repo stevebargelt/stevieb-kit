@@ -2,16 +2,16 @@
 # not-reviewed.sh — agent-review.yml's failure when Claude did not review (CAUSE from
 # agent-ran.sh is not `ran`): the run fails, so the pull request never looks reviewed, and says on
 # it why and what happens next. A branch made before a runner update changed the workflow on the
-# default branch runs the older copy, which the action refuses (Kit #103): it starts
-# agent-update-branch, which merges the default branch in and adds agent-review, which runs the
-# review again from the new copy. Once per head commit: the same head skipping again for being
-# behind means the update did not land, so it asks the owner instead.
+# default branch runs the older copy, which the action refuses (Kit #103): for that cause
+# (`behind`) it starts agent-update-branch, which merges the default branch in and adds
+# agent-review, which runs the review again from the new copy. Once per head commit: the same head
+# skipping again for being behind means the update did not land, so it asks the owner instead.
 #
 #   bash "$RUNNER_TEMP/after-agent/not-reviewed.sh"
 #
 # Read from the default branch on GitHub once the agent has run, not by review-rules.sh: it must
 # still comment when review-rules.sh failed, which is when the base branch lacks the review's scripts.
-# Environment: REPO, PR, CAUSE, WHY, HEAD_SHA, DEFAULT_BRANCH, RUN_URL, UPDATE_URL, RUNNER_TEMP.
+# Environment: GH_TOKEN, REPO, PR, CAUSE, WHY, HEAD_SHA, DEFAULT_BRANCH, RUN_URL, UPDATE_URL, RUNNER_TEMP.
 # Always exits 1. Tested by the Kit's runners/github-actions/bin/test-agent-ran.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
