@@ -27,6 +27,13 @@ name: CI
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
 #     review reads its rules, its own scripts and the instruction files the pull request
 #     changes from main (runners/github-actions/bin/test-holds);
+#   - the same hold rules, and the automerge rule, pass on macOS too (the `macos` job below): an app's
+#     review runs there for iOS work, under BSD sed, grep and awk, and a hold rule those tools refuse
+#     must hold, never let the change through (the Kit's issue #195). The same job runs the
+#     installer's dry runs there, under BSD sed and a locale-ordered sort: they match their golden
+#     files, the app facts agree with what the installer renders, and the installer parses under
+#     macOS's own bash 3.2 (the Kit's issue #192; test-install-dry-run). It is not the required
+#     check, so a red `macos` job does not stop a merge: it shows on the pull request and on main;
 #   - the review's step scripts (review-start.sh, review-fixes.sh, review-result.sh), run directly
 #     against a stand-in `gh` and throwaway repositories: the hold step names the issue and the
 #     auto-merge rule, large reviewer fixes start a second review on the new head, a run that
@@ -71,11 +78,6 @@ name: CI
 #     request (the #128/#130 case among them), lets one through with no match or with every
 #     candidate named on a `Not a duplicate of:` line, refuses when `gh` fails, and leaves other
 #     commands alone (hooks/test-check-duplicate-issue);
-#
-# Not part of `check`: the `app-facts-macos` job runs the installer's dry runs on macOS, under BSD
-# sed and a locale-ordered sort: they match their golden files there, and the app facts agree with
-# what the installer renders (runners/github-actions/bin/test-install-dry-run, which runs
-# bin/test-app-facts).
 on:
   push:
     branches: [main]
@@ -161,13 +163,13 @@ jobs:
           npx playwright install --with-deps chromium
           ./live-proof
 
-  # The installer's dry runs and the app facts test on macOS (the Kit's #192): the installer runs on
+  # The review's hold rules under macOS's BSD tools, where an app's review runs for iOS work, and
+  # the installer's dry runs and the app facts test there (the Kit's #192): the installer runs on
   # the owner's Mac, under BSD sed and a locale-ordered sort, so its output must match the golden
-  # files and agree with app facts there too. A job of its own, so `check` stays the one required
-  # check. The hosted image has only bash 3.2 and Homebrew's Python without PyYAML, and the tests
-  # put Homebrew's folders first on their PATH, so the job installs a current bash with Homebrew
-  # and PyYAML into each python3 the tests can find.
-  app-facts-macos:
+  # files and agree with app facts there too. The hosted image has only bash 3.2 and Homebrew's
+  # Python without PyYAML, and the tests put Homebrew's folders first on their PATH, so the job
+  # installs a current bash with Homebrew and PyYAML into each python3 the tests can find.
+  macos:
     runs-on: macos-latest
     timeout-minutes: 15
     env:
@@ -197,8 +199,12 @@ jobs:
           # the tests run it, so a package only in the user's site does not count.
           py="$(PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH" command -v python3)"
           "$py" -I -c 'import yaml; print("PyYAML", yaml.__version__, "for", "'"$py"'")'
+      - name: hold rules test (macOS)
+        run: runners/github-actions/bin/test-holds
+      - name: automerge-rule test (macOS)
+        run: runners/github-actions/bin/test-automerge-rule
       # The dry runs on macOS, which run the app facts test (bin/test-app-facts) too.
-      - name: Installer dry runs and app facts test
+      - name: Installer dry runs and app facts test (macOS)
         run: |
           bash --version | head -1
           runners/github-actions/bin/test-install-dry-run
