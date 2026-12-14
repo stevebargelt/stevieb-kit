@@ -285,11 +285,12 @@ EOF
   SETUP+="$NOTES_STEP"$'\n\n'
 fi
 
-# Paths whose changes always wait for the owner (agent-review.yml): workflows and staged
-# workflows (agent-install-workflows.yml). Terraform and migrations are not held by path: the
-# review holds them only on a one-way door, from the plan JSON and the SQL
-# (templates/agent-runner/holds.py, the Kit's docs/adr/0006).
-HOLD='^\.github/workflows/|^\.github/staged-workflows/'
+# Paths whose changes always wait for the owner (agent-review.yml): workflows, which no agent
+# may push. A staged workflow (agent-install-workflows.yml) is not held by path: the review holds
+# it only when it fails the staged-workflow policy (templates/agent-runner/holds.py, the Kit's
+# docs/adr/0004). Terraform and migrations are not held by path either: the review holds them
+# only on a one-way door, from the plan JSON and the SQL (holds.py, the Kit's docs/adr/0006).
+HOLD='^\.github/workflows/'
 # The app's Terraform roots, which the review plans when a pull request changes them: every
 # folder with a .tf file that is not a module (under modules/), "." for the repository's top.
 TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | grep -vE '(^|/)modules/' | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u | paste -sd' ' - || true)"
@@ -797,7 +798,7 @@ else
 - \`agent-settings-check.yml\`: each Monday, compares this repository's settings (auto-merge allowed, branch protection and its required checks, the runner's labels, the verify variables) with what the installer sets, and files or updates one \`ready-for-human\` issue, \`Agent runner settings drifted\`, listing each difference and the command that fixes it.
 - \`agent-verify-upkeep.yml\`: where the app has a verify skill (\`.claude/skills/verify-*/\`), each Sunday when the app changed since its last upkeep, or a merged pull request found map drift, an agent runs pstack's \`maintain-verification-skill\` and opens one draft pull request staging the corrections it proved under \`.github/staged-skills/\`.
 $(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commits proven on dev. After each dev deploy the standing suite (the \`DEV_PROOF_COMMAND\` variable) and the [dev] checks record \`dev-proven\` on the commit; the newest proven commit is promoted with the prod environment's \`PROMOTE_COMMAND\`. A one-way door waits for the owner's \`approve\`; a red dev freezes promotion and, after 4 hours, opens a revert. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret and a \`prod\` environment."; fi)
-- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\` or \`.claude/\`, so it stages a workflow under \`.github/staged-workflows/\` and a skill under \`.github/staged-skills/\`. A pull request staging a workflow is held for the owner; merging moves each staged copy into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
+- \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\` or \`.claude/\`, so it stages a workflow under \`.github/staged-workflows/\` and a skill under \`.github/staged-skills/\`. A pull request staging a workflow merges itself after review when the staged file passes the staged-workflow policy (\`holds.py staged-workflow\`: no new secret, no wider permissions, no risky trigger, every action pinned, no agent workflow), and is held, naming the rule, when it fails; merging moves each staged copy into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
     [[ -z "$VERCEL_JSON" ]] || body+=$'\n\n'"- \`agent-vercel-preview.yml\`: a pull request that changes the web app gets a Vercel preview, deployed by a job in the \`vercel-preview\` environment, which alone holds the Vercel token. The job comments the preview's URL on the pull request, and the agent proves web changes against it. Needs that environment's secret and variables: see the note below."

@@ -367,18 +367,24 @@ dev git checkout -q -b other main; printf 'o\n' > "$DEV/other.txt"; dev git comm
 : > "$T/gh.log"; : > "$T/comments"; check other
 [[ $RC -eq 0 && ! -s "$T/comments" ]] && ok || no "exit $RC, wanted 0"
 
-# --- The hold: an agent's pull request that stages a workflow never auto-merges ---
+# --- The hold: an installed workflow by path; a staged one when the policy cannot pass it ---
+# (The policy's rules themselves: bin/test-holds.)
 
 HOLD_PATHS=$(ruby -e 'puts File.read(ARGV[0])[/^HOLD=\x27([^\x27]*)\x27/, 1]' "$HOME_REPO/bin/install-agent-action")
-CASE="agent-review holds a pull request that stages a workflow from auto-merge"
+CASE="agent-review holds a pull request that changes an installed workflow from auto-merge"
 : > "$T/step.log"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
-[[ "$reason" == "it changes $ST/ci.yml" ]] && ok || no "reason: '$reason'"
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$WF/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+[[ "$reason" == "it changes $WF/ci.yml" ]] && ok || no "reason: '$reason'"
+
+CASE="agent-review holds a staged workflow the policy cannot read, rather than let it merge"
+reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+[[ "$reason" == "its staged workflows could not be read, so the policy could not decide" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 # --- The iOS hold: a change to iOS source waits for the owner until a simulator proves it ---
@@ -574,7 +580,7 @@ enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped" "$T/body.md"
   [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-    GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
+    GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \
     bash "$T/enforce.sh" >/dev/null 2>>"$T/step.log")
 }
@@ -593,9 +599,9 @@ enforce "" '{"autoMergeRequest": {}, "isDraft": false}'
   && ok || no "$(cat "$T/gh.log" "$T/summary")"
 
 CASE="agent-review's Enforce step, on a review that skipped the skill and another hold: both reasons, and the hold comment"
-enforce "no Standards/Spec sections" '{"autoMergeRequest": null, "isDraft": false}' "$ST/ci.yml"
+enforce "no Standards/Spec sections" '{"autoMergeRequest": null, "isDraft": false}' "$WF/ci.yml"
 grep -q '^Auto-merge after review: the review skipped the code-review skill (no Standards/Spec sections); it changes ' "$T/summary" \
-  && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $ST/ci.yml" "$T/hold.md" \
+  && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
 exit $FAILED
