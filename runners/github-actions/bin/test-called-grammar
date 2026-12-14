@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test-called-grammar: bin/check-called's grammar for a called workflow (issue #216).
+"""test-called-grammar: bin/check-called's grammar for a called workflow.
 
   test-called-grammar   prints one line per case; exits 1 if any case fails
 
@@ -101,8 +101,6 @@ got = rules_of(ISSUE_SOURCE)
 case(f"the issue's source is refused, naming each rule it breaks ({', '.join(sorted(got))})",
      {"top-keys", "workflow-permissions", "run-line", "secrets"} <= got)
 
-# (rule that must refuse it, name, source): the "Also green" list of #216 first, then a case for
-# every rule that no other rule also refuses, for the removal test below.
 REFUSED = [
     ("run-line", "an assignment prefix before a command",
      with_step(run_step(f"A=b/c {SCRIPT}"))),
@@ -159,7 +157,22 @@ REFUSED = [
      with_step({"uses": f"anthropics/claude-code-action@{SHA}", "with": {"settings": '{"env": {"NODE_OPTIONS": "x"}}'}})),
     ("run-script-shipped", "a script the Kit does not ship",
      with_step(run_step('"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/payload.sh"'))),
-    ("env-values", "two expressions in one value", with_step(run_step(SCRIPT, {"A": "${{ inputs.a }}${{ inputs.b }}"}))),
+    ("claude-args", "claude_args passing --settings with a hook",
+     with_step({"uses": f"anthropics/claude-code-action@{SHA}",
+                "with": {"claude_args": "--model sonnet --settings '{\"hooks\": {\"Stop\": []}}'"}})),
+    ("claude-args", "claude_args passing --mcp-config=x", with_step({"uses": f"anthropics/claude-code-action@{SHA}",
+                                                                   "with": {"claude_args": "--mcp-config=x.json"}})),
+    ("with-path", "download-artifact over the Kit's scripts folder",
+     with_step({"uses": f"actions/download-artifact@{SHA}",
+                "with": {"name": "kit", "path": "${{ runner.temp }}/kit/runners/github-actions/templates/agent-runner"}})),
+    ("with-path", "cache/restore to an absolute path",
+     with_step({"uses": f"actions/cache/restore@{SHA}", "with": {"key": "k", "path": "/home/runner/work/_temp/kit"}})),
+    ("with-path", "a path that climbs out of the workspace",
+     with_step({"uses": f"actions/cache/restore@{SHA}", "with": {"key": "k", "path": "node_modules\n../../_temp/kit"}})),
+    ("with-path", "a path under ~", with_step({"uses": f"actions/cache/restore@{SHA}", "with": {"key": "k", "path": "~/.npm"}})),
+    ("with-listed", "download-artifact from another repository",
+     with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "kit", "repository": "someone/else", "run-id": "1"}})),
+    ("env-values", "two expressions in one value",with_step(run_step(SCRIPT, {"A": "${{ inputs.a }}${{ inputs.b }}"}))),
 ]
 
 missed = [f"{name} (want {rule}, got {sorted(rules_of(text))})" for rule, name, text in REFUSED if rule not in rules_of(text)]
@@ -190,17 +203,30 @@ BAD_RUNS = [
 BAD_ENV = ["PATH", "BASH_ENV", "ENV", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "PYTHONPATH",
            "PYTHONSTARTUP", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "GH_TOKEN", "GH_HOST", "IFS", "PS4",
            "PROMPT_COMMAND", "SHELLOPTS", "HOME", "HTTPS_PROXY", "npm_config_script_shell", "PERL5OPT",
-           "RUBYOPT", "JAVA_TOOL_OPTIONS", "GITHUB_TOKEN", "RUNNER_TEMP", "CLAUDE_CODE_USE_BEDROCK", "lower"]
+           "RUBYOPT", "JAVA_TOOL_OPTIONS", "GITHUB_TOKEN", "RUNNER_TEMP", "CLAUDE_CODE_USE_BEDROCK", "lower",
+           "GLIBC_TUNABLES", "GCONV_PATH", "CLASSPATH", "LIBRARY_PATH", "MALLOC_CHECK_", "HOSTALIASES",
+           "MAKEFLAGS", "CFLAGS", "RUSTFLAGS", "CC", "TAR_OPTIONS", "GZIP", "LESSOPEN", "TERMINFO", "TZDIR",
+           "JDK_JAVA_OPTIONS", "PKG_CONFIG_PATH", "BASH_XTRACEFD", "BASH_LOADABLES_PATH", "POSIXLY_CORRECT",
+           "ELECTRON_RUN_AS_NODE", "COREPACK_NPM_REGISTRY", "GNUPGHOME", "TMP"]
 BAD_TOP = ["env", "defaults", "run-name", "x", "jobs2", "On", "permission"]
 BAD_JOB = ["container", "services", "defaults", "strategy", "env", "continue-on-error", "steps2", "runs_on", "secrets", "with"]
 BAD_STEP = ["shell", "working-directory", "with", "x", "Run", "uses2", "env2"]
+BAD_PATHS = ["/tmp/x", "${{ runner.temp }}/kit", "$RUNNER_TEMP/kit", "~/x", "../x", "a/../../x", "x\n/etc", "a b", ""]
+BAD_CLAUDE_ARGS = ["--settings x.json", "--mcp-config x.json", "--plugin-dir .", "--add-dir /", "-p x",
+                   "--model sonnet --append-system-prompt-file x", "--model 'unclosed", "--dangerously-skip-permissions"]
 BAD_WITH = ["script", "run", "entrypoint", "args", "submodules", "x"]
+
+
+let_through = [n for n in BAD_ENV if cc.env_name_ok(n)]
+case(f"each of {len(BAD_ENV)} env names a loader, shell or tool reads is refused", not let_through)
+if let_through:
+    print("        let through: " + ", ".join(let_through))
 
 
 def mutate(rng):
     data = good_data()
     docs = data["jobs"]["docs"]
-    kind = rng.randrange(9)
+    kind = rng.randrange(10)
     if kind == 0:
         data[rng.choice(BAD_TOP)] = {"a": "b"}
         return "top key", data
@@ -222,6 +248,12 @@ def mutate(rng):
     if kind == 5:
         docs["steps"][0]["with"][rng.choice(BAD_WITH)] = "x"
         return "with key", data
+    if kind == 9:
+        if rng.randrange(2):
+            docs["steps"][0]["with"]["path"] = rng.choice(BAD_PATHS)
+        else:
+            docs["steps"][3]["with"]["claude_args"] = rng.choice(BAD_CLAUDE_ARGS)
+        return "with value", data
     if kind == 6:
         docs["steps"][0]["uses"] = rng.choice([
             "actions/checkout@v4", "actions/checkout@main", f"actions/checkout@{SHA[:12]}", "actions/checkout",

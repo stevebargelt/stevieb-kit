@@ -6,7 +6,7 @@
 prints one line per rule broken, each naming its rule in brackets, and exits 1, or prints what it
 read and exits 0. A called workflow (DIR/*.yml under --called, default
 runners/github-actions/called) matches a grammar, and anything outside it is refused: RULES below
-are the grammar, one named rule each, and bin/test-check-called removes each in turn.
+are the grammar, one named rule each, and bin/test-called-grammar removes each in turn.
 
   - top level: name, on (workflow_call alone, with its inputs and secrets), permissions
     (required, never write-all), concurrency, jobs;
@@ -14,7 +14,8 @@ are the grammar, one named rule each, and bin/test-check-called removes each in 
     concurrency, environment (one of ENVIRONMENTS), outputs, steps; or a call of another of the
     Kit's called workflows by path (./.github/workflows/called-<name>.yml);
   - a step: a uses: step (an action in ACTIONS, at a full commit SHA, given only that action's
-    inputs, never script, run or entrypoint), or a run: step of one line,
+    inputs, never script, run or entrypoint, a path only inside the workspace, and
+    claude-code-action's claude_args only CLAUDE_ARGS_FLAGS), or a run: step of one line,
     "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
@@ -33,6 +34,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,8 +71,7 @@ ACTIONS = {
     "actions/cache/save": ("key", "path"),
     "actions/upload-artifact": ("name", "path", "retention-days", "if-no-files-found", "overwrite",
                                 "include-hidden-files"),
-    "actions/download-artifact": ("name", "path", "pattern", "merge-multiple", "run-id", "github-token",
-                                  "repository"),
+    "actions/download-artifact": ("name", "path", "pattern", "merge-multiple"),
     "anthropics/claude-code-action": ("prompt", "claude_args", "settings", "anthropic_api_key",
                                       "claude_code_oauth_token", "github_token", "use_bedrock",
                                       "allowed_bots", "track_progress", "additional_permissions",
@@ -80,6 +81,9 @@ ACTIONS = {
     "hashicorp/setup-terraform": ("terraform_version", "terraform_wrapper"),
 }
 CLAUDE_SETTINGS_KEYS = ("env", "permissions", "model", "enabledPlugins", "extraKnownMarketplaces")
+CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
+                     "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose")
+WORKSPACE_PATH = re.compile(r"!?(?!/)(?!~)[A-Za-z0-9_.*/-]+")
 
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 ENV_NEVER = re.compile(
@@ -88,7 +92,10 @@ ENV_NEVER = re.compile(
     r"|(LD|DYLD|NODE|NPM|YARN|PNPM|BUN|DENO|PYTHON|PIP|UV|PERL|PERL5|RUBY|GEM|BUNDLE|JAVA|GIT|GH|GITHUB"
     r"|RUNNER|ACTIONS|SSH|SSL|OPENSSL|CURL|LC|TF_CLI|TF_PLUGIN|DOCKER|XDG|SUDO|CLAUDE|ANTHROPIC|AWS|AZURE"
     r"|ARM|GOOGLE|CLOUDSDK|KUBE|HELM|CARGO|RUSTUP|GO|DOTNET|NUGET|MAVEN|GRADLE)_?[A-Z0-9_]*"
-    r"|PYTHON[A-Z0-9_]*|[A-Z0-9_]*_PROXY")
+    r"|(GLIBC|MALLOC|GCONV|TERMINFO|LESS|HIST|MAKE|TAR|GZIP|BZIP2|XZ|ZSTD|RUSTC|RUSTDOC|TZ)_?[A-Z0-9_]*"
+    r"|(BASH|ELECTRON|COREPACK|GNUPG|GPG|JDK|PKG_CONFIG)_?[A-Z0-9_]*"
+    r"|MFLAGS|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|CC|CXX|CPP|LD|AR|AS|NM|RANLIB|POSIXLY_CORRECT|TMP|TEMP|MAIL"
+    r"|PYTHON[A-Z0-9_]*|[A-Z0-9_]*_PROXY|[A-Z0-9_]*PATH|[A-Z0-9_]*FLAGS|[A-Z0-9_]*_OPTIONS?")
 ONE_EXPRESSION = re.compile(r"\$\{\{(?:(?!\}\}).)*\}\}", re.S)
 SECRET_NAMED = re.compile(r"\bsecrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
 SCOPES = set(holds.SCOPES)
@@ -292,6 +299,35 @@ def rule_claude_settings(c):
     return out
 
 
+def rule_claude_args(c):
+    out = []
+    for label, s in steps(c.data):
+        if not (isinstance(s, dict) and action_of(s.get("uses")) == "anthropics/claude-code-action"
+                and isinstance(s.get("with"), dict) and "claude_args" in s["with"]):
+            continue
+        try:
+            words = shlex.split(str(s["with"]["claude_args"]))
+        except ValueError:
+            out.append(f"{label}'s claude_args cannot be read as words")
+            continue
+        bad = sorted({w.split("=", 1)[0] for w in words if w.startswith("-") and w.split("=", 1)[0] not in CLAUDE_ARGS_FLAGS})
+        if bad:
+            out.append(f"{label}'s claude_args pass {', '.join(bad)}; only {', '.join(CLAUDE_ARGS_FLAGS)}")
+    return out
+
+
+def rule_with_path(c):
+    out = []
+    for label, s in steps(c.data):
+        if not (isinstance(s, dict) and "uses" in s and isinstance(s.get("with"), dict) and "path" in s["with"]):
+            continue
+        lines = [l.strip() for l in str(s["with"]["path"]).splitlines() if l.strip()]
+        bad = [l for l in lines if not WORKSPACE_PATH.fullmatch(l) or ".." in l.split("/")]
+        if bad or not lines:
+            out.append(f"{label} gives path {', '.join(bad) or 'nothing'}; a path is relative to the workspace, with no .., ~, $ or ${{{{ }}}}")
+    return out
+
+
 def rule_run_line(c):
     out = []
     for label, s in steps(c.data):
@@ -388,6 +424,8 @@ RULES = {
     "with-never": rule_with_never,
     "with-listed": rule_with_listed,
     "claude-settings": rule_claude_settings,
+    "claude-args": rule_claude_args,
+    "with-path": rule_with_path,
     "run-line": rule_run_line,
     "run-script-shipped": rule_run_script_shipped,
     "env-names": rule_env_names,
