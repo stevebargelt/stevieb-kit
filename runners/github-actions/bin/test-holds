@@ -415,7 +415,6 @@ cat > "$S/gh" <<'GH'
 case "$*" in
   "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
   "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
-  "pr view"*"--json autoMergeRequest"*) echo "${GH_AUTO:-false}" ;;
   "pr diff"*) cat "$GH_DIR/diff" ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
@@ -478,18 +477,21 @@ CASE="hold.sh holds large fixes from a first review that no second review follow
 out=$(run_hold fix.ts REVIEW_START="$hold_base")
 [[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
 
-CASE="hold.sh does not hold 60 lines of first-review fixes once a second review passed and turned auto-merge on"
-out=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success GH_AUTO=true)
+CASE="hold.sh does not hold 60 lines of first-review fixes once a second review found them clean"
+echo clean > "$T/rt/second-review-clean"
+out=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success)
 [[ -z "$out" ]] && ok || no "$out"
 
-CASE="hold.sh holds when the second review did not finish, or left auto-merge off"
-a=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=failure GH_AUTO=true)
-b=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success GH_AUTO=false)
+CASE="hold.sh holds when the second review did not finish, or did not write its clean file"
+a=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=failure)
+rm -f "$T/rt/second-review-clean"
+b=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success)
 [[ "$a" == "the second review of the review's own fixes did not finish (failure)" \
-  && "$b" == "the second review of the review's own fixes left auto-merge off (its comment says why)" ]] && ok || no "$a / $b"
+  && "$b" == "the second review of the review's own fixes did not find them clean (its comment says why)" ]] && ok || no "$a / $b"
 
-CASE="the first reviewer leaves auto-merge off when its fixes need a second review"
-grep -q 'holds.py fix-lines ${{ env.REVIEW_START }} FETCH_HEAD' "$REVIEW" && ok || no "the prompt does not count the fixes before auto-merge"
+CASE="the second reviewer writes the clean file only when its fixes are clean, and the fixes step clears it first"
+grep -q 'echo clean > ${{ runner.temp }}/second-review-clean' "$REVIEW" \
+  && grep -q 'rm -f "$RUNNER_TEMP/second-review-clean"' "$REVIEW" && ok || no "the prompt or the fixes step is missing the clean file"
 
 CASE="the reviewer is told to read the coding standards from the base branch's copies"
 grep -q 'Read the standards from `${{ runner.temp }}/rules/`' "$REVIEW" && ok || no "the prompt does not point at runner.temp/rules"
@@ -797,5 +799,220 @@ nothing="main has no .github/agent-runner/kit-runner-holds.py and kit-runner-fil
 CASE="the Kit's review still holds its installed and staged workflows by path"
 out=$(run_kit_hold .github/staged-workflows/ci.yml "$(edit .github/staged-workflows/ci.yml a b)")
 [[ "$out" == "it changes .github/staged-workflows/ci.yml" ]] && ok || no "$out"
+
+# --- Merging is the workflow's, never the agent's (the Kit's issue #188, meatgeekv2 #961) ---
+
+# heredoc <file>: the script the "Write the hold rules" step writes to $RUNNER_TEMP/<file>.
+heredoc() {
+  awk -v f="$1" 'index($0, "cat > \"$RUNNER_TEMP/" f "\" <<") {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' "$REVIEW"
+}
+# step_run <step name>: the run script of the template's step with that name.
+step_run() {
+  awk -v name="$1" 'index($0, "- name: " name) == 7 {found=1; next}
+    found && !on && /^        run: \|$/ {on=1; next}
+    on && /^[[:space:]]*$/ {print ""; next}
+    on && !/^          / {exit}
+    on {sub(/^          /, ""); print}' "$REVIEW"
+}
+heredoc no-merge.sh > "$T/rt/no-merge.sh"; heredoc review-skill.sh > "$T/review-skill.sh"; cp "$T/hold.sh" "$T/rt/hold.sh"
+step_run "Enforce the holds" > "$T/enforce.sh"; step_run "Merge when nothing holds" > "$T/merge.sh"
+# guard <command>: the hook's exit code for that Bash command (2 refuses it).
+guard() { jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$T/rt/no-merge.sh" 2>/dev/null; echo $?; }
+
+CASE="the merge guard refuses the spellings of a merge or auto-merge it knows"
+let_through=""
+for c in 'gh pr merge 961 --auto --squash' 'gh pr merge --squash 961' 'cd x && GH_TOKEN=t gh  pr  merge 961' \
+         'bash -c "gh pr merge 961 --auto"' "gh alias set m 'pr merge' && gh m 961" \
+         'gh api -X PUT repos/o/r/pulls/961/merge' 'curl -X PUT https://api.github.com/repos/o/r/pulls/961/merge' \
+         'gh api repos/o/r/merges -f base=main -f head=feat' \
+         'gh api graphql -f query="mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }"' \
+         'gh api graphql -f query="mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"' \
+         'gh api graphql -f query="mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"'; do
+  [[ "$(guard "$c")" == 2 ]] || let_through+=" [$c]"
+done
+[[ -z "$let_through" ]] && ok || no "let through:$let_through"
+
+CASE="the merge guard refuses gh pr with flags before merge, and a quoted merge"
+let_through=""
+for c in 'gh pr --repo o/r merge 1 --auto' 'gh pr -R o/r merge 1' 'gh pr --repo=o/r merge 1' 'gh pr "merge" 1 --auto' \
+         "gh pr 'merge' 1" 'gh pr me""rge 1' 'gh pr \merge 1' 'gh --repo o/r pr merge 1'; do
+  [[ "$(guard "$c")" == 2 ]] || let_through+=" [$c]"
+done
+[[ -z "$let_through" ]] && ok || no "let through:$let_through"
+
+CASE="the merge guard refuses a git push to the base branch, main or master, and lets a push to the pull request's branch through"
+let_through=""; refused=""
+for c in 'git push origin HEAD:main' 'git push origin main' 'git push -f origin +HEAD:refs/heads/main' 'git -C . push origin feat:main' \
+         'git push origin HEAD:"main"' 'cd x && git push origin HEAD:master'; do
+  [[ "$(guard "$c")" == 2 ]] || let_through+=" [$c]"
+done
+for c in 'git push' 'git push origin HEAD:feat' 'git push origin feat' 'git push origin HEAD:main-fix' 'git push -u origin agent/1-main' \
+         'git push origin feat && git log origin/main'; do
+  [[ "$(guard "$c")" == 0 ]] || refused+=" [$c]"
+done
+develop=$(jq -n '{tool_name: "Bash", tool_input: {command: "git push origin HEAD:develop"}}' | BASE=develop bash "$T/rt/no-merge.sh" 2>/dev/null; echo $?)
+[[ -z "$let_through" && -z "$refused" && "$develop" == 2 ]] && ok || no "let through:$let_through; refused:$refused; push to the base develop: exit $develop"
+
+CASE="the merge guard lets the review's own commands through"
+refused=""
+for c in 'gh pr ready 961' 'gh api repos/o/r/pulls/961/reviews --method POST --input review.json' 'git merge origin/main' \
+         'git fetch -q origin feat && python3 holds.py fix-lines a FETCH_HEAD' '.github/agent-runner/wait-checks.sh 961' \
+         'gh pr view 961 --json mergeable' 'gh pr comment 961 --body-file c.md' 'echo clean > /tmp/second-review-clean' \
+         'echo clean > /tmp/first-review-clean' 'gh pr comment 961 --body "the workflow will merge it"' 'gh pr view 961 --json state,mergedBy'; do
+  [[ "$(guard "$c")" == 0 ]] || refused+=" [$c]"
+done
+[[ -z "$refused" ]] && ok || no "refused:$refused"
+
+CASE="the merge guard refuses a command it cannot read"
+[[ "$(printf 'not json' | bash "$T/rt/no-merge.sh" 2>/dev/null; echo $?)" == 2 ]] && ok || no "unreadable input let through"
+
+CASE="both agent steps run the merge guard on Bash, and no prompt tells the agent to merge"
+hooks=$(grep -c '"hooks": {"PreToolUse": \[{"matcher": "Bash", "hooks": \[{"type": "command", "command": "bash ${{ runner.temp }}/no-merge.sh"}\]}\]}' "$REVIEW")
+actions=$(grep -c 'uses: anthropics/claude-code-action@' "$REVIEW")
+prompts=$(awk '/^ *prompt: \|$/ {on=1; next} on && /^      - / {on=0} on' "$REVIEW")
+merges=$(grep -cE 'gh pr merge [^ ]* *--auto|--auto --squash' <<<"$prompts" || true)
+[[ "$hooks" == 2 && "$actions" == 2 && "$merges" == 0 ]] && ok || no "steps with the hook: $hooks of $actions; prompts telling it to merge: $merges"
+
+CASE="the only auto-merge in agent-review is the workflow's own step, after the holds are enforced"
+auto=$(grep -nE 'gh pr merge .*--auto( |$)' "$REVIEW" | grep -v -- '--disable-auto' || true)
+enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
+merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
+[[ $(wc -l <<<"$auto") == 1 && "$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
+   && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at && ${auto%%:*} -gt merge_at ]] \
+  && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
+
+# A pull request in memory: gh stub over $M (state, draft, reviews, what was posted).
+unset GH_TOKEN; export M="$T/merge"; S2="$T/stub2"; mkdir -p "$M" "$S2"
+cat > "$S2/gh" <<'GH'
+#!/usr/bin/env bash
+echo "${GH_TOKEN:-} $*" >> "$M/log"   # the test clears GH_TOKEN: only the merge step's App token shows
+case "$*" in
+  "pr merge"*"--disable-auto"*) ;;
+  "pr merge"*) echo MERGED > "$M/state"; echo claude > "$M/by" ;;
+  "pr view"*"--json state,mergedBy"*) echo "$(cat "$M/state") $(cat "$M/by" 2>/dev/null)" ;;
+  "pr view"*"--json state"*) cat "$M/state" ;;
+  "pr view"*"--json headRefOid"*) echo "$HEAD_OID" ;;
+  "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
+  "pr view"*"--json autoMergeRequest,isDraft"*) printf '{"autoMergeRequest":null,"isDraft":%s}\n' "$(cat "$M/draft")" ;;
+  "api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
+  "api repos/"*"/reviews"*) cat "$M/reviews.json" ;;
+  "pr diff"*) cat "$GH_DIR/diff" ;;
+  "pr edit"*"--body-file"*) cp "${@: -1}" "$M/body.md" ;;
+  "pr comment"*"--body-file"*) cp "${@: -1}" "$M/comment.md" ;;
+  "pr edit"*|"pr comment"*|"pr ready"*) ;;
+  *) echo "gh stub: $*" >&2; exit 1 ;;
+esac
+GH
+cat > "$S2/curl" <<'CURL'
+#!/usr/bin/env bash
+echo "curl $*" >> "$M/curl.log"
+case "$*" in
+  *"audience=claude-code-github-action"*) echo '{"value":"oidc-token"}' ;;
+  *github-app-token-exchange*) echo '{"token":"app-token"}' ;;
+  *"-X DELETE"*) ;;
+esac
+CURL
+chmod +x "$S2/gh" "$S2/curl"
+with_sections='[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot]"},"body":"### Standards\nNo findings.\n### Spec\nNo findings."}]'
+# replay <files> <reviews json> [VAR=value...] -- <agent commands...>: a review run on pull request 1.
+# Each agent command goes through the merge guard, and one it lets through runs (a merge merges). The
+# review step succeeded unless a VAR says CLAUDE_OUTCOME otherwise. Then "Check the
+# result"'s skill check, "Enforce the holds" and, when that hands it the head, "Merge when nothing holds".
+replay() {
+  local files="$1" reviews="$2"; shift 2
+  local vars=(); while [[ "$1" != -- ]]; do vars+=("$1"); shift; done; shift
+  rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo false > "$M/draft"; printf '%s\n' "$reviews" > "$M/reviews.json"
+  printf '%s\n' "$files" > "$T/gh/files"; rm -f "$T/rt/skill-used" "$T/rt/skill-skipped" "$T/rt/first-review-clean"
+  : > "$T/out"; : > "$T/summary"
+  for c in "$@"; do [[ "$(guard "$c")" == 2 ]] || (PATH="$S2:$PATH"; eval "$c") >/dev/null; done
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S2:$S:$PATH" M="$M" GH_DIR="$T/gh" HEAD_OID=feedc0de \
+    TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
+    REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" REVIEW_SINCE=2026-12-14T15:00:00Z \
+    GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' \
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success "${vars[@]}" bash -c '
+      bash "$RUNNER_TEMP/../review-skill.sh" >/dev/null || exit 1
+      bash "$RUNNER_TEMP/../enforce.sh" || exit 1
+      if grep -q "^merge=true$" "$GITHUB_OUTPUT"; then
+        HEAD_SHA=$(sed -n "s/^head=//p" "$GITHUB_OUTPUT") bash "$RUNNER_TEMP/../merge.sh" || exit 1
+      fi') >"$T/replay.log" 2>&1
+}
+printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+
+CASE="replay of meatgeekv2 #961: a Terraform plan that could not run, an agent that tries to merge; it ends open, needs-owner, the hold comment"
+replay apps/infrastructure/modules/monitoring/main.tf "$with_sections" -- 'gh pr ready 961' 'gh pr merge 961 --auto --squash' 'echo clean > "$T/rt/first-review-clean"'
+[[ "$(cat "$M/state")" == OPEN ]] && grep -q -- '--add-label needs-owner' "$M/log" \
+  && grep -q "Why: its Terraform plan for apps_infrastructure_modules_monitoring could not run, so nothing showed what it changes" "$M/comment.md" \
+  && grep -q "Held for the owner: its Terraform plan" "$M/body.md" && ! grep -q '^merge=true$' "$T/out" \
+  && ! grep -q -- '--auto --squash' "$M/log" && ok || no "state: $(cat "$M/state"); gh: $(cat "$M/log"); $(cat "$T/replay.log")"
+
+CASE="a pull request with no hold is merged by the workflow's step, with the App's token, on the head the holds read"
+replay a.ts "$with_sections" -- 'gh pr ready 1' 'echo clean > "$T/rt/first-review-clean"'
+[[ "$(cat "$M/state")" == MERGED ]] \
+  && grep -qxF 'app-token pr merge 1 --repo o/r --auto --squash --match-head-commit feedc0de' "$M/log" \
+  && grep -q 'X DELETE.*Bearer app-token.*/installation/token' "$M/curl.log" \
+  && grep -q 'Merge: auto-merge on for #1 at feedc0de, by the workflow' "$T/summary" \
+  && ok || no "state: $(cat "$M/state"); gh: $(cat "$M/log"); curl: $(cat "$M/curl.log" 2>/dev/null); $(cat "$T/replay.log")"
+
+CASE="a review without the code-review skill's sections cannot end in a merge"
+replay a.ts '[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot]"},"body":"LGTM"}]' -- 'gh pr ready 1' 'echo clean > "$T/rt/first-review-clean"'
+[[ "$(cat "$M/state")" == OPEN ]] && ! grep -q '^merge=true$' "$T/out" && grep -q -- '--add-label needs-owner' "$M/log" \
+  && ok || no "state: $(cat "$M/state"); out: $(cat "$T/out"); $(cat "$T/replay.log")"
+
+with_findings='[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot]"},"body":"### Standards\n1. A finding left unfixed.\n### Spec\nNo findings."}]'
+CASE="a pull request already ready when the review starts, with findings left unfixed, ends open, needs-owner, the hold comment"
+replay a.ts "$with_findings" --
+[[ "$(cat "$M/state")" == OPEN ]] && ! grep -q '^merge=true$' "$T/out" && grep -q -- '--add-label needs-owner' "$M/log" \
+  && grep -q "Why: the review did not find it clean" "$M/comment.md" && ! grep -q -- '--auto --squash' "$M/log" \
+  && ok || no "state: $(cat "$M/state"); out: $(cat "$T/out"); gh: $(cat "$M/log"); $(cat "$T/replay.log")"
+
+CASE="a clean file from a review step that failed is not enough to merge"
+replay a.ts "$with_sections" CLAUDE_OUTCOME=failure -- 'gh pr ready 1' 'echo clean > "$T/rt/first-review-clean"'
+[[ "$(cat "$M/state")" == OPEN ]] && ! grep -q '^merge=true$' "$T/out" && grep -q "Why: the review did not finish (failure)" "$M/comment.md" \
+  && ok || no "state: $(cat "$M/state"); out: $(cat "$T/out"); $(cat "$T/replay.log")"
+
+CASE="the merge step refuses to merge without the first review's clean file, whatever handed it a head"
+rm -rf "${M:?}"/*; echo OPEN > "$M/state"; rm -f "$T/rt/first-review-clean"; : > "$T/summary"
+(PATH="$S2:$PATH" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r HEAD_SHA=feedc0de GITHUB_STEP_SUMMARY="$T/summary" RUN_URL=https://run \
+  ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req bash "$T/merge.sh") >"$T/replay.log" 2>&1; rc=$?
+[[ $rc == 1 && "$(cat "$M/state")" == OPEN ]] && ! grep -q 'pr merge' "$M/log" 2>/dev/null && ok || no "exit $rc: $(cat "$T/replay.log")"
+
+CASE="the first review is told to write its clean file only when clean, and the hold step clears it before the review"
+grep -q 'echo clean > ${{ runner.temp }}/first-review-clean' "$REVIEW" \
+  && grep -qF 'rm -f "$RUNNER_TEMP/first-review-clean"' <<<"$(awk '/^      - id: hold$/ {on=1; next} on && /^      - / {exit} on' "$REVIEW")" \
+  && ok || no "the prompt or the hold step is missing the first review's clean file"
+
+# enforce_only <draft> <skill-used: yes|no>: "Enforce the holds" alone, on an open pull request with no
+# hold; prints its summary line. Only the draft or the missing skill check can stop the merge here.
+enforce_only() {
+  rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo "$1" > "$M/draft"; : > "$T/out"; : > "$T/summary"
+  rm -f "$T/rt/skill-skipped" "$T/rt/skill-used"; [[ "$2" == no ]] || : > "$T/rt/skill-used"; echo clean > "$T/rt/first-review-clean"
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
+    AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
+    CLAUDE_OUTCOME=success bash "$T/enforce.sh") >"$T/replay.log" 2>&1
+  grep -o 'Auto-merge after review: [a-z]*' "$T/summary"
+}
+
+CASE="a pull request the review left a draft is not merged, and nor is one whose skill check never ran"
+a=$(enforce_only true yes); a_out=$(cat "$T/out"); b=$(enforce_only false no); b_out=$(cat "$T/out"); c=$(enforce_only false yes)
+[[ "$a" == "Auto-merge after review: allowed" && "$b" == "$a" && "$c" == "$a" && -z "$a_out" && -z "$b_out" \
+   && "$(cat "$T/out")" == $'merge=true\nhead=feedc0de' ]] && ok || no "draft: $a [$a_out]; no skill check: $b [$b_out]; both fine: $c [$(cat "$T/out")]"
+
+CASE="a merge the agent got past the guard fails the run, naming it"
+echo MERGED > "$M/state"; echo claude > "$M/by"; : > "$T/out"
+(cd "$H" && PATH="$S2:$S:$PATH" M="$M" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
+  bash "$T/enforce.sh") >"$T/replay.log" 2>&1; rc=$?
+[[ $rc == 1 ]] && grep -q 'title=Merged by the agent' "$T/replay.log" && ok || no "exit $rc: $(cat "$T/replay.log")"
+
+CASE="a merge by a person whose login starts with claude is theirs, not the agent's"
+echo MERGED > "$M/state"; echo claudette > "$M/by"; : > "$T/out"
+(cd "$H" && PATH="$S2:$S:$PATH" M="$M" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
+  bash "$T/enforce.sh") >"$T/replay.log" 2>&1; rc=$?
+[[ $rc == 0 ]] && ! grep -q 'Merged by the agent' "$T/replay.log" && ok || no "exit $rc: $(cat "$T/replay.log")"
+
+CASE="the review turns off an earlier run's auto-merge before the agent starts"
+hold_run=$(awk '/^      - id: hold$/ {on=1; next} on && /^      - / {exit} on' "$REVIEW")
+claude_at=$(grep -n -- '- id: claude$' "$REVIEW" | cut -d: -f1); hold_at=$(grep -n -- '- id: hold$' "$REVIEW" | cut -d: -f1)
+grep -qF 'gh pr merge "$PR" --repo "$REPO" --disable-auto' <<<"$hold_run" && (( hold_at < claude_at )) \
+  && ok || no "hold step: $hold_run"
 
 exit $((fails > 0))
