@@ -62,6 +62,8 @@ GH
 chmod +x "$T/bin/gh"
 
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+# Run inside an agent review, the job's own review variables would make review-hold.sh measure fixes.
+unset REVIEW_START REVIEW_SINCE SECOND_START SECOND_SINCE SECOND_OUTCOME
 git config --global user.name test
 git config --global user.email test@example.invalid
 git config --global init.defaultBranch main

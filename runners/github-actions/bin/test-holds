@@ -520,6 +520,17 @@ CASE="review-hold.sh holds large fixes from a first review that no second review
 out=$(run_hold fix.ts REVIEW_START="$hold_base")
 [[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
 
+CASE="review-hold.sh holds the review's fixes when a reviewer broke the checkout's origin, so git cannot fetch them"
+git -C "$H" remote set-url origin "$T/nowhere.git"
+out=$(run_hold fix.ts REVIEW_START="$hold_base")
+git -C "$H" remote set-url origin "$HO"
+[[ "$out" == "the review's own fixes could not be fetched, so nothing measured them" ]] && ok || no "$out"
+
+CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
+out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
+[[ "$out" == "main's auto-merge rule could not be read, so it is not known whether it may merge" \
+  && "$(cat "$T/rt/rule.txt")" == "unknown: main's .github/agent-runner/automerge-rule.sh could not be read" ]] && ok || no "printed: '$out'; rule: $(cat "$T/rt/rule.txt")"
+
 CASE="review-hold.sh does not hold 60 lines of first-review fixes once a second review found them clean"
 echo clean > "$T/rt/second-review-clean"
 out=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success)
@@ -586,7 +597,7 @@ git -C "$H" remote set-url origin "$HO"; git -C "$H" replace -d "$hold_main" >/d
 [[ "$a" == "it references a new secret (ci.yml: FOO)" && "$fooled" == yes ]] && ok || no "printed: '$a'; git fooled: '$fooled'; stderr: $(cat "$T/hold.err")"
 
 CASE="review-hold.sh holds when GitHub cannot serve the staged workflow, and skips one the branch deleted"
-a=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged API_FAILS=1)
+a=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged API_FAILS_PATH=.github/staged-workflows/ci.yml)
 b=$(run_hold .github/staged-workflows/gone.yml HEAD_REF=staged)
 [[ "$a" == "its staged workflows could not be read, so the policy could not decide" && -z "$b" ]] && ok || no "500: '$a'; deleted: '$b'"
 
@@ -677,7 +688,8 @@ merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1
   && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
 
 # A pull request in memory: gh stub over $M (state, draft, reviews, what was posted).
-unset GH_TOKEN; export M="$T/merge"; S2="$T/stub2"; mkdir -p "$M" "$S2"
+# Its contents API is the stand-in above with no origin: every base file is a 404 (the old rule).
+unset GH_TOKEN; export M="$T/merge" API="$T/api/contents"; S2="$T/stub2"; mkdir -p "$M" "$S2"
 cat > "$S2/gh" <<'GH'
 #!/usr/bin/env bash
 echo "${GH_TOKEN:-} $*" >> "$M/log"   # the test clears GH_TOKEN: only the merge step's App token shows
@@ -692,6 +704,7 @@ case "$*" in
   "api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "api repos/"*"/reviews"*) cat "$M/reviews.json" ;;
   "pr diff"*) cat "$GH_DIR/diff" ;;
+  "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) GH_ORIGIN=/nonexistent; source "$API" ;;
   "pr edit"*"--body-file"*) cp "${@: -1}" "$M/body.md" ;;
   "pr comment"*"--body-file"*) cp "${@: -1}" "$M/comment.md" ;;
   "pr edit"*|"pr comment"*|"pr ready"*) ;;

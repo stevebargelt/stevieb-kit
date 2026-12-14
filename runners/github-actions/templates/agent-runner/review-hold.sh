@@ -48,13 +48,18 @@ awk 'tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
 # base branch's copy, so a pull request cannot rewrite or delete the rule that decides its own
-# merge (ADR 0006). A base with no copy yet keeps the old rule.
+# merge (ADR 0006). A base with no copy yet (a 404) keeps the old rule; a copy GitHub could
+# not serve (a 500, a rate limit) holds, or a failed read would fall back to the old rule.
 rule=$(mktemp "$RUNNER_TEMP/automerge-rule.XXXXXX")
-if gh_file "$BASE" .github/agent-runner/automerge-rule.sh "$rule"; then
+rc=0; gh_file "$BASE" .github/agent-runner/automerge-rule.sh "$rule" || rc=$?
+if (( rc == 0 )); then
   decided=$(bash "$rule")
-else
+elif (( rc == 2 )); then
   decided="old rule: $BASE has no .github/agent-runner/automerge-rule.sh"$'\n'
   [[ "$AUTOMERGE" == true ]] || decided+="this repository has not opted in to auto-merge"
+else
+  decided="unknown: $BASE's .github/agent-runner/automerge-rule.sh could not be read"$'\n'
+  decided+="$BASE's auto-merge rule could not be read, so it is not known whether it may merge"
 fi
 sed -n 1p <<<"$decided" > "$RUNNER_TEMP/rule.txt"
 automerge_hold=$(sed -n 2p <<<"$decided")
@@ -166,10 +171,13 @@ fi
 if [[ -n "${SECOND_START:-}" && "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" != clean ]]; then
   echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
 fi
-if [[ -n "${SECOND_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
+# A fetch that fails (a reviewer that broke the checkout's origin, say) holds: the fixes' size is unknown.
+if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]] && ! git fetch -q origin "$HEAD_REF" 2>/dev/null; then
+  echo "the review's own fixes could not be fetched, so nothing measured them"
+elif [[ -n "${SECOND_START:-}" ]]; then
   fixed=$(python3 "$here/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
   (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
-elif [[ -n "${REVIEW_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null; then
+elif [[ -n "${REVIEW_START:-}" ]]; then
   # No second review started (the first review failed or timed out after pushing, or
   # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
   fixed=$(python3 "$here/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
