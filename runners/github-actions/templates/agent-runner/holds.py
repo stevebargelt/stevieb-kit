@@ -36,6 +36,19 @@ must wait for the owner, or nothing when none applies:
       (called-*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
+  holds.py owner-steps --body <file> --base <ref> --out <file>
+      reads the body's "🙋 Owner: do this before merging" section, from its heading to the next
+      heading at its level or above, or the end of the body, writes it whole to --out (empty
+      when it is the single line "Nothing, merges itself when green.") and prints what it asks:
+        nothing   the nothing line, or only a staged workflow's own step;
+        session   nothing but blocks of one "Apply this diff to `.claude/skills/<path>`:" line,
+                  an optional "Why not automated" line and one fenced diff that only adds to or
+                  modifies that regular, non-executable file and applies with `git apply
+                  --check` to <ref>;
+        claude    the same blocks, but one edits .claude/ outside .claude/skills/;
+        steps     anything else;
+        missing   no such section.
+
   holds.py fix-lines <from> <to>
       prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
       changed on the branch itself (first parent: not main's commits a merge brought in): the
@@ -51,6 +64,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 # --- Migrations ---------------------------------------------------------------------------
 
@@ -567,6 +581,192 @@ def fix_lines(args):
     print(n)
 
 
+OWNER_HEADING = re.compile(r"^[#* ]*(🙋 *)?(owner: do this before merging|left undone)", re.I)
+OWNER_HEADING_END = re.compile(r"merging|left undone", re.I)
+HEADING = re.compile(r"^(#{1,6})(\s|$)")
+FENCE_OPEN = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
+FOOTER = re.compile(r"^\s*🤖 Generated with \[Claude Code\]\(https://claude\.(com|ai)/(claude-)?code\)\s*$")
+NOTHING = re.compile(r"^\s*\**Nothing, merges itself when green\.?\**\s*$")
+STAGED_STEP = re.compile(r"^\s*([0-9]+[.)]|[-*])?\s*read the staged workflow in the diff, then merge\.?\s*$", re.I)
+LIST = r"\s*(?:[0-9]+[.)]|[-*])?\s*"
+APPLY = re.compile(r"^" + LIST + r"Apply this diff to `(\.claude/[A-Za-z0-9._/-]+)`:\s*$")
+WHY = re.compile(r"^\s*\**Why not automated:\**:?\s*the runner may not write `\.claude/`\.\s*$")
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@$")
+INDEX = re.compile(r"^index [0-9a-f]{7,40}\.\.[0-9a-f]{7,40}( 100644)?$")
+
+
+def fence_close(line, mark):
+    l = line.strip()
+    return len(l) >= len(mark) and set(l) == {mark[0]}
+
+
+def owner_section(body):
+    lines, mark, start, section = body.split("\n"), "", None, []
+    for line in lines:
+        line = line.rstrip("\r")
+        if start is not None:
+            if not mark and (m := HEADING.match(line)) and len(m.group(1)) <= start:
+                break
+            if mark and fence_close(line, mark):
+                mark = ""
+            elif not mark and (m := FENCE_OPEN.match(line)):
+                mark = m.group(2)
+            elif not mark and FOOTER.match(line):
+                continue
+            section.append(line)
+            continue
+        if mark:
+            if fence_close(line, mark):
+                mark = ""
+            continue
+        if m := FENCE_OPEN.match(line):
+            mark = m.group(2)
+            continue
+        if OWNER_HEADING.match(line):
+            h = HEADING.match(line)
+            start = len(h.group(1)) if h else 7
+            rest = line[OWNER_HEADING_END.search(line).end():].lstrip("*: ")
+            if rest.strip():
+                section.append(rest)
+    if start is None:
+        return None
+    while section and not section[0].strip():
+        section.pop(0)
+    while section and not section[-1].strip():
+        section.pop()
+    return section
+
+
+def diff_of(lines, path):
+    p = re.escape(path)
+    i, new = 0, False
+    if i < len(lines) and lines[i].startswith("diff "):
+        if not re.fullmatch(rf"diff --git a/{p} b/{p}", lines[i]):
+            return None
+        i += 1
+        if i < len(lines) and lines[i] == "new file mode 100644":
+            new = True
+            i += 1
+        if i < len(lines) and lines[i].startswith("index "):
+            if not INDEX.match(lines[i]):
+                return None
+            i += 1
+    if i + 1 >= len(lines):
+        return None
+    head = i
+    old_ok = lines[i] == f"--- a/{path}" and not new
+    if lines[i] == "--- /dev/null":
+        old_ok, new = True, True
+    if not old_ok or lines[i + 1] != f"+++ b/{path}":
+        return None
+    i += 2
+    hunks = 0
+    while i < len(lines):
+        h = HUNK.match(lines[i])
+        if not h:
+            return None
+        old = int(h.group(2) if h.group(2) is not None else 1)
+        add = int(h.group(4) if h.group(4) is not None else 1)
+        if new and (h.group(1), old) != ("0", 0):
+            return None
+        i += 1
+        hunks += 1
+        while old or add:
+            if i >= len(lines):
+                return None
+            c = lines[i][:1]
+            if c in (" ", ""):
+                old, add = old - 1, add - 1
+            elif c == "-":
+                old -= 1
+            elif c == "+":
+                add -= 1
+            else:
+                return None
+            i += 1
+            if i < len(lines) and lines[i] == "\\ No newline at end of file":
+                i += 1
+    if not hunks:
+        return None
+    return "\n".join(lines[head:]) + "\n", new
+
+
+def applies(patch, path, new, base):
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        subprocess.run(["git", "read-tree", base], env=env, check=True, capture_output=True)
+        listed = subprocess.run(["git", "ls-files", "-s", "--", path], env=env, check=True, capture_output=True, text=True).stdout
+        if new != (listed == "") or (listed and not listed.startswith("100644 ")):
+            return False
+        r = subprocess.run(["git", "apply", "--cached", "--check", "-"], input=patch, env=env, capture_output=True, text=True)
+        return r.returncode == 0
+
+
+def path_ok(path):
+    return all(x not in ("", ".", "..") for x in path.split("/"))
+
+
+def owner_kind(section, base):
+    if section is None:
+        return "missing"
+    if len(section) == 1 and NOTHING.match(section[0]):
+        return "nothing"
+    rest = [l for l in section if not STAGED_STEP.match(l)]
+    if len(rest) < len(section) and not any(l.strip() for l in rest):
+        return "nothing"
+    i, paths, skills = 0, set(), True
+    while i < len(rest):
+        if not rest[i].strip():
+            i += 1
+            continue
+        a = APPLY.match(rest[i])
+        if not a or not path_ok(a.group(1)) or a.group(1) in paths:
+            return "steps"
+        path = a.group(1)
+        paths.add(path)
+        i += 1
+        why = False
+        if i < len(rest) and WHY.match(rest[i]):
+            why, i = True, i + 1
+        f = FENCE_OPEN.match(rest[i]) if i < len(rest) else None
+        if not f or f.group(3).strip() not in ("diff", "patch"):
+            return "steps"
+        indent, mark, i, body = len(f.group(1)), f.group(2), i + 1, []
+        while i < len(rest) and not fence_close(rest[i], mark):
+            l = rest[i]
+            body.append(l[min(indent, len(l) - len(l.lstrip(" "))):])
+            i += 1
+        if i >= len(rest):
+            return "steps"
+        i += 1
+        if not why and i < len(rest) and WHY.match(rest[i]):
+            i += 1
+        got = diff_of(body, path)
+        if got is None:
+            return "steps"
+        patch, new = got
+        try:
+            if not applies(patch, path, new, base):
+                return "steps"
+        except (subprocess.CalledProcessError, OSError):
+            return "steps"
+        if not path.startswith(".claude/skills/"):
+            skills = False
+    if not paths:
+        return "steps"
+    return "session" if skills else "claude"
+
+
+def owner_steps(args):
+    with open(args.body, encoding="utf-8") as f:
+        section = owner_section(f.read())
+    kind = owner_kind(section, args.base)
+    shown = [] if section is None or (len(section) == 1 and NOTHING.match(section[0])) else section
+    with open(args.out, "w", encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in shown))
+    print(kind)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -580,6 +780,11 @@ def main():
     w.add_argument("--staged", required=True, help="the staged copy (.github/staged-workflows/<name>)")
     w.add_argument("--installed", default="", help="the installed copy on the base branch; empty for a new workflow")
     w.set_defaults(func=staged_workflow)
+    o = sub.add_parser("owner-steps", help="write the body's Owner section and print what it asks")
+    o.add_argument("--body", required=True, help="the pull request's body")
+    o.add_argument("--base", required=True, help="the base branch's ref, which a .claude/ diff must apply to")
+    o.add_argument("--out", required=True, help="where the Owner section goes, whole")
+    o.set_defaults(func=owner_steps)
     f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed")
     f.add_argument("since")
     f.add_argument("to")

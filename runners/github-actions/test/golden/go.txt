@@ -206,11 +206,14 @@ jobs:
                that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. A change to a file under `.claude/`, which the runner may not write, is a step for a session agent, not
-               the owner: the line "Apply this diff to `.claude/<file>`:", the change as a fenced `diff` (a longer fence,
-               ````diff, when the diff holds a ``` line), and the line "Why not automated: the runner may not write
-               `.claude/`." Any other line in the step makes it the owner's. With only such
-               steps, the pull request waits with `needs-session` for a session agent to apply them. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
+               blank lines inside it. A change to a file under `.claude/`, which the runner may not write, is
+               written as: the line "Apply this diff to `.claude/<file>`:", right below it the change as a fenced `diff`
+               (a longer fence, ````diff, when the diff holds a ``` line) that only edits or adds that one regular file
+               and applies to the base branch as written, and the line "Why not automated: the runner may not write
+               `.claude/`." With only such steps, each for a file under `.claude/skills/`, the pull request waits with
+               `needs-session` for a session agent to apply them. For any other `.claude/` file (settings, hooks,
+               agents, commands) it waits with `needs-owner`: a session agent applies it once the owner says so. Any
+               other line in the section makes it the owner's. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
                ## Evidence
@@ -426,8 +429,8 @@ name: Agent review
 # AGENT_AUTOMERGE=true until the app's Verification setup (its verify skill's Doctor) first
 # passes in the runner; from then on, only a passing, current Doctor run. Held for a person or
 # session agent with the owner's say-so, with the needs-owner label and a comment repeating the
-# owner's steps; when the only owner steps are .claude/ edits (which the runner may not write) and
-# nothing else holds, for a session agent to apply them, with needs-session. A hold stays only where
+# owner's steps; when the only owner steps are .claude/skills/ diffs (which the runner may not write)
+# and nothing else holds, for a session agent to apply them, with needs-session. A hold stays only where
 # no machine can stand in for the owner (the Kit's docs/adr/0006): steps in the body's
 # "🙋 Owner: do this before merging" section (what merging needs first), a workflow change
 # (a held path) or a staged workflow that fails the staged-workflow policy (holds.py
@@ -666,10 +669,11 @@ jobs:
                  Challenge every step that is left: automate it on this branch; or file a `ready-for-agent` issue for
                  the automation, link it in Evidence and remove the step; or keep it with a `Why not automated:` line
                  naming the owner's real account, hardware or taste it needs. A step with none of these is a finding.
-                 A `.claude/` edit (the runner may not write `.claude/`) is a session agent's step, not the owner's: the
-                 line "Apply this diff to `.claude/<file>`:", the change as a fenced `diff` (````diff when it holds a ```
-                 line), and the line "Why not automated: the runner may not write `.claude/`.", and no other line.
-                 Rewrite one written otherwise.
+                 A `.claude/` edit (the runner may not write `.claude/`) is the line "Apply this diff to `.claude/<file>`:",
+                 right below it the change as a fenced `diff` (````diff when it holds a ``` line) that only edits or adds
+                 that one regular file and applies to the base branch, and the line "Why not automated: the runner may
+                 not write `.claude/`.", and no other line. Rewrite one written otherwise. Only `.claude/skills/` edits
+                 are a session agent's (`needs-session`); any other `.claude/` file waits for the owner's say-so.
                  The staged workflow step needs no such line. Steps that remain hold the merge. Keep the steps one list with
                  no blank lines inside it, and a `##` heading after the section. If there are none, the section
                  is the single line "Nothing, merges itself when green." (An older body's "Left undone" section
@@ -690,7 +694,7 @@ jobs:
                the pull request was ready before you started. Never merge it and never turn on auto-merge: merging is the workflow's. After you finish, it enforces the
                holds (an owner step, a held path, a one-way door, loosened checks, a review without both headings, the
                auto-merge rule, which says `${{ steps.hold.outputs.automerge }}`) and turns auto-merge on only when none
-               applies; otherwise it adds `needs-owner` (or `needs-session`, when the only steps are `.claude/` edits) and comments the steps. When your own fixes changed more than ${{ env.REVIEW_FIX_LINES }} lines of code, a second review
+               applies; otherwise it adds `needs-owner` (or `needs-session`, when the only steps are `.claude/skills/` diffs) and comments the steps. When your own fixes changed more than ${{ env.REVIEW_FIX_LINES }} lines of code, a second review
                reads them first. A hook refuses merge commands.
 
             If it is still not clean after two rounds of fixes, leave the pull request as a draft (one opened
@@ -1058,7 +1062,7 @@ jobs:
 
       # The same hold rules, from the code, on the body as the review left it. When one
       # applies: turn auto-merge off if it is on, and hand a ready pull request to whom it waits
-      # for (needs-owner, or needs-session for .claude/ steps alone) with a comment that repeats
+      # for (needs-owner, or needs-session for .claude/skills/ diffs alone) with a comment that repeats
       # the owner's steps, so the notification has them. When none
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds

@@ -41,6 +41,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 printf '%s\n' "gh $*" >> "$GH_LOG"
+[[ -n "${NO_SESSION_LABEL:-}" && "$*" == *"--add-label needs-session"* ]] && exit 1
 case "$1 $2" in
   "pr comment") printf '%s\n' "$*" >> "$GH_COMMENTS" ;;
   "pr view")
@@ -438,20 +439,21 @@ dev git checkout -q -b other main; printf 'o\n' > "$DEV/other.txt"; dev git comm
 # (The policy's rules themselves: bin/test-holds.)
 
 HOLD_PATHS=$(ruby -e 'puts File.read(ARGV[0])[/^HOLD=\x27([^\x27]*)\x27/, 1]' "$HOME_REPO/bin/install-agent-action")
+NOTHING_BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.'
 CASE="agent-review holds a pull request that changes an installed workflow from auto-merge"
 : > "$T/step.log"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$WF/ci.yml" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$WF/ci.yml" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ "$reason" == "it changes $WF/ci.yml" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review holds a staged workflow the policy cannot read, rather than let it merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ "$reason" == "its staged workflows could not be read, so the policy could not decide" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 # --- The iOS hold: a change to iOS source waits for the owner until a simulator proves it ---
@@ -461,7 +463,7 @@ ios_hold() { # <MACOS_PATHS> <files> <body> -> the hold reason
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
     PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" MACOS_PATHS="$1" FILES="$2" BODY="$3" bash "$T/review-hold.sh" 2>>"$T/step.log")
 }
-EV=$'Closes #1\n\n## Evidence\n'
+EV="$NOTHING_BODY"$'\n\n## Evidence\n'
 CASE="the iOS hold holds an iOS source change with no verify line"
 reason=$(ios_hold "$IOS_PATHS" $'ios/App/Home.swift\nsrc/app.ts' "${EV}- tests pass")
 [[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
@@ -503,7 +505,7 @@ reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: fail
 [[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
 
 CASE="the iOS hold reads only the Evidence section"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift $'Closes #1\n\n## Summary\n- verify: iOS Home: passed, list shows "Item one"\n\n## Evidence\n- tests pass\n\n## Merge Danger')
+reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "$NOTHING_BODY"$'\n\n## Summary\n- verify: iOS Home: passed, list shows "Item one"\n\n## Evidence\n- tests pass\n\n## Merge Danger')
 [[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
 
 CASE="the iOS hold reads past a # comment inside a code block in the Evidence"
@@ -545,7 +547,7 @@ reason=$(ios_hold "" ios/App/Home.swift "${EV}- verify: no verify skill in this 
 
 CASE="agent-review does not hold a pull request that stages a skill"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 # --- The code-review skill check: a run whose reviews lack Standards and Spec is held ---
 
@@ -656,7 +658,7 @@ enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped" "$T/body.md" "$T/hold.md" "$T/hold-label"
   [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
   rm -f "$T/first-review-clean"; [[ -n "${NOT_CLEAN:-}" ]] || echo clean > "$T/first-review-clean"
-  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
+  (cd "${ENFORCE_IN:-$T}" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\n'"${4:-Nothing, merges itself when green.}"$'\n\n## Summary' VIEW="$2" \
     bash "$T/review-enforce.sh" >/dev/null 2>>"$T/step.log")
@@ -689,18 +691,29 @@ grep -q -- '--add-label needs-owner' "$T/gh.log" \
   && ! grep -qi 'held for the owner\|needs the owner' "$T/body.md" "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/body.md" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
-CASE="agent-review's Enforce step labels .claude/ owner steps needs-session, and says a session agent applies them"
-session_step=$'1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"env": {}}\n```'
-enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$session_step"
+# A checkout whose origin/main has the .claude/skills/ file the session step's diff applies to.
+SR="$T/session-repo"; git init -q "$SR" && mkdir -p "$SR/.claude/skills/x" && printf 'a\nb\n' > "$SR/.claude/skills/x/SKILL.md" \
+  && git -C "$SR" add -A && git -C "$SR" commit -qm base && git -C "$SR" update-ref refs/remotes/origin/main HEAD
+session_step=$'1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n```'
+
+CASE="agent-review's Enforce step labels .claude/skills/ owner steps needs-session, and says a session agent applies them"
+ENFORCE_IN="$SR" enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$session_step"
 grep -q -- '--add-label needs-session' "$T/gh.log" && ! grep -q -- '--add-label needs-owner' "$T/gh.log" \
   && grep -q -- '--disable-auto' "$T/gh.log" \
   && grep -qxF "## 🙋 Needs a session agent before merging" "$T/hold.md" \
   && grep -qF 'Why: its owner steps are .claude/ edits, for a session agent to apply.' "$T/hold.md" \
-  && grep -qF '1. Apply this diff to `.claude/settings.json`:' "$T/hold.md" && grep -qxF '+{"env": {}}' "$T/hold.md" \
+  && grep -qF '1. Apply this diff to `.claude/skills/x/SKILL.md`:' "$T/hold.md" && grep -qxF '+B' "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
-CASE="agent-review's Enforce step, on .claude/ owner steps and a review that did not find it clean: needs-owner"
-NOT_CLEAN=1 enforce "" '{"autoMergeRequest": null, "isDraft": false}' src/app.ts "$session_step"
+CASE="agent-review's Enforce step, where the needs-session label does not exist: needs-owner, and the hold comment"
+NO_SESSION_LABEL=1 ENFORCE_IN="$SR" enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$session_step"
+grep -q -- '--add-label needs-owner' "$T/gh.log" && grep -q -- '--disable-auto' "$T/gh.log" \
+  && grep -qxF "## 🙋 Needs a person or session agent with the owner's say-so before merging" "$T/hold.md" \
+  && grep -qxF '+B' "$T/hold.md" && grep -q 'pr comment' "$T/gh.log" \
+  && ok || no "$(cat "$T/gh.log" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
+
+CASE="agent-review's Enforce step, on .claude/skills/ owner steps and a review that did not find it clean: needs-owner"
+NOT_CLEAN=1 ENFORCE_IN="$SR" enforce "" '{"autoMergeRequest": null, "isDraft": false}' src/app.ts "$session_step"
 grep -q -- '--add-label needs-owner' "$T/gh.log" && ! grep -q -- '--add-label needs-session' "$T/gh.log" \
   && grep -qF 'Why: the review did not find it clean' "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"

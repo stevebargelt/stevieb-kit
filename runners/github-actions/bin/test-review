@@ -88,7 +88,7 @@ step() {
 # --- review-start.sh: the step with id `hold`, before the reviewer starts ---
 
 CASE="review-start names the issue a \"Part of\" pull request is for, clears an earlier hold's needs-owner and needs-session, and allows auto-merge when nothing holds"
-fresh; step review-start.sh BODY=$'Part of #42\n\n## Merge Danger\n**Door:** two-way'
+fresh; step review-start.sh BODY=$'Part of #42\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n**Door:** two-way'
 grep -qx 'issue=42' "$T/out" && grep -qx 'automerge=allowed' "$T/out" && grep -qx "REVIEW_START=$start" "$T/env" \
   && grep -qE '^REVIEW_SINCE=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$T/env" \
   && grep -q '^Auto-merge before review: allowed (decided by the old rule: main has no ' "$T/summary" \
@@ -104,10 +104,10 @@ grep -qx 'issue=none' "$T/out" && grep -qx 'automerge=this repository has not op
 CASE="review-start holds a pull request whose Merge Danger says one-way door, however the line is marked up"
 held=""
 for door in '**Door:** one-way' 'Door: `one-way`' '**Door**: one-way (drops a column)'; do
-  fresh; step review-start.sh BODY=$'Closes #1\n\n## Merge Danger\n\n'"$door"
+  fresh; step review-start.sh BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n'"$door"
   grep -q "^Auto-merge before review: its Merge Danger says one-way door " "$T/summary" || held+="not held: '$door'; "
 done
-fresh; step review-start.sh BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** two-way (a one-way door was ruled out)'
+fresh; step review-start.sh BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way (a one-way door was ruled out)'
 grep -q '^Auto-merge before review: allowed ' "$T/summary" || held+="two-way held; "
 [[ -z "$held" ]] && ok || no "$held"
 
@@ -226,7 +226,7 @@ block scripts-after | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/rea
 grep -A8 -- '- name: Enforce the holds$' "$Y" | sed -n 's/^ *run: //p' > "$T/enforce.sh"
 (cd "$W2" && jobenv bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
 dir=$(sed -n 's/^dir=//p' "$T/out")
-(cd "$W2" && jobenv REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+(cd "$W2" && jobenv REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
 [[ -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
   && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -qx 'Why: its Merge Danger says one-way door.' "$T/comment" \

@@ -66,12 +66,12 @@ if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; 
 [[ "$draft" == false ]] || exit 0
 label=$(cat "$RUNNER_TEMP/hold-label" 2>/dev/null || echo needs-owner)
 [[ -z "$skipped" && -z "$review_held" ]] || label=needs-owner
-if [[ "$label" == needs-session ]]; then
+if [[ "$label" == needs-session ]] && gh pr edit "$PR" --repo "$REPO" --add-label needs-session; then
   who="a session agent" next_step="A session agent applies the .claude/ steps, then merges it."
 else
   label=needs-owner who="a person or session agent with the owner's say-so" next_step="Read it, then merge it."
+  gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
 fi
-gh pr edit "$PR" --repo "$REPO" --add-label "$label"
 # The implementing agent wrote its Owner section before any hold, so a held pull
 # request can still say it merges itself. Say what is true instead.
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')

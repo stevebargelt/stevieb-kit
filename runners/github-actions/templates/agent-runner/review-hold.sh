@@ -32,27 +32,11 @@ found() { grep "$@" || (( $? == 1 )); }
 tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
-# It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
-# the first blank line after its steps, the next heading, a Closes line, a --- rule, the
-# generated-by footer or "Checks after merge" (older bodies: "Check by hand").
-# Its steps go, verbatim, into the hold comment.
-# shellcheck disable=SC2016 # awk source: its backticks are fence markers, not expansions.
-fences='function fence_open(l) { if (!match(l, /^[[:space:]]*(```+|~~~+)/)) return ""; l = substr(l, RSTART, RLENGTH); sub(/^[[:space:]]+/, "", l); return l }
-        function fence_close(l, mark) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
-          return length(l) >= length(mark) && (substr(mark, 1, 1) == "`" ? l ~ /^`+$/ : l ~ /^~+$/) }'
-owner_section() {
-  awk -v whole="$1" "$fences"'
-     function out(l) { if (whole || tolower(l) !~ /^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)/) print l }
-     tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/ {on=1; sub(/^.*([Mm]erging|[Ll]eft undone)[*: ]*/, ""); out($0); next}
-     on && mark != "" && fence_close($0, mark) {mark=""; print; next}
-     on && mark == "" && (m = fence_open($0)) != "" {mark=m; seen=1; print; next}
-     on && mark != "" {print; next}
-     on && seen && !whole && /^[[:space:]]*$/ {on=0}
-     on && /[^[:space:]]/ {seen=1}
-     on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on {out($0)}' <<<"$body" \
-    | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}'
-}
-owner_section 0 > "$RUNNER_TEMP/owner-steps.md" || { echo "its owner steps could not be read"; exit 0; }
+# holds.py owner-steps reads it, writes it whole for the hold comment, and says what it asks.
+printf '%s\n' "$body" > "$RUNNER_TEMP/body-read.md"
+git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" 2>/dev/null || true
+owner=$(python3 "$here/holds.py" owner-steps --body "$RUNNER_TEMP/body-read.md" --base "refs/remotes/origin/$BASE" \
+  --out "$RUNNER_TEMP/owner-steps.md") || { : > "$RUNNER_TEMP/owner-steps.md"; owner="unread"; }
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
@@ -69,41 +53,15 @@ sed -n 1p <<<"$decided" > "$RUNNER_TEMP/rule.txt"
 automerge_hold=$(sed -n 2p <<<"$decided")
 printf '%s\n' "$automerge_hold" > "$RUNNER_TEMP/rule-hold.txt"
 [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
-# A staged workflow's own step ("Read the staged workflow in the diff, then merge.") is no
-# owner step: the staged-workflow policy below reads the workflow in the owner's place. Only a
-# line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
-without_staged_step() { found -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$'; }
-without_staged_step < "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" \
-  || { echo "its owner steps could not be read"; exit 0; }
-steps_are_claude_diffs() {
-  awk "$fences"'
-    function strip(l, n) { while (n-- > 0 && substr(l, 1, 1) == " ") l = substr(l, 2); return l }
-    mark != "" && fence_close($0, mark) {mark=""; next}
-    mark == "" && (m = fence_open($0)) != "" {if ($0 !~ /^[[:space:]]*(```+|~~~+)[[:space:]]*(diff|patch)[[:space:]]*$/) bad=1; mark=m; match($0, /^ */); indent=RLENGTH; next}
-    mark != "" {
-      l = strip($0, indent)
-      if (l ~ /^(\+\+\+ |--- |rename |copy |diff )/ && l ~ /[[:space:]\/]\.\.(\/|[[:space:]]|$)/) bad=1
-      if (l ~ /^(\+\+\+|---) /) { if (l !~ /^(--- a|\+\+\+ b)\/\.claude\/[^[:space:]]/ && l !~ /^(\+\+\+|---) \/dev\/null[[:space:]]*$/) bad=1; if (l ~ /^\+\+\+ /) files++ }
-      else if (l ~ /^diff /) { if (l !~ /^diff --git a\/\.claude\/[^ ]+ b\/\.claude\/[^ ]+[[:space:]]*$/) bad=1 }
-      else if (l ~ /^(rename|copy) /) { if (l !~ /^(rename|copy) (from|to) \.claude\/[^[:space:]]/) bad=1 }
-      else if (l !~ /^([ +-].*|@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@.*|\\ No newline at end of file|index [0-9a-f]+\.\.[0-9a-f]+( [0-7]+)?|(new|deleted) file mode [0-7]+|(old|new) mode [0-7]+|(dis)?similarity index [0-9]+%|[[:space:]]*)$/) bad=1
-      next
-    }
-    !/[^[:space:]]/ {next}
-    {l = tolower($0)}
-    l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*apply this (diff|patch) to `?\.claude\/[^[:space:]`]+`?( \(the runner (cannot|may not) write `?\.claude\/`?\))?[[:space:]]*:?[[:space:]]*$/ {next}
-    l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*\**why not automated:?\**:?[[:space:]]*the runner (cannot|may not) write `?\.claude\/`?\.?[[:space:]]*$/ {next}
-    {bad=1}
-    END {exit bad || mark != "" || !files}'
-}
 session=""
-if grep -qE '[[:alnum:]_]' "$RUNNER_TEMP/other-steps.md"; then
-  if owner_section 1 | without_staged_step | steps_are_claude_diffs; then
-    session="its owner steps are .claude/ edits, for a session agent to apply"
-  else
-    echo "the pull request has steps for the owner"; exit 0
-  fi
-fi
+case "$owner" in
+  nothing) ;;
+  session) session="its owner steps are .claude/ edits, for a session agent to apply" ;;
+  claude) echo "its owner steps are .claude/ edits outside .claude/skills/, which a session agent may apply once the owner says so"; exit 0 ;;
+  missing) echo "its body has no \"🙋 Owner: do this before merging\" section"; exit 0 ;;
+  steps) echo "the pull request has steps for the owner"; exit 0 ;;
+  *) echo "its owner steps could not be read"; exit 0 ;;
+esac
 ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
 # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
 # a large pull request's iOS or held files past that would get through.
