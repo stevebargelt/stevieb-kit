@@ -10,7 +10,7 @@
 #
 # Nothing leaves this machine: the steps' GitHub URL is pointed at a bare repository in a temp
 # directory, and `gh` is a stand-in that writes its arguments to a log. Run it after changing
-# those steps, before bin/install-agent-action. Needs ruby (to read the steps out of the YAML).
+# those steps, before bin/install-agent-action.
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -18,11 +18,11 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
-ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
-  File.write(ARGV[1], y["jobs"]["install"]["steps"].find { |s| s["id"] == "move" }["run"])
-  File.write(ARGV[2], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "check" }["run"])
-  File.write(ARGV[3], y["jobs"]["stale"]["steps"].find { |s| s["id"] == "ask" }["run"])' \
-  "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" "$T/move.sh" "$T/check.sh" "$T/ask.sh" || exit 1
+# agent-install-workflows.yml's steps call staged-copies.sh: install (the move), check and ask.
+# Each runs a copy outside the checkout, as the workflow does.
+cp "$HOME_REPO/templates/agent-runner/staged-copies.sh" "$T/staged-copies.sh"
+for cmd in install check ask; do printf 'exec bash %q %s\n' "$T/staged-copies.sh" "$cmd" > "$T/$cmd.sh"; done
+mv "$T/install.sh" "$T/move.sh"
 # agent-review.yml's hold rules: the heredoc its "Write the hold rules" step writes. Read as text,
 # not YAML: the template's @@...@@ slots, which the installer fills, are not YAML.
 awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF./ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' \
@@ -176,6 +176,27 @@ wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
     puts "#{k}: #{env[k].inspect}" unless env[k] == "${{ steps.check.outputs.#{out} }}"
   end' \
   "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
+[[ -z "$wrong" ]] && ok || no "$(echo "$wrong" | paste -sd, -)"
+
+# The steps above run staged-copies.sh as the workflow calls it: a copy in RUNNER_TEMP, read from
+# the base branch for the stale job (never the pull request's, which an agent may change), and
+# from main's checkout for the install.
+CASE="the workflow's steps call staged-copies.sh, the stale job's read from the base branch"
+: > "$T/step.log"; : > "$T/gh.log"
+wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0], aliases: true)
+  run = ->(job, id) { (y["jobs"][job]["steps"].find { |s| s["id"] == id } or abort "no step #{job}.#{id}")["run"].strip }
+  { %w[stale check] => "check", %w[stale ask] => "ask", %w[install move] => "install" }.each do |(job, id), cmd|
+    want = %(bash "$RUNNER_TEMP/staged-copies.sh" #{cmd})
+    puts "#{job}.#{id} runs #{run.(job, id).inspect}" unless run.(job, id) == want
+  end
+  { "stale" => %(git show "origin/${BASE_REF}:.github/agent-runner/staged-copies.sh" > "$RUNNER_TEMP/staged-copies.sh"),
+    "install" => %(cp .github/agent-runner/staged-copies.sh "$RUNNER_TEMP/staged-copies.sh") }.each do |job, want|
+    steps = y["jobs"][job]["steps"]
+    i = steps.index { |s| s["run"].to_s.strip == want } or (puts "#{job}: no step #{want}"; next)
+    first = steps.index { |s| s["run"].to_s.include?("staged-copies.sh\" ") }
+    puts "#{job}: the script is read after a step runs it" if first && first < i
+  end
+  ' "$HOME_REPO/templates/agent-runner/agent-install-workflows.yml" 2>&1)
 [[ -z "$wrong" ]] && ok || no "$(echo "$wrong" | paste -sd, -)"
 
 # --- The install, on a push to main ---

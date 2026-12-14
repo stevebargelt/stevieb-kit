@@ -704,6 +704,11 @@ cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
 install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
 # The hold rules agent-review.yml reads from main (holds.py --help).
 cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
+# The stale check and the install agent-install-workflows.yml runs (staged-copies.sh).
+install -m 755 "$TEMPLATES/staged-copies.sh" "$WT/.github/agent-runner/staged-copies.sh"
+# The weekly upkeep's plan (agent-verify-upkeep.yml) and the Doctor's steps (agent-verify-doctor.yml).
+install -m 755 "$TEMPLATES/verify-upkeep.sh" "$WT/.github/agent-runner/verify-upkeep.sh"
+install -m 755 "$TEMPLATES/verify-doctor.sh" "$WT/.github/agent-runner/verify-doctor.sh"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
 # What an agent run calls after merging the default branch into a pull request, so it gets
