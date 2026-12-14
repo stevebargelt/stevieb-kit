@@ -1586,12 +1586,15 @@ if (( ! UPDATE )); then
   else
     echo "ok    bypass: evidence: the secret, raw, in a URL query and URL-encoded, is replaced with *** in every text file, and a screenshot is left alone"
   fi
-  for kind in zip gzip link; do
+  for kind in zip gzip link read-only-file read-only-folder; do
+    chmod -R u+rwX "$ert" 2>/dev/null || true
     rm -rf "$ert/agent-evidence" "$ert/outside"; mkdir -p "$ert/agent-evidence" "$ert/outside"; echo ok > "$ert/agent-evidence/notes.txt"
     case "$kind" in
       zip) python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); z.writestr("trace.network", ("GET /?x-vercel-protection-bypass=" + sys.argv[2] + "\n") * 50); z.close()' "$ert/agent-evidence/trace.zip" "$esec"; held=trace.zip ;;
       gzip) printf 'secret: %s\n' "$esec" | gzip > "$ert/agent-evidence/run.log.gz"; held=run.log.gz ;;
       link) printf 'secret: %s\n' "$esec" > "$ert/outside/held.txt"; ln -s ../outside "$ert/agent-evidence/linked"; held=linked/held.txt ;;
+      read-only-file) printf 'secret: %s\n' "$esec" > "$ert/agent-evidence/held.txt"; chmod 444 "$ert/agent-evidence/held.txt"; held="the scrub failed" ;;
+      read-only-folder) mkdir "$ert/agent-evidence/d"; printf 'secret: %s\0\n' "$esec" > "$ert/agent-evidence/d/held.bin"; chmod 555 "$ert/agent-evidence/d"; held=d/held.bin ;;
     esac
     out="$(SECRET="$esec" RUNNER_TEMP="$ert" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
     kept=1; [[ "$kind" != link ]] || grep -qF "$esec" "$ert/outside/held.txt" || kept=0
@@ -1601,6 +1604,7 @@ if (( ! UPDATE )); then
       echo "ok    bypass: evidence: a $kind holding the secret, which the scrub cannot rewrite, fails the step and nothing is left to upload"
     fi
   done
+  chmod -R u+rwX "$ert" 2>/dev/null || true
   rm -rf "$ert/agent-evidence"; mkdir -p "$ert/vercel-bypass" "$ert/agent-evidence"; echo "$esec" > "$ert/agent-evidence/notes.txt"
   out="$(SECRET="$esec" RUNNER_TEMP="$ert" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
   if (( rc != 0 )) || grep -qF "$esec" "$ert/agent-evidence/notes.txt"; then

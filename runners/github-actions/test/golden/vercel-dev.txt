@@ -293,8 +293,8 @@ jobs:
           set -euo pipefail
           SECRET="$(printf '%s' "${SECRET:-}" | tr -d '\r\n')"; e="$RUNNER_TEMP/agent-evidence"
           [[ -n "$SECRET" && -d "$e" ]] || exit 0
-          SECRET="$SECRET" python3 - "$e" <<"PY"
-          import gzip, io, os, re, shutil, sys, urllib.parse, zipfile
+          SECRET="$SECRET" python3 - "$e" <<"PY" || { chmod -R u+rwX "$e" 2>/dev/null || true; rm -rf "$e"; echo "::error::Nothing is uploaded: the evidence held the Vercel bypass secret where it cannot be scrubbed, or the scrub failed."; exit 1; }
+          import gzip, io, os, re, sys, urllib.parse, zipfile
           secret = os.environ["SECRET"]
           forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
           forms |= {re.sub("%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
@@ -339,7 +339,6 @@ jobs:
           for p in scrubbed:
               print("::warning::" + os.path.relpath(p, sys.argv[1]) + " held the Vercel bypass secret; it is replaced with *** before the upload.")
           if left:
-              shutil.rmtree(sys.argv[1])
               print("::error::The evidence still holds the Vercel bypass secret in " + ", ".join(os.path.relpath(p, sys.argv[1]) for p in left) + ", which cannot be scrubbed: nothing is uploaded.")
               sys.exit(1)
           print("Vercel bypass secret: not in the evidence")
@@ -1260,8 +1259,8 @@ jobs:
           set -euo pipefail
           SECRET="$(printf '%s' "${SECRET:-}" | tr -d '\r\n')"; e="$RUNNER_TEMP/agent-evidence"
           [[ -n "$SECRET" && -d "$e" ]] || exit 0
-          SECRET="$SECRET" python3 - "$e" <<"PY"
-          import gzip, io, os, re, shutil, sys, urllib.parse, zipfile
+          SECRET="$SECRET" python3 - "$e" <<"PY" || { chmod -R u+rwX "$e" 2>/dev/null || true; rm -rf "$e"; echo "::error::Nothing is uploaded: the evidence held the Vercel bypass secret where it cannot be scrubbed, or the scrub failed."; exit 1; }
+          import gzip, io, os, re, sys, urllib.parse, zipfile
           secret = os.environ["SECRET"]
           forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
           forms |= {re.sub("%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
@@ -1306,7 +1305,6 @@ jobs:
           for p in scrubbed:
               print("::warning::" + os.path.relpath(p, sys.argv[1]) + " held the Vercel bypass secret; it is replaced with *** before the upload.")
           if left:
-              shutil.rmtree(sys.argv[1])
               print("::error::The evidence still holds the Vercel bypass secret in " + ", ".join(os.path.relpath(p, sys.argv[1]) for p in left) + ", which cannot be scrubbed: nothing is uploaded.")
               sys.exit(1)
           print("Vercel bypass secret: not in the evidence")
