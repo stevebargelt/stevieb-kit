@@ -31,6 +31,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | [docs/adr/0005-every-machine-follows-main.md](docs/adr/0005-every-machine-follows-main.md) | ADR 0005: every machine follows the Kit's `main`, and each one auto-updates |
 | [docs/adr/0006-verified-merge-promoted-prod.md](docs/adr/0006-verified-merge-promoted-prod.md) | ADR 0006: agents merge to `main` when Verified; prod receives only promoted commits |
 | [docs/adr/0007-claude-login-for-the-app.md](docs/adr/0007-claude-login-for-the-app.md) | ADR 0007: an app that opts in gets a Claude login for what the agent runs |
+| [docs/adr/0008-apps-call-the-kits-workflows.md](docs/adr/0008-apps-call-the-kits-workflows.md) | ADR 0008: each app calls the Kit's agent runner workflows at `main`; a merge that changes a called workflow changes every app's runner with no pull request in the app |
 
 ## Conventions
 
