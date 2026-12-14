@@ -9,16 +9,27 @@
 #
 #   bash "$RUNNER_TEMP/agent-runner/mention-not-run.sh"
 #
-# Environment: REPO, NUMBER (the issue or pull request asked on), PR (empty for an issue_comment),
-# CAUSE, WHY, DEFAULT_BRANCH, RUN_URL, UPDATE_URL, RUNNER_TEMP. Always exits 1.
+# Environment: REPO, NUMBER (the issue or pull request asked on), PR (empty for an issue_comment), CAUSE, WHY,
+# DEFAULT_BRANCH, RUN_URL, UPDATE_URL, RUNNER_TEMP, REQUEST_URL, TRIGGER_AT (the request's link and time). Always exits 1.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 
 why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
+stamp='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+cause=${CAUSE:-}
+if [[ "$cause" == no-result && "${TRIGGER_AT:-}" =~ $stamp ]] &&
+   head=$(gh pr view "$NUMBER" --repo "$REPO" --json headRefName --jq .headRefName 2>/dev/null) && [[ -n "$head" ]] &&
+   pushed=$(gh api "repos/$REPO/activity?ref=refs/heads/$head&per_page=1" --jq '.[0].timestamp' 2>/dev/null) &&
+   [[ "$pushed" =~ $stamp && ! "$pushed" < "$TRIGGER_AT" ]]; then
+  cause=moved
+  why="this pull request's branch was pushed to at $pushed, after this request at $TRIGGER_AT, and claude-code-action runs only on the version a request saw."
+fi
 {
-  echo "Claude did not answer this: $why ($RUN_URL)"; echo
-  case "${CAUSE:-}" in
+  echo "Claude did not answer this request (${REQUEST_URL:-not known}): $why ($RUN_URL)"; echo
+  case "$cause" in
+    moved)
+      echo "Ask again: the next run sees the new head." ;;
     behind)
       if [[ -z "${PR:-}" ]]; then
         echo "Ask again: the next run uses \`$DEFAULT_BRANCH\`'s copy."
