@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# test-publish-called — bin/publish-called, the Kit's publish job, against a scratch repository
+# (a local bare origin): a merge that changes a called workflow's source leaves the published
+# copy identical to it in one commit; a merge that changes none publishes nothing; a removed
+# source removes its copy; main moving under the push makes it start again.
+#
+#   test-publish-called   prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+PUBLISH="$(cd "$(dirname "$0")" && pwd)/publish-called"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test
+git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+git config --global advice.detachedHead false
+
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+O="$T/origin.git"; W="$T/work"; J="$T/job"
+git init -q --bare "$O"
+git clone -q "$O" "$W" 2>/dev/null
+mkdir -p "$W/runners/github-actions/called" "$W/.github/workflows"
+printf 'name: Docs\non: workflow_call\njobs: {}\n' > "$W/runners/github-actions/called/agent-docs.yml"
+printf 'name: CI\n' > "$W/.github/workflows/ci.yml"
+( cd "$W" && git add -A && git commit -qm init && git push -q origin main )
+git clone -q "$O" "$J" 2>/dev/null
+
+# merge <message> <command run in the work tree>: a commit pushed to main, as a merge lands.
+merge() { ( cd "$W" && git pull -q origin main && eval "$2" && git add -A && git commit -qm "$1" && git push -q origin main ); }
+# publish: the job, run in its own checkout of main, as the workflow runs it.
+publish() { ( cd "$J" && REPO=owner/kit BRANCH=main OWNER=owner ORIGIN="$O" "$PUBLISH" 2>&1 ); }
+commits() { git --git-dir="$O" rev-list --count main; }
+published_same() { # the origin's main: every source and its published copy byte for byte, and no copy without a source
+  local tree; tree=$(mktemp -d "$T/tree.XXXX"); git --git-dir="$O" archive main | tar -x -C "$tree"
+  local f; for f in "$tree"/runners/github-actions/called/*.yml; do
+    cmp -s "$f" "$tree/.github/workflows/called-$(basename "$f")" || { echo "differs: $(basename "$f")"; return 1; }
+  done
+  for f in "$tree"/.github/workflows/called-*.yml; do
+    [[ -e "$f" ]] || continue
+    [[ -f "$tree/runners/github-actions/called/$(basename "$f" | sed 's/^called-//')" ]] || { echo "no source: $(basename "$f")"; return 1; }
+  done
+}
+
+CASE="the first run publishes the called workflow in one commit that touches only its copy"
+before=$(commits); out=$(publish); after=$(commits)
+files=$(git --git-dir="$O" show --name-only --format= main)
+if (( after == before + 1 )) && [[ "$files" == ".github/workflows/called-agent-docs.yml" ]] && published_same >/dev/null \
+   && [[ "$out" == "published: called-agent-docs.yml" ]]; then ok; else no "commits $before -> $after; files: $files; $out"; fi
+
+CASE="a merge that changes a called workflow's source leaves the published copy identical to it, in one commit"
+merge "change the docs pass" "printf 'name: Docs\non: workflow_call\njobs: {}\n# changed\n' > runners/github-actions/called/agent-docs.yml"
+before=$(commits); out=$(publish); after=$(commits)
+files=$(git --git-dir="$O" show --name-only --format= main)
+if (( after == before + 1 )) && [[ "$files" == ".github/workflows/called-agent-docs.yml" ]] && same=$(published_same); then ok
+else no "commits $before -> $after; files: $files; ${same:-}; $out"; fi
+
+CASE="a merge that changes no called workflow publishes nothing"
+merge "an unrelated change" "echo more >> .github/workflows/ci.yml"
+before=$(commits); out=$(publish); after=$(commits)
+(( after == before )) && [[ "$out" == *"nothing to publish"* ]] && ok || no "commits $before -> $after; $out"
+
+CASE="the publish job's own push, run again, publishes nothing"
+before=$(commits); out=$(publish); after=$(commits)
+(( after == before )) && ok || no "commits $before -> $after; $out"
+
+CASE="a hand edit to a published copy is put back to the source on the next merge"
+merge "edit the copy" "echo 'jobs: {evil: {}}' >> .github/workflows/called-agent-docs.yml"
+out=$(publish); same=$(published_same) && ok || no "$same; $out"
+
+CASE="a new called workflow is published, and one whose source is removed is unpublished, in one commit"
+merge "add review, drop docs" "printf 'name: Review\non: workflow_call\njobs: {}\n' > runners/github-actions/called/agent-review.yml && git rm -q runners/github-actions/called/agent-docs.yml"
+before=$(commits); out=$(publish); after=$(commits)
+files=$(git --git-dir="$O" show --no-renames --name-status --format= main | sort | tr '\t' ' ' | paste -sd'|' -)
+if (( after == before + 1 )) && [[ "$files" == "A .github/workflows/called-agent-review.yml|D .github/workflows/called-agent-docs.yml" ]] && published_same >/dev/null; then ok
+else no "commits $before -> $after; files: $files; $out"; fi
+
+CASE="main moving under the push makes it start again from main's newest commit, and publish once"
+merge "change review" "printf 'name: Review 2\non: workflow_call\njobs: {}\n' > runners/github-actions/called/agent-review.yml"
+# The first push is refused, as when main moved; a merge lands in between.
+cat > "$O/hooks/pre-receive" <<HOOK
+#!/bin/sh
+if [ ! -e "$T/refused" ]; then touch "$T/refused"; echo "main moved" >&2; exit 1; fi
+HOOK
+chmod +x "$O/hooks/pre-receive"
+before=$(commits); out=$(publish); after=$(commits)
+rm -f "$O/hooks/pre-receive"
+if (( after == before + 1 )) && [[ "$out" == *"attempt 1"*"published: called-agent-review.yml"* ]] && published_same >/dev/null; then ok
+else no "commits $before -> $after; $out"; fi
+
+CASE="a source that fails bin/check-called publishes nothing, and the job fails naming the rule"
+merge "review runs on push" "printf 'name: Review 3\\non: push\\njobs: {}\\n' > runners/github-actions/called/agent-review.yml"
+before=$(commits); out=$(publish); rc=$?; after=$(commits)
+if (( rc != 0 && after == before )) && [[ "$out" == *"Not published"*"on: is not workflow_call alone"* ]]; then ok
+else no "exit $rc; commits $before -> $after; $out"; fi
+
+CASE="a source that is a symlink publishes nothing: its target would be published"
+merge "review is a link" "printf 'name: Review 4\\non: workflow_call\\njobs: {}\\n' > elsewhere.yml && rm runners/github-actions/called/agent-review.yml && ln -s ../../../elsewhere.yml runners/github-actions/called/agent-review.yml"
+before=$(commits); out=$(publish); rc=$?; after=$(commits)
+if (( rc != 0 && after == before )) && [[ "$out" == *"Not published"*"symlink"* ]]; then ok
+else no "exit $rc; commits $before -> $after; $out"; fi
+
+CASE="with no token and no ORIGIN it fails, naming the secret"
+out=$( cd "$J" && REPO=owner/kit BRANCH=main OWNER=owner GH_TOKEN="" "$PUBLISH" 2>&1 ); rc=$?
+(( rc != 0 )) && [[ "$out" == *"WORKFLOW_INSTALL_TOKEN secret is not set"* ]] && ok || no "exit $rc: $out"
+
+exit $(( fails > 0 ))
