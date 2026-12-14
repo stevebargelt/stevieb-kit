@@ -69,12 +69,14 @@
 #      environment vercel-preview, which alone holds VERCEL_TOKEN, deploy a preview of each
 #      pull request that changes the web app (vercel.json's folder), built in a job with no
 #      secrets, and comment its URL; the
-#      agent proves web changes against that URL (the Kit's ADR 0006, rule 1). The script reads
-#      whether the environment, its secret and its variables are set (the dry run reads too).
-#      When not, and another environment already holds VERCEL_TOKEN and both IDs (the one the
-#      app's prod deploy uses, say), it also writes the one-off agent-vercel-bootstrap.yml, which
-#      copies them into vercel-preview on main with WORKFLOW_INSTALL_TOKEN; otherwise it lists
-#      the commands that create them. Once the environment is set, it drops that workflow.
+#      agent proves web changes against that URL (the Kit's ADR 0006, rule 1), sending the
+#      repository secret VERCEL_AUTOMATION_BYPASS_SECRET to get past Vercel's login (#159). The
+#      script reads whether the environment, its secret and its variables, and the bypass secret,
+#      are set (the dry run reads too). When not, and an environment already holds VERCEL_TOKEN
+#      and both IDs (the one the app's prod deploy uses, say, else vercel-preview itself), it also
+#      writes the one-off agent-vercel-bootstrap.yml, which copies them into vercel-preview and
+#      stores the Vercel project's bypass secret, on main with WORKFLOW_INSTALL_TOKEN; otherwise it
+#      lists the commands that create them. Once all are set, it drops that workflow.
 #   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
 #      what lets the agent's pull requests start CI. The script cannot check it.
 # It exits 1 when the lockdown did not take (4d), after the other steps.
@@ -401,42 +403,75 @@ if [[ -n "$VERCEL_JSON" ]]; then
   elif has '^\.nvmrc$'; then VERCEL_NODE="node-version-file: .nvmrc"
   else VERCEL_NODE="node-version: 24"; fi
   where="the web app"; [[ "$VERCEL_DIR" == . ]] || where="$VERCEL_DIR/"
-  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment by github-actions[bot] whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. This preview is the one optional workflow you do wait for: it runs only for a pull request, so once your pull request exists and holds your latest push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>). A push before the pull request exists starts no run. When no run starts for your head commit within 2 minutes of the pull request holding it, your change is outside $where and has no preview: say so in Evidence and prove it as before. Read the URL from github-actions[bot]'s comment whose SHA is your head commit (a comment by anyone else is never the preview), run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix."
+  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment by github-actions[bot] whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. This preview is the one optional workflow you do wait for: it runs only for a pull request, so once your pull request exists and holds your latest push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>). A push before the pull request exists starts no run. When no run starts for your head commit within 2 minutes of the pull request holding it, your change is outside $where and has no preview: say so in Evidence and prove it as before. Read the URL from github-actions[bot]'s comment whose SHA is your head commit (a comment by anyone else is never the preview), run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix. The preview is behind Vercel's login (Deployment Protection): a plain request gets a 302 to vercel.com/sso-api. Send the project's Protection Bypass for Automation with every request to it, which only lets you view a deployment: with curl, curl -H @\${{ runner.temp }}/vercel-bypass/header <url> (VERCEL_BYPASS_HEADER names that file); for a browser, Playwright or any other command, run it as \${{ runner.temp }}/bin/with-vercel-bypass <command> (VERCEL_BYPASS_COMMAND names the same wrapper), which hands that command the secret as VERCEL_AUTOMATION_BYPASS_SECRET, and send the header x-vercel-protection-bypass with that value (Playwright's extraHTTPHeaders), or, only where a header cannot be set, open <url>?x-vercel-protection-bypass=<that value>&x-vercel-set-bypass-cookie=true first, which sets a cookie for the rest of the session. A Playwright trace, HAR or video recorded with the bypass holds the secret: never attach or upload one. Reach the secret only through that header file and that wrapper: never cat, print or echo it or its files, and never copy it into a file, log, comment or pull request. Evidence records the bare preview URL. When VERCEL_BYPASS_HEADER is unset the repository has no bypass secret, and the preview cannot be opened: that is an owner step (the repository secret VERCEL_AUTOMATION_BYPASS_SECRET), so say so in the pull request."
+  # The bypass (#159): the repository secret VERCEL_AUTOMATION_BYPASS_SECRET, which
+  # agent-vercel-bootstrap.yml reads from (or generates in) the Vercel project. It only lets a
+  # request past Deployment Protection to view a deployment, never deploy, so agents may hold it;
+  # the Vercel token still never reaches them. Like the Claude login, it goes to mode-600 files
+  # under RUNNER_TEMP (the secret, and a header file for curl -H @file) and to with-vercel-bypass,
+  # and it is replaced with *** in each transcript before anything reads it. GitHub masks it in
+  # the run log, as it does every secret.
+  SETUP+="$(cat <<'YAML'
+      # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
+      # request past the Vercel login to view a preview, never deploy. In mode-600 files under
+      # RUNNER_TEMP.
+      - name: Vercel preview bypass
+        continue-on-error: true
+        env:
+          SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          set -euo pipefail
+          # A secret set with a trailing newline would break the header and the transcript scrub.
+          SECRET="$(printf '%s' "$SECRET" | tr -d '\r\n')"
+          [[ -n "$SECRET" ]] || { echo "::warning::VERCEL_AUTOMATION_BYPASS_SECRET is not set, so Vercel previews behind Deployment Protection cannot be opened (agent-vercel-bootstrap.yml sets it)"; exit 0; }
+          d="$RUNNER_TEMP/vercel-bypass"; mkdir -p "$d" "$RUNNER_TEMP/bin"; chmod 700 "$d"
+          (umask 077; printf '%s' "$SECRET" > "$d/secret"; printf 'x-vercel-protection-bypass: %s' "$SECRET" > "$d/header")
+          printf '#!/usr/bin/env bash\nVERCEL_AUTOMATION_BYPASS_SECRET="$(cat %q)"\nexport VERCEL_AUTOMATION_BYPASS_SECRET\nexec "$@"\n' "$d/secret" > "$RUNNER_TEMP/bin/with-vercel-bypass"
+          chmod +x "$RUNNER_TEMP/bin/with-vercel-bypass"
+          { echo "VERCEL_BYPASS_HEADER=$d/header"; echo "VERCEL_BYPASS_COMMAND=$RUNNER_TEMP/bin/with-vercel-bypass"; } >> "$GITHUB_ENV"
+          echo "Vercel preview bypass: curl -H @$d/header <url>, or $RUNNER_TEMP/bin/with-vercel-bypass <command>"
+YAML
+)"$'\n\n'
 fi
 
 # --- 4e. Vercel preview environment, read before the workflows are rendered ---------------
 # The script only reads: whether vercel-preview (the one environment agent-vercel-preview.yml's
-# settings and deploy jobs name) holds its secret and both variables, and when it does not, which
-# other environment already holds the app's Vercel token (VERCEL_TOKEN as a secret, both IDs as
-# secrets or variables), such as the one its prod deploy uses. With one, agent-vercel-bootstrap.yml
-# copies them across on main and no one types the token; without one, the owner gets the commands.
-# Only reads, so the dry run does it too.
+# settings and deploy jobs name) holds its secret and both variables, and the repository the
+# preview's bypass secret VERCEL_AUTOMATION_BYPASS_SECRET (#159); when not, which environment
+# already holds the app's Vercel token (VERCEL_TOKEN as a secret, both IDs as secrets or
+# variables): another one first, such as the one its prod deploy uses, else vercel-preview itself
+# when only the bypass secret is missing. With one, agent-vercel-bootstrap.yml copies them across
+# on main and fetches the bypass secret from Vercel, and no one types either; without one, the
+# owner gets the commands. Only reads, so the dry run does it too.
 VERCEL_ENV=""     # set | missing
 VERCEL_SOURCE=""  # the environment agent-vercel-bootstrap.yml fills vercel-preview from
 env_names() { gh "$@" --json name -q '.[].name' 2>/dev/null; }
 if [[ -n "$VERCEL_JSON" ]]; then
   if gh api "repos/$REPO/environments/vercel-preview" >/dev/null 2>&1 \
      && env_names secret list --env vercel-preview --repo "$REPO" | grep -qx VERCEL_TOKEN \
-     && [[ "$(env_names variable list --env vercel-preview --repo "$REPO" | grep -cxE 'VERCEL_(ORG|PROJECT)_ID')" == 2 ]]; then
+     && [[ "$(env_names variable list --env vercel-preview --repo "$REPO" | grep -cxE 'VERCEL_(ORG|PROJECT)_ID')" == 2 ]] \
+     && env_names secret list --repo "$REPO" | grep -qx VERCEL_AUTOMATION_BYPASS_SECRET; then
     VERCEL_ENV="set"
   else
     VERCEL_ENV=missing
     # Names the workflow can carry as they are, in its double-quoted environment: and SOURCE:.
+    # vercel-preview comes last: it holds the token only once filled, so it is the source only
+    # when the bypass secret alone is missing and no other environment holds the token.
     while IFS= read -r e; do
-      [[ "$e" != vercel-preview && "$e" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+      [[ "$e" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
       s="$(env_names secret list --env "$e" --repo "$REPO" || true)"
       grep -qx VERCEL_TOKEN <<<"$s" || continue
       v="$(env_names variable list --env "$e" --repo "$REPO" || true)"
       [[ "$(printf '%s\n%s\n' "$s" "$v" | sort -u | grep -cxE 'VERCEL_(ORG|PROJECT)_ID')" == 2 ]] || continue
       VERCEL_SOURCE="$e"; break
-    done < <(gh api "repos/$REPO/environments" --paginate --jq '.environments[].name' 2>/dev/null || true)
+    done < <({ gh api "repos/$REPO/environments" --paginate --jq '.environments[].name' 2>/dev/null || true; } | awk '$0 == "vercel-preview" {last = 1; next} {print} END {if (last) print "vercel-preview"}')
   fi
   if [[ "$VERCEL_ENV" == set ]]; then
     NOTES+=("Vercel app ($VERCEL_JSON): agent-vercel-preview.yml deploys a preview of each pull request that changes $where. Owner, once: point the Vercel project's Preview environment variables at the dev API.")
   elif [[ -n "$VERCEL_SOURCE" ]]; then
-    NOTES+=("Vercel app ($VERCEL_JSON): agent-vercel-preview.yml deploys a preview of each pull request that changes $where. agent-vercel-bootstrap.yml fills the environment vercel-preview from $VERCEL_SOURCE on main, with WORKFLOW_INSTALL_TOKEN (Read and write for Secrets and Environments, and Administration to create the environment). Owner, once: point the Vercel project's Preview environment variables at the dev API.")
+    NOTES+=("Vercel app ($VERCEL_JSON): agent-vercel-preview.yml deploys a preview of each pull request that changes $where. agent-vercel-bootstrap.yml fills the environment vercel-preview from $VERCEL_SOURCE on main, and stores the Vercel project's Protection Bypass for Automation (read, or generated) as the repository secret VERCEL_AUTOMATION_BYPASS_SECRET, so agents can open the preview past Vercel's login; with WORKFLOW_INSTALL_TOKEN (Read and write for Secrets and Environments, and Administration to create the environment). Owner, once: point the Vercel project's Preview environment variables at the dev API.")
   else
-    NOTES+=("Vercel app ($VERCEL_JSON): agent-vercel-preview.yml deploys a preview of each pull request that changes $where. Owner, once: create the GitHub environment vercel-preview with the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID (install-agent-action prints the commands), and point the Vercel project's Preview environment variables at the dev API.")
+    NOTES+=("Vercel app ($VERCEL_JSON): agent-vercel-preview.yml deploys a preview of each pull request that changes $where. Owner, once: create the GitHub environment vercel-preview with the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID, and the repository secret VERCEL_AUTOMATION_BYPASS_SECRET, so agents can open the preview past Vercel's login (install-agent-action prints the commands), and point the Vercel project's Preview environment variables at the dev API.")
   fi
 fi
 
@@ -497,6 +532,29 @@ YAML
 YAML
   REDACT+=$'\n'
   RULES+=" The app may call Claude, and you can run it end to end: run the app, its tests, or any command that needs a Claude login (claude itself, the app's dev server, a prototype's scripts) as \${{ runner.temp }}/bin/with-claude-login <command>, which hands that command the runner's Claude token; CLAUDE_LOGIN_COMMAND names the same wrapper. \${{ runner.temp }}/bin/with-claude-login claude auth status shows it logged in. When the repository has a verify skill under .claude/skills, use it to prove a change in the running app. Never print the token, read its file, or copy it into a file, log, comment or pull request."
+fi
+# The Vercel preview's bypass secret (#159) is taken out of each transcript the same way, after
+# the Claude token: the agent sends it with its requests, so a command's echo or a URL can show it.
+if [[ -n "$VERCEL_JSON" ]]; then
+  REDACT+="$(cat <<'YAML'
+      # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
+      # transcript before the result check reads it or it is saved (#159 in the Kit).
+      - name: Keep the Vercel bypass secret out of the transcript
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/vercel-bypass/secret"
+          [[ -s "$f" && -f "$EXECUTION_FILE" ]] || exit 0
+          if grep -qF -f "$f" "$EXECUTION_FILE"; then
+            python3 -c 'import sys; t = open(sys.argv[1]).read(); p = sys.argv[2]; s = open(p).read(); open(p, "w").write(s.replace(t, "***"))' "$f" "$EXECUTION_FILE"
+            echo "::warning::The transcript held the Vercel bypass secret; it is replaced with *** before it is read or saved."
+          else
+            echo "Vercel bypass secret: not in the transcript"
+          fi
+YAML
+)"$'\n'
 fi
 
 APPEND="            --append-system-prompt \"$RULES$EXTRA\"
@@ -646,14 +704,15 @@ vercel_env_check() {
   if [[ "$VERCEL_ENV" == set ]]; then
     echo "environment vercel-preview: set"
   elif [[ -n "$VERCEL_SOURCE" ]]; then
-    echo "environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID. agent-vercel-bootstrap.yml fills it from the environment $VERCEL_SOURCE when the installer's pull request merges, and on each push to main until it is set (or by hand: gh workflow run agent-vercel-bootstrap.yml --repo $REPO). It uses WORKFLOW_INSTALL_TOKEN, which needs Read and write for Secrets and Environments (and Administration to create the environment). The next install drops the workflow once the environment is set."
+    echo "environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, or the repository without VERCEL_AUTOMATION_BYPASS_SECRET. agent-vercel-bootstrap.yml fills it from the environment $VERCEL_SOURCE, and fetches the bypass secret from the Vercel project, when the installer's pull request merges, and on each push to main until both are set (or by hand: gh workflow run agent-vercel-bootstrap.yml --repo $REPO). It uses WORKFLOW_INSTALL_TOKEN, which needs Read and write for Secrets and Environments (and Administration to create the environment). The next install drops the workflow once the environment and the bypass secret are set."
     echo "  and in Vercel, point the project's Preview environment variables at the dev API."
   else
-    echo "environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, so pull requests get no Vercel preview. Run, with the IDs from .vercel/project.json after 'vercel link' in $VERCEL_DIR:"
+    echo "environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, or the repository without VERCEL_AUTOMATION_BYPASS_SECRET, so pull requests get no Vercel preview an agent can open. Run what is missing, with the IDs from .vercel/project.json after 'vercel link' in $VERCEL_DIR, and the bypass secret from the Vercel project's Settings > Deployment Protection > Protection Bypass for Automation:"
     echo "  gh api -X PUT repos/$REPO/environments/vercel-preview"
     echo "  gh secret set VERCEL_TOKEN --env vercel-preview --repo $REPO"
     echo "  gh variable set VERCEL_ORG_ID --env vercel-preview --repo $REPO --body <orgId>"
     echo "  gh variable set VERCEL_PROJECT_ID --env vercel-preview --repo $REPO --body <projectId>"
+    echo "  gh secret set VERCEL_AUTOMATION_BYPASS_SECRET --repo $REPO"
     echo "  and in Vercel, point the project's Preview environment variables at the dev API."
   fi
 }
@@ -854,8 +913,8 @@ $(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commi
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\` or \`.claude/\`, so it stages a workflow under \`.github/staged-workflows/\` and a skill under \`.github/staged-skills/\`. A pull request staging a workflow merges itself after review when the staged file passes the staged-workflow policy (\`holds.py staged-workflow\`: no new secret, no wider permissions, no risky trigger, every action pinned, no agent workflow), and is held, naming the rule, when it fails; merging moves each staged copy into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
-    [[ -z "$VERCEL_JSON" ]] || body+=$'\n\n'"- \`agent-vercel-preview.yml\`: a pull request that changes the web app gets a Vercel preview, deployed by a job in the \`vercel-preview\` environment, which alone holds the Vercel token. The job comments the preview's URL on the pull request, and the agent proves web changes against it. Needs that environment's secret and variables: see the note below."
-    [[ -z "$VERCEL_SOURCE" ]] || body+=$'\n'"- \`agent-vercel-bootstrap.yml\`: one-off. On main, in the \`$VERCEL_SOURCE\` environment, it copies the Vercel token there into \`vercel-preview\` as the secret \`VERCEL_TOKEN\`, and the project's IDs as the variables \`VERCEL_ORG_ID\` and \`VERCEL_PROJECT_ID\`, setting only what is missing. It runs when this pull request merges, on each push to \`main\` until the environment is set, and by hand. Needs \`WORKFLOW_INSTALL_TOKEN\` with Read and write for Secrets and Environments (and Administration to create the environment). The next install drops it."
+    [[ -z "$VERCEL_JSON" ]] || body+=$'\n\n'"- \`agent-vercel-preview.yml\`: a pull request that changes the web app gets a Vercel preview, deployed by a job in the \`vercel-preview\` environment, which alone holds the Vercel token. The job comments the preview's URL on the pull request, and the agent proves web changes against it. Needs that environment's secret and variables, and the repository secret \`VERCEL_AUTOMATION_BYPASS_SECRET\` for agents to open the preview past Vercel's login: see the note below."
+    [[ -z "$VERCEL_SOURCE" ]] || body+=$'\n'"- \`agent-vercel-bootstrap.yml\`: one-off. On main, in the \`$VERCEL_SOURCE\` environment, it copies the Vercel token there into \`vercel-preview\` as the secret \`VERCEL_TOKEN\`, and the project's IDs as the variables \`VERCEL_ORG_ID\` and \`VERCEL_PROJECT_ID\`, setting only what is missing, and stores the Vercel project's Protection Bypass for Automation (read, or generated through Vercel's API) as the repository secret \`VERCEL_AUTOMATION_BYPASS_SECRET\`, which agents send to open the preview past Vercel's login. It runs when this pull request merges, on each push to \`main\` until all are set, and by hand. Needs \`WORKFLOW_INSTALL_TOKEN\` with Read and write for Secrets and Environments (and Administration to create the environment). The next install drops it."
     for n in "${NOTES[@]+"${NOTES[@]}"}"; do body+=$'\n\n'"Note: $n"; done
     echo "workflows: $(gh pr create --repo "$REPO" --base "${BASE#origin/}" --head "$BRANCH" \
       --title "ci: run Claude Code on ready-for-agent issues and @claude comments" --body "$body" 2>&1 | grep -E 'github.com/.*/pull/' || echo 'PR not created')"
