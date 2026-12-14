@@ -297,7 +297,10 @@ printf 'echo "$GH_CONFIG_DIR" > "%s/gh-config"\n' "$T" >> "$T/sys/gh"
 # env_run <out> <path> [VAR=value...]: one step's process, the job's env plus the step's own.
 env_run() { local out=$1 path=$2 py=$3; shift 3
   : > "$T/$out"; env -i HOME="$H" GH_TOKEN=tok REPO=o/r PR=7 BASE=main GITHUB_OUTPUT="$T/$out" PATH="$path" "$@" /usr/bin/python3 -I "$py"; }
-env_run before "$T/sys:/usr/bin:/bin" "$T/env-before.py"
+# PATH before the reviewer: GitHub's ubuntu-latest image's own (~/.local/bin already on it, as
+# /snap/bin is twice), with a folder a setup step put first ($T/sys, the stand-in tools).
+image="/snap/bin:$H/.local/bin:/opt/pipx_bin:$H/.cargo/bin:$H/.config/composer/vendor/bin:/usr/local/.ghcup/bin:$H/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+env_run before "$T/sys:$image" "$T/env-before.py"
 ENV_BEFORE=$(sed -n 's/^env=//p' "$T/before"); PATH_BEFORE=$(sed -n 's/^path=//p' "$T/before")
 check() { env_run check "$1" "$T/env-check.py" ENV_BEFORE="$ENV_BEFORE" PATH_BEFORE="$PATH_BEFORE" "${@:2}" > "$T/check.log" 2>&1; }
 
@@ -306,10 +309,8 @@ check "$H/.local/bin:$H/.bun/bin:$PATH_BEFORE" ALLOWED_TOOLS=Bash DISALLOWED_TOO
   && [[ "$(cat "$T/check")" == same=true ]] && ok || no "$(cat "$T/check" "$T/check.log")"
 
 CASE="a tool folder already on the earlier PATH (GitHub's ubuntu image has ~/.local/bin) put first again does not shadow itself"
-env_run before-local "$T/sys:$H/.local/bin:/usr/bin:/bin" "$T/env-before.py"
-rc=0; env_run check "$H/.local/bin:$T/sys:$H/.local/bin:/usr/bin:/bin" "$T/env-check.py" ENV_BEFORE="$(sed -n 's/^env=//p' "$T/before-local")" \
-  PATH_BEFORE="$(sed -n 's/^path=//p' "$T/before-local")" > "$T/check.log" 2>&1 || rc=$?
-(( rc == 0 )) && [[ "$(cat "$T/check")" == same=true ]] && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
+rc=0; check "$H/.local/bin:$PATH_BEFORE" || rc=$?
+[[ ":$PATH_BEFORE:" == *":$H/.local/bin:"* ]] && (( rc == 0 )) && [[ "$(cat "$T/check")" == same=true ]] && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
 
 for planted in "BASH_ENV=$T/planted/rc" "LD_PRELOAD=$T/planted/x.so" "GH_TOKEN=reviewers"; do
   CASE="a reviewer that writes ${planted%%=*} to GITHUB_ENV is held: the check names it and never says same"
