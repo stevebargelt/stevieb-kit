@@ -85,5 +85,5 @@ The maintained list of a repository's docs that describe the running system, eac
 _Avoid_: doc index, doc registry
 
 **Staged skill**:
-A whole skill folder an agent run writes at `.github/staged-skills/<name>/` because it may not write under `.claude/`. Merging the pull request installs it in place of `.claude/skills/<name>/`, unless that skill changed on `main` after the copy was written (then it is stale, and never installed). It is never held for the owner, where a staged workflow is held when it fails the staged-workflow policy: the run proved each change by driving the app.
+A whole skill folder an agent run writes at `.github/staged-skills/<name>/` because it may not write under `.claude/`. Merging the pull request installs it in place of `.claude/skills/<name>/`, unless that skill changed on `main` after the copy was written (then it is stale, and never installed). It is held for the owner only when it gains power over the installed copy (adds or changes `allowed-tools`, `hooks` or a `` !`command` ``, or has frontmatter the rule cannot read), where a staged workflow is held when it fails the staged-workflow policy: the run proved each change by driving the app.
 _Avoid_: skill patch, skill draft

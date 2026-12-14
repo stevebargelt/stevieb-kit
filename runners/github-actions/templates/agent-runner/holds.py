@@ -42,6 +42,16 @@ must wait for the owner, or nothing when none applies:
       (called-*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
+  holds.py staged-skills --base <ref> --head <ref> [--root <dir>]
+      each skill the branch <head> stages under .github/staged-skills/<name>/ (changed against
+      <base>), read against .claude/skills/<name>/ on <base> (nothing, for a new skill): one line
+      per way it gains power, which the owner reads before it merges. A skill gains power when
+      its SKILL.md frontmatter adds or changes `allowed-tools` or `hooks` other than by removing
+      entries, when a `!`command`` (or a ```! block) is added or changed in any of its Markdown
+      files, or when its frontmatter cannot be read by a YAML parser, repeats a key or holds a
+      key not in SKILL_KEYS. A symlink in it, or a ref git cannot read, holds. Its scripts do not:
+      they run only when an agent runs them.
+
   holds.py fix-lines <from> <to>
       prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
       changed on the branch itself (first parent: not main's commits a merge brought in): the
@@ -579,6 +589,174 @@ def staged_workflow(args):
         print(r)
 
 
+# --- Staged skills ------------------------------------------------------------------------
+
+SKILL_KEYS = ("name", "description", "allowed-tools", "hooks", "disable-model-invocation", "user-invocable",
+              "argument-hint", "when_to_use", "model", "effort", "context", "agent", "license", "metadata",
+              "version", "paths")
+STAGED_SKILL = re.compile(r"^\.github/staged-skills/([^/]+)/")
+SKILL_COMMAND = re.compile(r"!`[^`\n]*`")
+SKILL_FENCE = re.compile(r"^\s*(`{3,}|~{3,})\s*!")
+
+
+def skill_frontmatter(text):
+    import yaml
+    lines = text.splitlines()
+    if not lines or lines[0].rstrip() != "---":
+        return "it does not start with ---" if text.lstrip().startswith(("---", "\ufeff")) else {}
+    end = next((i for i, l in enumerate(lines[1:], 1) if l.rstrip() in ("---", "...")), None)
+    if end is None:
+        return "its frontmatter never ends"
+
+    class Strict(yaml.SafeLoader):
+        pass
+
+    def mapping(loader, node):
+        keys = [loader.construct_object(k, deep=True) for k, _ in node.value]
+        dup = next((k for i, k in enumerate(keys) if k in keys[:i]), None)
+        if dup is not None:
+            raise yaml.constructor.ConstructorError(None, None, f"the key {dup!r} is repeated", node.start_mark)
+        return loader.construct_mapping(node, deep=True)
+
+    Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+    try:
+        data = yaml.load("\n".join(lines[1:end]), Loader=Strict)
+    except yaml.YAMLError as e:
+        return f"its frontmatter is not YAML a parser reads ({str(e).splitlines()[0][:60]})"
+    if data is None:
+        return {}
+    return data if isinstance(data, dict) else "its frontmatter is not a mapping"
+
+
+def tool_entries(value):
+    items = value if isinstance(value, list) else [value]
+    out = set()
+    for item in items:
+        if not isinstance(item, str):
+            return None
+        depth, cur = 0, ""
+        for ch in item:
+            depth += (ch == "(") - (ch == ")")
+            if depth <= 0 and (ch == "," or ch.isspace()):
+                out.add(cur)
+                cur, depth = "", 0
+            else:
+                cur += ch
+        out.add(cur)
+    return out - {""}
+
+
+def hook_entries(value):
+    whole = {json.dumps(value, sort_keys=True, default=str)}
+    if not isinstance(value, dict):
+        return whole
+    out = set()
+    for event, groups in value.items():
+        if not isinstance(groups, list):
+            return whole
+        for g in groups:
+            if not isinstance(g, dict) or not isinstance(g.get("hooks"), list):
+                return whole
+            rest = {k: v for k, v in g.items() if k != "hooks"}
+            out |= {json.dumps([str(event), rest, h], sort_keys=True, default=str) for h in g["hooks"]}
+    return out
+
+
+def skill_commands(text):
+    found, block = [], None
+    for line in text.splitlines():
+        if block is not None:
+            if line.strip().startswith(block[0]) and line.strip().strip(block[0][0]) == "":
+                found.append("\n".join(block[1]))
+                block = None
+            else:
+                block[1].append(line)
+            continue
+        m = SKILL_FENCE.match(line)
+        if m:
+            block = (m.group(1), [line.strip()])
+            continue
+        found += SKILL_COMMAND.findall(line)
+    if block is not None:
+        found.append("\n".join(block[1]))
+    return found
+
+
+def skill_power(name, old, new):
+    label = f"skill {name}"
+    reasons = [f"its {label} has a symlink ({p})" for p, t in sorted(new.items()) if t is None]
+    fm = skill_frontmatter(new.get("SKILL.md") or "")
+    was = skill_frontmatter(old.get("SKILL.md") or "") if isinstance(old.get("SKILL.md"), str) else {}
+    was = was if isinstance(was, dict) else {}
+    if isinstance(fm, str):
+        reasons.append(f"its {label}'s SKILL.md frontmatter cannot be read: {fm}")
+    else:
+        unknown = sorted(str(k) for k in fm if k not in SKILL_KEYS)
+        if unknown:
+            reasons.append(f"its {label} has frontmatter keys the rule does not know ({', '.join(unknown)})")
+        if "allowed-tools" in fm:
+            now, before = tool_entries(fm["allowed-tools"]), tool_entries(was.get("allowed-tools", []))
+            if now is None or before is None or not now <= before:
+                gained = sorted(now - before) if now is not None and before is not None else [str(fm["allowed-tools"])]
+                reasons.append(f"its {label} grants tools with no prompt (allowed-tools: {', '.join(gained)[:80]})")
+        if "hooks" in fm:
+            gained = hook_entries(fm["hooks"]) - (hook_entries(was["hooks"]) if "hooks" in was else set())
+            if gained:
+                reasons.append(f"its {label} adds or changes hooks (hooks: {sorted(gained)[0][:80]})")
+    for path, text in sorted(new.items()):
+        if text is None or not path.endswith(".md"):
+            continue
+        before = skill_commands(old.get(path) or "")
+        gained = [c for c in skill_commands(text) if c not in before]
+        if gained:
+            reasons.append(f"its {label} runs a command when it loads ({path}: {gained[0][:80]})")
+    return reasons
+
+
+def tree_files(root, ref, prefix):
+    ls = git(root, "ls-tree", "-r", "-z", f"{ref}:{prefix}") if git(root, "cat-file", "-e", f"{ref}:{prefix}").returncode == 0 else None
+    if ls is None:
+        return {}
+    if ls.returncode != 0:
+        return None
+    files = {}
+    for entry in filter(None, ls.stdout.split("\0")):
+        meta, path = entry.split("\t", 1)
+        mode, kind, oid = meta.split()
+        if kind != "blob":
+            continue
+        if mode == "120000":
+            files[path] = None
+            continue
+        blob = subprocess.run(["git", "-C", root, "cat-file", "blob", oid], capture_output=True)
+        if blob.returncode != 0:
+            return None
+        files[path] = blob.stdout.decode("utf-8", "replace")
+    return files
+
+
+def staged_skills(args):
+    for ref in (args.base, args.head):
+        if git(args.root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode != 0:
+            print(f"{ref} could not be read, so the staged skills' rule could not decide")
+            return 0
+    names = git(args.root, "diff", "--no-renames", "--name-only", f"{args.base}...{args.head}", "--", ".github/staged-skills/")
+    if names.returncode != 0:
+        print("the staged skills could not be listed, so the staged skills' rule could not decide")
+        return 0
+    for name in sorted({m.group(1) for p in names.stdout.splitlines() for m in [STAGED_SKILL.match(p)] if m}):
+        new = tree_files(args.root, args.head, f".github/staged-skills/{name}")
+        old = tree_files(args.root, args.base, f".claude/skills/{name}")
+        if new is None or old is None:
+            print(f"its staged skill {name} could not be read, so the staged skills' rule could not decide")
+            continue
+        if not new:
+            continue
+        for r in skill_power(name, old, new):
+            print(r)
+    return 0
+
+
 # --- The review's own fixes ---------------------------------------------------------------
 
 # Tests (TEST_FILE, the same paths the loosened-check rules read as tests), fixtures and docs.
@@ -614,6 +792,11 @@ def main():
     w.add_argument("--staged", required=True, help="the staged copy (.github/staged-workflows/<name>)")
     w.add_argument("--installed", default="", help="the installed copy on the base branch; empty for a new workflow")
     w.set_defaults(func=staged_workflow)
+    s = sub.add_parser("staged-skills", help="print one line per way a staged skill gains power over main's copy")
+    s.add_argument("--base", required=True, help="the default branch's ref (origin/main)")
+    s.add_argument("--head", required=True, help="the pull request's branch (origin/<branch>)")
+    s.add_argument("--root", default=".", help="the git checkout to read both from")
+    s.set_defaults(func=staged_skills)
     f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed")
     f.add_argument("since")
     f.add_argument("to")

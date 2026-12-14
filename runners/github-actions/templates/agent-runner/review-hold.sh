@@ -94,6 +94,12 @@ if [[ -n "$staged" ]]; then
     || { echo "the staged-workflow policy's findings could not be read"; exit 0; }
   [[ -z "$policy" ]] || { echo "$policy"; exit 0; }
 fi
+if [[ -n "$(found -E '^\.github/staged-skills/' <<<"$files")" ]]; then
+  git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" "+refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF" 2>/dev/null || { echo "its staged skills could not be read, so the staged skills' rule could not decide"; exit 0; }
+  power=$(python3 "$here/holds.py" staged-skills --base "refs/remotes/origin/$BASE" --head "refs/remotes/origin/$HEAD_REF" 2>/dev/null | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
+    || { echo "the staged skills' rule could not run"; exit 0; }
+  [[ -z "$power" ]] || { echo "$power"; exit 0; }
+fi
 # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
 # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
 # which the macOS reviewer writes. `verify: not run` is not one. The status is the word right
