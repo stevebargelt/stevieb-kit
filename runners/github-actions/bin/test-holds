@@ -543,7 +543,7 @@ out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
 
 # label: the label hold.sh chose for its hold (needs-owner unless it wrote another).
 label() { cat "$T/rt/hold-label" 2>/dev/null || echo needs-owner; }
-session_steps='1. Apply this diff to `.claude/settings.json` (the runner cannot write `.claude/`):\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"env": {}}\n```\n2. Check `.claude/settings.json` parses: `jq . .claude/settings.json`.\n'
+session_steps='1. Apply this diff to `.claude/settings.json` (the runner cannot write `.claude/`):\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"env": {}}\n```\n   Why not automated: the runner may not write `.claude/`.\n'
 
 CASE="hold.sh holds .claude/ owner steps for a session agent (needs-session), not the owner"
 printf "Closes #1\n\n## 🙋 Owner: do this before merging\n${session_steps}\n## Merge Danger\n\n**Door:** two-way\n" > "$T/gh/body"
@@ -579,6 +579,15 @@ owner_case "a .claude/ step whose fence is a script, not a diff" '1. Edit `.clau
 owner_case "a .claude/ step whose diff edits a file outside .claude/" '1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/src/app.ts\n@@ -1 +1 @@\n-a\n+b\n```\n'
 owner_case "a .claude/ step whose diff climbs out of .claude/ with .." '1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/../.github/workflows/ci.yml\n+++ b/.claude/../.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n```\n'
 owner_case "a .claude/ step whose diff is a git rename out of .claude/" '1. Apply this diff to `.claude/x.md`:\n```diff\ndiff --git a/.claude/x.md b/src/x.md\nrename from .claude/x.md\nrename to src/x.md\n```\n'
+owner_case "a .claude/ diff step beside a line that names .claude/ but asks for something else" '1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"env": {}}\n```\n   Then rotate the PROD key (notes in .claude/README).\n'
+owner_case "a .claude/ diff whose fence a Markdown context line closes early (a three-backtick fence, not a longer one)" '1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,3 +1,3 @@\n ```\n-a\n+b\n ```\n```\n'
+
+CASE="hold.sh holds a .claude/ Markdown diff in a longer fence for a session agent: a three-backtick context line inside it does not close it"
+printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Apply this diff to `.claude/skills/x/SKILL.md`:\n````diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,4 +1,4 @@\n ```sh\n-a\n+b\n\n ```\n````\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+out=$(run_hold a.ts)
+[[ "$out" == "its owner steps are .claude/ edits, for a session agent to apply" && "$(label)" == needs-session ]] \
+  && [[ "$(tail -1 "$T/rt/owner-steps.md")" == '````' ]] && grep -qxF -- '+b' "$T/rt/owner-steps.md" \
+  && ok || no "printed: '$out'; label: $(label); steps: $(cat "$T/rt/owner-steps.md")"
 
 CASE="hold.sh keeps a fenced diff whole in the steps: a blank line and none/nothing lines inside it stay"
 printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1,4 +1,4 @@\n {\n-  "none": 1,\n+  "nothing": 2,\n\n }\n```\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"

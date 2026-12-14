@@ -231,8 +231,9 @@ jobs:
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
                blank lines inside it. A change to a file under `.claude/`, which the runner may not write, is a step for a session agent, not
-               the owner: the file and the change as a fenced diff, with `.claude/` named on every line of the step outside
-               the fence (its `Why not automated:` line says "the runner may not write `.claude/`"). With only such
+               the owner: the line "Apply this diff to `.claude/<file>`:", the change as a fenced `diff` (a longer fence,
+               ````diff, when the diff holds a ``` line), and the line "Why not automated: the runner may not write
+               `.claude/`." Any other line in the step makes it the owner's. With only such
                steps, the pull request waits with `needs-session` for a session agent to apply them. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
@@ -560,9 +561,9 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       BASE: ${{ github.event.pull_request.base.ref }}
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
-      # Changes under these paths always wait for the owner.
+      # Changes under these paths always wait for a person or session agent with the owner's say-so.
       HOLD_PATHS: '^\.github/workflows/'
-      # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
+      # A change to iOS source here (by pick's filter) waits, with needs-owner, until a simulator proves it.
       MACOS_PATHS: ''
       # The app's Terraform roots: the review plans each one the pull request changes.
       TF_ROOTS: ''
@@ -722,8 +723,9 @@ jobs:
                  the automation, link it in Evidence and remove the step; or keep it with a `Why not automated:` line
                  naming the owner's real account, hardware or taste it needs. A step with none of these is a finding.
                  A `.claude/` edit (the runner may not write `.claude/`) is a session agent's step, not the owner's: the
-                 file and the change as a fenced diff, with `.claude/` named on every line of the step outside the fence,
-                 and the `Why not automated:` line saying the runner may not write `.claude/`. Rewrite one written otherwise.
+                 line "Apply this diff to `.claude/<file>`:", the change as a fenced `diff` (````diff when it holds a ```
+                 line), and the line "Why not automated: the runner may not write `.claude/`.", and no other line.
+                 Rewrite one written otherwise.
                  The staged workflow step needs no such line. Steps that remain hold the merge. Keep the steps one list with
                  no blank lines inside it, and a `##` heading after the section. If there are none, the section
                  is the single line "Nothing, merges itself when green." (An older body's "Left undone" section
@@ -1798,7 +1800,8 @@ jobs:
 # under .github/workflows/, so an agent stages the whole file at .github/staged-workflows/<name>.yml
 # instead. agent-review.yml reads each staged workflow against main's copy with the staged-workflow
 # policy (holds.py staged-workflow): one that passes merges itself after review, and one that fails,
-# or any agent workflow, is held for the owner, whose merge is then the approval. The agent may not write under .claude/ either, so it stages a
+# or any agent workflow, is held (needs-owner) for a person or session agent with the owner's say-so,
+# whose merge is then the approval. The agent may not write under .claude/ either, so it stages a
 # skill as the whole folder at .github/staged-skills/<name>/ (agent-verify-upkeep.yml does, for
 # the app's verify skill). A staged skill is not held: the agent proved each change by driving the
 # app and agent-review reviews it, so it merges like any agent pull request.

@@ -32,10 +32,19 @@ body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # Its steps go, verbatim, into the hold comment. Inside a fenced block (a diff for a session
 # agent to apply), a blank line, a `---` or a `#` line is part of the step, not its end, and it
 # is kept whole: only outside a fence is a "Nothing"/"None" line dropped.
-awk 'function out(l) { if (tolower(l) !~ /^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)/) print l }
+# A fence closes only on a line of its own marker, as long or longer, and nothing else (as in
+# Markdown): a diff of a Markdown file uses a longer fence (````diff), so a ``` context line in
+# it does not end the block.
+# shellcheck disable=SC2016 # awk source: its backticks are fence markers, not expansions.
+fences='function fence_open(l) { if (!match(l, /^[[:space:]]*(```+|~~~+)/)) return ""; l = substr(l, RSTART, RLENGTH); sub(/^[[:space:]]+/, "", l); return l }
+        function fence_close(l, mark) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
+          return length(l) >= length(mark) && (substr(mark, 1, 1) == "`" ? l ~ /^`+$/ : l ~ /^~+$/) }'
+awk "$fences"'
+     function out(l) { if (tolower(l) !~ /^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)/) print l }
      tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/ {on=1; sub(/^.*([Mm]erging|[Ll]eft undone)[*: ]*/, ""); out($0); next}
-     on && /^[[:space:]]*(```|~~~)/ {fence=!fence; seen=1; print; next}
-     on && fence {print; next}
+     on && mark != "" && fence_close($0, mark) {mark=""; print; next}
+     on && mark == "" && (m = fence_open($0)) != "" {mark=m; seen=1; print; next}
+     on && mark != "" {print; next}
      on && seen && /^[[:space:]]*$/ {on=0}
      on && /[^[:space:]]/ {seen=1}
      on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on {out($0)}' <<<"$body" \
@@ -63,21 +72,30 @@ grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow i
 # Steps that are all .claude/ edits (the Kit's issue #139) need no owner: the runner may not
 # write .claude/, so a session agent applies them, and the pull request waits for one with
 # needs-session (written to hold-label; any other hold is needs-owner). They are .claude/
-# edits when every line outside a fenced block names .claude/, there is at least one fenced
-# block, and every fenced block is a `diff` (or `patch`) whose file headers (---, +++, diff
-# --git, rename/copy) all name .claude/ (or /dev/null), with no `..` that climbs out of it. Any other fence (a script, a
-# command) or a file outside .claude/ is the owner's. This hold is decided last: any other
-# hold below comes first, and is the owner's.
+# edits when there is at least one fenced block, every fenced block is a `diff` (or `patch`)
+# whose file headers (---, +++, diff --git, rename/copy) all name .claude/ (or /dev/null), with
+# no `..` that climbs out of it, and every line outside the fences is one of exactly two kinds:
+# "Apply this diff to `.claude/<file>`:" (a list marker and "(the runner may not write
+# `.claude/`)" allowed), or "Why not automated: the runner may not write `.claude/`." A line
+# that only names .claude/ while asking for something else (a secret, a command) is the
+# owner's, as is any other fence (a script, a command) or a file outside .claude/. This hold
+# is decided last: any other hold below comes first, and is the owner's.
 session=""
 if grep -qE '\w' "$RUNNER_TEMP/other-steps.md"; then
-  if awk '/^[[:space:]]*(```|~~~)/ {if (!fence && $0 !~ /^[[:space:]]*(```|~~~)[[:space:]]*(diff|patch)[[:space:]]*$/) bad=1; fence=!fence; next}
+  if awk "$fences"'
+          mark != "" && fence_close($0, mark) {mark=""; next}
+          mark == "" && (m = fence_open($0)) != "" {if ($0 !~ /^[[:space:]]*(```+|~~~+)[[:space:]]*(diff|patch)[[:space:]]*$/) bad=1; mark=m; next}
+          {fence = mark != ""}
           fence && /^[[:space:]]*(\+\+\+ |--- |rename |copy |diff )/ && /[[:space:]\/]\.\.(\/|[[:space:]]|$)/ {bad=1}
           fence && /^[[:space:]]*(\+\+\+|---) / {if ($0 !~ /^[[:space:]]*(\+\+\+|---) (([ab]\/)?\.claude\/|\/dev\/null)/) bad=1; if ($0 ~ /^[[:space:]]*\+\+\+ /) files++; next}
           fence && /^[[:space:]]*(rename|copy) (from|to) / {if ($0 !~ /^[[:space:]]*(rename|copy) (from|to) \.claude\//) bad=1; next}
           fence && /^[[:space:]]*diff / {if ($0 !~ /^[[:space:]]*diff --git a\/\.claude\/[^ ]* b\/\.claude\/[^ ]*[[:space:]]*$/) bad=1; next}
           fence || !/[^[:space:]]/ {next}
-          !/\.claude\// {bad=1}
-          END {exit bad || fence || !files}' "$RUNNER_TEMP/other-steps.md"; then
+          {l = tolower($0)}
+          l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*apply this (diff|patch) to `?\.claude\/[^[:space:]`]+`?( \(the runner (cannot|may not) write `?\.claude\/`?\))?[[:space:]]*:?[[:space:]]*$/ {next}
+          l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*\**why not automated:?\**:?[[:space:]]*the runner (cannot|may not) write `?\.claude\/`?\.?[[:space:]]*$/ {next}
+          {bad=1}
+          END {exit bad || mark != "" || !files}' "$RUNNER_TEMP/other-steps.md"; then
     session="its owner steps are .claude/ edits, for a session agent to apply"
   else
     echo "the pull request has steps for the owner"; exit 0

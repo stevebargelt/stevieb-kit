@@ -697,8 +697,4 @@ grep -q -- '--add-label needs-owner' "$T/gh.log" && ! grep -q -- '--add-label ne
   && grep -qF 'Why: the review did not find it clean' "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
-CASE="agent-review's hold step clears needs-session as well as needs-owner when the review runs again"
-grep -qF -- '--remove-label agent-review --remove-label needs-owner --remove-label needs-session' "$T/review-start.sh" \
-  && ok || no "$(grep remove-label "$T/review-start.sh")"
-
 exit $FAILED

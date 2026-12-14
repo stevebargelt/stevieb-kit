@@ -115,9 +115,9 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       BASE: ${{ github.event.pull_request.base.ref }}
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
-      # Changes under these paths always wait for the owner.
+      # Changes under these paths always wait for a person or session agent with the owner's say-so.
       HOLD_PATHS: '@@HOLD@@'
-      # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
+      # A change to iOS source here (by pick's filter) waits, with needs-owner, until a simulator proves it.
       MACOS_PATHS: '@@MACOS_PATHS@@'
       # The app's Terraform roots: the review plans each one the pull request changes.
       TF_ROOTS: '@@TF_ROOTS@@'
@@ -276,8 +276,9 @@ jobs:
                  the automation, link it in Evidence and remove the step; or keep it with a `Why not automated:` line
                  naming the owner's real account, hardware or taste it needs. A step with none of these is a finding.
                  A `.claude/` edit (the runner may not write `.claude/`) is a session agent's step, not the owner's: the
-                 file and the change as a fenced diff, with `.claude/` named on every line of the step outside the fence,
-                 and the `Why not automated:` line saying the runner may not write `.claude/`. Rewrite one written otherwise.
+                 line "Apply this diff to `.claude/<file>`:", the change as a fenced `diff` (````diff when it holds a ```
+                 line), and the line "Why not automated: the runner may not write `.claude/`.", and no other line.
+                 Rewrite one written otherwise.
                  The staged workflow step needs no such line. Steps that remain hold the merge. Keep the steps one list with
                  no blank lines inside it, and a `##` heading after the section. If there are none, the section
                  is the single line "Nothing, merges itself when green." (An older body's "Left undone" section
