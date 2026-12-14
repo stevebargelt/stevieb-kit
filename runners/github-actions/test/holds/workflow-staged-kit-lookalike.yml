@@ -1,0 +1,19 @@
+name: Docs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fork:
+    uses: stevebargelt/stevieb-kit-fork/.github/workflows/called-agent-docs.yml@main
+  branch:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main-next
+  other:
+    uses: stevebargelt/stevieb-kit/.github/workflows/agent-docs.yml@main
+  step:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main

@@ -718,4 +718,8 @@ CASE="agent-review reviews any pull request given the agent-review label"
 CASE="agent-review reviews nothing while AGENT_PAUSED is true"
 [[ "$(picks "$(event opened false 'claude[bot]' '' true)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
 
+# The Kit's publish job (bin/publish-called, ADR 0008) writes .github/workflows/ too, from the
+# called workflows' source: its own test, against a scratch repository.
+"$(dirname "$0")/test-publish-called" || FAILED=1
+
 exit $FAILED
