@@ -333,6 +333,26 @@ case="agent: a run whose copy was behind ends red, comments, and starts again fr
   grep -q 'The agent did not run: w.' "$GH_LOG" && ! grep -q 'ready-for-human' "$GH_LOG" \
   && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
+# A read of agent-ran.sh that fails leaves no cause: the issue's run still ends red, says the check
+# did not finish, and starts nothing again.
+reset; agent_env; export RAW_EXIT=1 EXECUTION_FILE="$T/result.json"
+runstep agent.yml implement ran; ran_code=$code
+CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY; unset RAW_EXIT
+runstep agent.yml implement "Check the result"
+case="agent: with no cause from the ran step, the run ends red and starts nothing again"
+[[ $ran_code -ne 0 && -z "$CAUSE" && $code -ne 0 ]] && grep -q 'did not finish' "$T/out.log" && ! grep -q 'workflow run' "$GH_LOG" \
+  && pass "$case" || fail "$case" "ran exit $ran_code, cause $CAUSE, result exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+# The same for an @claude on a pull request: it fails where it was asked, and updates no branch.
+reset; mention_env; export RAW_EXIT=1 EXECUTION_FILE="$T/result.json"
+runstep agent-mention.yml respond ran; ran_code=$code
+CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY; unset RAW_EXIT
+runstep agent-mention.yml respond "The runner's scripts after the agent"
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: with no cause from the ran step, it ends red, says the check did not finish, and dispatches nothing"
+[[ $ran_code -ne 0 && -z "$CAUSE" && $code -eq 1 ]] && grep -q 'did not finish' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" \
+  && pass "$case" || fail "$case" "ran exit $ran_code, cause $CAUSE, fail exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
 case="agent: the ran step comes before Check the result, for no pull request"
 names=$(python3 - "$GOLDEN" <<'PY'
 import sys, yaml
