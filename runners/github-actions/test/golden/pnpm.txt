@@ -782,7 +782,7 @@ jobs:
                on && seen && /^[[:space:]]*$/ {on=0}
                on && /[^[:space:]]/ {seen=1}
                on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on' <<<"$body" \
-            | found -viE '^\W*(nothing|none)\b' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" \
+            | found -viE '^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" \
             || { echo "its owner steps could not be read"; exit 0; }
           # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
           # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
@@ -804,7 +804,7 @@ jobs:
           # line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
           found -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" \
             || { echo "its owner steps could not be read"; exit 0; }
-          ! grep -qE '\w' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
+          ! grep -qE '[[:alnum:]_]' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
           # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
           # a large pull request's iOS or held files past that would get through.
@@ -897,7 +897,7 @@ jobs:
             else grep -qxF "$d" <<<"$(tr ' ' '\n' <<<"${TF_ROOTS:-}")" && continue; fi
             : > "$RUNNER_TEMP/plans/${d//\//_}.failed"
           done <<<"$tf_file_dirs"
-          reason=$(python3 "$RUNNER_TEMP/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | head -3 | paste -sd ';' - | sed 's/;/; /g') \
+          reason=$(python3 "$RUNNER_TEMP/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
             || { echo "its hold rules could not run"; exit 0; }
           [[ -z "$reason" ]] || { echo "$reason"; exit 0; }
           # The review's large fixes merge only when their second review passed. That review's own
@@ -1518,7 +1518,7 @@ jobs:
           {
             echo "## 🙋 Needs the owner before merging"; echo
             echo "Why: $reason.$note"
-            if grep -qE '\w' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
+            if grep -qE '[[:alnum:]_]' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
           } > "$RUNNER_TEMP/hold.md"
           gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/hold.md"
 

@@ -469,14 +469,15 @@ out=$(run_hold $'infra/envs/stage/main.tf\ninfra/envs/dev/stage/main.tf')
 [[ "$out" == "its Terraform plan for infra_envs_dev_stage could not run, so nothing showed what it changes; its Terraform plan for infra_envs_stage could not run, so nothing showed what it changes" ]] \
   && ok || no "$out"
 
-# A stand-in BSD sed (macOS): it reads a t or b label to the end of the command, so GNU's
-# `t; s#…#` names a label that does not exist and the whole expression is refused (the Kit's
-# issue #195). Anything else goes to the machine's own sed.
+# A stand-in BSD sed (macOS): it reads a t or b label to the end of the line, so a t or b
+# followed by ";" on the same line (GNU's `t; s#…#`, or `t lbl; s#…#`) names a label that does
+# not exist and the whole expression is refused (the Kit's issue #195). Anything else goes to
+# the machine's own sed.
 BSD="$T/bsd"; mkdir -p "$BSD"
 cat > "$BSD/sed" <<SED
 #!/usr/bin/env bash
 for a in "\$@"; do
-  if [[ "\$a" =~ (^|[\;{])[[:space:]]*[bt][[:space:]]*\; ]]; then echo "sed: 1: \"\$a\": undefined label" >&2; exit 1; fi
+  if [[ "\$a" =~ (^|[\;{])[[:space:]]*[bt][^\;]*\; ]]; then echo "sed: 1: \"\$a\": undefined label" >&2; exit 1; fi
 done
 exec $(command -v sed) "\$@"
 SED
@@ -485,9 +486,10 @@ FAILING="$T/failing"; mkdir -p "$FAILING"
 printf '#!/bin/sh\necho "sort: cannot create temporary file: No space left on device" >&2\nexit 2\n' > "$FAILING/sort"
 chmod +x "$BSD/sed" "$FAILING/sort"
 
-CASE="the stand-in BSD sed refuses the GNU-only roots expression, as macOS's does"
+CASE="the stand-in BSD sed refuses the GNU-only roots expression, and a named label before ;, as macOS's does"
 out=$(echo a/b.tf | "$BSD/sed" -E 's#/[^/]*$##; t; s#.*#.#' 2>&1); rc=$?
-[[ $rc != 0 && "$out" == *"undefined label"* ]] && ok || no "exit $rc: $out"
+out2=$(echo a/b.tf | "$BSD/sed" -e ':x' -e 's#/[^/]*$##; t x; s#.*#.#' 2>&1); rc2=$?
+[[ $rc != 0 && "$out" == *"undefined label"* && $rc2 != 0 && "$out2" == *"undefined label"* ]] && ok || no "exit $rc: $out; exit $rc2: $out2"
 
 CASE="hold.sh under BSD sed works out the roots: it plans the root a pull request changes, and holds Terraform in no installed root"
 a=$(PATH="$BSD:$PATH" run_hold infra/envs/dev/main.tf); planned=$(cat "$T/tf.log")
@@ -511,7 +513,12 @@ out=$(run_hold .github/workflows/ci.yml HOLD_PATHS='(')
   && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
 
 CASE="Enforce the holds holds when hold.sh itself fails, rather than failing with auto-merge left on"
-grep -qF 'held=$(bash "$RUNNER_TEMP/hold.sh") || held="its hold rules failed' "$REVIEW" && ok || no "a failing hold.sh fails the step"
+# The step's own line, run as Actions runs a step (bash -e), against a hold.sh that fails.
+enforce=$(grep -E '^ *held=\$\(bash "\$RUNNER_TEMP/hold.sh"\)' "$REVIEW" | sed 's/^ *//')
+mkdir -p "$T/enforce"; printf 'echo partial\nexit 3\n' > "$T/enforce/hold.sh"
+out=$(RUNNER_TEMP="$T/enforce" bash -e -c "$enforce"$'\necho "held: $held"' 2>&1); rc=$?
+[[ $rc == 0 && "$out" == "held: its hold rules failed (exit 3), so nothing checked what it changes" ]] \
+  && ok || no "line: '$enforce'; exit $rc: $out"
 
 CASE="hold.sh holds when the base branch has no holds.py"
 mv "$T/rt/holds.py" "$T/holds.py.away"; out=$(run_hold a.ts); mv "$T/holds.py.away" "$T/rt/holds.py"

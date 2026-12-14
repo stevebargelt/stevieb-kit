@@ -28,8 +28,8 @@ name: CI
 #     review reads its rules, and the instruction files the pull request changes, from main
 #     (runners/github-actions/bin/test-holds);
 #   - the same hold rules, and the automerge rule, pass on macOS too (the `macos` job below): an app's
-#     review runs there for iOS work, under BSD sed and awk, and a hold that fails there fails open
-#     (the Kit's issue #195). It is not the required check; a red `macos` job is read before merging;
+#     review runs there for iOS work, under BSD sed, grep and awk, and a hold rule those tools refuse
+#     must hold, never let the change through (the Kit's issue #195). It is not the required check; a red `macos` job is read before merging;
 #   - the runner's request-review.sh, against a stand-in `gh`, adds agent-review only when no
 #     agent-review run for the pull request is queued or in progress, its installed copy matches
 #     the template, and the installer and the agent workflows call it
