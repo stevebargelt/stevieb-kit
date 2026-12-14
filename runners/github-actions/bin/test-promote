@@ -216,10 +216,55 @@ decide = re.search(r"\n  decide:\n(.*?)\n  promote:\n", text, re.S).group(1)
 steps = decide.split("\n      - ")
 thaw = [s for s in steps if "promote.py thaw < \"$RUNNER_TEMP/state.json\"" in s]
 sys.exit(0 if len(thaw) == 1 and "if:" not in thaw[0] and "continue-on-error: true" in thaw[0]
-         and "issues: write" in decide and 'promote.py state > "$RUNNER_TEMP/state.json"' in decide else 1)
+         and "issues: write" in decide and "run: bash .github/agent-runner/promote.sh next" in decide else 1)
 PY
 then echo "ok    agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"
 else echo "FAIL  agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"; fails=$((fails + 1)); fi
+
+# promote.sh, agent-promote.yml's steps around promote.py: run beside a stand-in promote.py that
+# logs its arguments and prints $DECISION_JSON for decide and {"state":1} for state.
+PS="$T/promote-sh"; mkdir -p "$PS/tmp"
+cp "$RUNNER_DIR/templates/agent-runner/promote.sh" "$PS/promote.sh"
+cat > "$PS/promote.py" <<'PY'
+import os, sys
+open(os.path.join(os.environ["PS"], "calls"), "a").write(" ".join(sys.argv[1:]) + "\n")
+if sys.argv[1] == "state": print('{"state":1}')
+if sys.argv[1] == "decide": print(os.environ["DECISION_JSON"])
+PY
+# psh <step> [VAR=value...]: sets $code, $out and $gho (GITHUB_OUTPUT)
+psh() {
+  local step=$1; shift
+  : > "$PS/calls"; : > "$PS/out"
+  out=$(env PS="$PS" GITHUB_OUTPUT="$PS/out" RUNNER_TEMP="$PS/tmp" DEV_PROOF_COMMAND= DECISION= GH_TOKEN= DECISION_JSON='{}' "$@" \
+    bash "$PS/promote.sh" "$step" 2>&1); code=$?
+  gho=$(cat "$PS/out")
+}
+pcheck() { # <name> <condition>
+  if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; echo "        exit $code: $out / $gho / $(paste -sd'|' "$PS/calls")"; fails=$((fails + 1)); fi
+}
+
+psh suite
+pcheck "promote.sh suite: no DEV_PROOF_COMMAND passes with a warning that only the [dev] items prove the commit" \
+  '[[ $code -eq 0 && "$out" == *"::warning::no DEV_PROOF_COMMAND variable"* ]]'
+psh suite DEV_PROOF_COMMAND='echo "secret=$DEV_PROOF_SECRET"; exit 3' DEV_PROOF_SECRET=s3
+pcheck "promote.sh suite: runs DEV_PROOF_COMMAND with DEV_PROOF_SECRET, and fails as it fails" \
+  '[[ $code -eq 3 && "$out" == "secret=s3" ]]'
+psh next DECISION_JSON='{"action": "promote", "sha": "c3", "pr": 3}'
+pcheck "promote.sh next: decides from the state it saved, and writes the action, the commit and the decision" \
+  '[[ $code -eq 0 && "$gho" == $'"'"'action=promote\nsha=c3\ndecision={"action":"promote","sha":"c3","pr":3}'"'"' && "$(paste -sd"|" "$PS/calls")" == "state|decide" && "$(cat "$PS/tmp/state.json")" == "{\"state\":1}" ]]'
+psh next DECISION_JSON='{"action": "freeze", "offending": "c2"}'
+pcheck "promote.sh next: a freeze's commit is the offending one" '[[ "$gho" == *$'"'"'\nsha=c2\n'"'"'* ]]'
+psh next DECISION_JSON='{"action": "nothing"}'
+pcheck "promote.sh next: nothing to do writes an empty commit" '[[ "$gho" == *$'"'"'\nsha=\n'"'"'* ]]'
+psh tell DECISION='{"action":"wait"}'
+pcheck "promote.sh tell: without the owner's token it fails and tells nothing" \
+  '[[ $code -ne 0 && "$out" == *"WORKFLOW_INSTALL_TOKEN secret is not set"* && ! -s "$PS/calls" ]]'
+psh tell DECISION='{"action":"wait"}' GH_TOKEN=tok
+pcheck "promote.sh tell: with the token it hands promote.py tell the decision" \
+  '[[ $code -eq 0 && "$(cat "$PS/calls")" == "tell {\"action\":\"wait\"}" ]]'
+wf="$RUNNER_DIR/templates/agent-runner/agent-promote.yml"
+pcheck "agent-promote.yml's suite, next and tell steps call promote.sh, and the installer copies it with promote.py" \
+  '(for s in suite next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$wf" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
 
 # tell revert against a local origin: main is base, then the offending commit, then a later one.
 # The revert branch must hold exactly the revert of the offending commit on main, pushed to
