@@ -689,6 +689,7 @@ held|.github/agent-runner/automerge-rule.sh
 held|runners/github-actions/bin/test-agent-scripts
 held|runners/github-actions/bin/test-repo-lockdown
 held|runners/github-actions/bin/test-agent-settings
+held|runners/github-actions/bin/test-review
 held|runners/github-actions/test/fixtures/go/go.mod
 CASES
 [[ -z "$missed" ]] && ok || no "passed:$missed"

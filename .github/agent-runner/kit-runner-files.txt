@@ -43,6 +43,8 @@ held runners/github-actions/test/golden/**
 held runners/github-actions/bin/test-install-workflows
 held runners/github-actions/bin/test-wait-checks
 held runners/github-actions/bin/test-request-review
+# Pins the review's step scripts (review-start.sh, review-fixes.sh, review-result.sh), from #184
+held runners/github-actions/bin/test-review
 held runners/github-actions/bin/test-agent-scripts
 held runners/github-actions/bin/test-agent-settings
 held runners/github-actions/bin/test-repo-lockdown
