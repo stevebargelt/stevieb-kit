@@ -78,7 +78,7 @@ holds() {
 policy() {
   local inst="${3:-workflow-installed.yml}" args=()
   [[ "$inst" == - ]] || args=(--installed "$FIX/$inst")
-  python3 "$HOLDS" staged-workflow --name "${2:-ci.yml}" --staged "$FIX/$1" "${args[@]}" 2>&1
+  python3 "$HOLDS" staged-workflow --name "${2:-ci.yml}" --staged "$FIX/$1" ${args[@]+"${args[@]}"} 2>&1
 }
 
 CASE="the policy passes a staged CI change that adds a lint step and a pinned macOS job"
@@ -133,11 +133,11 @@ out=$(python3 "$HOLDS" staged-workflow --name ci.yml --staged "$T/all.yml" --ins
 against() {
   local args=()
   [[ -z "${2:-}" ]] || args=(--installed "$2")
-  python3 "$HOLDS" staged-workflow --name ci.yml --staged "$1" "${args[@]}" 2>&1
+  python3 "$HOLDS" staged-workflow --name ci.yml --staged "$1" ${args[@]+"${args[@]}"} 2>&1
 }
 
 CASE="the policy counts a secret however it is spelt: any case, secrets.*, a YAML escape, quoted or flow-mapping inherit"
-grep -v '^permissions:\|^  contents: read' "$FIX/workflow-installed.yml" > "$T/noperm.yml"
+grep -v -e '^permissions:' -e '^  contents: read' "$FIX/workflow-installed.yml" > "$T/noperm.yml"
 missed=""
 for step in '      - run: echo "${{ Secrets.DEPLOY_KEY }}"' "      - run: echo \"\${{ join(secrets.*, ' ') }}\"" \
             '      - run: "echo ${{ \x73ecrets.DEPLOY_KEY }}"'; do
@@ -191,7 +191,8 @@ out=$(against "$T/s.yml" "$T/noperm.yml")
 [[ "$out" == "it widens the workflow's permissions (ci.yml: "*"contents: write"*")" ]] && ok || no "$out"
 
 CASE="the policy fails a job's write-all when the workflow has no permissions block of its own"
-sed 's#^    runs-on: ubuntu-latest#    runs-on: ubuntu-latest\n    permissions: write-all#' "$T/noperm.yml" > "$T/s.yml"
+# awk, not sed: BSD sed writes a replacement's \n as a plain n.
+awk '{ print } /^    runs-on: ubuntu-latest$/ { print "    permissions: write-all" }' "$T/noperm.yml" > "$T/s.yml"
 out=$(against "$T/s.yml" "$T/noperm.yml")
 [[ "$out" == "its job check has permissions beyond the workflow's (ci.yml: "*"contents: write"*")" ]] && ok || no "$out"
 
@@ -428,7 +429,7 @@ grep -B3 'bash "$RUNNER_TEMP/review-base-docs.sh" use' "$REVIEW" | grep -q 'id: 
   && [[ "$use" == 2 ]] && grep -q '|| bash "$REVIEW_SCRIPTS/review-base-docs.sh" restore' "$REVIEW" \
   && grep -A2 '^bash "$here/review-base-docs.sh" restore$' "$TPL/review-fixes.sh" | tail -1 | grep -q 'review-base-docs.sh" use' \
   && [[ $(grep -c 'CLAUDE.local.md, `.claude/`, `.mcp.json`' "$REVIEW") == 2 ]] \
-  && [[ $(grep -c 'runner.temp }}/base-docs.list`; a fix to a listed file is never committed\|runner.temp }}/base-docs.list` (`tr' "$REVIEW") == 2 ]] \
+  && [[ $(grep -cF -e 'runner.temp }}/base-docs.list`; a fix to a listed file is never committed' -e 'runner.temp }}/base-docs.list` (`tr' "$REVIEW") == 2 ]] \
   && grep -A1 "name: Put back the branch's instruction files" "$REVIEW" | grep -q 'if: always()$' \
   && ok || no "agent-review.yml does not swap in main's instruction files before each review (uses: $use)"
 
@@ -442,7 +443,8 @@ CASE="when the branch cannot be compared with main, the swap fails instead of re
 rm -rf "$T/rt2"; mkdir -p "$T/rt2"
 if (cd "$W" && BASE=unrelated RUNNER_TEMP="$T/rt2" bash "$TPL/review-base-docs.sh" use) >>"$T/docs2.log" 2>&1; then
   no "use exited 0: $(cat "$T/docs2.log")"
-elif grep -qF "'refs/remotes/origin/unrelated...HEAD']' returned non-zero" "$T/docs2.log" && [[ ! -s "$T/rt2/base-docs.list" ]] \
+# The failing command is named, not Python's wording around it, which changes between versions.
+elif grep -qF "refs/remotes/origin/unrelated...HEAD" "$T/docs2.log" && [[ ! -s "$T/rt2/base-docs.list" ]] \
   && [[ -z "$(cd "$W" && git status --porcelain)" ]]; then
   ok
 else
@@ -534,6 +536,57 @@ out=$(run_hold $'infra/envs/stage/main.tf\ninfra/envs/dev/stage/main.tf')
 [[ "$out" == "its Terraform plan for infra_envs_dev_stage could not run, so nothing showed what it changes; its Terraform plan for infra_envs_stage could not run, so nothing showed what it changes" ]] \
   && ok || no "$out"
 
+# A stand-in BSD sed (macOS): it reads a t or b label to the end of the line, so a t or b
+# followed by ";" on the same line (GNU's `t; s#…#`, or `t lbl; s#…#`) names a label that does
+# not exist and the whole expression is refused (the Kit's issue #195). Anything else goes to
+# the machine's own sed.
+BSD="$T/bsd"; mkdir -p "$BSD"
+cat > "$BSD/sed" <<SED
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [[ "\$a" =~ (^|[\;{])[[:space:]]*[bt][^\;]*\; ]]; then echo "sed: 1: \"\$a\": undefined label" >&2; exit 1; fi
+done
+exec $(command -v sed) "\$@"
+SED
+# A sort that cannot run (no room for its temporary file): the roots cannot be worked out.
+FAILING="$T/failing"; mkdir -p "$FAILING"
+printf '#!/bin/sh\necho "sort: cannot create temporary file: No space left on device" >&2\nexit 2\n' > "$FAILING/sort"
+chmod +x "$BSD/sed" "$FAILING/sort"
+
+CASE="the stand-in BSD sed refuses the GNU-only roots expression, and a named label before ;, as macOS's does"
+out=$(echo a/b.tf | "$BSD/sed" -E 's#/[^/]*$##; t; s#.*#.#' 2>&1); rc=$?
+out2=$(echo a/b.tf | "$BSD/sed" -e ':x' -e 's#/[^/]*$##; t x; s#.*#.#' 2>&1); rc2=$?
+[[ $rc != 0 && "$out" == *"undefined label"* && $rc2 != 0 && "$out2" == *"undefined label"* ]] && ok || no "exit $rc: $out; exit $rc2: $out2"
+
+CASE="review-hold.sh under BSD sed works out the roots: it plans the root a pull request changes, and holds Terraform in no installed root"
+a=$(PATH="$BSD:$PATH" run_hold infra/envs/dev/main.tf); planned=$(cat "$T/tf.log")
+b=$(PATH="$BSD:$PATH" run_hold infra/envs/stage/main.tf)
+[[ -z "$a" && "$planned" == "init infra/envs/dev" \
+  && "$b" == "its Terraform plan for infra_envs_stage could not run, so nothing showed what it changes" ]] \
+  && ok || no "dev printed: '$a', planned: '$planned'; stage printed: '$b'; stderr: $(cat "$T/hold.err")"
+
+CASE="review-hold.sh under BSD sed plans a top-level root (main.tf at the root is the root .)"
+out=$(PATH="$BSD:$PATH" run_hold main.tf TF_ROOTS=.)
+[[ -z "$out" && "$(cat "$T/tf.log")" == "init ." ]] && ok || no "printed: '$out'; planned: $(cat "$T/tf.log"); stderr: $(cat "$T/hold.err")"
+
+CASE="review-hold.sh holds, saying so, when the Terraform roots cannot be worked out"
+out=$(PATH="$FAILING:$PATH" run_hold infra/envs/dev/main.tf)
+[[ "$out" == "its Terraform roots could not be worked out, so nothing planned what it changes" ]] \
+  && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="review-hold.sh holds, saying so, when its path rules cannot be read (a grep that fails is not a grep that found nothing)"
+out=$(run_hold .github/workflows/ci.yml HOLD_PATHS='(')
+[[ "$out" == "its held paths could not be checked, so nothing checked what it changes" ]] \
+  && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="review-enforce.sh holds when review-hold.sh itself fails, rather than failing with auto-merge left on"
+# The script's own line, run under bash -e as review-enforce.sh runs, against a review-hold.sh that fails.
+enforce=$(grep -E '^held=\$\(bash "\$here/review-hold.sh"\)' "$TPL/review-enforce.sh")
+mkdir -p "$T/enforce"; printf 'echo partial\nexit 3\n' > "$T/enforce/review-hold.sh"
+out=$(here="$T/enforce" bash -e -c "$enforce"$'\necho "held: $held"' 2>&1); rc=$?
+[[ $rc == 0 && "$out" == "held: its hold rules failed (exit 3), so nothing checked what it changes" ]] \
+  && ok || no "line: '$enforce'; exit $rc: $out"
+
 CASE="review-hold.sh holds when the base branch has no holds.py"
 mv "$T/rt/holds.py" "$T/holds.py.away"; out=$(run_hold a.ts); mv "$T/holds.py.away" "$T/rt/holds.py"
 [[ "$out" == "its hold rules could not run" ]] && ok || no "$out"
@@ -549,9 +602,11 @@ out=$(run_hold fix.ts REVIEW_START="$hold_base")
 git -C "$H" remote set-url origin "$HO"
 [[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
 
-CASE="review-hold.sh holds the review's fixes when GitHub cannot serve their commits"
-out=$(run_hold fix.ts REVIEW_START=0000000000000000000000000000000000000000)
-[[ "$out" == "the review's own fixes could not be read, so nothing measured them" ]] && ok || no "$out"
+CASE="review-hold.sh holds the review's fixes, after the first review or the second, when GitHub cannot serve their commits (it counts nothing then)"
+a=$(run_hold fix.ts REVIEW_START=0000000000000000000000000000000000000000)
+b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START=0000000000000000000000000000000000000000 SECOND_OUTCOME=success SECOND_CLEAN=clean)
+want="the review's own fixes could not be read, so nothing measured them"
+[[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'"
 
 CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
 out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
@@ -709,7 +764,7 @@ CASE="the only auto-merge in agent-review is the workflow's own step, after the 
 auto=$(grep -nE 'gh pr merge .*--auto( |$)' "$REVIEW" | grep -v -- '--disable-auto' || true)
 enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
 merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
-[[ $(wc -l <<<"$auto") == 1 && "$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
+[[ $(grep -c . <<<"$auto") == 1 && "$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
    && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at && ${auto%%:*} -gt merge_at ]] \
   && grep -qF "if: \${{ !cancelled() && env.CLAUDE_OUTCOME == 'success' && steps.enforce.outputs.merge == 'true' }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
 
@@ -766,7 +821,7 @@ replay() {
     TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
     REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" REVIEW_SINCE=2026-12-14T15:00:00Z \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de "${vars[@]}" bash -c '
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de ${vars[@]+"${vars[@]}"} bash -c '
       bash "$RUNNER_TEMP/../review-skill.sh" >/dev/null || exit 1
       bash "$RUNNER_TEMP/review-enforce.sh" || exit 1
       if grep -q "^merge=true$" "$GITHUB_OUTPUT"; then
