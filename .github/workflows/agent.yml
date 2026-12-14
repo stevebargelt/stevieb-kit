@@ -8,7 +8,7 @@ name: Agent
 #
 # - Adding ready-for-agent starts a run, but only when every issue blocking it is
 #   closed as completed: GitHub's blocked-by links, plus any "Blocked by: #n" line
-#   in the body. A blocked issue is skipped before Claude starts, without a comment.
+#   in the body. A blocked issue is skipped before Claude starts.
 # - Closing an issue as completed releases the ready-for-agent issues it was
 #   blocking: each is re-checked and started if nothing else blocks it.
 # - "Run workflow" (or `gh workflow run agent.yml -f issue=N`) starts one by hand,
@@ -31,7 +31,14 @@ on:
     inputs:
       issue:
         description: Issue number
-        required: true
+        required: false
+      release:
+        description: Start the agent on the issues this closed issue blocks (a retried release)
+        required: false
+      attempt:
+        description: Which try this is, when a failed read of blockers started it again
+        required: false
+        default: '1'
 
 permissions:
   actions: write
@@ -42,38 +49,33 @@ permissions:
 
 # One run per issue; a second start while one is going waits, then re-checks.
 concurrency:
-  group: agent-issue-${{ github.event.inputs.issue || github.event.issue.number || format('pr-{0}', github.event.pull_request.number) }}
+  group: agent-issue-${{ github.event.inputs.issue || (github.event.inputs.release && format('release-{0}', github.event.inputs.release)) || github.event.issue.number || format('pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: false
 
 jobs:
   # An issue closed as completed: start the agent on the ready-for-agent issues it was blocking.
   release:
     if: >-
-      vars.AGENT_PAUSED != 'true' && github.event_name == 'issues' &&
-      github.event.action == 'closed' && github.event.issue.state_reason == 'completed'
+      vars.AGENT_PAUSED != 'true' && ((github.event_name == 'issues' &&
+      github.event.action == 'closed' && github.event.issue.state_reason == 'completed') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.release != ''))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      CLOSED: ${{ github.event.issue.number }}
+      CLOSED: ${{ github.event.inputs.release || github.event.issue.number }}
+      ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - run: |
-          set -euo pipefail
-          native=$(gh api "repos/$REPO/issues/$CLOSED/dependencies/blocking" --paginate --jq '.[].number' || true)
-          text=$(gh issue list --repo "$REPO" --state open --label ready-for-agent --limit 200 --json number,body \
-              --jq '.[] | "\(.number) \(.body // "" | @base64)"' |
-            while read -r n b; do
-              base64 -d <<<"$b" | grep -iE '^\W*blocked by\W*:' | grep -qE "#$CLOSED([^0-9]|$)" && echo "$n" || true
-            done)
-          for n in $(printf '%s\n' $native $text | sort -un); do
-            labels=$(gh api "repos/$REPO/issues/$n" --jq 'select(.state=="open") | [.labels[].name] | join(",")')
-            if [[ ",$labels," == *",ready-for-agent,"* ]]; then
-              echo "#$CLOSED closed: starting the agent on #$n (it re-checks its other blockers)"
-              gh workflow run agent.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f issue="$n"
-            fi
-          done
+      # The runner's scripts, from the default branch.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
+      - run: .github/agent-runner/agent-release.sh
 
   # A partial pull request merged: start the agent on the rest of its issue.
   restart:
@@ -125,10 +127,10 @@ jobs:
   # blocker, and no open pull request already closing it.
   gate:
     if: >-
-      vars.AGENT_PAUSED != 'true' && (github.event_name == 'workflow_dispatch' ||
+      vars.AGENT_PAUSED != 'true' && ((github.event_name == 'workflow_dispatch' && github.event.inputs.issue != '') ||
       (github.event.action == 'labeled' && github.event.label.name == 'ready-for-agent'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       issue: ${{ steps.check.outputs.issue }}
       ready: ${{ steps.check.outputs.ready }}
@@ -137,66 +139,23 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.inputs.issue || github.event.issue.number }}
+      ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: ''
       MACOS_PATHS: ''
-      # Swift work by name. Not a bare "ios": infra and CI issues name ios.yml or iOS alerts
-      # (meatgeekv2 #740, #718 got macOS for that). A miss is caught by the app's iOS CI.
-      MACOS_WORDS: '\.swift\b|\b(swiftui|xcodebuild|xcodeproj|xctest|testflight)\b'
+      # true: all of this app's agent work runs on macOS (AGENT_RUNNER=macos).
+      MACOS_ALWAYS: ''
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      # The runner's scripts, from the default branch.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
       - id: check
-        run: |
-          set -euo pipefail
-          [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "::error::issue must be a number"; exit 1; }
-          echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
-          skip() { echo "Not starting #$ISSUE: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0; }
-
-          read -r state labels < <(gh api "repos/$REPO/issues/$ISSUE" --jq '"\(.state) ,\([.labels[].name]|join(",")),"')
-          # Runs for one issue never overlap (concurrency group), so an agent-working label
-          # seen here was left by a run that died before its result step.
-          if [[ "$labels" == *",agent-working,"* ]]; then
-            gh issue edit "$ISSUE" --repo "$REPO" --remove-label agent-working >/dev/null
-          fi
-          [[ "$state" == open ]] || skip "it is $state"
-          [[ "$labels" == *",ready-for-agent,"* ]] || skip "it is not labelled ready-for-agent"
-          [[ "$labels" != *",ready-for-human,"* ]] || skip "it is labelled ready-for-human"
-
-          native=$(gh api "repos/$REPO/issues/$ISSUE/dependencies/blocked_by" --paginate --jq '.[].number' || true)
-          text=$(gh api "repos/$REPO/issues/$ISSUE" --jq '.body // ""' | grep -iE '^\W*blocked by\W*:' | grep -oE "#[0-9]+" | tr -d "#" || true)
-          open=""
-          for b in $(printf '%s\n' $native $text | sort -un); do
-            [[ "$b" == "$ISSUE" ]] && continue
-            read -r bs reason < <(gh api "repos/$REPO/issues/$b" --jq '"\(.state) \(.state_reason // "none")"')
-            [[ "$bs" == closed && "$reason" == completed ]] || open+=" #$b($bs${reason:+, $reason})"
-          done
-          [[ -z "$open" ]] || skip "blocked by$open"
-
-          # Not --search: the search index lags new pull requests by seconds to minutes.
-          pr=$(gh pr list --repo "$REPO" --state open --limit 200 --json number,body \
-            --jq "[.[] | select(.body // \"\" | test(\"(?i)\\\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #$ISSUE\\\\b\"))][0].number // empty")
-          [[ -z "$pr" ]] || skip "pull request #$pr already closes it"
-          echo "#$ISSUE is ready" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          # The runner: macOS only when the issue (title, body, labels, comments) names a path
-          # inside the iOS app or Swift work (MACOS_WORDS). A miss is caught by the app's iOS CI.
-          runner=ubuntu-latest
-          if [[ -n "$MACOS_RUNNER" ]]; then
-            text=$(gh api "repos/$REPO/issues/$ISSUE" --jq '[.title, (.body // ""), (.labels[].name)] | join("\n")')
-            text+=$'\n'$(gh api "repos/$REPO/issues/$ISSUE/comments" --paginate --jq '.[].body')
-            grep -qiE "${MACOS_PATHS//^/}|$MACOS_WORDS" <<<"$text" && runner=$MACOS_RUNNER || true
-          fi
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
-          echo "Runner: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Visible while the agent works: the label (in lists, searches, and on hover in a
-          # parent's sub-issue list) and a comment linking the live run.
-          gh issue edit "$ISSUE" --repo "$REPO" --add-label agent-working >/dev/null
-          # The owner answered an issue the restart job left at the partial-PR cap by adding
-          # ready-for-agent again: it no longer waits on them.
-          if [[ "$labels" == *",needs-owner,"* ]]; then
-            gh issue edit "$ISSUE" --repo "$REPO" --remove-label needs-owner >/dev/null
-          fi
-          gh issue comment "$ISSUE" --repo "$REPO" --body "Agent started: $RUN_URL" >/dev/null
+        run: .github/agent-runner/agent-gate.sh
 
   implement:
     needs: gate
