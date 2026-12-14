@@ -16,7 +16,11 @@
 #     issue, or saw it closed; parks the issue itself with the agent's last message otherwise; and
 #     fails a run in which Claude did not run;
 #   - the wiring: agent.yml's rendered steps call these scripts from the default branch's
-#     .github/agent-runner, and the installer copies every script a rendered step calls.
+#     .github/agent-runner, and the installer copies every script a rendered step calls;
+#   - the steps that read the scripts: a result check's script is read from the default branch on
+#     GitHub after the agent ran, into an emptied folder, and the read fails when GitHub does not
+#     give it; refresh's copy reads the remote branch (not a tag of that name) and fails when the
+#     archive does.
 #
 #   test-agent-scripts        prints one line per case; exits 1 if any case fails
 #
@@ -46,6 +50,12 @@ for a in "$@"; do
   prev="$a"
 done
 answer() { if [[ -f "$FIX/$1" ]]; then jq -r "$q" < "$FIX/$1"; else jq -r "$q" <<<"${2:-[]}"; fi; }
+# A file's raw contents (gh api -H "Accept: application/vnd.github.raw" repos/o/r/contents/<path>?ref=…):
+# the template of that name, or a failure when CONTENTS_EXIT is set.
+if [[ "$1" == api && "$*" == *"/contents/"* ]]; then
+  [[ -z "${CONTENTS_EXIT:-}" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit "$CONTENTS_EXIT"; }
+  f="$*"; f="${f##*/contents/}"; f="${f%%\?*}"; cat "$TEMPLATES/${f##*/}"; exit
+fi
 case "$1 $2" in
   "api "*/dependencies/blocked_by) n=${2%/dependencies/*}; answer "blocked_by-${n##*/}.json" ;;
   "api "*/dependencies/blocking) n=${2%/dependencies/*}; answer "blocking-${n##*/}.json" ;;
@@ -62,7 +72,7 @@ esac
 exit 0
 GH
 chmod +x "$T/bin/gh"
-export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" FIX="$T/fix" T
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" FIX="$T/fix" T TEMPLATES
 
 fails=0
 pass() { echo "ok    agent scripts: $1"; }
@@ -77,7 +87,7 @@ reset() {
   export REPO=o/r DEFAULT_BRANCH=main RUN_URL=https://example.invalid/run GITHUB_RUN_ID=1
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
   export MACOS_RUNNER="" MACOS_PATHS="" MACOS_ALWAYS=""
-  unset DISPATCH_EXIT CLOSED PR BODY ISSUE CAUSE WHY EXECUTION_FILE
+  unset DISPATCH_EXIT CLOSED PR BODY ISSUE CAUSE WHY EXECUTION_FILE CONTENTS_EXIT
 }
 fix() { printf '%s\n' "$2" > "$FIX/$1"; }
 issue() { # n state labels-csv [body] [title] [state_reason]
@@ -166,6 +176,11 @@ issue 7 closed "" "" t completed; issue 8 open ""; issue 9 closed "" "" t not_pl
 run agent-gate.sh
 [[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'Not starting #33: blocked by #8(open, none) #9(closed, not_planned)' "$T/summary"
 check "gate: an issue blocked by an open issue, or one closed as not planned, is skipped, naming them"
+
+gate_reset ready-for-agent 'No blockers named here'; fix blocked_by-33.json '[{"number":6}]'; issue 6 open ""
+run agent-gate.sh
+[[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'Not starting #33: blocked by #6(open, none)' "$T/summary"
+check "gate: an issue blocked only by GitHub's blocked-by link (no Blocked by line) to an open issue is skipped"
 
 gate_reset ready-for-agent 'Blocked by: #7'; fix blocked_by-33.json '[{"number":7}]'; issue 7 closed "" "" t completed
 run agent-gate.sh
@@ -279,11 +294,12 @@ for job, script, sid in (("release", "agent-release.sh", None), ("restart", "age
     if sid and runs and runs[0].get("id") != sid: bad.append(f"{job}: the step's id is not {sid}")
 steps = jobs["implement"]["steps"]
 ids = [s.get("id") or s.get("name") or s.get("run") for s in steps]
-cp = "The runner's scripts"
-if cp not in ids or ids.index(cp) > ids.index("claude") or 'git archive "origin/$DEFAULT_BRANCH" .github/agent-runner' not in steps[ids.index(cp)]["run"]:
-    bad.append("implement: does not copy the scripts from the default branch before the agent runs")
+cp = "The runner's scripts after the agent"
+if cp not in ids or not ids.index("claude") < ids.index(cp) < ids.index("Check the result") or steps[ids.index(cp)].get("if") != "always()":
+    bad.append("implement: does not read the result check's script from the default branch after the agent runs, whatever happened")
+if "The runner's scripts" in ids: bad.append("implement: copies scripts before the agent runs, which the agent could change")
 r = steps[ids.index("Check the result")]
-if r.get("run") != 'bash "$RUNNER_TEMP/agent-runner/agent-result.sh"' or r.get("if") != "always()": bad.append(f"implement: Check the result runs {r.get('run')!r}")
+if r.get("run") != 'bash "$RUNNER_TEMP/after-agent/agent-result.sh"' or r.get("if") != "always()": bad.append(f"implement: Check the result runs {r.get('run')!r}")
 for k in ("REPO", "ISSUE", "RUN_URL", "EXECUTION_FILE", "CAUSE", "WHY", "DEFAULT_BRANCH"):
     if k not in r.get("env", {}): bad.append(f"implement: Check the result has no {k}")
 for k in ("MACOS_RUNNER", "MACOS_PATHS", "MACOS_ALWAYS", "ISSUE", "RUN_URL"):
@@ -292,6 +308,50 @@ print("\n".join(bad))
 PY
 )
 code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner" "$wiring"; else pass "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner"; fi
+
+# --- the steps that read the scripts ---------------------------------------------------------
+step_of() { # workflow job step-name -> $T/step.sh, the rendered step's run
+  python3 - "$GOLDEN" "$@" > "$T/step.sh" <<'PY'
+import sys, yaml
+golden, wf, job, name = sys.argv[1:]
+text, on = [], False
+for line in open(golden):
+    if line.startswith("===== "): on = line.split()[1] == f".github/workflows/{wf}"
+    elif on and not line.startswith("note: "): text.append(line)
+print(next(s["run"] for s in yaml.safe_load("".join(text))["jobs"][job]["steps"] if s.get("name") == name))
+PY
+}
+runstep() { bash --noprofile --norc -e "$T/step.sh" > "$T/out.log" 2>&1; code=$?; }   # GitHub's default bash: no pipefail
+after="The runner's scripts after the agent"
+for wjs in "agent.yml implement agent-result.sh" "agent-mention.yml respond mention-not-run.sh" "agent-update-branch.yml resolve update-result.sh"; do
+  read -r wf job script <<<"$wjs"
+  reset; step_of "$wf" "$job" "$after"
+  mkdir -p "$T/after-agent"; echo 'echo planted by the agent' > "$T/after-agent/$script"; echo x > "$T/after-agent/other.sh"
+  runstep
+  [[ $code -eq 0 ]] && cmp -s "$T/after-agent/$script" "$TEMPLATES/$script" && [[ ! -e "$T/after-agent/other.sh" ]] \
+    && grep -qF "repos/o/r/contents/.github/agent-runner/$script?ref=refs/heads/main" "$GH_LOG"
+  check "after the agent: $wf $job reads $script from the default branch's head on GitHub into an emptied folder"
+  reset; step_of "$wf" "$job" "$after"; export CONTENTS_EXIT=1; runstep
+  [[ $code -ne 0 ]]
+  check "after the agent: $wf $job fails at the read when GitHub does not give $script"
+done
+
+# refresh has no agent: it copies the scripts from the local clone's remote branch, before the hook.
+reset; step_of agent-update-branch.yml refresh "The runner's scripts"
+g="$T/repo"; rm -rf "$g" "$T/agent-runner"; git init -q -b main "$g"
+mkdir -p "$g/.github/agent-runner"; echo 'echo branch' > "$g/.github/agent-runner/update-refresh.sh"
+git -C "$g" add -A; git -C "$g" -c user.name=t -c user.email=t@t commit -qm branch
+git -C "$g" update-ref refs/remotes/origin/main HEAD
+echo 'echo tag' > "$g/.github/agent-runner/update-refresh.sh"; git -C "$g" -c user.name=t -c user.email=t@t commit -qam tag
+git -C "$g" tag origin/main
+cd "$g" || exit 1; runstep; cd "$RUNNER_DIR" || exit 1
+[[ $code -eq 0 ]] && grep -qx 'echo branch' "$T/agent-runner/update-refresh.sh"
+check "refresh: the scripts come from the remote branch, not a tag named origin/main"
+# A tar that, like bsdtar, takes an empty archive without complaint: only pipefail catches the failure.
+mkdir -p "$T/lenient"; printf '#!/bin/sh\ncat >/dev/null\n' > "$T/lenient/tar"; chmod +x "$T/lenient/tar"
+rm -rf "$T/agent-runner"; export DEFAULT_BRANCH=nope; cd "$g" || exit 1; PATH="$T/lenient:$PATH" runstep; cd "$RUNNER_DIR" || exit 1
+[[ $code -ne 0 ]]
+check "refresh: a failed git archive fails the copy step, whatever tar makes of an empty archive"
 
 missing=""
 # Every script a rendered step calls, and pick-runner.sh, which agent-gate.sh calls beside it.

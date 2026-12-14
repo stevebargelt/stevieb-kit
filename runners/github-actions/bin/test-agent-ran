@@ -74,8 +74,8 @@ runstep() {
 reset() {
   : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"; rm -f "$T"/*.md "$T/ran.txt"
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
-  # agent.yml's implement job copies the runner's scripts here before the agent runs.
-  rm -rf "$T/agent-runner"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/agent-runner"
+  # The result checks run the default branch's scripts, read here after the agent runs.
+  rm -rf "$T/after-agent"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/after-agent"
   export REPO=o/r DEFAULT_BRANCH=main GITHUB_WORKFLOW_SHA=f00 EXECUTION_FILE=""
   unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY
 }
@@ -235,9 +235,10 @@ case="mention: the failure step runs only when Claude did not run"
 f=$(step agent-mention.yml respond "Fail when Claude did not run" if)
 [[ "$f" == "always() && steps.ran.outputs.cause != 'ran'" ]] && pass "$case" || fail "$case" "$f"
 
-# The failure step runs mention-not-run.sh, copied from the default branch before Claude runs: a
-# behind pull request's branch, the case it answers, may predate the script (Kit #166).
-case="mention: the failure step runs mention-not-run.sh, copied from the default branch before Claude runs"
+# The failure step runs mention-not-run.sh, read from the default branch after Claude runs: a
+# behind pull request's branch, the case it answers, may predate the script (Kit #166), and the
+# agent could change a copy made before it ran.
+case="mention: the failure step runs mention-not-run.sh, read from the default branch after Claude runs"
 order=$(python3 - "$GOLDEN" <<'PY'
 import sys, yaml
 text, on = [], False
@@ -246,10 +247,11 @@ for line in open(sys.argv[1]):
     elif on: text.append(line)
 steps = yaml.safe_load("".join(text))["jobs"]["respond"]["steps"]
 ids = [s.get("id") or s.get("name") for s in steps]
-cp = steps[ids.index("The runner's scripts")]["run"] if "The runner's scripts" in ids else ""
-print(ids.index("The runner's scripts") < ids.index("claude") if cp else False,
-      'git archive "origin/$DEFAULT_BRANCH" .github/agent-runner' in cp,
-      steps[ids.index("Fail when Claude did not run")]["run"] == 'bash "$RUNNER_TEMP/agent-runner/mention-not-run.sh"')
+a, f = "The runner's scripts after the agent", "Fail when Claude did not run"
+cp = steps[ids.index(a)] if a in ids else {}
+print(bool(cp) and ids.index("claude") < ids.index(a) < ids.index(f) and cp.get("if") == steps[ids.index(f)].get("if"),
+      "The runner's scripts" not in ids and "contents/.github/agent-runner/mention-not-run.sh" in cp.get("run", ""),
+      steps[ids.index(f)]["run"] == 'bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"')
 PY
 )
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"

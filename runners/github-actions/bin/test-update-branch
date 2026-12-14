@@ -92,9 +92,11 @@ reset() {
   export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin COMMENT_TOKEN=builtin GITHUB_SERVER_URL=https://github.com MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR="" RUN_URL=https://example.invalid/run
   unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH BETWEEN
   # The scripts the steps call: in the checkout for find and update, which check out the default
-  # branch's .github/agent-runner, and in $RUNNER_TEMP/agent-runner for the refresh.
-  rm -rf "$T/ws" "$T/agent-runner"; mkdir -p "$T/ws/.github"
+  # branch's .github/agent-runner, in $RUNNER_TEMP/agent-runner for the refresh, and in
+  # $RUNNER_TEMP/after-agent for resolve's result check.
+  rm -rf "$T/ws" "$T/agent-runner" "$T/after-agent"; mkdir -p "$T/ws/.github"
   cp -R "$RUNNER_DIR/templates/agent-runner" "$T/ws/.github/agent-runner"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/agent-runner"
+  cp -R "$RUNNER_DIR/templates/agent-runner" "$T/after-agent"
   cd "$T/ws" || exit 1
   rm -rf "$T/pr" "$T/co" "$T/check" "$T/refresh" "$T/refresh.patch" "$T/refresh.main" "$T/refresh.failed" "$GH_LOG.comment"
 }
@@ -336,17 +338,22 @@ def sparse_before(job, step):
 def copied_before(job, step):
     steps = jobs[job]["steps"]; n = ids(steps)
     if "The runner's scripts" not in n or n.index("The runner's scripts") > n.index(step) \
-       or 'git archive "origin/$DEFAULT_BRANCH" .github/agent-runner' not in steps[n.index("The runner's scripts")]["run"]:
+       or 'git archive "refs/remotes/origin/$DEFAULT_BRANCH" .github/agent-runner' not in steps[n.index("The runner's scripts")]["run"]:
         bad.append(f"{job}: the scripts are not copied from the default branch before {step}")
+def read_after(job, step):
+    steps = jobs[job]["steps"]; n = ids(steps); a = "The runner's scripts after the agent"
+    if a not in n or not n.index("claude") < n.index(a) < n.index(step) or steps[n.index(a)].get("if") != "always()" \
+       or "The runner's scripts" in n:
+        bad.append(f"{job}: the script for {step} is not read from the default branch after the agent, and only then")
 want = {("find", "find"): ".github/agent-runner/update-find.sh",
         ("refresh", "Merge the default branch in and refresh the generated files"): 'bash "$RUNNER_TEMP/agent-runner/update-refresh.sh"',
         ("update", "Merge the default branch in"): ".github/agent-runner/update-merge.sh",
-        ("resolve", "Check the result"): 'bash "$RUNNER_TEMP/agent-runner/update-result.sh"'}
+        ("resolve", "Check the result"): 'bash "$RUNNER_TEMP/after-agent/update-result.sh"'}
 for (job, step), run in want.items():
     s = [x for x in jobs[job]["steps"] if step in (x.get("id"), x.get("name"))]
     if not s or s[0].get("run") != run: bad.append(f"{job}: {step} runs {s[0].get('run') if s else None!r}")
 sparse_before("find", "find"); sparse_before("update", "Merge the default branch in")
-copied_before("refresh", "Merge the default branch in and refresh the generated files"); copied_before("resolve", "claude")
+copied_before("refresh", "Merge the default branch in and refresh the generated files"); read_after("resolve", "Check the result")
 if "MACOS_ALWAYS" not in jobs["find"]["env"]: bad.append("find: no MACOS_ALWAYS")
 print("\n".join(bad))
 PY2
