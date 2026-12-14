@@ -57,6 +57,9 @@ describe('the documented --json shape', () => {
     const keys = (o: object) => Object.keys(o).sort();
     expect(keys(shape)).toEqual(keys(s));
     expect(keys(shape.runs[0])).toEqual(keys(s.runs[0]));
+    expect(keys(shape.repos[0])).toEqual(keys(s.repos[0]));
+    expect(keys(shape.repos[0].holds)).toEqual(keys(s.repos[0].holds!));
+    expect(keys(shape.repos[0].holds.reasons[0])).toEqual(keys(s.repos[0].holds!.reasons[0]));
     expect(keys(shape.runs[0].usage)).toEqual(keys(s.runs.find((r) => r.usage)!.usage!));
     expect(keys(shape.sessions[0])).toEqual(keys(s.sessions[0]));
     expect(keys(shape.sessions[0].segments[0])).toEqual(keys(s.sessions[0].segments[0]));
