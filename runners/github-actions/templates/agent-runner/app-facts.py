@@ -118,6 +118,21 @@ def clean(value):
     return value
 
 
+def workflow_name(line):
+    """The name a `name:` line gives, as the installer's sed reads it, or None. The same as
+    re.match(r"^name:\\s*['"]?([^'"]*)['"]?\\s*$", line), read in one pass: that regex backtracks
+    through runs of spaces, and a few thousand of them took it half a minute."""
+    m = re.match(r"name:\s*", line)
+    if not m:
+        return None
+    start = m.end() + (line[m.end():m.end() + 1] in ("'", '"'))
+    end = start
+    while end < len(line) and line[end] not in "'\"":
+        end += 1
+    after = end + (end < len(line))
+    return line[start:end] if re.fullmatch(r"\s*", line[after:]) else None
+
+
 def dirname(path):
     d = os.path.dirname(path)
     return d or "."
@@ -149,7 +164,7 @@ def facts(root, visibility=None, variables=None):
                 notes.append("Xcode project found but no workflow names XCODE_APP: the runner's default Xcode is used.")
             sim = env_value(workflows, "IOS_SIMULATOR", r"([^'\"#]*[^'\" #])")
             dest = f"platform=iOS Simulator,name={sim},OS=latest" if sim else "generic/platform=iOS Simulator"
-            proj = re.match(r"^.*\.xcodeproj/", c.first(r"\.xcodeproj/")).group(0).rstrip("/")
+            proj = re.match(r"(?s)^.*\.xcodeproj/", c.first(r"\.xcodeproj/")).group(0).rstrip("/")
             xcdir = dirname(proj)
             if xcdir == ".":
                 xcdir = dirname(c.first(r"\.swift$") or "")
@@ -269,7 +284,7 @@ def facts(root, visibility=None, variables=None):
                   "source_env": unknown("read from the repository's GitHub environments, which app facts is not given")}
 
     # --- the dev deploy -----------------------------------------------------------------------
-    names = [m.group(1) for m in (re.match(r"""^name:\s*['"]?([^'"]*)['"]?\s*$""", l) for l in workflows.splitlines()) if m]
+    names = [n for n in map(workflow_name, workflows.splitlines()) if n is not None]
     deploy = next((n for n in names if re.search(r"deploy.*dev|dev.*deploy", n, re.I)), None)
 
     # --- verify skills ------------------------------------------------------------------------
