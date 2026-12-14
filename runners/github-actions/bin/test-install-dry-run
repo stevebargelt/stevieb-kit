@@ -1276,7 +1276,7 @@ GH
                 /uses: anthropics\/claude-code-action/ {claude = 1; redact = 0; cid = id; if (!login) print wf " " job " runs Claude before the login step"}
                 rif {rif = 0; if (index($0, "steps." cid ".outputs.execution_file") == 0) print wf " " job " takes the token out of another step than " cid "\x27s transcript"}
                 /- name: Keep the Claude token out of the transcript$/ {if (redact) print wf " " job " takes the token out of the same transcript twice"; redact = 1; rif = 1}
-                /- name: (Check the result|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the token is taken out"}' "$T/login.txt" | sort -u)"
+                /- name: (Check the result|Report the usage|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the token is taken out"}' "$T/login.txt" | sort -u)"
     # Jobs that run Claude, not Claude steps: a job's one login step serves all of its Claude runs.
     jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
                  /uses: anthropics\/claude-code-action/ {print wf " " job}' "$T/login.txt" | sort -u | wc -l | tr -d ' ')"
@@ -1364,7 +1364,7 @@ if (( ! UPDATE )); then
                 /uses: anthropics\/claude-code-action/ {claude = 1; redact = 0; cid = id; if (!setup) print wf " " job " runs Claude before the bypass step"}
                 rif {rif = 0; if (index($0, "steps." cid ".outputs.execution_file") == 0) print wf " " job " takes the bypass out of another step than " cid "\x27s transcript"}
                 /- name: Keep the Vercel bypass secret out of the transcript$/ {if (redact) print wf " " job " takes the bypass out of the same transcript twice"; redact = 1; rif = 1}
-                /- name: (Check the result|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the bypass is taken out"}
+                /- name: (Check the result|Report the usage|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the bypass is taken out"}
                 /secrets\.VERCEL_AUTOMATION_BYPASS_SECRET/ && step != "      - name: Vercel preview bypass" {print wf " " job " reads the bypass secret outside the bypass step: " $0}' "$g" | sort -u)"
     jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1} /uses: anthropics\/claude-code-action/ {print wf " " job}' "$g" | sort -u | wc -l | tr -d ' ')"
     steps="$(grep -c -- '- name: Vercel preview bypass$' "$g")"
