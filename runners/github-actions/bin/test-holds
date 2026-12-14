@@ -545,6 +545,12 @@ edit() {
     "$1" "$1" "$1" "$1" "$2" "$3" > "$T/edit.diff"
   echo "$T/edit.diff"
 }
+# delete <path>: a diff that deletes <path>, in $T/delete.diff.
+delete() {
+  printf 'diff --git a/%s b/%s\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/%s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n' \
+    "$1" "$1" "$1" > "$T/delete.diff"
+  echo "$T/delete.diff"
+}
 # rename <old> <new>: a pure rename's diff, in $T/rename.diff.
 rename() {
   printf 'diff --git a/%s b/%s\nsimilarity index 100%%\nrename from %s\nrename to %s\n' "$1" "$2" "$1" "$2" > "$T/rename.diff"
@@ -552,7 +558,11 @@ rename() {
 }
 HELD="it changes runner files the Kit holds for the owner"
 UNLISTED="it changes runner files .github/agent-runner/kit-runner-files.txt does not list"
+KEPT="it deletes or moves away runner test cases the Kit keeps"
 TPL=runners/github-actions/templates/agent-runner
+# A kept fixture, free to add or edit, and a free doc.
+FX=runners/github-actions/test/fixtures/node/package.json
+DOC=runners/github-actions/docs/new-page.md
 
 CASE="check: every file under runners/github-actions/ and .github/agent-runner/ is listed, and no free file names a token, merges or pushes"
 out=$(python3 "$KIT_RULE" --manifest "$KIT_LIST" --check "$KIT" 2>&1) && ok || no "$out"
@@ -566,18 +576,26 @@ check_with() {
   (cd "$CK" && git init -q && git add -A) && python3 "$KIT_RULE" --manifest "$KIT_LIST" --check "$CK" 2>&1
 }
 
-CASE="check fails while a runner file is listed neither held nor free, naming it (a new script, as #184 and #185 add)"
+CASE="check fails while a runner file is listed neither held, kept nor free, naming it"
 missed=""
-for p in $TPL/review-hold.sh $TPL/update-merge.sh runners/github-actions/bin/new-tool runners/github-actions/docs/sub/page.md; do
-  [[ "$(check_with "$p" 'echo hi\n')" == "$p: listed neither held nor free in .github/agent-runner/kit-runner-files.txt" ]] || missed+=" $p"
+for p in runners/github-actions/bin/new-tool runners/github-actions/new-file runners/github-actions/test/new/case.txt runners/github-actions/docs/sub/page.md; do
+  [[ "$(check_with "$p" 'echo hi\n')" == "$p: listed neither held, kept nor free in .github/agent-runner/kit-runner-files.txt" ]] || missed+=" $p"
+done
+[[ -z "$missed" ]] && ok || no "passed:$missed"
+
+CASE="a new script under templates/ is held from its first commit (as #184 and #185 add): check passes it, the rule holds it"
+missed=""
+for p in $TPL/review-hold.sh $TPL/review-enforce.sh $TPL/update-merge.sh runners/github-actions/templates/other/x.sh; do
+  [[ -z "$(check_with "$p" 'echo hi\n')" ]] || missed+=" [check: $p]"
+  [[ "$(runner "$p" "$(edit "$p" a b)")" == "$HELD ($p)" ]] || missed+=" [rule: $p]"
 done
 [[ -z "$missed" ]] && ok || no "passed:$missed"
 
 CASE="check fails while a file listed free names a token or a secret, merges or turns on auto-merge by any route, or pushes"
 missed=""
 while IFS='|' read -r what content; do
-  out=$(check_with runners/github-actions/test/fixtures/new.sh "$content")
-  [[ "$out" == "runners/github-actions/test/fixtures/new.sh: listed free, but $what ("*"): list it held" ]] || missed+=" [$content: $out]"
+  out=$(check_with $DOC "$content")
+  [[ "$out" == "$DOC: listed free, but $what ("*"): list it held" ]] || missed+=" [$content: $out]"
 done <<'CASES'
 names a secret|x: ${{ secrets.FOO }}\n
 names a secret|printf '\\x73ecrets'\n
@@ -608,9 +626,13 @@ pushes (the API)|gh api -X PUT repos/o/r/contents/a.txt\n
 pushes (the API)|q='createCommitOnBranch'\n
 pushes (the API)|q='updateRef'\n
 CASES
-out=$(check_with runners/github-actions/test/fixtures/new.bin 'a\0b')
-[[ "$out" == "runners/github-actions/test/fixtures/new.bin: listed free, but binary, so nothing can read it: list it held" ]] || missed+=" [binary: $out]"
-[[ -z "$(check_with runners/github-actions/test/fixtures/new.sh 'echo fine\n')" ]] || missed+=" [a clean free file failed]"
+out=$(check_with runners/github-actions/docs/new.md 'a\0b')
+[[ "$out" == "runners/github-actions/docs/new.md: listed free, but binary, so nothing can read it: list it held" ]] || missed+=" [binary: $out]"
+# A kept file is read the same way.
+out=$(check_with runners/github-actions/test/fixtures/new.sh 'gh pr merge 1\n')
+[[ "$out" == "runners/github-actions/test/fixtures/new.sh: listed kept, but merges a pull request (gh pr merge) ("*"): list it held" ]] || missed+=" [kept: $out]"
+[[ -z "$(check_with $DOC 'echo fine\n')" ]] || missed+=" [a clean free file failed]"
+[[ -z "$(check_with runners/github-actions/test/fixtures/new.sh 'echo fine\n')" ]] || missed+=" [a clean kept file failed]"
 [[ -z "$missed" ]] && ok || no "passed:$missed"
 
 CASE="the runner rule holds, by path, every change the pre-merge read found merging itself"
@@ -620,10 +642,12 @@ while IFS='|' read -r kind p; do
   out=$(runner "$p" "$(edit "$p" 'a' 'b')")
   [[ "$out" == "$want" ]] || missed+=" [$p: $out]"
 done <<'CASES'
-unlisted|runners/github-actions/templates/agent-runner/review-hold.sh
-unlisted|runners/github-actions/templates/agent-runner/review-rules.sh
-unlisted|runners/github-actions/templates/agent-runner/review-enforce.sh
-unlisted|runners/github-actions/templates/agent-runner/update-merge.sh
+unlisted|runners/github-actions/bin/new-tool
+held|runners/github-actions/templates/agent-runner/review-hold.sh
+held|runners/github-actions/templates/agent-runner/review-rules.sh
+held|runners/github-actions/templates/agent-runner/review-enforce.sh
+held|runners/github-actions/templates/agent-runner/update-merge.sh
+held|runners/github-actions/templates/agent-runner/agent-gate.sh
 held|runners/github-actions/templates/agent-runner/staged-copies.sh
 held|runners/github-actions/templates/agent-runner/agent-install-workflows.yml
 held|runners/github-actions/bin/install-agent-action
@@ -639,12 +663,26 @@ held|runners/github-actions/test/golden/node.txt
 held|.github/agent-runner/kit-runner-holds.py
 held|.github/agent-runner/kit-runner-files.txt
 held|.github/agent-runner/automerge-rule.sh
+held|runners/github-actions/bin/test-agent-scripts
+held|runners/github-actions/bin/test-repo-lockdown
+held|runners/github-actions/bin/test-agent-settings
+held|runners/github-actions/test/fixtures/go/go.mod
 CASES
 [[ -z "$missed" ]] && ok || no "passed:$missed"
 
+CASE="the runner rule: a kept test case may be added or edited, but deleting it or moving it away holds"
+ck=runners/github-actions/test/app-facts/claude-login/expected.txt
+a=$(runner "$ck" "$(edit "$ck" a b)")
+b=$(runner "$ck" "$(delete "$ck")")
+c=$(runner "$(printf '%s\n%s' runners/github-actions/test/app-facts/x/expected.txt "$ck")" "$(rename "$ck" runners/github-actions/test/app-facts/x/expected.txt)")
+d=$(runner "$FX" "$(delete "$FX")")
+e=$(runner runners/github-actions/test/usage/result.json "$(delete runners/github-actions/test/usage/result.json)")
+[[ -z "$a" && "$b" == "$KEPT ($ck)" && "$c" == "$KEPT ($ck)" && "$d" == "$KEPT ($FX)" \
+  && "$e" == "$KEPT (runners/github-actions/test/usage/result.json)" ]] && ok || no "$a / $b / $c / $d / $e"
+
 CASE="the runner rule decides by path, not words: a held file holds with no secret in the change, a free one passes with one"
 a=$(runner "$TPL/holds.py" "$(edit "$TPL/holds.py" '# a comment' '# another comment')")
-b=$(runner runners/github-actions/test/fixtures/go/go.mod "$(edit runners/github-actions/test/fixtures/go/go.mod 'go 1.22' 'go 1.23')")
+b=$(runner $FX "$(edit $FX '"name": "a"' '"token": "GH_TOKEN"')")
 [[ "$a" == "$HELD ($TPL/holds.py)" && -z "$b" ]] && ok || no "$a / $b"
 
 CASE="the runner rule: a path listed both held and free is held (docs/agent-runners.md under free docs/*.md)"
@@ -654,8 +692,8 @@ out=$(runner runners/github-actions/docs/agent-runners.md "$(edit runners/github
 CASE="the runner rule holds a rename by either name: held out to free, held out of the runner, free into unlisted"
 a=$(runner "$(printf '%s\n%s' runners/github-actions/test/fixtures/x.py "$TPL/holds.py")" "$(rename "$TPL/holds.py" runners/github-actions/test/fixtures/x.py)")
 b=$(runner "$(printf '%s\n%s' elsewhere/holds.py "$TPL/holds.py")" "$(rename "$TPL/holds.py" elsewhere/holds.py)")
-c=$(runner "$(printf '%s\n%s' "$TPL/new.sh" runners/github-actions/test/fixtures/x.sh)" "$(rename runners/github-actions/test/fixtures/x.sh "$TPL/new.sh")")
-[[ "$a" == "$HELD ($TPL/holds.py)" && "$b" == "$HELD ($TPL/holds.py)" && "$c" == "$UNLISTED ($TPL/new.sh)" ]] \
+c=$(runner "$(printf '%s\n%s' runners/github-actions/bin/new-tool $DOC)" "$(rename $DOC runners/github-actions/bin/new-tool)")
+[[ "$a" == "$HELD ($TPL/holds.py)" && "$b" == "$HELD ($TPL/holds.py)" && "$c" == "$UNLISTED (runners/github-actions/bin/new-tool)" ]] \
   && ok || no "$a / $b / $c"
 
 CASE="the runner rule holds what it cannot read: an empty file list, text that is not a diff, a name it cannot split, a list it cannot parse"
@@ -671,11 +709,11 @@ e=$(python3 "$KIT_RULE" --manifest "$T/bad-list.txt" --files "$T/one.files" --di
   && "$b" == "the Kit's runner rule could not decide (it is not a diff)" \
   && "$c" == "the Kit's runner rule could not decide (a file name it cannot read: "* \
   && "$d" == "the Kit's runner rule could not decide (a file name it cannot read: "* \
-  && "$e" == "the Kit's runner rule could not decide ($T/bad-list.txt:2 is not \`held <glob>\` or \`free <glob>\`)" ]] \
+  && "$e" == "the Kit's runner rule could not decide ($T/bad-list.txt:2 is not \`held <glob>\`, \`kept <glob>\` or \`free <glob>\`)" ]] \
   && ok || no "$a / $b / $c / $d / $e"
 
 CASE="the runner rule holds a diff that does not name a listed runner file, or names one the list does not"
-fx=runners/github-actions/test/fixtures/go/go.mod
+fx=$FX
 a=$(runner "$(printf '%s\n%s' $fx runners/github-actions/test/usage/nan.json)" "$(edit $fx a b)")
 b=$(runner README.md "$(edit $fx a b)")
 want="its diff and its file list do not name the same runner files"
@@ -695,8 +733,8 @@ K="$T/kit"; KO="$T/kit-origin.git"; git init -q --bare "$KO"; git clone -q "$KO"
 # run_kit_hold <changed files> <diff file> [VAR=value...]: what the Kit's hold.sh prints.
 run_kit_hold() {
   printf '%s\n' "$1" > "$T/gh/files"; cp "$2" "$T/gh/diff"; shift 2
-  (cd "$K" && env -u REVIEW_START PATH="${KIT_PATH:-$S}:$PATH" GH_DIR="$T/gh" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
-    AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS="$kit_hold_paths" "$@" bash "$T/kit-hold.sh") 2>"$T/hold.err"
+  (cd "$K" && env -u REVIEW_START PATH="${KIT_PATH:-$S}:$PATH" GH_DIR="$T/gh" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main DEFAULT_BRANCH=main \
+    HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS="$kit_hold_paths" "$@" bash "$T/kit-hold.sh") 2>"$T/hold.err"
 }
 printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
 toolchain_files=$(grep '^diff --git' "$FIX/kit-runner-toolchain.diff" | sed -E 's#^diff --git a/.* b/##')
@@ -706,9 +744,22 @@ CASE="the Kit's review no longer holds runners/github-actions/ by path alone"
   && ok || no "HOLD_PATHS: '$kit_hold_paths'"
 
 CASE="the Kit's review lets a Kit PR touching only free runner files merge itself"
-fx=runners/github-actions/test/fixtures/go/go.mod
-out=$(run_kit_hold "$fx" "$(edit $fx 'go 1.22' 'go 1.23')")
+fx=$FX
+out=$(run_kit_hold "$fx" "$(edit $fx '"a": 1' '"a": 2')")
 [[ -z "$out" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="the Kit's review runs the rule when only the diff names a runner file: the list and diff disagree, so it holds"
+out=$(run_kit_hold README.md "$(edit $fx a b)")
+[[ "$out" == "its diff and its file list do not name the same runner files ($fx), so the Kit's runner rule could not decide" ]] \
+  && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="the Kit's review reads the rule and list from the default branch, not the base the pull request picks"
+(cd "$K" && git checkout -q -b loose && git rm -q .github/agent-runner/kit-runner-files.txt && printf 'held .github/agent-runner/kit-runner-holds.py\nfree **\n' > .github/agent-runner/kit-runner-files.txt \
+  && git add . && git commit -qm loose && git push -q origin loose && git checkout -q main)
+a=$(run_kit_hold "$TPL/holds.py" "$(edit "$TPL/holds.py" a b)" BASE=loose)
+b=$(run_kit_hold "$TPL/holds.py" "$(edit "$TPL/holds.py" a b)" DEFAULT_BRANCH=loose)
+# The loose list frees holds.py: read from the base, it would merge; from the default branch, it holds.
+[[ "$a" == "$HELD ($TPL/holds.py)" && -z "$b" ]] && ok || no "base loose: '$a'; default loose: '$b'"
 
 CASE="the Kit's review holds Kit #99 replayed: it changes the installer, which renders every template"
 out=$(run_kit_hold "$toolchain_files" "$FIX/kit-runner-toolchain.diff")
@@ -726,7 +777,7 @@ out=$(run_kit_hold "$moved" "$T/moveout.diff")
 [[ -n "$q" && "$out" == "$HELD ($TPL/holds.py)" ]] && ok || no "jq: '$q'; files: $moved; printed: '$out'"
 
 CASE="the Kit's review holds when it cannot decide: no rule or list on main, no diff, or no file list"
-a=$(run_kit_hold "$fx" "$(edit $fx a b)" BASE=nowhere)
+a=$(run_kit_hold "$fx" "$(edit $fx a b)" DEFAULT_BRANCH=nowhere)
 mkdir -p "$T/nodiff" "$T/nofiles"
 printf '#!/usr/bin/env bash\n[[ "$1 $2" != "pr diff" ]] || exit 1\nexec %q "$@"\n' "$S/gh" > "$T/nodiff/gh"
 printf '#!/usr/bin/env bash\n[[ "$1 $2" != "api --paginate" ]] || exit 1\nexec %q "$@"\n' "$S/gh" > "$T/nofiles/gh"

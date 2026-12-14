@@ -10,7 +10,8 @@ docs/adr/0008). The rule decides by path alone, never by what a changed line say
 prints one line per reason the pull request waits for the owner, or nothing. The Kit's review
 (.github/workflows/agent-review.yml) runs main's copy of this file with main's copy of the list,
 so a pull request cannot loosen the rule that reviews it. A changed file listed held holds; one
-listed neither holds; one listed free does not. The changed files come from GitHub's file list,
+listed neither holds; one listed free does not. One listed kept is free to add or edit, but deleting
+it, or moving it away, holds: a test case pins what it checks, and deleting one loosens the test. The changed files come from GitHub's file list,
 which names a renamed file's old name too, and the diff must name the same files under the runner:
 a list or a diff that cannot be read, text that is not a diff, or a diff that does not name a
 listed file holds, saying why. When the rule cannot decide, it holds.
@@ -18,9 +19,9 @@ listed file holds, saying why. When the rule cannot decide, it holds.
   kit-runner-holds.py --manifest <list> --check <repository>
 
 is `check`'s side (runners/github-actions/bin/test-holds): it fails, naming each file, while a file
-under those folders is listed neither held nor free, or while a file listed free names a token or a
-secret, merges a pull request or turns on auto-merge by any route (`gh pr merge`, the REST merge
-endpoint, the GraphQL mutations), or pushes. Those words only ever move a file to held; they never
+under those folders is listed neither held, kept nor free, or while a file listed free or kept
+names a token or a secret, merges a pull request or turns on auto-merge by any route (`gh pr
+merge`, the REST merge endpoint, the GraphQL mutations), or pushes. Those words only ever move a file to held; they never
 let one merge.
 """
 import argparse
@@ -62,9 +63,9 @@ def glob_re(glob):
 
 
 def load_manifest(path):
-    """{"held": [regex…], "free": [regex…]}. A line it cannot read is an error: a list that cannot
-    be read cannot decide."""
-    kinds = {"held": [], "free": []}
+    """{"held": [regex…], "kept": [regex…], "free": [regex…]}. A line it cannot read is an error: a
+    list that cannot be read cannot decide."""
+    kinds = {"held": [], "kept": [], "free": []}
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             line = line.strip()
@@ -72,7 +73,7 @@ def load_manifest(path):
                 continue
             parts = line.split()
             if len(parts) != 2 or parts[0] not in kinds:
-                raise ValueError(f"{path}:{n} is not `held <glob>` or `free <glob>`")
+                raise ValueError(f"{path}:{n} is not `held <glob>`, `kept <glob>` or `free <glob>`")
             kinds[parts[0]].append(glob_re(parts[1]))
     if not kinds["held"]:
         raise ValueError(f"{path} lists nothing held")
@@ -80,19 +81,22 @@ def load_manifest(path):
 
 
 def classify(manifest, path):
-    """held, free, unlisted, or None for a file outside the runner. Held wins over free."""
+    """held, kept, free, unlisted, or None for a file outside the runner. Held wins over kept, and
+    kept over free."""
     if not path.startswith(SCOPE):
         return None
-    if any(r.match(path) for r in manifest["held"]):
-        return "held"
+    for kind in ("held", "kept"):
+        if any(r.match(path) for r in manifest[kind]):
+            return kind
     if any(r.match(path) for r in manifest["free"]):
         return "free"
     return "unlisted"
 
 
 def diff_files(diff):
-    """Every file name a unified diff names, both names of a renamed one."""
-    names = []
+    """Every file name a unified diff names, both names of a renamed one, and the names it removes:
+    a deleted file, and a renamed file's old name."""
+    names, gone, current, in_hunk = [], set(), None, False
     for line in diff.splitlines():
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
@@ -100,9 +104,16 @@ def diff_files(diff):
             if not m or line.count(" b/") > 1:
                 raise ValueError(f"a file name it cannot read: {line[:120]}")
             names += m.groups()
+            current, in_hunk = m.groups(), False
+            if current[0] != current[1]:
+                gone.add(current[0])
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif current and not in_hunk and line.startswith("deleted file mode"):
+            gone.add(current[0])
     if not names:
         raise ValueError("it is not a diff")
-    return set(names)
+    return set(names), gone
 
 
 def listed(paths, n=5):
@@ -115,7 +126,7 @@ def holds(manifest, files, diff):
     files = {f.strip() for f in files.splitlines() if f.strip()}
     if not files:
         raise ValueError("its file list is empty")
-    named = diff_files(diff)
+    named, gone = diff_files(diff)
     out = []
     # Every runner file in the file list is in the diff, and every one in the diff is in the list.
     missing = {f for f in files ^ named if f.startswith(SCOPE)}
@@ -126,6 +137,9 @@ def holds(manifest, files, diff):
         kinds.setdefault(classify(manifest, f), set()).add(f)
     if kinds.get("held"):
         out.append(f"it changes runner files the Kit holds for the owner ({listed(kinds['held'])})")
+    deleted = {f for f in kinds.get("kept", ()) if f in gone}
+    if deleted:
+        out.append(f"it deletes or moves away runner test cases the Kit keeps ({listed(deleted)})")
     if kinds.get("unlisted"):
         out.append(f"it changes runner files .github/agent-runner/kit-runner-files.txt does not list ({listed(kinds['unlisted'])})")
     return out
@@ -139,18 +153,18 @@ def check(manifest, root):
     for path in sorted(p for p in ls.split("\0") if p):
         kind = classify(manifest, path)
         if kind == "unlisted":
-            out.append(f"{path}: listed neither held nor free in .github/agent-runner/kit-runner-files.txt")
-        elif kind == "free":
+            out.append(f"{path}: listed neither held, kept nor free in .github/agent-runner/kit-runner-files.txt")
+        elif kind in ("free", "kept"):
             with open(f"{root}/{path}", "rb") as f:
                 data = f.read()
             if b"\0" in data:
-                out.append(f"{path}: listed free, but binary, so nothing can read it: list it held")
+                out.append(f"{path}: listed {kind}, but binary, so nothing can read it: list it held")
                 continue
             text = re.sub(r"\\\r?\n\s*", " ", data.decode("utf-8", "replace"))
             for pattern, what in BACKSTOP:
                 m = pattern.search(text)
                 if m:
-                    out.append(f"{path}: listed free, but {what} (`{m.group(0)}`): list it held")
+                    out.append(f"{path}: listed {kind}, but {what} (`{m.group(0)}`): list it held")
                     break
     return out
 
