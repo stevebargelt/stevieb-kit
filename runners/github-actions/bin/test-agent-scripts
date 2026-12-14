@@ -104,7 +104,7 @@ dispatched() { grep '^workflow run' "$GH_LOG" | sed 's/.* -f issue=//' | paste -
 # --- agent-release.sh --------------------------------------------------------------------
 reset; export CLOSED=10
 fix blocking-10.json '[{"number":11},{"number":14}]'
-fix issues.json '[{"number":12,"body":"Blocked by: #10"},{"number":13,"body":"Blocked by: #100"},{"number":15,"body":"See #10"}]'
+fix issues.json '[{"number":11,"body":""},{"number":12,"body":"Blocked by: #10"},{"number":13,"body":"Blocked by: #100"},{"number":15,"body":"See #10"}]'
 issue 11 open ready-for-agent; issue 12 open ready-for-agent,bug; issue 13 open ready-for-agent
 issue 14 closed ready-for-agent; issue 15 open ready-for-agent
 run agent-release.sh
