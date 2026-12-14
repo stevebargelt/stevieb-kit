@@ -1151,17 +1151,17 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PATH_BEFORE: ${{ steps.env-before.outputs.path }}
           SCRIPTS_AFTER: ${{ steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome || 'success' }}
-          FIRST: ${{ steps.claude.outcome != 'skipped' && (steps.env-first.outputs.same || steps.env-first.outputs.changed || 'unchecked') || 'true' }}
-          SECOND: ${{ steps.second.outcome != 'skipped' && (steps.env-second.outputs.same || steps.env-second.outputs.changed || 'unchecked') || 'true' }}
+          FIRST: ${{ steps.claude.outcome != 'skipped' && (steps.env-first.outputs.same == 'true' && 'same' || steps.env-first.outputs.changed && format('changed:{0}', steps.env-first.outputs.changed) || 'unchecked') || 'same' }}
+          SECOND: ${{ steps.second.outcome != 'skipped' && (steps.env-second.outputs.same == 'true' && 'same' || steps.env-second.outputs.changed && format('changed:{0}', steps.env-second.outputs.changed) || 'unchecked') || 'same' }}
         run: |
           import os, shutil, subprocess, sys, tempfile
           e = os.environ
           why = []
           for who, got in (("first", e["FIRST"]), ("second", e["SECOND"])):
-              if got == "unchecked":
+              if got.startswith("changed:"):
+                  why.append(f"the {who} reviewer changed the job's environment, which every later step runs with: {got[len('changed:'):]}")
+              elif got != "same":
                   why.append(f"the {who} reviewer's environment could not be checked (a variable that loads code into any program, such as LD_PRELOAD, or DEVELOPER_DIR, which picks macOS's python3, was set, or the check failed)")
-              elif got != "true":
-                  why.append(f"the {who} reviewer changed the job's environment, which every later step runs with: {got}")
           if e["SCRIPTS_AFTER"] != "success":
               why.append(f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
           drop = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"}
