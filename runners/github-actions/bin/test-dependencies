@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# test-dependencies — runs templates/agent-runner/dependencies.sh, and agent.yml's gate and release
+# steps that call it, against a stand-in `gh` (Kit #197): a failed read never counts as "nothing
+# blocks it", a 404 from the dependencies API counts as no dependencies there, and "Blocked by:"
+# lines are read with POSIX classes, so BSD grep (macOS) reads them the same way. Last, it reads
+# agent.yml for GNU-only regex escapes in its grep -E calls, and the installer for the copy.
+#
+#   test-dependencies        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine. `gh` answers from files in $T/world: <issue>.json for an issue,
+# <issue>.<blocked_by|blocking> for its dependencies (a missing file is an empty list), and
+# ready.json for `issue list`. $GH_FAIL names a call to fail (a substring of its arguments);
+# $GH_404 names one to answer HTTP 404. Run by test-install-dry-run, which CI runs.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TEMPLATES="$RUNNER_DIR/templates/agent-runner"
+SCRIPT="$TEMPLATES/dependencies.sh"
+WORKFLOW="$TEMPLATES/agent.yml"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin" "$T/world" "$T/work/.github/agent-runner"
+cp "$SCRIPT" "$T/work/.github/agent-runner/dependencies.sh"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "gh $*" >> "$GH_LOG"
+if [[ -n "${GH_404:-}" && "$*" == *"$GH_404"* ]]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+if [[ -n "${GH_FAIL:-}" && "$*" == *"$GH_FAIL"* ]]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+q=""; prev=""
+for a in "$@"; do [[ "$prev" == --jq ]] && q="$a"; prev="$a"; done
+W="$T/world"
+case "$1 $2" in
+  "api "*/dependencies/*)
+    n=${2#*/issues/}; n=${n%%/*}; kind=${2##*/}
+    jq -r "$q" < <(cat "$W/$n.$kind" 2>/dev/null || echo '[]') ;;
+  "api "*/issues/*)
+    n=${2##*/}; jq -r "$q" < "$W/$n.json" ;;
+  "issue list") jq -r "$q" < "$W/ready.json" ;;
+  "pr list") jq -r "$q" <<<'[]' ;;
+  "issue edit"|"issue comment"|"workflow run") ;;
+  *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" T GH_LOG="$T/gh.log" REPO=o/r GH_TOKEN=x DEPENDENCIES_RETRY_SECONDS=0
+
+fails=0
+pass() { echo "ok    dependencies: $1"; }
+fail() { echo "FAIL  dependencies: $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# issue <n> <state> <state_reason> <body> [labels, comma-separated]
+issue() {
+  jq -n --arg s "$2" --arg r "$3" --arg b "$4" --arg l "${5:-}" \
+    '{state: $s, state_reason: (if $r == "" then null else $r end), title: "t", body: $b,
+      labels: ($l | split(",") | map(select(. != "")) | map({name: .}))}' > "$T/world/$1.json"
+}
+deps() { printf '%s' "$3" | jq -R 'split(" ") | map(select(. != "") | {number: tonumber})' > "$T/world/$1.$2"; }
+ready() { # ready-for-agent issues: "<n>|<body>" ...
+  local a="[]" x
+  for x in "$@"; do a=$(jq --arg n "${x%%|*}" --arg b "${x#*|}" '. + [{number: ($n | tonumber), body: $b}]' <<<"$a"); done
+  printf '%s\n' "$a" > "$T/world/ready.json"
+}
+reset() { rm -f "$T/world"/*; : > "$GH_LOG"; unset GH_FAIL GH_404; ready; }
+# deps_run <mode> <issue>: sets $out, $err, $code.
+deps_run() { out=$(bash "$SCRIPT" "$1" "$2" 2>"$T/err"); code=$?; err=$(cat "$T/err"); }
+
+# --- dependencies.sh blocked-by -------------------------------------------------------------
+reset
+issue 7 open "" $'Fixes the list.\n\n**Blocked by:** #3, #4\n- Blocked by: #5\nnot blocked by #6\n> blocked BY : #8\nBlocked by: #7'
+deps 7 blocked_by "4 9"
+deps_run blocked-by 7
+case="blocked-by: the API's and the body's Blocked by lines, with punctuation around the words, sorted, without the issue itself"
+[[ $code -eq 0 && "$out" == $'3\n4\n5\n8\n9' ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+issue 7 open "" "Nothing blocks this."
+deps_run blocked-by 7
+case="blocked-by: nothing blocks it: empty, exit 0"
+[[ $code -eq 0 && -z "$out" ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+issue 7 open "" "Blocked by: #3"
+GH_FAIL="dependencies/blocked_by" deps_run blocked-by 7
+tries=$(grep -c 'dependencies/blocked_by' "$GH_LOG")
+case="blocked-by: the dependencies API fails: exit 1 after 3 tries, saying which read failed, and no list"
+[[ $code -eq 1 && -z "$out" && $tries -eq 3 && "$err" == *"could not read #7's blocked_by dependencies"*"HTTP 502"* ]] \
+  && pass "$case" || fail "$case" "exit $code, $tries tries: $out / $err"
+
+reset
+issue 7 open "" "Blocked by: #3"
+GH_FAIL="issues/7 --jq" deps_run blocked-by 7
+case="blocked-by: the issue's body cannot be read: exit 1, saying so"
+[[ $code -eq 1 && -z "$out" && "$err" == *"could not read #7's body"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+issue 7 open "" "Blocked by: #3"
+deps 7 blocked_by "4"
+GH_404="dependencies/blocked_by" deps_run blocked-by 7
+tries=$(grep -c 'dependencies/blocked_by' "$GH_LOG")
+case="blocked-by: the dependencies API answers 404: counts as none there, still reads Blocked by lines, and says so"
+[[ $code -eq 0 && "$out" == "3" && $tries -eq 1 && "$err" == *"HTTP 404"*"counting none"* ]] \
+  && pass "$case" || fail "$case" "exit $code, $tries tries: $out / $err"
+
+# --- dependencies.sh blocking ---------------------------------------------------------------
+reset
+deps 3 blocking "12"
+ready "10|Blocked by: #3" "11|Blocked by: #33" "13|See #3. Blocked by: #4" "14|* Blocked by: #2, #3" "15|nothing"
+deps_run blocking 3
+case="blocking: the API's and the ready issues whose Blocked by lines name it, and not #33 or a mention elsewhere"
+[[ $code -eq 0 && "$out" == $'10\n12\n14' ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+ready "10|Blocked by: #3"
+GH_FAIL="dependencies/blocking" deps_run blocking 3
+case="blocking: the dependencies API fails: exit 1, saying so"
+[[ $code -eq 1 && -z "$out" && "$err" == *"could not read #3's blocking dependencies"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+GH_FAIL="issue list" deps_run blocking 3
+case="blocking: the ready issues cannot be listed: exit 1, saying so"
+[[ $code -eq 1 && -z "$out" && "$err" == *"could not read the open ready-for-agent issues"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+reset
+ready "10|Blocked by: #3"
+GH_404="dependencies/blocking" deps_run blocking 3
+case="blocking: the dependencies API answers 404: still finds the Blocked by lines"
+[[ $code -eq 0 && "$out" == "10" && "$err" == *"HTTP 404"* ]] && pass "$case" || fail "$case" "exit $code: $out / $err"
+
+deps_run blocked-by x
+case="a usage error exits 2"
+[[ $code -eq 2 ]] && pass "$case" || fail "$case" "exit $code"
+
+# --- agent.yml's gate and release steps, as written ------------------------------------------
+# step <job> <step index>: that job's step's run script, from the template's jobs before implement
+# (the slots after it are not YAML).
+step() {
+  sed -e '/^  implement:$/,$d' -e '/^ *@@[A-Z_]*@@$/d' "$WORKFLOW" | python3 -c '
+import sys, yaml
+w = yaml.safe_load(sys.stdin)
+print(w["jobs"][sys.argv[1]]["steps"][int(sys.argv[2])]["run"])' "$1" "$2"
+}
+step gate 1 > "$T/gate.sh" && step release 1 > "$T/release.sh" \
+  || { echo "FAIL  dependencies: could not read agent.yml's gate and release steps"; exit 1; }
+gate_run() {
+  : > "$GH_LOG"; : > "$T/output"; : > "$T/summary"
+  out=$( cd "$T/work" && GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" ISSUE=7 RUN_URL=u \
+    MACOS_RUNNER="" MACOS_PATHS="" MACOS_WORDS=x bash --noprofile --norc -eo pipefail "$T/gate.sh" 2>&1 ); code=$?
+}
+
+reset
+issue 7 open "" "Blocked by: #3" ready-for-agent
+issue 3 open "" ""
+GH_FAIL="dependencies/blocked_by" gate_run
+case="gate: the blocked_by read fails: the issue does not start, the step fails and says why"
+if [[ $code -ne 0 ]] && ! grep -q 'ready=true' "$T/output" && ! grep -q 'agent-working' "$GH_LOG" \
+   && grep -q "Not starting #7: its blockers could not be read" "$T/summary" && [[ "$out" == *"HTTP 502"* ]]; then pass "$case"
+else fail "$case" "exit $code: $out / output: $(cat "$T/output") / summary: $(cat "$T/summary")"; fi
+
+reset
+issue 7 open "" "Blocked by: #3" ready-for-agent
+issue 3 open "" ""
+GH_404="dependencies/blocked_by" gate_run
+case="gate: the dependencies API answers 404: a Blocked by line still holds the issue"
+[[ $code -eq 0 ]] && grep -q 'ready=false' "$T/output" && grep -q 'blocked by #3(open' "$T/summary" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$T/summary")"
+
+reset
+issue 7 open "" "Blocked by: #3" ready-for-agent
+issue 3 closed completed ""
+GH_404="dependencies/blocked_by" gate_run
+case="gate: the dependencies API answers 404 and its blockers are done: the issue starts"
+[[ $code -eq 0 ]] && grep -q 'ready=true' "$T/output" && grep -q 'add-label agent-working' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$T/summary")"
+
+release_run() { : > "$GH_LOG"; out=$( cd "$T/work" && CLOSED=3 DEFAULT_BRANCH=main bash --noprofile --norc -eo pipefail "$T/release.sh" 2>&1 ); code=$?; }
+
+reset
+issue 10 open "" "Blocked by: #3" ready-for-agent
+ready "10|Blocked by: #3"
+release_run
+case="release: starts the ready issue the closed one blocked"
+[[ $code -eq 0 ]] && grep -q 'workflow run agent.yml --repo o/r --ref main -f issue=10' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out"
+
+reset
+ready "10|Blocked by: #3"
+GH_FAIL="dependencies/blocking" release_run
+case="release: the blocking read fails: the job fails, says so, and starts nothing"
+[[ $code -ne 0 && "$out" == *"::error::#3 closed, but the issues it blocks could not be read"* ]] && ! grep -q 'workflow run' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out"
+
+case="gate: MACOS_WORDS, POSIX now, still finds Swift work by name and nothing longer"
+words=$(sed -n "s/^ *MACOS_WORDS: '\\(.*\\)'\$/\\1/p" "$WORKFLOW")
+got=""
+for t in "Edit Home.swift" "ios/Home.swift." "a SwiftUI view" "run xcodebuild" "TestFlight build" "foo.swiftlint" "swiftuix" "Home.swiftmodule"; do
+  grep -qiE "$words" <<<"$t" && got+="y" || got+="n"
+done
+[[ -n "$words" && "$got" == yyyyynnn ]] && pass "$case" || fail "$case" "words: $words / got $got"
+
+# --- wiring -----------------------------------------------------------------------------------
+case="agent.yml's grep -E calls use no GNU-only escapes (\\W, \\w, \\b), so BSD grep reads them the same way"
+bad=$(grep -nE 'grep [^|]*-[a-zA-Z]*E' "$WORKFLOW" | grep -E '\\[Wwb]'; grep -nE '^ *MACOS_WORDS:' "$WORKFLOW" | grep -E '\\[Wwb]')
+[[ -z "$bad" ]] && pass "$case" || fail "$case" "$bad"
+
+case="the installer copies dependencies.sh, and the gate and release jobs check it out before calling it"
+gates=$(python3 - "$WORKFLOW" <<'PY'
+import sys, yaml, re
+text = re.sub(r"(?m)^ *@@[A-Z_]*@@\n", "", open(sys.argv[1]).read().split("\n  implement:\n")[0])
+w = yaml.safe_load(text)
+for job in ("gate", "release"):
+    s = w["jobs"][job]["steps"]
+    ok = s[0].get("uses", "").startswith("actions/checkout@") and ".github/agent-runner" in s[0]["with"]["sparse-checkout"] \
+        and "dependencies.sh" in s[1]["run"]
+    print(job, "ok" if ok else "missing")
+PY
+)
+if grep -q 'install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runner/dependencies.sh"' "$RUNNER_DIR/bin/install-agent-action" \
+   && [[ "$gates" == $'gate ok\nrelease ok' ]]; then pass "$case"; else fail "$case" "$gates"; fi
+
+exit $(( fails > 0 ))

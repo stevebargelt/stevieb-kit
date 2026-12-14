@@ -106,9 +106,12 @@ runner_of() {
 import json, sys
 for k, v in (json.loads(sys.stdin.read() or "{}") or {}).items():
     if "${{" not in str(v): print(f"{k}\t{v}")')
-  env "${envs[@]}" PATH="$T/step-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" \
+  # agent.yml's gate calls .github/agent-runner/dependencies.sh from its checkout.
+  mkdir -p "$T/work/.github/agent-runner"
+  cp "$RUNNER_DIR/templates/agent-runner/dependencies.sh" "$T/work/.github/agent-runner/"
+  ( cd "$T/work" && env "${envs[@]}" PATH="$T/step-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" \
     REPO=o/r GH_TOKEN=x ISSUE=7 PR=5 ONE="" RUN_URL=u "$@" \
-    bash --noprofile --norc -eo pipefail "$T/step.sh" > "$T/step.log" 2>&1 \
+    bash --noprofile --norc -eo pipefail "$T/step.sh" ) > "$T/step.log" 2>&1 \
     || { echo "(the step failed: $(tr '\n' ' ' < "$T/step.log"))"; return; }
   sed -n 's/^runner=//p' "$T/output"
 }

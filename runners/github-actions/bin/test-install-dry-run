@@ -618,12 +618,15 @@ case "$1 $2" in
   "pr list") jq -r "$q" <<<'[]' ;;
 esac
 GH
+  # The gate calls .github/agent-runner/dependencies.sh from its checkout.
+  mkdir -p "$T/gate-work/.github/agent-runner"
+  cp "$RUNNER_DIR/templates/agent-runner/dependencies.sh" "$T/gate-work/.github/agent-runner/"
   gate_run() { # labels as a JSON array; sets $log and $rc
     : > "$T/gh.log"
-    PATH="$T/restart-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_STEP_SUMMARY="$T/summary.md" GITHUB_OUTPUT="$T/output" \
+    ( cd "$T/gate-work" && PATH="$T/restart-bin:$PATH" GH_LOG="$T/gh.log" GITHUB_STEP_SUMMARY="$T/summary.md" GITHUB_OUTPUT="$T/output" \
       ISSUE_JSON="{\"state\":\"open\",\"title\":\"t\",\"body\":\"\",\"labels\":$1}" \
       REPO=o/app ISSUE=33 MACOS_RUNNER='' MACOS_PATHS='' MACOS_WORDS='x' RUN_URL=https://run \
-      bash "$T/gate.sh" > "$T/restart.out" 2>&1
+      bash "$T/gate.sh" ) > "$T/restart.out" 2>&1
     rc=$?; log="$(cat "$T/gh.log")"
   }
   if ! grep -q 'add-label agent-working' "$T/gate.sh"; then
@@ -1208,6 +1211,13 @@ fi
 # rendered into the golden files (bin/test-update-branch, Kit #130).
 if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
+fi
+
+# The build's dependency reads (templates/agent-runner/dependencies.sh, Kit #197): a failed read
+# never starts a blocked issue, a 404 from the dependencies API counts as none, and agent.yml's
+# grep -E calls are POSIX (bin/test-dependencies).
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-dependencies" || FAILED=1
 fi
 
 # macOS for all of an app's agent work, where the app opts in with AGENT_RUNNER=macos (Kit #133):

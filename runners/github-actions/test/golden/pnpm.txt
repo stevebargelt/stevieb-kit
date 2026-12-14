@@ -64,15 +64,19 @@ jobs:
       CLOSED: ${{ github.event.issue.number }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
+      # Only for dependencies.sh: nothing else from the checkout runs here.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
       - run: |
           set -euo pipefail
-          native=$(gh api "repos/$REPO/issues/$CLOSED/dependencies/blocking" --paginate --jq '.[].number' || true)
-          text=$(gh issue list --repo "$REPO" --state open --label ready-for-agent --limit 200 --json number,body \
-              --jq '.[] | "\(.number) \(.body // "" | @base64)"' |
-            while read -r n b; do
-              base64 -d <<<"$b" | grep -iE '^\W*blocked by\W*:' | grep -qE "#$CLOSED([^0-9]|$)" && echo "$n" || true
-            done)
-          for n in $(printf '%s\n' $native $text | sort -un); do
+          # A failed read stops here, red, rather than leave the issues it blocks waiting unsaid.
+          blocked=$(bash .github/agent-runner/dependencies.sh blocking "$CLOSED") || {
+            echo "::error::#$CLOSED closed, but the issues it blocks could not be read (above): none were started. Re-run this job."
+            exit 1
+          }
+          for n in $blocked; do
             labels=$(gh api "repos/$REPO/issues/$n" --jq 'select(.state=="open") | [.labels[].name] | join(",")')
             if [[ ",$labels," == *",ready-for-agent,"* ]]; then
               echo "#$CLOSED closed: starting the agent on #$n (it re-checks its other blockers)"
@@ -96,7 +100,7 @@ jobs:
     steps:
       - run: |
           set -euo pipefail
-          for n in $(grep -oiE '\bpart of #[0-9]+' <<<"$BODY" | grep -oE '[0-9]+' | sort -un); do
+          for n in $(grep -oiE '(^|[^[:alnum:]_])part of #[0-9]+' <<<"$BODY" | grep -oE '[0-9]+' | sort -un); do
             labels=$(gh api "repos/$REPO/issues/$n" --jq 'select(.state=="open") | ",\([.labels[].name]|join(",")),"')
             [[ "$labels" == *",ready-for-agent,"* && "$labels" != *",agent-working,"* && "$labels" != *",ready-for-human,"* ]] \
               || { echo "#$PR merged; #$n is closed, not ready-for-agent, or already being worked"; continue; }
@@ -147,9 +151,15 @@ jobs:
       MACOS_PATHS: ''
       # Swift work by name. Not a bare "ios": infra and CI issues name ios.yml or iOS alerts
       # (meatgeekv2 #740, #718 got macOS for that). A miss is caught by the app's iOS CI.
-      MACOS_WORDS: '\.swift\b|\b(swiftui|xcodebuild|xcodeproj|xctest|testflight)\b'
+      # POSIX classes, not \b: BSD grep (macOS) reads them the same way.
+      MACOS_WORDS: '\.swift([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(swiftui|xcodebuild|xcodeproj|xctest|testflight)([^[:alnum:]_]|$)'
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      # Only for dependencies.sh: nothing else from the checkout runs here.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
       - id: check
         run: |
           set -euo pipefail
@@ -167,11 +177,14 @@ jobs:
           [[ "$labels" == *",ready-for-agent,"* ]] || skip "it is not labelled ready-for-agent"
           [[ "$labels" != *",ready-for-human,"* ]] || skip "it is labelled ready-for-human"
 
-          native=$(gh api "repos/$REPO/issues/$ISSUE/dependencies/blocked_by" --paginate --jq '.[].number' || true)
-          text=$(gh api "repos/$REPO/issues/$ISSUE" --jq '.body // ""' | grep -iE '^\W*blocked by\W*:' | grep -oE "#[0-9]+" | tr -d "#" || true)
+          # A failed read is never "nothing blocks it": the gate stops, red, and says so.
+          blockers=$(bash .github/agent-runner/dependencies.sh blocked-by "$ISSUE") || {
+            echo "Not starting #$ISSUE: its blockers could not be read (the log says which read failed). Re-run this job, or take ready-for-agent off and add it again, to retry." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::error::could not read #$ISSUE's blockers"
+            exit 1
+          }
           open=""
-          for b in $(printf '%s\n' $native $text | sort -un); do
-            [[ "$b" == "$ISSUE" ]] && continue
+          for b in $blockers; do
             read -r bs reason < <(gh api "repos/$REPO/issues/$b" --jq '"\(.state) \(.state_reason // "none")"')
             [[ "$bs" == closed && "$reason" == completed ]] || open+=" #$b($bs${reason:+, $reason})"
           done
