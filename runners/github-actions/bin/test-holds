@@ -526,7 +526,7 @@ cat > "$S/gh" <<'GH'
 case "$*" in
   "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
   "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
-  "pr diff"*) cat "$GH_DIR/diff" ;;
+  "pr diff"*) [[ -z "${DIFF_FAILS:-}" ]] || { echo "gh: diff too large (HTTP 406)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$API" ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
@@ -550,11 +550,13 @@ mkdir -p "$T/gh" "$T/rt"; printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-
 cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 # run_hold <changed files, one per line> [VAR=value...]: what review-hold.sh prints for them (its
 # stderr in $T/hold.err). The runner's own review variables are cleared first. It runs from
-# RUNNER_TEMP, as the review does: the script reads holds.py from its own folder.
+# RUNNER_TEMP, as the review does: the script reads holds.py from its own folder. Its files go
+# in a new $T/rt/hold, as its callers' mktemp -d does (HOLD_DIR= makes it make its own).
 run_hold() {
   printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"; cp "$TPL/review-hold.sh" "$T/rt/"
+  rm -rf "$T/rt/hold"; mkdir "$T/rt/hold"
   (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" API="$T/api/contents" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
-    RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
+    RUNNER_TEMP="$T/rt" HOLD_DIR="$T/rt/hold" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
     HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/rt/review-hold.sh") 2>"$T/hold.err"
 }
 
@@ -626,7 +628,7 @@ out=$(run_hold .github/workflows/ci.yml HOLD_PATHS='(')
 
 CASE="review-enforce.sh holds when review-hold.sh itself fails, rather than failing with auto-merge left on"
 # The script's own line, run under bash -e as review-enforce.sh runs, against a review-hold.sh that fails.
-enforce=$(grep -E '^held=\$\(bash "\$here/review-hold.sh"\)' "$TPL/review-enforce.sh")
+enforce=$(grep -E '^held=\$\(HOLD_DIR=\$hold bash "\$here/review-hold.sh"\)' "$TPL/review-enforce.sh")
 mkdir -p "$T/enforce"; printf 'echo partial\nexit 3\n' > "$T/enforce/review-hold.sh"
 out=$(here="$T/enforce" bash -e -c "$enforce"$'\necho "held: $held"' 2>&1); rc=$?
 [[ $rc == 0 && "$out" == "held: its hold rules failed (exit 3), so nothing checked what it changes" ]] \
@@ -650,7 +652,7 @@ git -C "$H" remote set-url origin "$HO"
 CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
 out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
 [[ "$out" == "main's auto-merge rule could not be read, so it is not known whether it may merge" \
-  && "$(cat "$T/rt/rule.txt")" == "unknown: main's .github/agent-runner/automerge-rule.sh could not be read" ]] && ok || no "printed: '$out'; rule: $(cat "$T/rt/rule.txt")"
+  && "$(cat "$T/rt/hold/rule.txt")" == "unknown: main's .github/agent-runner/automerge-rule.sh could not be read" ]] && ok || no "printed: '$out'; rule: $(cat "$T/rt/hold/rule.txt")"
 
 CASE="review-hold.sh holds, saying so, when the branch with the review's fixes cannot be fetched (it counts nothing then)"
 a=$(run_hold fix.ts REVIEW_START="$hold_base" HEAD_REF=gone)
@@ -729,6 +731,39 @@ CASE="review-hold.sh holds when GitHub cannot serve the staged workflow, and ski
 a=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged API_FAILS_PATH=.github/staged-workflows/ci.yml)
 b=$(run_hold .github/staged-workflows/gone.yml HEAD_REF=staged)
 [[ "$a" == "its staged workflows could not be read, so the policy could not decide" && -z "$b" ]] && ok || no "500: '$a'; deleted: '$b'"
+
+CASE="review-hold.sh holds when GitHub cannot serve the diff, never reading it from a checkout a reviewer rewrote"
+# The checkout's origin points at the rewritten repository, whose feat adds nothing: a git diff would be empty.
+cp "$FIX/migration-drop-column.diff" "$T/gh/diff"
+git -C "$H" remote set-url origin "$HE"
+a=$(run_hold db/migrations/2.sql DIFF_FAILS=1); b=$(run_hold db/migrations/2.sql)
+git -C "$H" remote set-url origin "$HO"
+[[ "$a" == "its diff could not be read from GitHub, so nothing checked it" && -n "$b" && "$b" != "$a" ]] && ok || no "failed read: '$a'; read: '$b'; stderr: $(cat "$T/hold.err")"
+
+# A reviewer can write in RUNNER_TEMP: each file review-hold.sh writes and reads back, planted
+# there as a symlink that would turn the hold into a merge (pr.diff to /dev/null, installed.yml
+# to the staged file, owner-steps.md to /dev/null), is never followed: the files go in a folder
+# made after the reviewer, and one already there holds.
+plant() { rm -rf "$T/rt/$1"; ln -s "$2" "$T/rt/$1"; }
+for f in pr.diff installed.yml owner-steps.md; do
+  case $f in
+    pr.diff) set -- db/migrations/2.sql HEAD_REF=feat; body=$'Closes #1\n\n## Merge Danger\n\n**Door:** two-way'
+      want="its migration drops"; target=/dev/null ;;
+    installed.yml) set -- .github/staged-workflows/ci.yml HEAD_REF=staged-bad; body=$'Closes #1\n\n## Merge Danger\n\n**Door:** two-way'
+      want="it references a new secret (ci.yml: FOO)"; target="$T/rt/staged.yml" ;;
+    owner-steps.md) set -- a.ts HEAD_REF=feat; body=$'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Set the FOO secret.\n\n## Merge Danger\n\n**Door:** two-way'
+      want="the pull request has steps for the owner"; target=/dev/null ;;
+  esac
+  printf '%s\n' "$body" > "$T/gh/body"
+  CASE="review-hold.sh never follows a $f a reviewer made a symlink in RUNNER_TEMP: it still holds"
+  plant "$f" "$target"; a=$(run_hold "$@" HOLD_DIR=); rm -f "$T/rt/$f"
+  [[ "$a" == "$want"* ]] && ok || no "printed: '$a'; stderr: $(cat "$T/hold.err")"
+  CASE="review-hold.sh holds when its own folder already has a $f (a symlink), rather than following it"
+  rm -rf "$T/rt/held"; mkdir "$T/rt/held"; case $f in installed.yml) ln -s "$target" "$T/rt/held/installed-1.yml" ;; *) ln -s "$target" "$T/rt/held/$f" ;; esac
+  b=$(run_hold "$@" HOLD_DIR="$T/rt/held"); rm -rf "$T/rt/held"
+  [[ "$b" == "its hold files could not be written ($T/rt/held/"*" was already there), so nothing checked it" ]] && ok || no "printed: '$b'; stderr: $(cat "$T/hold.err")"
+done
+printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"; cp "$FIX/code-change.diff" "$T/gh/diff"
 
 # --- Installed workflow changes stay held by path; staged ones, Terraform and migrations do not ---
 

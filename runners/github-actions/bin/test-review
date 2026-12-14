@@ -270,8 +270,8 @@ for how in tag url replace; do
   undo
 done
 
-# review-base-docs.sh (the base's instruction files) and review-hold.sh's fallback for a diff too
-# large for the API still read through git; their headers say so, and #203 tracks them.
+# review-base-docs.sh (the base's instruction files) still reads through git; its header says so,
+# and #203 tracks it. A diff GitHub cannot serve holds (bin/test-holds).
 CASE="no review script but review-base-docs.sh reads a base file through the checkout's git (git show or cat-file of the base branch)"
 reads=$(grep -nE 'git (show|cat-file)[^|]*origin/\$BASE' "$TPL"/review-{rules,hold,start,fixes,skill,result,enforce,no-merge}.sh || true)
 [[ -z "$reads" ]] && ok || no "$reads"
@@ -288,7 +288,7 @@ grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install -m 755 "$s" "$WT/.github
 # workflow runs it, with Python -I, from the step's own text.
 py() { block "$1" | sed -n '/run: |/,$p' | sed '1d; /^@@/,$d; s/^          //'; }
 py env-before > "$T/env-before.py"; py env-first > "$T/env-check.py"
-hold_step() { awk '/^      - name: Hold when a reviewer changed the environment/ {on=1; next} on && /^      - / {exit} on' "$Y"; }
+hold_step() { awk '/^      - id: held$/ {on=1; next} on && /^      - / {exit} on' "$Y"; }
 hold_step | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/env-hold.py"
 H="$T/envhome"; mkdir -p "$H/.bun/bin" "$H/.local/bin" "$T/sys" "$T/planted"
 for c in gh git jq bash; do printf '#!/bin/sh\necho "system %s $*" >> "%s/calls"\n' "$c" "$T" > "$T/sys/$c"; chmod +x "$T/sys/$c"; done
@@ -362,7 +362,18 @@ rm -f "$T/calls"
 rc=0; env_run hold-out "$PATH_BEFORE" "$T/env-hold.py" PATH_BEFORE="$PATH_BEFORE" RUN_URL=https://run SCRIPTS_AFTER=failure FIRST=true SECOND=true > "$T/hold.log" 2>&1 || rc=$?
 (( rc == 1 )) && grep -q 'system gh pr edit 7 --add-label needs-owner' "$T/calls" \
   && grep -qF "Why: the review's scripts could not be read again from main after the reviews, so its holds could not run." "$T/calls" \
-  && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" 2>/dev/null)"
+  && grep -qx 'commented=true' "$T/hold-out" && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" "$T/hold-out" 2>/dev/null)"
+
+CASE="when the hold cannot post its comment, or does not run, a step after it fails the run saying so"
+mkdir -p "$T/ghfail"; printf '#!/bin/sh\nexit 1\n' > "$T/ghfail/gh"; chmod +x "$T/ghfail/gh"
+rc=0; env_run hold-out "$T/ghfail:/usr/bin:/bin" "$T/env-hold.py" PATH_BEFORE="$T/ghfail:/usr/bin:/bin" RUN_URL=https://run SCRIPTS_AFTER=failure FIRST=true SECOND=true > "$T/hold.log" 2>&1 || rc=$?
+said=$(awk '/^      - name: Say a held pull request got no comment$/ {on=1; next} on && /^      - / {exit} on' "$Y")
+sed -n '/run: |/,$p' <<<"$said" | sed '1d; s/^          //' > "$T/said.py"
+: > "$T/summary"; rc2=0; env -i PR=7 GITHUB_STEP_SUMMARY="$T/summary" /usr/bin/python3 -I "$T/said.py" > "$T/said.log" 2>&1 || rc2=$?
+(( rc == 1 && rc2 == 1 )) && [[ ! -s "$T/hold-out" ]] \
+  && grep -qF "if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'" <<<"$said" \
+  && grep -q '^::error title=Held without a comment::#7 is held' "$T/said.log" && grep -q '^#7 is held' "$T/summary" \
+  && ok || no "hold rc=$rc, said rc=$rc2; $(cat "$T/hold-out" "$T/said.log" "$T/summary")"
 
 CASE="each reviewer is checked by the same code, and the hold, Enforce and the merge step all read both checks"
 same="steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true')"

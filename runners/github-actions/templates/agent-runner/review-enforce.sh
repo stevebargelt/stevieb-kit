@@ -38,7 +38,8 @@ head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
 skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
 # review-hold.sh failing is no answer: it holds, and auto-merge goes off. (Before the review,
 # its failure fails the job, so no review runs and nothing merges.)
-held=$(bash "$here/review-hold.sh") || held="its hold rules failed (exit $?), so nothing checked what it changes"
+hold=$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")
+held=$(HOLD_DIR=$hold bash "$here/review-hold.sh") || held="its hold rules failed (exit $?), so nothing checked what it changes"
 # The first review's own word that it is clean: its "clean" file, from a review step that
 # finished. Going from draft to ready is no such word, since a pull request can be ready
 # before the review starts (a re-run by label, a branch update): findings left unfixed hold.
@@ -51,7 +52,7 @@ reason=$held
 if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
 view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
 auto=$(jq '.autoMergeRequest != null' <<<"$view"); draft=$(jq .isDraft <<<"$view")
-echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
+echo "Auto-merge after review: ${reason:-allowed} (auto-merge on: $auto; decided by the $(cat "$hold/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
 if [[ -z "$reason" ]]; then
   # Nothing holds. The merge needs a ready pull request and a review that counts.
   if [[ "$draft" == false && -e "$RUNNER_TEMP/skill-used" ]]; then
@@ -68,13 +69,13 @@ gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 fixed=$(REASON="$reason" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for the owner: $ENV{REASON}. Read it, then merge it yourself./' <<<"$body")
 if [[ "$fixed" != "$body" ]]; then
-  printf '%s\n' "$fixed" > "$RUNNER_TEMP/body.md"
-  gh pr edit "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/body.md"
+  printf '%s\n' "$fixed" > "$hold/body.md"
+  gh pr edit "$PR" --repo "$REPO" --body-file "$hold/body.md"
 fi
 [[ -z "$skipped" || -n "$held" ]] || exit 0
 {
   echo "## 🙋 Needs the owner before merging"; echo
   echo "Why: $reason.$note"
-  if grep -qE '[[:alnum:]_]' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
-} > "$RUNNER_TEMP/hold.md"
-gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/hold.md"
+  if grep -qE '[[:alnum:]_]' "$hold/owner-steps.md"; then echo; cat "$hold/owner-steps.md"; fi
+} > "$hold/hold.md"
+gh pr comment "$PR" --repo "$REPO" --body-file "$hold/hold.md"

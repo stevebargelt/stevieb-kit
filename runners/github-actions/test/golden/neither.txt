@@ -1142,7 +1142,8 @@ jobs:
       # review, without the variables that change what a shell or gh runs; PR, REPO and the token
       # come from this step's own env. (A variable that loads code into any program can still stop
       # the comment; the merge step's `if:` does not run it either way.)
-      - name: Hold when a reviewer changed the environment or the scripts could not be read again
+      - id: held
+        name: Hold when a reviewer changed the environment or the scripts could not be read again
         if: >-
           always() && ((steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome != 'success')
           || (steps.claude.outcome != 'skipped' && steps.env-first.outputs.same != 'true')
@@ -1176,13 +1177,32 @@ jobs:
           env["GH_CONFIG_DIR"] = tempfile.mkdtemp()
           gh = shutil.which("gh", path=env["PATH"]) or "gh"
           def run(*args):
-              subprocess.run([gh, *args, "--repo", e["REPO"]], env=env, stdout=subprocess.DEVNULL)
+              return subprocess.run([gh, *args, "--repo", e["REPO"]], env=env, stdout=subprocess.DEVNULL).returncode == 0
           run("pr", "merge", e["PR"], "--disable-auto")
           run("pr", "edit", e["PR"], "--add-label", "needs-owner")
-          run("pr", "comment", e["PR"], "--body", "## 🙋 Needs the owner before merging\n\nWhy: " + "; ".join(why)
-              + f".\n\nAuto-merge is off and nothing merges from this run ({e['RUN_URL']}). Read the run's log, then merge it"
-              + " yourself or add the `agent-review` label to review it again.")
+          if run("pr", "comment", e["PR"], "--body", "## 🙋 Needs the owner before merging\n\nWhy: " + "; ".join(why)
+                 + f".\n\nAuto-merge is off and nothing merges from this run ({e['RUN_URL']}). Read the run's log, then merge it"
+                 + " yourself or add the `agent-review` label to review it again."):
+              with open(e["GITHUB_OUTPUT"], "a") as out:
+                  out.write("commented=true\n")
           print(f"::error title=Held::{'; '.join(why)}")
+          sys.exit(1)
+
+      # The hold above did not get its comment onto the pull request (gh failed, or the step could
+      # not start): nothing merges, since Enforce and the merge step read the same checks, and the
+      # run says so in its annotations and summary, where the owner looks when a run fails.
+      - name: Say a held pull request got no comment
+        if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'
+        shell: /usr/bin/python3 -I {0}
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          import os, sys
+          msg = (f"#{os.environ['PR']} is held, and no comment says so: the hold step could not post it. Nothing merges from this run;"
+                 " read the log of \"Hold when a reviewer changed the environment or the scripts could not be read again\" for why it held.")
+          print(f"::error title=Held without a comment::{msg}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(msg + "\n")
           sys.exit(1)
 
       - name: Put back the branch's instruction files
