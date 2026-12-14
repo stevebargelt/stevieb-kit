@@ -632,7 +632,7 @@ with_sections='[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[b
 replay() {
   local files="$1" reviews="$2"; shift 2
   local vars=(); while [[ "$1" != -- ]]; do vars+=("$1"); shift; done; shift
-  rm -rf "$M"/*; echo OPEN > "$M/state"; echo false > "$M/draft"; printf '%s\n' "$reviews" > "$M/reviews.json"
+  rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo false > "$M/draft"; printf '%s\n' "$reviews" > "$M/reviews.json"
   printf '%s\n' "$files" > "$T/gh/files"; rm -f "$T/rt/skill-used" "$T/rt/skill-skipped"
   : > "$T/out"; : > "$T/summary"
   for c in "$@"; do [[ "$(guard "$c")" == 2 ]] || (PATH="$S2:$PATH"; eval "$c") >/dev/null; done
@@ -672,7 +672,7 @@ replay a.ts '[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot
 # enforce_only <draft> <skill-used: yes|no>: "Enforce the holds" alone, on an open pull request with no
 # hold; prints its summary line. Only the draft or the missing skill check can stop the merge here.
 enforce_only() {
-  rm -rf "$M"/*; echo OPEN > "$M/state"; echo "$1" > "$M/draft"; : > "$T/out"; : > "$T/summary"
+  rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo "$1" > "$M/draft"; : > "$T/out"; : > "$T/summary"
   rm -f "$T/rt/skill-skipped" "$T/rt/skill-used"; [[ "$2" == no ]] || : > "$T/rt/skill-used"
   (cd "$H" && PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
     AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
