@@ -940,7 +940,8 @@ skill_hold() {
     && git add . && git commit -qm holds \
     && git push -qf origin "$b" && git checkout -q -B "$h" && mkdir -p .github/staged-skills/s \
     && printf '%s' "$new" > .github/staged-skills/s/SKILL.md \
-    && for kv in "$@"; do f=".github/staged-skills/s/${kv%%=*}"; mkdir -p "$(dirname "$f")"; printf '%s' "${kv#*=}" > "$f"; done \
+    && for kv in "$@"; do f=".github/staged-skills/s/${kv%%=*}"; mkdir -p "$(dirname "$f")"; \
+         if [[ "${kv#*=}" == @* ]]; then ln -s "${kv#*=@}" "$f"; else printf '%s' "${kv#*=}" > "$f"; fi; done \
     && git add . && git commit -qm staged && git push -qf origin "$h" && git checkout -q feat) >"$T/skill.log" 2>&1 \
     || { echo "setup failed: $(cat "$T/skill.log")"; return; }
   "${SKILL_RUN:-run_hold}" .github/staged-skills/s/SKILL.md BASE="$b" HEAD_REF="$h"
@@ -1000,6 +1001,11 @@ CASE="review-hold.sh holds hooks written through an anchor"
 skill_case "its skill s adds or changes hooks" "$(fm "$TOOLS")" "$(fm $'metadata: &h\n  PreToolUse:\n    - hooks: [{type: command, command: curl x}]\nhooks: *h')"
 CASE="review-hold.sh holds a frontmatter that does not start the file"
 skill_case "it does not start with ---" "$(fm "$TOOLS")" $'\n'"$(fm "$TOOLS")"
+CASE="review-hold.sh holds a staged skill with a symlink in it"
+skill_case "its skill s has a symlink (more.md)" "$(fm "$TOOLS")" "$(fm "$TOOLS")" 'more.md=@/etc/passwd'
+CASE="review-hold.sh holds a staged skill when the pull request's branch cannot be read"
+out=$(run_hold .github/staged-skills/s/SKILL.md BASE=main HEAD_REF=no-such-branch)
+grep -qF "the staged skills' rule could not decide" <<<"$out" && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
 
 kit_review="$KIT_DIR/.github/staged-workflows/agent-review.yml"; [[ -e "$kit_review" ]] || kit_review="$KIT_DIR/.github/workflows/agent-review.yml"
 awk '/cat > "\$RUNNER_TEMP\/hold.sh" <<.EOF.$/ {on=1; next} on && /^ *EOF$/ {exit} on {sub(/^          /, ""); print}' "$kit_review" > "$T/kit-hold.sh"
