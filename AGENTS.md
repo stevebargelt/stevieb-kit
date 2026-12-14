@@ -32,6 +32,8 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | [docs/adr/0006-verified-merge-promoted-prod.md](docs/adr/0006-verified-merge-promoted-prod.md) | ADR 0006: agents merge to `main` when Verified; prod receives only promoted commits |
 | [docs/adr/0007-claude-login-for-the-app.md](docs/adr/0007-claude-login-for-the-app.md) | ADR 0007: an app that opts in gets a Claude login for what the agent runs |
 | [docs/adr/0008-apps-call-the-kits-workflows.md](docs/adr/0008-apps-call-the-kits-workflows.md) | ADR 0008: each app calls the Kit's agent runner workflows at `main`; a merge that changes a called workflow changes every app's runner with no pull request in the app |
+| [docs/adr/0009-no-prose-that-can-disagree-with-the-code.md](docs/adr/0009-no-prose-that-can-disagree-with-the-code.md) | ADR 0009: code carries no prose comments, and a doc that describes the system is checked or deleted |
+| [docs/adr/0010-findings-become-kit-checks.md](docs/adr/0010-findings-become-kit-checks.md) | ADR 0010: review findings become checks, and the review is lightened only on evidence |
 
 ## Conventions
 
