@@ -19,6 +19,12 @@ describe('classifyHold', () => {
     ['it changes an agent workflow (agent.yml), which runs the agents and their review.', '', 'staged-workflow', 'a staged workflow to read'],
     ['it changes runners/github-actions/bin/install-agent-action, runners/github-actions/docs/agent-runner-setup.md.', '', 'held-path', 'a held path'],
     ['the pull request has steps for the owner.', '1. Set the secret FOO.', 'owner-steps', 'other owner steps'],
+    // Since #139 the staged workflow's own step alone holds nothing, so a hold listing it with another step is for that step.
+    ['the pull request has steps for the owner.', '1. Set the secret FOO.\n2. Read the staged workflow in the diff, then merge.', 'owner-steps', 'other owner steps'],
+    // A held path whose file names hold a loosened check's or a staged workflow's words is still a held path.
+    ['it changes migrations/test file threshold.sql.', '', 'held-path', 'a held path'],
+    ['it changes .github/staged-workflows/ci.yml.', '', 'staged-workflow', 'a staged workflow to read'],
+    ['its Terraform plan destroys azurerm_postgresql_flexible_server.db.', '', 'one-way', 'a one-way door'],
     ['its Merge Danger says one-way door.', '', 'one-way', 'a one-way door'],
     ['it rewrites a migration already on main (db/1.sql).', '', 'one-way', 'a one-way door'],
     ['it lowers a threshold (vitest.config.ts: 80 -> 60).', '', 'loosened', 'a loosened check'],

@@ -37,7 +37,8 @@ export const KIND_LABEL: Record<Exclude<HoldKind, 'other'>, string> = {
 /** The reason of a comment without a `Why:` line. */
 export const NO_WHY = 'no Why: line';
 
-const STAGED_STEP = /read the staged workflow/i;
+/** A step line that is a staged workflow's own step alone (agent-review's hold.sh drops the same lines since #139). */
+const STAGED_STEP = /^\s*([0-9]+[.)]|[-*])?\s*read the staged workflow in the diff, then merge\.?\s*$/i;
 
 /** A hold comment's kind and its reason as shown: the `Why:` line, without "Why:", the auto-merge note and the full stop.
  * The kinds follow agent-review's hold.sh and holds.py; a reason none of them knows is `other`, shown as itself. */
@@ -55,9 +56,16 @@ function kindOf(why: string, steps: string): HoldKind {
   if (/^the review skipped the code-review skill|^the review never started|Standards\/Spec sections|reviews could not be read|review's own fixes|own fixes changed .* lines/i.test(why)) return 'review';
   // Since #139 the staged-workflow policy reads a staged workflow and names what it found; before it, the staged
   // workflow's own step ("Read the staged workflow in the diff, then merge.") was an owner step.
+  // A held path names its files, which can hold any word below ("it changes src/threshold.ts").
+  if (/^it changes (?!the review's own rules|an agent workflow)/i.test(why)) return /staged-workflows\//.test(why) ? 'staged-workflow' : 'held-path';
   if (/staged workflow|staged-workflow|^it stages |an agent workflow|references a new secret|widens the workflow's permissions|permissions beyond the workflow's|adds a trigger that runs with secrets|uses an action not pinned/i.test(why)) return 'staged-workflow';
-  if (/^the pull request has steps for the owner/i.test(why)) return STAGED_STEP.test(steps) ? 'staged-workflow' : 'owner-steps';
-  if (/one-way door|rewrites a migration|^its migration /i.test(why)) return 'one-way';
+  // Since #139 hold.sh holds for owner steps only when a step other than the staged workflow's own is left, but the
+  // comment lists every step: any other step makes it other owner steps.
+  if (/^the pull request has steps for the owner/i.test(why)) {
+    const other = steps.split('\n').filter((l) => /\w/.test(l) && !STAGED_STEP.test(l));
+    return other.length ? 'owner-steps' : 'staged-workflow';
+  }
+  if (/one-way door|rewrites a migration|^its migration |^its Terraform plan (destroys|replaces) /i.test(why)) return 'one-way';
   if (/threshold|test file|removes \d+ tests?\b|skips a test|assert less|the review's own rules/i.test(why)) return 'loosened';
   if (/^it changes /i.test(why)) return 'held-path';
   return 'other';

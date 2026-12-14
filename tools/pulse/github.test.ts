@@ -125,6 +125,17 @@ describe('GitHubSource', () => {
     expect(calls.find((c) => c.url.includes('/issues/comments?'))!.url).toContain('since=2026-02-19T12:00:00.000Z&per_page=100&page=1');
   });
 
+  it('refuses a holds line when the comments fill every page, keeping the last line: the newest holds would be missed (#182)', async () => {
+    const r = routes() as Record<string, Reply>;
+    r['/repos/owner/acorn/pulls'] = { status: 200, body: [] };
+    r['/repos/owner/acorn/issues/comments'] = { status: 200, body: Array.from({ length: 100 }, () => ({ issue_url: 'https://api.github.com/repos/owner/acorn/issues/1', created_at: now.toISOString(), body: 'ok' })) };
+    const { fetchFn } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.listRepos(now);
+    await expect(src.readHolds(now)).rejects.toThrow('owner/acorn: more than 1000 comments in 14 days, so its holds line would undercount');
+    expect(src.repoRules[0].holds).toBeUndefined();
+  });
+
   it('reads the last promoted commit of each repository with agent-promote.yml: the newest of main’s commits whose prod-promoted is success (#109)', async () => {
     const r = routes() as Record<string, Reply>;
     r['/user/repos'] = { status: 200, body: [

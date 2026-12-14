@@ -1,4 +1,4 @@
-// Reading GitHub: the owner's agent-runner repositories and their agent runs over the last 24 hours.
+// Reading GitHub: the owner's agent-runner repositories and their agent runs over the last 24 hours, and each one's holds line over 14 days.
 // Every request sends If-None-Match; a 304 costs no rate limit, and the cached body is reused.
 
 import {
@@ -312,9 +312,10 @@ export class GitHubSource {
     for (let page = 1; page <= MAX_HOLD_PAGES; page++) {
       const body = (await this.gh.get<{ issue_url: string; created_at: string; body: string | null }[]>(`/repos/${repo}/issues/comments?since=${since.toISOString()}&per_page=100&page=${page}`)).body ?? [];
       comments.push(...body.map((c) => ({ number: Number(c.issue_url.split('/').pop()), created_at: c.created_at, body: c.body ?? '' })));
-      if (body.length < 100) break;
+      if (body.length < 100) return holdsOf(pulls, comments, now);
     }
-    return holdsOf(pulls, comments, now);
+    // The comments come oldest first, so the newest holds are past the last page: a line from them would undercount.
+    throw new Error(`${repo}: more than ${MAX_HOLD_PAGES * 100} comments in ${HOLDS_DAYS} days, so its holds line would undercount`);
   }
 
   private async readProdOf(repo: string, branch: string): Promise<Prod> {

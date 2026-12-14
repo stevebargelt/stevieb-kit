@@ -377,7 +377,7 @@ var KIND_LABEL = {
   review: "a review that did not finish or whose fixes were too large"
 };
 var NO_WHY = "no Why: line";
-var STAGED_STEP = /read the staged workflow/i;
+var STAGED_STEP = /^\s*([0-9]+[.)]|[-*])?\s*read the staged workflow in the diff, then merge\.?\s*$/i;
 function classifyHold(body) {
   const lines = body.split("\n");
   const at = lines.findIndex((l) => /^Why:/.test(l));
@@ -388,9 +388,13 @@ function classifyHold(body) {
 }
 function kindOf(why, steps) {
   if (/^the review skipped the code-review skill|^the review never started|Standards\/Spec sections|reviews could not be read|review's own fixes|own fixes changed .* lines/i.test(why)) return "review";
+  if (/^it changes (?!the review's own rules|an agent workflow)/i.test(why)) return /staged-workflows\//.test(why) ? "staged-workflow" : "held-path";
   if (/staged workflow|staged-workflow|^it stages |an agent workflow|references a new secret|widens the workflow's permissions|permissions beyond the workflow's|adds a trigger that runs with secrets|uses an action not pinned/i.test(why)) return "staged-workflow";
-  if (/^the pull request has steps for the owner/i.test(why)) return STAGED_STEP.test(steps) ? "staged-workflow" : "owner-steps";
-  if (/one-way door|rewrites a migration|^its migration /i.test(why)) return "one-way";
+  if (/^the pull request has steps for the owner/i.test(why)) {
+    const other = steps.split("\n").filter((l) => /\w/.test(l) && !STAGED_STEP.test(l));
+    return other.length ? "owner-steps" : "staged-workflow";
+  }
+  if (/one-way door|rewrites a migration|^its migration |^its Terraform plan (destroys|replaces) /i.test(why)) return "one-way";
   if (/threshold|test file|removes \d+ tests?\b|skips a test|assert less|the review's own rules/i.test(why)) return "loosened";
   if (/^it changes /i.test(why)) return "held-path";
   return "other";
@@ -665,9 +669,9 @@ var GitHubSource = class {
     for (let page = 1; page <= MAX_HOLD_PAGES; page++) {
       const body = (await this.gh.get(`/repos/${repo}/issues/comments?since=${since.toISOString()}&per_page=100&page=${page}`)).body ?? [];
       comments.push(...body.map((c) => ({ number: Number(c.issue_url.split("/").pop()), created_at: c.created_at, body: c.body ?? "" })));
-      if (body.length < 100) break;
+      if (body.length < 100) return holdsOf(pulls, comments, now2);
     }
-    return holdsOf(pulls, comments, now2);
+    throw new Error(`${repo}: more than ${MAX_HOLD_PAGES * 100} comments in ${HOLDS_DAYS} days, so its holds line would undercount`);
   }
   async readProdOf(repo, branch) {
     const commits = (await this.gh.get(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=${PROD_DEPTH}`)).body ?? [];

@@ -50,11 +50,11 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   `prod-promoted` status is success (agent-promote.yml records it when it promotes). A failed read is one
   `promotion:` line in `errors` (each failing repository's message, joined by `; `); that repository keeps its
   last reading, and the others still update.
-- Each repository's **holds line** (see [The holds line](#the-holds-line)), at most once an hour per repository, so
-  never in the 30-second and 60-second reads: its pull requests newest created first
+- Each repository's **holds line** (see [The holds line](#the-holds-line)), at most once an hour per repository: it rides
+  the 60-second read but reads nothing until a repository's hour is up, so most ticks add no request. Its pull requests newest created first
   (`/repos/{repo}/pulls?state=all&sort=created&direction=desc&per_page=100`, paged until one is older than 14 days)
   and every comment since 14 days ago (`/repos/{repo}/issues/comments?since=…&per_page=100`, paged), at most 10
-  pages of each. A failed read is one `holds:` line in `errors`; that repository keeps its last line and is read
+  pages of each (comments that fill all 10 are a failed read, not an undercount). A failed read is one `holds:` line in `errors`; that repository keeps its last line and is read
   again an hour later, and the others still update.
 - Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
@@ -307,9 +307,10 @@ How much a repository's agent-review holds, and why: the check that the hold rul
   merging`), whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
   request held more than once counts once, by its first hold comment.
 - **Why**: the comment's `Why:` line, grouped into a few kinds: **a staged workflow to read** (the staged-workflow
-  policy's reasons, or owner steps that include "Read the staged workflow in the diff, then merge."), **a held
-  path** (`it changes <paths>`), **other owner steps**, **a one-way door** (the Merge Danger, or a migration
-  rewritten or destroying data), **a loosened check** (a lowered threshold, a removed or skipped test, journeys
+  policy's reasons, a held path under `.github/staged-workflows/`, or owner steps that are only "Read the staged
+  workflow in the diff, then merge."), **a held path** (`it changes <paths>`), **other owner steps** (any other
+  step, even listed with the staged workflow's), **a one-way door** (the Merge Danger, a migration rewritten or
+  destroying data, or a Terraform plan that destroys or replaces a stateful resource), **a loosened check** (a lowered threshold, a removed or skipped test, journeys
   that assert less, the review's own rules), **a review that did not finish or whose fixes were too large**
   (including one that skipped the code-review skill), and anything else, shown as the `Why:` line itself (a
   comment with none shows as `no Why: line`).
