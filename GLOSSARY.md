@@ -29,11 +29,11 @@ One time an agent runner drives a coding agent, on one issue or one pull request
 _Avoid_: session, workflow run
 
 **Called workflow**:
-One of the **agent runner**'s workflows, kept in the Kit and run in an app's repository by that app's **caller**. An app holds no copy of it.
+One of the agent runner's workflows, kept in the Kit and run in an app's repository by that app's caller. An app holds no copy of it.
 _Avoid_: template, reusable workflow, shared workflow
 
 **Caller**:
-The small workflow file in an app's repository that runs one **called workflow**. It is the same file in every app.
+The small workflow file in an app's repository that runs one called workflow. It is the same file in every app, until the runner needs a new permission, secret or trigger.
 _Avoid_: stub, wrapper, shim
 
 **Pipeline item**:
