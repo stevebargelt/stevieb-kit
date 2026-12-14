@@ -365,6 +365,74 @@ var HistoryFile = class {
   }
 };
 
+// holds.ts
+var HOLDS_DAYS = 14;
+var HOLD_HEADING = "## \u{1F64B} Needs the owner before merging";
+var KIND_LABEL = {
+  "staged-workflow": "a staged workflow to read",
+  "held-path": "a held path",
+  "owner-steps": "other owner steps",
+  "one-way": "a one-way door",
+  loosened: "a loosened check",
+  review: "a review that did not finish or whose fixes were too large"
+};
+var NO_WHY = "no Why: line";
+var STAGED_STEP = /^\s*([0-9]+[.)]|[-*])?\s*read the staged workflow in the diff, then merge\.?\s*$/i;
+function classifyHold(body) {
+  const lines = body.split("\n");
+  const at = lines.findIndex((l) => /^Why:/.test(l));
+  if (at < 0) return { kind: "other", reason: NO_WHY };
+  const why = lines[at].replace(/^Why:\s*/, "").replace(/\s*\(Auto-merge turned back off\.\)\s*$/, "").replace(/\.\s*$/, "").trim();
+  const kind = kindOf(why, lines.slice(at + 1).join("\n"));
+  return { kind, reason: kind === "other" ? why || NO_WHY : KIND_LABEL[kind] };
+}
+function kindOf(why, steps) {
+  if (/^the review skipped the code-review skill|^the review never started|Standards\/Spec sections|reviews could not be read|review's own fixes|own fixes changed .* lines/i.test(why)) return "review";
+  if (/^it changes (?!the review's own rules|an agent workflow)/i.test(why)) return /staged-workflows\//.test(why) ? "staged-workflow" : "held-path";
+  if (/staged workflow|staged-workflow|^it stages |an agent workflow|references a new secret|widens the workflow's permissions|permissions beyond the workflow's|adds a trigger that runs with secrets|uses an action not pinned/i.test(why)) return "staged-workflow";
+  if (/^the pull request has steps for the owner/i.test(why)) {
+    const other = steps.split("\n").filter((l) => /\w/.test(l) && !STAGED_STEP.test(l));
+    return other.length ? "owner-steps" : "staged-workflow";
+  }
+  if (/one-way door|rewrites a migration|^its migration |^its Terraform plan (destroys|replaces) /i.test(why)) return "one-way";
+  if (/threshold|test file|removes \d+ tests?\b|skips a test|assert less|the review's own rules/i.test(why)) return "loosened";
+  if (/^it changes /i.test(why)) return "held-path";
+  return "other";
+}
+var median = (xs) => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+function holdsOf(pulls, comments, now2) {
+  const since = now2.getTime() - HOLDS_DAYS * 24 * 36e5;
+  const opened = pulls.filter((p) => Date.parse(p.created_at) >= since);
+  const firstHold = /* @__PURE__ */ new Map();
+  for (const c of comments) {
+    if (!c.body.startsWith(HOLD_HEADING)) continue;
+    const had = firstHold.get(c.number);
+    if (!had || Date.parse(c.created_at) < Date.parse(had.created_at)) firstHold.set(c.number, c);
+  }
+  const groups = /* @__PURE__ */ new Map();
+  let held = 0;
+  for (const p of opened) {
+    const c = firstHold.get(p.number);
+    if (!c) continue;
+    held++;
+    const { kind, reason } = classifyHold(c.body);
+    const g = groups.get(reason) ?? { kind, reason, held: 0, waits: [] };
+    g.held++;
+    if (p.merged_at) g.waits.push((Date.parse(p.merged_at) - Date.parse(c.created_at)) / 36e5);
+    groups.set(reason, g);
+  }
+  const reasons = [...groups.values()].map(({ kind, reason, held: held2, waits }) => {
+    const m = median(waits);
+    return { kind, reason, held: held2, merged: waits.length, medianWaitHours: m === null ? null : Math.round(m * 10) / 10 };
+  }).sort((a, b) => b.held - a.held || a.reason.localeCompare(b.reason));
+  return { days: HOLDS_DAYS, opened: opened.length, held, reasons };
+}
+
 // github.ts
 var PIPELINE_LABELS = ["ready-for-agent", "agent-working", "ready-for-human"];
 var API = "https://api.github.com";
@@ -378,6 +446,8 @@ var CLOSED_PER_PAGE = 50;
 var MAX_CLOSED_PAGES = 4;
 var PARALLEL = 4;
 var PROD_DEPTH = 50;
+var HOLDS_EVERY_MS = 36e5;
+var MAX_HOLD_PAGES = 10;
 async function mapLimit(xs, limit, fn) {
   const out = new Array(xs.length);
   let next = 0;
@@ -453,6 +523,8 @@ var GitHubSource = class {
   /** The repositories with promotion (agent-promote.yml), each with its default branch. */
   promoting = /* @__PURE__ */ new Map();
   prod = /* @__PURE__ */ new Map();
+  holds = /* @__PURE__ */ new Map();
+  holdsReadAt = /* @__PURE__ */ new Map();
   limits = [];
   limitsReadAt = -Infinity;
   doneJobs = /* @__PURE__ */ new Map();
@@ -473,7 +545,8 @@ var GitHubSource = class {
   get repoRules() {
     return this.repos.map((repo) => {
       const prod = this.promoting.has(repo) ? this.prod.get(repo) : void 0;
-      return { repo, rule: this.rules.get(repo) ?? "old", ...prod ? { prod } : {} };
+      const holds = this.holds.get(repo);
+      return { repo, rule: this.rules.get(repo) ?? "old", ...prod ? { prod } : {}, ...holds ? { holds } : {} };
     });
   }
   /** Takes the usage of done runs that already carry it (the history store's), so their annotations are not
@@ -561,6 +634,44 @@ var GitHubSource = class {
       return last ? [[repo, last]] : [];
     }));
     if (failed.length) throw new Error(failed.map((e) => e.message).join("; "));
+  }
+  /** The holds line (holds.ts) of each repository not read in the last hour: its pull requests opened in the last 14
+   * days and their comments since then. Call after `listRepos`; it only reads. A repository whose read fails keeps its
+   * last line and is tried again an hour later, the others still update, and then it rejects with each failure's
+   * message (joined by `; `). */
+  async readHolds(now2) {
+    const due = this.repos.filter((repo) => now2.getTime() - (this.holdsReadAt.get(repo) ?? -Infinity) >= HOLDS_EVERY_MS);
+    for (const repo of due) this.holdsReadAt.set(repo, now2.getTime());
+    const got = await mapLimit(due, PARALLEL, async (repo) => {
+      try {
+        return await this.readHoldsOf(repo, now2);
+      } catch (e) {
+        return e instanceof Error ? e : new Error(String(e));
+      }
+    });
+    due.forEach((repo, i) => {
+      const g = got[i];
+      if (!(g instanceof Error)) this.holds.set(repo, g);
+    });
+    for (const repo of this.holds.keys()) if (!this.repos.includes(repo)) this.holds.delete(repo);
+    const failed = got.filter((g) => g instanceof Error);
+    if (failed.length) throw new Error(failed.map((e) => e.message).join("; "));
+  }
+  async readHoldsOf(repo, now2) {
+    const since = new Date(now2.getTime() - HOLDS_DAYS * DAY);
+    const pulls = [];
+    for (let page = 1; page <= MAX_HOLD_PAGES; page++) {
+      const body = (await this.gh.get(`/repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`)).body ?? [];
+      pulls.push(...body.map(({ number, created_at, merged_at }) => ({ number, created_at, merged_at })));
+      if (body.length < 100 || Date.parse(body[body.length - 1].created_at) < since.getTime()) break;
+    }
+    const comments = [];
+    for (let page = 1; page <= MAX_HOLD_PAGES; page++) {
+      const body = (await this.gh.get(`/repos/${repo}/issues/comments?since=${since.toISOString()}&per_page=100&page=${page}`)).body ?? [];
+      comments.push(...body.map((c) => ({ number: Number(c.issue_url.split("/").pop()), created_at: c.created_at, body: c.body ?? "" })));
+      if (body.length < 100) return holdsOf(pulls, comments, now2);
+    }
+    throw new Error(`${repo}: more than ${MAX_HOLD_PAGES * 100} comments in ${HOLDS_DAYS} days, so its holds line would undercount`);
   }
   async readProdOf(repo, branch) {
     const commits = (await this.gh.get(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=${PROD_DEPTH}`)).body ?? [];
@@ -975,6 +1086,12 @@ var Pulse = class {
           this.errors.delete("promotion");
         } catch (e) {
           this.errors.set("promotion", e instanceof Error ? e.message : String(e));
+        }
+        try {
+          await gh.source.readHolds(now2);
+          this.errors.delete("holds");
+        } catch (e) {
+          this.errors.set("holds", e instanceof Error ? e.message : String(e));
         }
       }
     } finally {
@@ -1471,7 +1588,18 @@ function sampleState(now2, seed = 4313) {
   const items = sampleItems(now2, runs);
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === "merged").length];
   const prods = [{ sha: "3f9c2e1a7b", at: new Date(now2.getTime() - 95 * 6e4).toISOString(), behind: 2 }, { sha: null, at: null, behind: 50 }];
-  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? "old" : "verification", ...prods[i] ? { prod: prods[i] } : {} }));
+  const holds = [
+    { days: 14, opened: 20, held: 9, reasons: [
+      { kind: "staged-workflow", reason: "a staged workflow to read", held: 4, merged: 4, medianWaitHours: 26.5 },
+      { kind: "held-path", reason: "a held path", held: 3, merged: 2, medianWaitHours: 3.2 },
+      { kind: "review", reason: "a review that did not finish or whose fixes were too large", held: 1, merged: 1, medianWaitHours: 0.8 },
+      { kind: "other", reason: "iOS change not verified on a simulator", held: 1, merged: 0, medianWaitHours: null }
+    ] },
+    { days: 14, opened: 6, held: 0, reasons: [] },
+    { days: 14, opened: 3, held: 1, reasons: [{ kind: "owner-steps", reason: "other owner steps", held: 1, merged: 0, medianWaitHours: null }] },
+    { days: 14, opened: 0, held: 0, reasons: [] }
+  ];
+  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? "old" : "verification", ...prods[i] ? { prod: prods[i] } : {}, holds: holds[i] }));
   return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, repos, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
 }
 function sampleBeforePipeline(now2, seed = 4313) {
@@ -1809,7 +1937,10 @@ ${b.state}` + (b.failed ? "\n\u2715 failed" : "") + "\nclick for details";
   const chart = `<section id="day"><h2>Timeline</h2>${controls}` + (lanes.length ? `<svg viewBox="0 0 ${W + 2} ${y}" width="100%" role="img" aria-label="Activity by project over the last ${span}">${svg}</svg>` : `<p class="quiet">No activity in the last ${span}.</p>`) + `</section>`;
   const repos = state.repos;
   const repoRows = repos.length ? `<section id="repos"><h2>Repositories <small>what lets agent-review turn on auto-merge</small></h2><ul>` + repos.map((r) => `<li data-rule="${esc(r.rule)}"><b>${esc(r.repo)}</b> ` + (r.rule === "verification" ? "follows Verification setup (its verify skill\u2019s Doctor)" : "old rule (AGENT_AUTOMERGE)") + // What prod runs, for a repository with promotion (agent-promote.yml): its last promoted commit.
-  (!r.prod ? "" : ` \xB7 <span class="prod">` + (r.prod.sha === null ? `prod runs none of the newest ${esc(r.prod.behind)} ${commits(r.prod.behind)}` : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur2(ago(r.prod.at)))} ago, ${esc(r.prod.behind)} ${commits(r.prod.behind)} behind`) + `</span>`) + `</li>`).join("") + `</ul></section>` : "";
+  (!r.prod ? "" : ` \xB7 <span class="prod">` + (r.prod.sha === null ? `prod runs none of the newest ${esc(r.prod.behind)} ${commits(r.prod.behind)}` : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur2(ago(r.prod.at)))} ago, ${esc(r.prod.behind)} ${commits(r.prod.behind)} behind`) + `</span>`) + // The holds line (#182): the share of its pull requests a hold stopped; the reasons in its tooltip.
+  (!r.holds ? "" : ` \xB7 <span class="holds" data-tip="${esc(
+    r.holds.reasons.length ? r.holds.reasons.map((h) => `${h.reason}: ${h.held} held, ` + (h.medianWaitHours === null ? "none merged yet" : `median ${dur2(h.medianWaitHours * 36e5)} to merge (${h.merged} merged)`)).join("\n") : "nothing held"
+  )}">` + (r.holds.opened ? `held ${esc(r.holds.held)} of ${esc(r.holds.opened)} pull ${r.holds.opened === 1 ? "request" : "requests"} in ${esc(r.holds.days)} days (${esc(Math.round(100 * r.holds.held / r.holds.opened))}%)` : `no pull requests in ${esc(r.holds.days)} days`) + `</span>`) + `</li>`).join("") + `</ul></section>` : "";
   return header + hero + needs + pipeline + now2 + chart + repoRows;
 }
 function wire(win) {
