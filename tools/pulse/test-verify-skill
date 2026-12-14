@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# test-verify-skill: the Kit's own verify skill, verify-pulse (#85). It drives pulse's sample page, and the
+# Kit's runner is wired to it. Reads the skill and workflows where a merge leaves them (.claude/skills,
+# .github/workflows), or where an agent staged them (.github/staged-skills, .github/staged-workflows).
+#   1. the Kit's agent.yml and agent-review.yml name verify-pulse, load it with the Skill tool and upload
+#      ${{ runner.temp }}/agent-evidence/ as agent-evidence-<issue>-<run>-<attempt>;
+#   2. agent-install-workflows.yml installs staged skills (what moves verify-pulse into .claude/skills);
+#   3. the skill's frontmatter names it verify-pulse and lets the Skill tool load it, and drive.mjs
+#      type-checks (tsc --checkJs, its lint);
+#   4. `drive --doctor` passes, and `drive <dir> all` prints PASS for every journey in the feature map
+#      and saves its screenshot and accessibility-tree text;
+#   5. an unknown journey prints FAIL and exits 1;
+#   6. a pulse that never prints its start line makes the Doctor fail, and drive stops it;
+#   7. SKILL.md's Doctor block, run as written in a copy of the tree with no node_modules (a fresh clone),
+#      installs what it needs and passes.
+# Needs `npm ci` here and Playwright's Chromium, as live-proof does. Step 7 runs `npm ci` and
+# `npx playwright install --with-deps chromium` again, in the copy.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
+pick() { if [[ -e "$1" ]]; then echo "$1"; else echo "$2"; fi; }
+
+skill="$(pick .github/staged-skills/verify-pulse .claude/skills/verify-pulse)"
+[[ -f "$skill/SKILL.md" ]] || { echo "FAIL  no verify-pulse skill in .github/staged-skills or .claude/skills"; exit 1; }
+
+for wf in agent.yml agent-review.yml; do
+  f="$(pick ".github/staged-workflows/$wf" ".github/workflows/$wf")"
+  grep -qF '`verify-pulse` (.claude/skills/verify-pulse/SKILL.md)' "$f" && pass "$f names verify-pulse" || fail "$f does not name verify-pulse"
+  grep -qF 'load it with the Skill tool' "$f" || grep -qF 'Load it with the Skill tool' "$f" \
+    && pass "$f loads it with the Skill tool" || fail "$f does not load it with the Skill tool"
+  grep -qE '^ +path: \$\{\{ runner\.temp \}\}/agent-evidence/$' "$f" && grep -qE '^ +name: agent-evidence-\$\{\{ [a-z.]+\.issue \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$' "$f" \
+    && pass "$f uploads agent-evidence-<issue>-<run>-<attempt>" || fail "$f does not upload the evidence folder"
+done
+inst="$(pick .github/staged-workflows/agent-install-workflows.yml .github/workflows/agent-install-workflows.yml)"
+grep -qF '.claude/skills/$(basename "$1")' "$inst" && pass "$inst installs staged skills into .claude/skills" || fail "$inst does not install staged skills"
+
+front="$(awk 'NR == 1 && $0 != "---" {exit} NR > 1 && $0 == "---" {exit} NR > 1' "$skill/SKILL.md")"
+grep -qx 'name: verify-pulse' <<<"$front" && pass "SKILL.md is named verify-pulse" || fail "SKILL.md's frontmatter does not name verify-pulse"
+grep -qE '^disable-model-invocation:[[:space:]]*true' <<<"$front" && fail "SKILL.md sets disable-model-invocation: true, which the Skill tool cannot load" || pass "the Skill tool can load SKILL.md"
+
+out="$(cd tools/pulse && npx tsc --noEmit --allowJs --checkJs --target ES2022 --module NodeNext \
+  --moduleResolution NodeNext --types node --skipLibCheck "$root/$skill/drive.mjs" 2>&1)" \
+  && pass "drive.mjs type-checks (tsc --checkJs)" || fail "drive.mjs does not type-check: $out"
+
+out="$("$skill/drive" --doctor 2>&1)" && grep -q '^doctor: ok, http://127.0.0.1:[0-9]*/ shows SAMPLE DATA$' <<<"$out" \
+  && pass "drive --doctor: $out" || fail "drive --doctor: $out"
+
+dir="$(mktemp -d)"; trap 'rm -rf "$dir"' EXIT
+journeys=$(sed -nE 's/^\| [a-z]+ \|.*\| `([a-z]+)` \|$/\1/p' "$skill/SKILL.md")
+[[ -n "$journeys" ]] || fail "SKILL.md's feature map names no journeys"
+if out="$("$skill/drive" "$dir" all 2>&1)"; then pass "drive all exits 0"; else fail "drive all exits 1: $out"; fi
+for j in $journeys; do
+  line="$(grep "^PASS $j: " <<<"$out" || true)"
+  if [[ -n "$line" && -s "$dir/$j.png" && -s "$dir/$j.txt" ]]; then pass "$line ($j.png, $j.txt)"; else fail "journey $j: ${line:-no PASS line}"; fi
+done
+
+if out="$("$skill/drive" "$dir" nosuch 2>&1)"; then fail "an unknown journey exits 0"; else
+  grep -q '^FAIL nosuch: no such journey' <<<"$out" && pass "an unknown journey prints FAIL and exits 1" || fail "an unknown journey: $out"
+fi
+
+fake="$dir/never-starts"
+printf '#!/usr/bin/env bash\necho $$ > "%s"\nexec sleep 600\n' "$dir/never-starts.pid" > "$fake"; chmod +x "$fake"
+if out="$(VERIFY_PULSE_BIN="$fake" VERIFY_PULSE_START_MS=1000 "$skill/drive" --doctor 2>&1)"; then fail "a pulse that never starts: the Doctor exits 0"
+elif ! grep -q '^doctor: pulse did not start in 1 s' <<<"$out"; then fail "a pulse that never starts: $out"
+else
+  pid="$(cat "$dir/never-starts.pid")"; sleep 0.5
+  if kill -0 "$pid" 2>/dev/null; then kill "$pid"; fail "a pulse that never starts is left running (pid $pid)"
+  else pass "a pulse that never starts fails the Doctor, and drive stops it"; fi
+fi
+
+# A copy of the tree as a clone has it: tracked and new files, no node_modules. The skill goes where its
+# install puts it, so the Doctor block runs exactly as SKILL.md writes it.
+fresh="$dir/fresh"; mkdir -p "$fresh"
+git ls-files -z --cached --others --exclude-standard | tar --null -T - --ignore-failed-read -cf - 2>/dev/null | tar -xf - -C "$fresh"
+git -C "$fresh" init -q
+if [[ ! -e "$fresh/.claude/skills/verify-pulse" ]]; then mkdir -p "$fresh/.claude/skills"; cp -R "$skill" "$fresh/.claude/skills/verify-pulse"; fi
+doctor="$(awk '/^## /{on = ($0 == "## Doctor")} on && /^```/{inblock = !inblock; next} on && inblock' "$skill/SKILL.md")"
+if [[ -e "$fresh/tools/pulse/node_modules" ]]; then fail "the copy has tools/pulse/node_modules"
+elif ! grep -q 'drive --doctor' <<<"$doctor"; then fail "SKILL.md's Doctor block does not run drive --doctor"
+elif out="$(cd "$fresh" && bash -euo pipefail -c "$doctor" 2>&1)" && grep -q '^doctor: ok, ' <<<"$out"; then
+  pass "the Doctor block on a tree with no node_modules: $(grep '^doctor: ok, ' <<<"$out")"
+else fail "the Doctor block on a tree with no node_modules: $(tail -5 <<<"$out")"; fi
+
+[[ $fails -eq 0 ]] || { echo "$fails failed"; exit 1; }
+echo "PASS verify-pulse"
