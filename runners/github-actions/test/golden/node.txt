@@ -983,9 +983,10 @@ jobs:
           EOF
           # Merging is the workflow's, never the agent's (meatgeekv2 #961: the reviewer merged a
           # held pull request before "Enforce the holds" ran, and that step then did nothing). Each
-          # agent step runs this as a PreToolUse hook on Bash: it refuses any command that would
-          # merge a pull request or turn auto-merge on, however it is spelt (gh pr merge, a gh alias
-          # for it, the REST merge endpoints, the GraphQL mutations), and anything it cannot read.
+          # agent step runs this as a PreToolUse hook on Bash: it refuses a command whose text names
+          # a merge or auto-merge (gh pr merge, a gh alias for it, the REST merge endpoints, the
+          # GraphQL mutations), and anything it cannot read. It reads text, so it is a guard against
+          # a slip, not a sandbox: "Enforce the holds" fails the run on a merge that got past it.
           # The workflow's own step merges, after the holds (Merge when nothing holds).
           cat > "$RUNNER_TEMP/no-merge.sh" <<'EOF'
           cmd=$(jq -r '.tool_input.command // ""' 2>/dev/null) \
@@ -1001,6 +1002,9 @@ jobs:
         run: |
           set -euo pipefail
           gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
+          # An earlier run's merge step may have left auto-merge on: off until this run's holds are
+          # enforced, so green checks cannot merge the pull request mid-review.
+          gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
           # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
           # issue still has that issue as its spec, and its verify evidence is named for it.
@@ -1557,7 +1561,7 @@ jobs:
           set -euo pipefail
           state=$(gh pr view "$PR" --repo "$REPO" --json state,mergedBy --jq '.state + " " + (.mergedBy.login // "")')
           by=${state#* }; state=${state%% *}
-          if [[ "$state" == MERGED && "$by" == claude* ]]; then
+          if [[ "$state" == MERGED && ( "$by" == claude || "$by" == 'claude[bot]' || "$by" == app/claude ) ]]; then
             # Only the merge step below may merge: the agent got past the no-merge hook (the owner
             # merging it by hand during the run is theirs to do).
             echo "::error title=Merged by the agent::#$PR merged before the holds were enforced; only the workflow's merge step may merge"
@@ -1609,7 +1613,7 @@ jobs:
       # App token's merge starts main's CI, the deploy and the release job; the built-in token's
       # would start none. The token is revoked when the step ends. A failure is the owner's to finish.
       - name: Merge when nothing holds
-        if: always() && steps.enforce.outputs.merge == 'true'
+        if: ${{ !cancelled() && steps.enforce.outputs.merge == 'true' }}
         env:
           HEAD_SHA: ${{ steps.enforce.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

@@ -553,7 +553,7 @@ step_run "Enforce the holds" > "$T/enforce.sh"; step_run "Merge when nothing hol
 # guard <command>: the hook's exit code for that Bash command (2 refuses it).
 guard() { jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$T/rt/no-merge.sh" 2>/dev/null; echo $?; }
 
-CASE="the merge guard refuses every way the agent could merge or turn on auto-merge"
+CASE="the merge guard refuses the spellings of a merge or auto-merge it knows"
 let_through=""
 for c in 'gh pr merge 961 --auto --squash' 'gh pr merge --squash 961' 'cd x && GH_TOKEN=t gh  pr  merge 961' \
          'bash -c "gh pr merge 961 --auto"' "gh alias set m 'pr merge' && gh m 961" \
@@ -591,7 +591,7 @@ enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
 merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
 [[ $(wc -l <<<"$auto") == 1 && "$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
    && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at && ${auto%%:*} -gt merge_at ]] \
-  && grep -q "if: always() && steps.enforce.outputs.merge == 'true'" "$REVIEW" && ok || no "auto-merge lines: $auto"
+  && grep -qF "if: \${{ !cancelled() && steps.enforce.outputs.merge == 'true' }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
 
 # A pull request in memory: gh stub over $M (state, draft, reviews, what was posted).
 unset GH_TOKEN; export M="$T/merge"; S2="$T/stub2"; mkdir -p "$M" "$S2"
@@ -674,7 +674,7 @@ replay a.ts '[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot
 enforce_only() {
   rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo "$1" > "$M/draft"; : > "$T/out"; : > "$T/summary"
   rm -f "$T/rt/skill-skipped" "$T/rt/skill-used"; [[ "$2" == no ]] || : > "$T/rt/skill-used"
-  (cd "$H" && PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
     AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
     bash "$T/enforce.sh") >"$T/replay.log" 2>&1
   grep -o 'Auto-merge after review: [a-z]*' "$T/summary"
@@ -690,5 +690,17 @@ echo MERGED > "$M/state"; echo claude > "$M/by"; : > "$T/out"
 (cd "$H" && PATH="$S2:$S:$PATH" M="$M" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
   bash "$T/enforce.sh") >"$T/replay.log" 2>&1; rc=$?
 [[ $rc == 1 ]] && grep -q 'title=Merged by the agent' "$T/replay.log" && ok || no "exit $rc: $(cat "$T/replay.log")"
+
+CASE="a merge by a person whose login starts with claude is theirs, not the agent's"
+echo MERGED > "$M/state"; echo claudette > "$M/by"; : > "$T/out"
+(cd "$H" && PATH="$S2:$S:$PATH" M="$M" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
+  bash "$T/enforce.sh") >"$T/replay.log" 2>&1; rc=$?
+[[ $rc == 0 ]] && ! grep -q 'Merged by the agent' "$T/replay.log" && ok || no "exit $rc: $(cat "$T/replay.log")"
+
+CASE="the review turns off an earlier run's auto-merge before the agent starts"
+hold_run=$(awk '/^      - id: hold$/ {on=1; next} on && /^      - / {exit} on' "$REVIEW")
+claude_at=$(grep -n -- '- id: claude$' "$REVIEW" | cut -d: -f1); hold_at=$(grep -n -- '- id: hold$' "$REVIEW" | cut -d: -f1)
+grep -qF 'gh pr merge "$PR" --repo "$REPO" --disable-auto' <<<"$hold_run" && (( hold_at < claude_at )) \
+  && ok || no "hold step: $hold_run"
 
 exit $((fails > 0))
