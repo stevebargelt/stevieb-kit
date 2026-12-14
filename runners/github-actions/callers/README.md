@@ -7,5 +7,6 @@ workflow of the same name at `main`:
 `uses: stevebargelt/stevieb-kit/.github/workflows/called-<name>.yml@main`. That reference is the
 one `uses:` allowed unpinned, matched whole, here and in the staged-workflow policy.
 
-`bin/check-called` fails a caller with a job of steps or another unpinned `uses:`, and fails when
+`bin/check-called` fails a caller with a job of steps, any other `uses:` not pinned to a full
+commit SHA, or a caller that is a symlink, and fails when
 the Kit's own caller in `.github/workflows/` differs from the file of the same name here.

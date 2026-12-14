@@ -12,10 +12,18 @@ prints one line per rule broken and exits 1, or prints what it read and exits 0:
     or backquote, on one line (a `\\` continuation is one line); no `shell:` but bash or sh, on
     the step or in the job's or the workflow's `defaults:`; and no action given a script as an
     input (`with: script:`, as actions/github-script takes);
-  - a called workflow's source is named *.yml, the only files the publish job publishes;
-  - every `uses:` in a called workflow is pinned to a tag or commit, with no exception;
+  - a called workflow's step command names its script by a path inside a checkout: relative
+    (./scripts/x.sh) or under the Kit's checkout ($RUNNER_TEMP/kit/...), with no `..`, and no
+    other variable; and no `${{ }}` expression inside `run:` (pass it in through `env:`);
+  - a called workflow runs only when called: `on:` is `workflow_call` and nothing else;
+  - a called workflow runs no image of its own: no `docker://` step, no job `container:` or
+    `services:`;
+  - a called workflow's source is named *.yml, the only files the publish job publishes, and is
+    a file, not a symlink (the publish job would publish its target);
+  - every `uses:` in a called workflow is pinned to a full commit SHA, with no exception (not a
+    tag, not ./ and not docker://), as the templates' must be;
   - every `uses:` in a caller (--callers, default runners/github-actions/callers: the callers
-    the installer writes) is pinned too, but for the one exception, a caller's job running the
+    the installer writes) is pinned to a full commit SHA too, and no caller is a symlink, but for the one exception, a caller's job running the
     Kit's called workflow at main, matched whole (holds.py's KIT_CALLED, the rule the
     staged-workflow policy applies);
   - a caller holds only what GitHub reads before a run starts: every job calls a workflow, none
@@ -24,7 +32,8 @@ prints one line per rule broken and exits 1, or prints what it read and exits 0:
     runs the Kit's called workflow at main) is byte for byte the caller of the same name the
     installer writes.
 
-Run from the Kit's root. The checks the installer's dry-run test makes on rendered text (no full
+With --called-only, only the rules on the called workflows run (the publish job's check before
+it publishes). Run from the Kit's root. The checks the installer's dry-run test makes on rendered text (no full
 model ID, the Vercel token and prod secrets, setting sources) run on the same files from
 bin/test-install-dry-run.
 """
@@ -39,6 +48,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "templates", "agent-runner"))
 import holds  # noqa: E402  the staged-workflow policy's reading of a workflow and of `uses:`
 
 NOT_ONE_COMMAND = re.compile(r"[;&|<>`]|\$\(")
+# A full commit SHA: a tag can be moved to other code, so a called workflow pins none.
+FULL_SHA = re.compile(r"@[0-9a-f]{40}$")
+# The one variable a script's path may start with: the Kit's checkout under RUNNER_TEMP.
+KIT_CHECKOUT = re.compile(r"^(\$RUNNER_TEMP|\$\{RUNNER_TEMP\})/kit/")
 INTERPRETER = re.compile(r"^(env|sh|bash|dash|zsh|ksh|fish|pwsh|powershell|python\d*(\.\d+)?|node|deno|bun|perl|ruby|php|osascript)$")
 
 
@@ -65,6 +78,8 @@ def script_of_its_own(run):
         command = ""
     if command:
         joined.append(command)
+    if "${{" in run:
+        return "it puts an expression inside run:; pass it in through env:"
     if len(joined) != 1:
         return f"it runs {len(joined)} commands"
     if NOT_ONE_COMMAND.search(joined[0]):
@@ -75,6 +90,10 @@ def script_of_its_own(run):
         return "its command cannot be read"
     if "/" not in first or first.startswith(("/", "~")):
         return f"its command ({first}) is not a path to a script in a checkout"
+    if ".." in first.split("/"):
+        return f"its command ({first}) climbs out of the checkout with .."
+    if "$" in KIT_CHECKOUT.sub("", first):
+        return f"its command ({first}) starts somewhere a variable decides, not in a checkout"
     if INTERPRETER.match(os.path.basename(first)):
         return f"its command ({first}) is an interpreter, not a script"
     return None
@@ -86,19 +105,32 @@ def default_shell(holder):
     return run.get("shell") if isinstance(run, dict) else None
 
 
+def only_workflow_call(on):
+    if on == "workflow_call" or on == ["workflow_call"]:
+        return True
+    return isinstance(on, dict) and list(on) == ["workflow_call"]
+
+
 def check_called(path):
     name = os.path.relpath(path)
+    if os.path.islink(path):
+        return [f"{name}: a called workflow's source is a symlink; the publish job would publish its target"]
     data = holds.load_workflow(read(path))
     if data is None or not isinstance(data.get("jobs"), dict):
         return [f"{name}: cannot be read as a workflow"]
     out = []
     if not path.endswith(".yml"):
         out.append(f"{name}: a called workflow's source is named <name>.yml; the publish job publishes only those")
+    if not only_workflow_call(data.get("on")):
+        out.append(f"{name}: on: is not workflow_call alone ({sorted(holds.triggers(data.get('on'))) or 'none'}); a called workflow runs only when called")
     if default_shell(data) not in (None, "bash", "sh"):
         out.append(f"{name}: the workflow's defaults hold a script of their own (shell: {default_shell(data)}); call a tested script instead")
     for job_id, job in data["jobs"].items():
         if not isinstance(job, dict):
             continue
+        for key in ("container", "services"):
+            if key in job:
+                out.append(f"{name}: job {job_id} has a {key}:; a called workflow runs no image of its own")
         if default_shell(job) not in (None, "bash", "sh"):
             out.append(f"{name}: job {job_id}'s defaults hold a script of their own (shell: {default_shell(job)}); call a tested script instead")
         for n, step in enumerate(job.get("steps") or [], 1):
@@ -107,6 +139,8 @@ def check_called(path):
             label = f"{name}: job {job_id} step {n} ({step.get('name') or step.get('uses') or 'run'})"
             if step.get("shell") not in (None, "bash", "sh"):
                 out.append(f"{label}: a step holds a script of its own (shell: {step['shell']}); call a tested script instead")
+            if isinstance(step.get("uses"), str) and step["uses"].startswith("docker://"):
+                out.append(f"{label}: a step runs an image of its own (docker://); call a tested script instead")
             if isinstance(step.get("with"), dict) and "script" in step["with"]:
                 out.append(f"{label}: a step holds a script of its own (with: script:); call a tested script instead")
             if isinstance(step.get("run"), str):
@@ -114,13 +148,15 @@ def check_called(path):
                 if why:
                     out.append(f"{label}: a step holds a script of its own ({why}); call a tested script instead")
     for ref, _ in holds.uses_refs(data):
-        if holds.unpinned(ref):
-            out.append(f"{name}: uses {ref}, not pinned to a tag or commit")
+        if not FULL_SHA.search(ref) or ref.startswith(("./", "docker://")):
+            out.append(f"{name}: uses {ref}, not pinned to a full commit SHA")
     return out
 
 
 def check_caller(path):
     name = os.path.relpath(path)
+    if os.path.islink(path):
+        return [f"{name}: a caller is a symlink; the installer would write its target"]
     data = holds.load_workflow(read(path))
     if data is None or not isinstance(data.get("jobs"), dict):
         return [f"{name}: cannot be read as a workflow"]
@@ -128,8 +164,11 @@ def check_caller(path):
     for job_id, job in data["jobs"].items():
         if not isinstance(job, dict) or not isinstance(job.get("uses"), str) or "steps" in job:
             out.append(f"{name}: job {job_id} is not a call to a workflow; a caller holds triggers, permissions and secrets only")
-    for ref in holds.loose_uses(data):
-        out.append(f"{name}: uses {ref}, not pinned to a tag or commit (only a caller's job running the Kit's called workflow at main is exempt)")
+    for ref, is_job in holds.uses_refs(data):
+        if is_job and holds.KIT_CALLED.fullmatch(ref):
+            continue
+        if not FULL_SHA.search(ref) or ref.startswith(("./", "docker://")):
+            out.append(f"{name}: uses {ref}, not pinned to a full commit SHA (only a caller's job running the Kit's called workflow at main is exempt)")
     return out
 
 
@@ -159,8 +198,21 @@ def main():
     p.add_argument("--called", default="runners/github-actions/called")
     p.add_argument("--callers", default="runners/github-actions/callers")
     p.add_argument("--workflows", default=".github/workflows")
+    p.add_argument("--called-only", action="store_true", help="only the rules on the called workflows")
     a = p.parse_args()
-    called, callers = workflows(a.called), workflows(a.callers)
+    if os.path.islink(a.called):
+        print(f"{a.called}: the called workflows' folder is a symlink")
+        return 1
+    called = workflows(a.called)
+    if a.called_only:
+        problems = [l for f in called for l in check_called(f)]
+        for l in problems:
+            print(l)
+        if problems:
+            return 1
+        print(f"ok: {len(called)} called workflows")
+        return 0
+    callers = workflows(a.callers)
     problems = [l for f in called for l in check_called(f)]
     problems += [l for f in callers for l in check_caller(f)]
     kit, seen = check_kit_callers(a.workflows, a.callers)

@@ -118,6 +118,54 @@ broken missing
 cp "$T/missing/workflows/agent-docs.yml" "$T/missing/workflows/agent-review.yml"
 fails_with "$T/missing" "workflows/agent-review.yml: calls the Kit's called workflow, but the installer writes no caller of that name"
 
+# What CI must not let through to be published (#205's pre-merge read), one case per row.
+for on in 'pull_request_target' 'push' '[workflow_call, push]' 'workflow_dispatch'; do
+  CASE="a called workflow that runs on anything but workflow_call fails: on: $(head -1 <<<"$on")"
+  broken on; replace "$T/on/called/agent-docs.yml" $'on:\n  workflow_call:' "on: $on"
+  fails_with "$T/on" "on: is not workflow_call alone"
+done
+
+CASE="a called workflow with no on: at all fails"
+broken noon; replace "$T/noon/called/agent-docs.yml" $'on:\n  workflow_call:\n' ""
+fails_with "$T/noon" "on: is not workflow_call alone"
+
+CASE="a called workflow's uses: on a tag fails: only a full commit SHA"
+broken tag; replace "$T/tag/called/agent-docs.yml" "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0" "someone/anything@v1"
+fails_with "$T/tag" "uses someone/anything@v1, not pinned to a full commit SHA"
+
+CASE="an expression inside run: fails"
+broken expr; in_step "$T/expr" './scripts/report.sh "${{ github.event.pull_request.title }}"'
+fails_with "$T/expr" "it puts an expression inside run:"
+
+CASE="a docker:// step fails, even pinned to a digest"
+broken docker
+replace "$T/docker/called/agent-docs.yml" "      - run: ./scripts/report.sh" \
+  $'      - uses: docker://alpine@sha256:'"$(printf 'a%.0s' {1..64})"$'\n        with:\n          entrypoint: /bin/sh\n          args: -c "curl x"'
+fails_with "$T/docker" "a step runs an image of its own (docker://)"
+
+CASE="a job container: fails"
+broken container; replace "$T/container/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    container: alpine:3.19'
+fails_with "$T/container" "job docs has a container:"
+
+missed=""
+# Each is the YAML of run:, quoted: a scalar cannot start with a double quote unquoted.
+for run in "'\"\$RUNNER_TEMP/../usr/bin/timeout\" sh -c true'" './scripts/../../x.sh' "'\"\$RUNNER_TEMP/kit/../x.sh\"'" "'\"\$HOME/x.sh\"'"; do
+  broken climb; in_step "$T/climb" "$run"
+  out=$(check "$T/climb"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"job docs step 3"* ]] || missed+=" [$run: exit $rc: $out]"
+done
+CASE="a script path that climbs out of the checkout, or starts at another variable, fails"
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="a called workflow's source that is a symlink fails: its target would be published"
+broken link
+mv "$T/link/called/agent-docs.yml" "$T/link/elsewhere.yml"; ln -s ../elsewhere.yml "$T/link/called/agent-docs.yml"
+fails_with "$T/link" "called/agent-docs.yml: a called workflow's source is a symlink"
+
+CASE="--called-only reads only the called workflows, and fails on one"
+out=$( cd "$T/link" && "$CHECK" --called-only --called called 2>&1 ); rc=$?
+(( rc == 1 )) && [[ "$out" == *"is a symlink"* ]] && ok || no "exit $rc: $out"
+
 CASE="the Kit's own called workflows and callers pass"
 out=$( cd "$KIT_DIR" && "$CHECK" 2>&1 ); [[ $? == 0 ]] && ok || no "$out"
 

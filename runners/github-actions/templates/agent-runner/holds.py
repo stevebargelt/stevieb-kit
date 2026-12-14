@@ -18,7 +18,12 @@ must wait for the owner, or nothing when none applies:
         the review's own rules changed (.github/agent-runner/: this file and the scripts the
         review runs; the review workflow; the coding standards; in the Kit, the publishing of
         its called workflows and the checks on their text, with this file's template and their
-        fixtures).
+        fixtures, the called workflows' and callers' sources, and the installer's dry-run test
+        that runs those checks);
+      - in the Kit, a called workflow's source (runners/github-actions/called/<name>.yml, read
+        from the checkout at --root, default .) that fails the staged-workflow policy against
+        its published copy (.github/workflows/called-<name>.yml), or adds any trigger; a source
+        with no published copy yet, or one that is a symlink, holds.
 
   holds.py staged-workflow --name <file name> --staged <file> [--installed <file>]
       the policy a workflow staged under .github/staged-workflows/ must pass to merge without the
@@ -159,6 +164,7 @@ REVIEW_RULES = re.compile(
     r"(^|/)\.github/agent-runner/|(^|/)agent-review\.ya?ml$|(^|/)docs/agents/coding-standards\.md$|(^|/)CODING_STANDARDS\.md$"
     r"|^runners/github-actions/bin/(publish-called|check-called|test-publish-called|test-check-called)$"
     r"|^runners/github-actions/templates/agent-runner/holds\.py$|^runners/github-actions/test/called/"
+    r"|^runners/github-actions/(called|callers)/|^runners/github-actions/bin/test-install-dry-run$"
     r"|^\.github/(staged-)?workflows/kit-publish-called\.ya?ml$")
 CONFIG = re.compile(r"(^|/)([^/]*\.(json|ya?ml|toml|ini|cfg|config\.[a-z]+|conf\.[a-z]+)|\.[a-z]+rc(\.[a-z]+)?|Makefile|[^/]*\.mk)$")
 
@@ -263,7 +269,7 @@ def parse_diff(text):
 def check(args):
     with open(args.diff) as fh:
         files = parse_diff(fh.read())
-    reasons = migration_holds(files) + plan_holds(args.plans) + loosened_holds(files)
+    reasons = migration_holds(files) + plan_holds(args.plans) + called_holds(files, args.root) + loosened_holds(files)
     for r in reasons:
         print(r)
 
@@ -444,6 +450,11 @@ def workflow_policy(name, staged, installed):
         return [f"it changes an agent workflow ({name}), which runs the agents and their review"]
     if PUBLISHED_CALLED.match(name):
         return [f"it writes a published called workflow ({name}); change its source in the Kit's runners/github-actions/called/ instead"]
+    return text_policy(name, staged, installed)
+
+
+def text_policy(name, staged, installed):
+    """workflow_policy's rules on a workflow's text against the copy it replaces, whatever its name."""
     new = load_workflow(staged)
     old = load_workflow(installed) if installed is not None else {}
     if new is None or old is None:
@@ -481,6 +492,53 @@ def workflow_policy(name, staged, installed):
     return reasons
 
 
+# A called workflow's source in the Kit (ADR 0008): what the publish job copies to
+# .github/workflows/called-<name>.yml on the merge, with no owner's read in between.
+CALLED_SOURCE = re.compile(r"^runners/github-actions/called/([^/]+\.ya?ml)$")
+
+
+def called_policy(name, source, published):
+    """The rules a called workflow's source fails against its published copy (None: none yet).
+    A staged workflow's policy, plus any trigger added; a source with no published copy holds."""
+    label = f"called/{name}"
+    if published is None:
+        return [f"it adds a called workflow ({label}) with no published copy yet; the owner reads it before the merge publishes it"]
+    reasons = text_policy(label, source, published)
+    new, old = load_workflow(source), load_workflow(published)
+    if new is not None and old is not None:
+        added = sorted((triggers(new.get("on")) - triggers(old.get("on"))) - set(RISKY_TRIGGERS))
+        if added:
+            reasons.append(f"it adds a trigger to a called workflow ({label}: {', '.join(added)})")
+    return reasons
+
+
+def called_holds(files, root):
+    """Each called workflow's source the diff changes, judged against its published copy, both
+    read from the checkout at <root> (the pull request's, where the review runs). A pull request
+    cannot change .github/workflows/, so the published copy there is main's."""
+    reasons = []
+    for f in files:
+        m = CALLED_SOURCE.match(f["path"])
+        if not m or f["deleted"]:
+            continue
+        name, path = m.group(1), os.path.join(root, f["path"])
+        if os.path.islink(path):
+            reasons.append(f"its called workflow's source is a symlink (called/{name})")
+            continue
+        if not os.path.isfile(path):
+            reasons.append(f"its called workflow's source could not be read (called/{name}), so the policy could not decide")
+            continue
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        published = os.path.join(root, ".github", "workflows", "called-" + name)
+        old = None
+        if os.path.isfile(published) and not os.path.islink(published):
+            with open(published, encoding="utf-8") as fh:
+                old = fh.read()
+        reasons += called_policy(name, source, old)
+    return reasons
+
+
 def staged_workflow(args):
     with open(args.staged) as fh:
         staged = fh.read()
@@ -515,6 +573,7 @@ def main():
     c = sub.add_parser("check", help="print one line per hold reason")
     c.add_argument("--diff", required=True, help="the pull request's unified diff against its base")
     c.add_argument("--plans", required=True, help="folder of <root>.json Terraform plans and <root>.failed markers")
+    c.add_argument("--root", default=".", help="the pull request's checkout, where a called workflow's source and its published copy are read (the Kit)")
     c.set_defaults(func=check)
     w = sub.add_parser("staged-workflow", help="print one line per policy rule a staged workflow fails")
     w.add_argument("--name", required=True, help="the workflow's file name (ci.yml)")

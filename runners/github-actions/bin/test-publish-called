@@ -28,7 +28,7 @@ O="$T/origin.git"; W="$T/work"; J="$T/job"
 git init -q --bare "$O"
 git clone -q "$O" "$W" 2>/dev/null
 mkdir -p "$W/runners/github-actions/called" "$W/.github/workflows"
-printf 'name: Docs\non: workflow_call\n' > "$W/runners/github-actions/called/agent-docs.yml"
+printf 'name: Docs\non: workflow_call\njobs: {}\n' > "$W/runners/github-actions/called/agent-docs.yml"
 printf 'name: CI\n' > "$W/.github/workflows/ci.yml"
 ( cd "$W" && git add -A && git commit -qm init && git push -q origin main )
 git clone -q "$O" "$J" 2>/dev/null
@@ -56,7 +56,7 @@ if (( after == before + 1 )) && [[ "$files" == ".github/workflows/called-agent-d
    && [[ "$out" == "published: called-agent-docs.yml" ]]; then ok; else no "commits $before -> $after; files: $files; $out"; fi
 
 CASE="a merge that changes a called workflow's source leaves the published copy identical to it, in one commit"
-merge "change the docs pass" "printf 'name: Docs\non: workflow_call\njobs: {}\n' > runners/github-actions/called/agent-docs.yml"
+merge "change the docs pass" "printf 'name: Docs\non: workflow_call\njobs: {}\n# changed\n' > runners/github-actions/called/agent-docs.yml"
 before=$(commits); out=$(publish); after=$(commits)
 files=$(git --git-dir="$O" show --name-only --format= main)
 if (( after == before + 1 )) && [[ "$files" == ".github/workflows/called-agent-docs.yml" ]] && same=$(published_same); then ok
@@ -76,14 +76,14 @@ merge "edit the copy" "echo 'jobs: {evil: {}}' >> .github/workflows/called-agent
 out=$(publish); same=$(published_same) && ok || no "$same; $out"
 
 CASE="a new called workflow is published, and one whose source is removed is unpublished, in one commit"
-merge "add review, drop docs" "printf 'name: Review\n' > runners/github-actions/called/agent-review.yml && git rm -q runners/github-actions/called/agent-docs.yml"
+merge "add review, drop docs" "printf 'name: Review\non: workflow_call\njobs: {}\n' > runners/github-actions/called/agent-review.yml && git rm -q runners/github-actions/called/agent-docs.yml"
 before=$(commits); out=$(publish); after=$(commits)
-files=$(git --git-dir="$O" show --name-status --format= main | sort | tr '\t' ' ' | paste -sd'|' -)
+files=$(git --git-dir="$O" show --no-renames --name-status --format= main | sort | tr '\t' ' ' | paste -sd'|' -)
 if (( after == before + 1 )) && [[ "$files" == "A .github/workflows/called-agent-review.yml|D .github/workflows/called-agent-docs.yml" ]] && published_same >/dev/null; then ok
 else no "commits $before -> $after; files: $files; $out"; fi
 
 CASE="main moving under the push makes it start again from main's newest commit, and publish once"
-merge "change review" "printf 'name: Review 2\n' > runners/github-actions/called/agent-review.yml"
+merge "change review" "printf 'name: Review 2\non: workflow_call\njobs: {}\n' > runners/github-actions/called/agent-review.yml"
 # The first push is refused, as when main moved; a merge lands in between.
 cat > "$O/hooks/pre-receive" <<HOOK
 #!/bin/sh
@@ -94,6 +94,18 @@ before=$(commits); out=$(publish); after=$(commits)
 rm -f "$O/hooks/pre-receive"
 if (( after == before + 1 )) && [[ "$out" == *"attempt 1"*"published: called-agent-review.yml"* ]] && published_same >/dev/null; then ok
 else no "commits $before -> $after; $out"; fi
+
+CASE="a source that fails bin/check-called publishes nothing, and the job fails naming the rule"
+merge "review runs on push" "printf 'name: Review 3\\non: push\\njobs: {}\\n' > runners/github-actions/called/agent-review.yml"
+before=$(commits); out=$(publish); rc=$?; after=$(commits)
+if (( rc != 0 && after == before )) && [[ "$out" == *"Not published"*"on: is not workflow_call alone"* ]]; then ok
+else no "exit $rc; commits $before -> $after; $out"; fi
+
+CASE="a source that is a symlink publishes nothing: its target would be published"
+merge "review is a link" "printf 'name: Review 4\\non: workflow_call\\njobs: {}\\n' > elsewhere.yml && rm runners/github-actions/called/agent-review.yml && ln -s ../../../elsewhere.yml runners/github-actions/called/agent-review.yml"
+before=$(commits); out=$(publish); rc=$?; after=$(commits)
+if (( rc != 0 && after == before )) && [[ "$out" == *"Not published"*"symlink"* ]]; then ok
+else no "exit $rc; commits $before -> $after; $out"; fi
 
 CASE="with no token and no ORIGIN it fails, naming the secret"
 out=$( cd "$J" && REPO=owner/kit BRANCH=main OWNER=owner GH_TOKEN="" "$PUBLISH" 2>&1 ); rc=$?
