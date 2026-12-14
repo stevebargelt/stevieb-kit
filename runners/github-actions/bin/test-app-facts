@@ -180,13 +180,15 @@ def installer_view(text):
         vdir = next(st["working-directory"] for st in steps if "working-directory" in st)
         node = next(st["with"] for st in steps if (st.get("uses") or "").startswith("actions/setup-node"))
         vercel = [vdir, {k: str(v) for k, v in node.items() if k.startswith("node-version")}]
+    picker = next(j["env"] for j in agent["jobs"].values() if "MACOS_RUNNER" in (j.get("env") or {}))
     return {
         "workflows": sorted(n for n in s if n.startswith(".github/workflows/")),
         "setup": setup_steps(job),
         "runs_on": next(iter(yaml.safe_load(s[".github/workflows/agent-mention.yml"])["jobs"].values()))["runs-on"],
-        "macos_runner": agent["jobs"][next(k for k, j in agent["jobs"].items() if "MACOS_RUNNER" in (j.get("env") or {}))]["env"]["MACOS_RUNNER"],
+        "macos_runner": picker["MACOS_RUNNER"],
         "macos_paths": env.get("MACOS_PATHS"),
-        "macos_always": "runner=$MACOS_RUNNER   # AGENT_RUNNER=macos" in s[".github/workflows/agent.yml"],
+        # The gate job's env: MACOS_ALWAYS 'true' (AGENT_RUNNER=macos), what pick-runner.sh reads.
+        "macos_always": picker.get("MACOS_ALWAYS") == "true",
         "doctor": next(iter(doctor["jobs"].values()))["runs-on"],
         "hold_paths": env.get("HOLD_PATHS"),
         "tf_roots": env.get("TF_ROOTS"),

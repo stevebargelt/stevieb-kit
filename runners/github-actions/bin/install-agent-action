@@ -196,7 +196,8 @@ fi
 # at macos (the Kit's docs/adr/0002): an app that ships for macOS but is not an Xcode project (an
 # Electron app) and whose verification must run the app where it ships. Every agent job that runs
 # the app (build, review, update-branch, @claude, the verify Doctor) then runs on MACOS_RUNNER, for
-# any work, not only work under MACOS_PATHS: MACOS_ALWAYS is the line the runner pickers end with.
+# any work, not only work under MACOS_PATHS: MACOS_ALWAYS is the line the runner pickers end with
+# (and, as MACOS_ALWAYS=true, what pick-runner.sh reads).
 # Public repositories only, as for Xcode: macOS minutes are free there and cost 10x in a private one.
 MACOS_ALWAYS=""
 DOCTOR_RUNS_ON="ubuntu-latest"
@@ -606,6 +607,7 @@ render() { # template -> stdout
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g; s/\@\@DOCTOR_RUNS_ON\@\@/$ENV{DOCRUNS_V}/;
               s/^( *)\@\@MACOS_ALWAYS\@\@\n/$ENV{MACALL_V} ne "" ? "$1$ENV{MACALL_V}\n" : ""/e;
+              s/\@\@MACOS_ALWAYS_ON\@\@/$ENV{MACALL_V} ne "" ? "true" : ""/ge;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
               s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e'
 }
@@ -722,6 +724,15 @@ install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks
 install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
 # Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
+# What the steps of agent.yml, agent-mention.yml and agent-update-branch.yml run, so none holds a
+# decision of its own: agent.yml's release of blocked issues, restart after a partial pull request,
+# gate, runner pick and result check (bin/test-agent-scripts); @claude's answer when Claude did not
+# run (bin/test-agent-ran); the branch update's find, refresh, plain update and result check
+# (bin/test-update-branch). Each job reads them from the default branch.
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
+         update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
+  install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
+done
 # Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
 install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generated-merge.py"
 # The promotion decision agent-promote.yml runs.
