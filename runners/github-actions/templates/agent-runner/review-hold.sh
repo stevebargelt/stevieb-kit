@@ -8,8 +8,7 @@
 # Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS and
 # REVIEW_FIX_LINES, and after the review REVIEW_START, SECOND_START and SECOND_OUTCOME. Writes
 # RUNNER_TEMP/owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the
-# rule that decided), rule-hold.txt (that rule's hold, if any) and hold-label (needs-session, when
-# the only hold is .claude/ steps for a session agent; absent for any other hold, needs-owner).
+# rule that decided), rule-hold.txt (its hold, if any) and hold-label (needs-session, if alone).
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
@@ -22,33 +21,30 @@
 set -euo pipefail
 # The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# The label a hold gets: needs-owner, unless the end of this script writes another.
 rm -f "$RUNNER_TEMP/hold-label"
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
 # It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
 # the first blank line after its steps, the next heading, a Closes line, a --- rule, the
 # generated-by footer or "Checks after merge" (older bodies: "Check by hand").
-# Its steps go, verbatim, into the hold comment. Inside a fenced block (a diff for a session
-# agent to apply), a blank line, a `---` or a `#` line is part of the step, not its end, and it
-# is kept whole: only outside a fence is a "Nothing"/"None" line dropped.
-# A fence closes only on a line of its own marker, as long or longer, and nothing else (as in
-# Markdown): a diff of a Markdown file uses a longer fence (````diff), so a ``` context line in
-# it does not end the block.
+# Its steps go, verbatim, into the hold comment.
 # shellcheck disable=SC2016 # awk source: its backticks are fence markers, not expansions.
 fences='function fence_open(l) { if (!match(l, /^[[:space:]]*(```+|~~~+)/)) return ""; l = substr(l, RSTART, RLENGTH); sub(/^[[:space:]]+/, "", l); return l }
         function fence_close(l, mark) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
           return length(l) >= length(mark) && (substr(mark, 1, 1) == "`" ? l ~ /^`+$/ : l ~ /^~+$/) }'
-awk "$fences"'
-     function out(l) { if (tolower(l) !~ /^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)/) print l }
+owner_section() {
+  awk -v whole="$1" "$fences"'
+     function out(l) { if (whole || tolower(l) !~ /^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)/) print l }
      tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/ {on=1; sub(/^.*([Mm]erging|[Ll]eft undone)[*: ]*/, ""); out($0); next}
      on && mark != "" && fence_close($0, mark) {mark=""; print; next}
      on && mark == "" && (m = fence_open($0)) != "" {mark=m; seen=1; print; next}
      on && mark != "" {print; next}
-     on && seen && /^[[:space:]]*$/ {on=0}
+     on && seen && !whole && /^[[:space:]]*$/ {on=0}
      on && /[^[:space:]]/ {seen=1}
      on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on {out($0)}' <<<"$body" \
-  | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" || true
+    | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' || true
+}
+owner_section 0 > "$RUNNER_TEMP/owner-steps.md"
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
@@ -68,34 +64,32 @@ printf '%s\n' "$automerge_hold" > "$RUNNER_TEMP/rule-hold.txt"
 # A staged workflow's own step ("Read the staged workflow in the diff, then merge.") is no
 # owner step: the staged-workflow policy below reads the workflow in the owner's place. Only a
 # line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
-grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" || true
-# Steps that are all .claude/ edits (the Kit's issue #139) need no owner: the runner may not
-# write .claude/, so a session agent applies them, and the pull request waits for one with
-# needs-session (written to hold-label; any other hold is needs-owner). They are .claude/
-# edits when there is at least one fenced block, every fenced block is a `diff` (or `patch`)
-# whose file headers (---, +++, diff --git, rename/copy) all name .claude/ (or /dev/null), with
-# no `..` that climbs out of it, and every line outside the fences is one of exactly two kinds:
-# "Apply this diff to `.claude/<file>`:" (a list marker and "(the runner may not write
-# `.claude/`)" allowed), or "Why not automated: the runner may not write `.claude/`." A line
-# that only names .claude/ while asking for something else (a secret, a command) is the
-# owner's, as is any other fence (a script, a command) or a file outside .claude/. This hold
-# is decided last: any other hold below comes first, and is the owner's.
+without_staged_step() { grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' || true; }
+without_staged_step < "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md"
+steps_are_claude_diffs() {
+  awk "$fences"'
+    function strip(l, n) { while (n-- > 0 && substr(l, 1, 1) == " ") l = substr(l, 2); return l }
+    mark != "" && fence_close($0, mark) {mark=""; next}
+    mark == "" && (m = fence_open($0)) != "" {if ($0 !~ /^[[:space:]]*(```+|~~~+)[[:space:]]*(diff|patch)[[:space:]]*$/) bad=1; mark=m; match($0, /^ */); indent=RLENGTH; next}
+    mark != "" {
+      l = strip($0, indent)
+      if (l ~ /^(\+\+\+ |--- |rename |copy |diff )/ && l ~ /[[:space:]\/]\.\.(\/|[[:space:]]|$)/) bad=1
+      if (l ~ /^(\+\+\+|---) /) { if (l !~ /^(--- a|\+\+\+ b)\/\.claude\/[^[:space:]]/ && l !~ /^(\+\+\+|---) \/dev\/null[[:space:]]*$/) bad=1; if (l ~ /^\+\+\+ /) files++ }
+      else if (l ~ /^diff /) { if (l !~ /^diff --git a\/\.claude\/[^ ]+ b\/\.claude\/[^ ]+[[:space:]]*$/) bad=1 }
+      else if (l ~ /^(rename|copy) /) { if (l !~ /^(rename|copy) (from|to) \.claude\/[^[:space:]]/) bad=1 }
+      else if (l !~ /^([ +-].*|@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@.*|\\ No newline at end of file|index [0-9a-f]+\.\.[0-9a-f]+( [0-7]+)?|(new|deleted) file mode [0-7]+|(old|new) mode [0-7]+|(dis)?similarity index [0-9]+%|[[:space:]]*)$/) bad=1
+      next
+    }
+    !/[^[:space:]]/ {next}
+    {l = tolower($0)}
+    l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*apply this (diff|patch) to `?\.claude\/[^[:space:]`]+`?( \(the runner (cannot|may not) write `?\.claude\/`?\))?[[:space:]]*:?[[:space:]]*$/ {next}
+    l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*\**why not automated:?\**:?[[:space:]]*the runner (cannot|may not) write `?\.claude\/`?\.?[[:space:]]*$/ {next}
+    {bad=1}
+    END {exit bad || mark != "" || !files}'
+}
 session=""
 if grep -qE '\w' "$RUNNER_TEMP/other-steps.md"; then
-  if awk "$fences"'
-          mark != "" && fence_close($0, mark) {mark=""; next}
-          mark == "" && (m = fence_open($0)) != "" {if ($0 !~ /^[[:space:]]*(```+|~~~+)[[:space:]]*(diff|patch)[[:space:]]*$/) bad=1; mark=m; next}
-          {fence = mark != ""}
-          fence && /^[[:space:]]*(\+\+\+ |--- |rename |copy |diff )/ && /[[:space:]\/]\.\.(\/|[[:space:]]|$)/ {bad=1}
-          fence && /^[[:space:]]*(\+\+\+|---) / {if ($0 !~ /^[[:space:]]*(\+\+\+|---) (([ab]\/)?\.claude\/|\/dev\/null)/) bad=1; if ($0 ~ /^[[:space:]]*\+\+\+ /) files++; next}
-          fence && /^[[:space:]]*(rename|copy) (from|to) / {if ($0 !~ /^[[:space:]]*(rename|copy) (from|to) \.claude\//) bad=1; next}
-          fence && /^[[:space:]]*diff / {if ($0 !~ /^[[:space:]]*diff --git a\/\.claude\/[^ ]* b\/\.claude\/[^ ]*[[:space:]]*$/) bad=1; next}
-          fence || !/[^[:space:]]/ {next}
-          {l = tolower($0)}
-          l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*apply this (diff|patch) to `?\.claude\/[^[:space:]`]+`?( \(the runner (cannot|may not) write `?\.claude\/`?\))?[[:space:]]*:?[[:space:]]*$/ {next}
-          l ~ /^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*\**why not automated:?\**:?[[:space:]]*the runner (cannot|may not) write `?\.claude\/`?\.?[[:space:]]*$/ {next}
-          {bad=1}
-          END {exit bad || mark != "" || !files}' "$RUNNER_TEMP/other-steps.md"; then
+  if owner_section 1 | without_staged_step | steps_are_claude_diffs; then
     session="its owner steps are .claude/ edits, for a session agent to apply"
   else
     echo "the pull request has steps for the owner"; exit 0
@@ -210,5 +204,4 @@ elif [[ -n "${REVIEW_START:-}" ]] && git fetch -q origin "$HEAD_REF" 2>/dev/null
   fixed=$(python3 "$here/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
   (( fixed <= REVIEW_FIX_LINES )) || { echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"; exit 0; }
 fi
-# Nothing else holds: .claude/ steps wait for a session agent, not the owner.
 if [[ -n "$session" ]]; then echo needs-session > "$RUNNER_TEMP/hold-label"; echo "$session"; fi

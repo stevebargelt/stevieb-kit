@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # review-enforce.sh — the same hold rules (review-hold.sh), on the body as the review left it.
-# When one applies: turn auto-merge off if it is on, and hand a ready pull request to whom the hold
-# waits for (needs-owner, or needs-session for .claude/ steps alone) with a comment that repeats
-# the owner's steps, so the notification has them. When none applies
-# to a ready pull request whose review counts, it hands its head to the merge step.
+# When one applies: turn auto-merge off if it is on, and label a ready pull request for whom the
+# hold waits with a comment that repeats the owner's steps, so the notification has them. When
+# none applies to a ready pull request whose review counts, it hands its head to the merge step.
 #
 #   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the step "Enforce the holds" (id enforce;
 #                                              REVIEW_SCRIPTS: the folder read again after the reviews)
@@ -63,9 +62,6 @@ fi
 note=""
 if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi
 [[ "$draft" == false ]] || exit 0
-# Who the hold waits for (the Kit's issue #139): .claude/ owner steps and nothing else, a
-# session agent (needs-session) to apply them; any other hold, a person or a session agent
-# with the owner's say-so (needs-owner).
 label=$(cat "$RUNNER_TEMP/hold-label" 2>/dev/null || echo needs-owner)
 [[ -z "$skipped" && -z "$review_held" ]] || label=needs-owner
 if [[ "$label" == needs-session ]]; then

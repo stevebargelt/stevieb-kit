@@ -580,6 +580,18 @@ owner_case "a .claude/ step whose diff edits a file outside .claude/" '1. Apply 
 owner_case "a .claude/ step whose diff climbs out of .claude/ with .." '1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/../.github/workflows/ci.yml\n+++ b/.claude/../.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n```\n'
 owner_case "a .claude/ step whose diff is a git rename out of .claude/" '1. Apply this diff to `.claude/x.md`:\n```diff\ndiff --git a/.claude/x.md b/src/x.md\nrename from .claude/x.md\nrename to src/x.md\n```\n'
 owner_case "a .claude/ diff step beside a line that names .claude/ but asks for something else" '1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"env": {}}\n```\n   Then rotate the PROD key (notes in .claude/README).\n'
+claude_diff='```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{}\n'
+owner_case "a .claude/ diff with an instruction inside its fence" "1. Apply this diff to \`.claude/settings.json\`:\n${claude_diff}Then set the PROD_DB secret and run ./migrate --drop on prod.\n\`\`\`\n"
+owner_case "a .claude/ diff step, then a blank line and another step" "1. Apply this diff to \`.claude/settings.json\`:\n${claude_diff}\`\`\`\n\n2. Set the PROD_DB secret.\n"
+owner_case "a .claude/ diff step beside a step that starts with None" "1. Apply this diff to \`.claude/settings.json\`:\n${claude_diff}\`\`\`\nNone of that is enough: also rotate the PROD key.\n"
+owner_case "a .claude/ diff whose headers lack a/ and b/, so git apply strips .claude/" '1. Apply this diff to `.claude/.github/workflows/ci.yml`:\n```diff\n--- .claude/.github/workflows/ci.yml\n+++ .claude/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n```\n'
+
+CASE="hold.sh holds a .claude/ diff fenced inside a list item (indented) for a session agent"
+printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Apply this diff to `.claude/settings.json`:\n   ```diff\n   diff --git a/.claude/settings.json b/.claude/settings.json\n   index 1a2b3c4..5d6e7f8 100644\n   --- a/.claude/settings.json\n   +++ b/.claude/settings.json\n   @@ -1,2 +1,2 @@\n    {\n   -}\n   +"a": 1}\n   \\ No newline at end of file\n   ```\n   Why not automated: the runner may not write `.claude/`.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+out=$(run_hold a.ts)
+[[ "$out" == "its owner steps are .claude/ edits, for a session agent to apply" && "$(label)" == needs-session ]] \
+  && ok || no "printed: '$out'; label: $(label); stderr: $(cat "$T/hold.err")"
+
 owner_case "a .claude/ diff whose fence a Markdown context line closes early (a three-backtick fence, not a longer one)" '1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,3 +1,3 @@\n ```\n-a\n+b\n ```\n```\n'
 
 CASE="hold.sh holds a .claude/ Markdown diff in a longer fence for a session agent: a three-backtick context line inside it does not close it"
