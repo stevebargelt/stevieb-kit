@@ -1,0 +1,7 @@
+name: Mutation
+on: workflow_dispatch
+jobs:
+  mutate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npx stryker run

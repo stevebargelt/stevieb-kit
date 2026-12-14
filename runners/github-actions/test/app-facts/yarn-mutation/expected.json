@@ -1,0 +1,48 @@
+{
+  "visibility": "PRIVATE",
+  "toolchain": {
+    "xcode": null,
+    "node": {
+      "version": {
+        "file": ".node-version"
+      },
+      "package_manager": "yarn",
+      "package_manager_version": null,
+      "install": "yarn install",
+      "cache": null
+    },
+    "go": null
+  },
+  "runner": {
+    "default": "ubuntu-latest",
+    "macos": null,
+    "macos_paths": "",
+    "macos_always": false,
+    "doctor": "ubuntu-latest"
+  },
+  "verify_skills": [
+    {
+      "name": "verify-web",
+      "path": ".claude/skills/verify-web/SKILL.md",
+      "skill_tool_can_load": false
+    }
+  ],
+  "hold_paths": "^\\.github/workflows/|(^|/)stryker\\.|^tools/mutation/",
+  "mutation": true,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": false,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [],
+  "notes": [
+    ".claude/skills/verify-web/SKILL.md sets disable-model-invocation: true, so the Skill tool cannot load it and runner agents will write `verify: not run`. Remove that line from its frontmatter on the default branch."
+  ]
+}
