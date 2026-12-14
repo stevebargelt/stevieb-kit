@@ -43,7 +43,9 @@ s = s.replace('            --issue "$ISSUE"\n', '            --issue "$ISSUE"\n 
 PY
 fails_with "$T/two" "job docs step 2 (Run the docs pass): a step holds a script of its own (it runs 2 commands)"
 
-for run in 'gh pr list' './a.sh \&\& ./b.sh' './a.sh | tee x' './a.sh > "$GITHUB_OUTPUT"' 'echo $(./a.sh)' 'python3 x.py' './a.sh; true'; do
+# shellcheck disable=SC2088 # the literal ~ is the case: a path outside any checkout
+for run in 'gh pr list' './a.sh \&\& ./b.sh' './a.sh | tee x' './a.sh > "$GITHUB_OUTPUT"' 'echo $(./a.sh)' 'python3 x.py' './a.sh; true' \
+           '/bin/sh -c ./a.sh' '/usr/bin/env python3 x.py' '$RUNNER_TEMP/bin/python3 x.py' '~/a.sh'; do
   CASE="a step with a script of its own fails: run: $(sed 's/\\//g' <<<"$run")"
   broken one; in_step "$T/one" "$run"
   fails_with "$T/one" "job docs step 3"
@@ -51,8 +53,37 @@ done
 
 CASE="a step with a script in another shell fails"
 broken shell
-sed -i.bak 's#      - run: ./scripts/report.sh#      - shell: python\n        run: ./scripts/report.py#' "$T/shell/called/agent-docs.yml"
+# replace <file> <from> <to>: <from> in <file>, once, becomes <to> (no sed: BSD sed reads no \n).
+replace() { python3 - "$@" <<'PY2'
+import sys
+p, a, b = sys.argv[1:]
+s = open(p).read()
+assert a in s, a
+open(p, "w").write(s.replace(a, b, 1))
+PY2
+}
+replace "$T/shell/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - shell: python\n        run: ./scripts/report.py'
 fails_with "$T/shell" "a step holds a script of its own (shell: python)"
+
+CASE="a job's defaults with a script in another shell fail"
+broken jobshell
+replace "$T/jobshell/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: python'
+fails_with "$T/jobshell" "job docs's defaults hold a script of their own (shell: python)"
+
+CASE="the workflow's defaults with a script in another shell fail"
+broken wfshell
+replace "$T/wfshell/called/agent-docs.yml" "permissions: {}" $'permissions: {}\n\ndefaults:\n  run:\n    shell: pwsh'
+fails_with "$T/wfshell" "the workflow's defaults hold a script of their own (shell: pwsh)"
+
+CASE="an action given a script as an input fails"
+broken ghscript
+replace "$T/ghscript/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - uses: actions/github-script@v7\n        with:\n          script: core.info(1)'
+fails_with "$T/ghscript" "a step holds a script of its own (with: script:)"
+
+CASE="a called workflow's source not named <name>.yml fails: the publish job would not publish it"
+broken yaml
+mv "$T/yaml/called/agent-docs.yml" "$T/yaml/called/agent-docs.yaml"
+fails_with "$T/yaml" "called/agent-docs.yaml: a called workflow's source is named <name>.yml"
 
 CASE="a called workflow's uses: on a branch fails, and so does the Kit's called workflow at main from a called workflow"
 broken branch
@@ -62,14 +93,15 @@ out=$(check "$T/branch"); rc=$?
 if (( rc == 1 )) && [[ "$out" == *"uses actions/checkout@main, not pinned"* && "$out" == *"uses stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@main, not pinned"* ]]; then ok; else no "exit $rc: $out"; fi
 
 CASE="a caller's uses: that only looks like the Kit's called workflow at main fails"
+missed=""
 for ref in stevebargelt/stevieb-kit-fork/.github/workflows/called-agent-docs.yml@main \
            stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@dev \
            stevebargelt/stevieb-kit/.github/workflows/agent-docs.yml@main; do
   broken look; sed -i.bak "s#    uses: .*#    uses: $ref#" "$T/look/callers/agent-docs.yml"
   out=$(check "$T/look"); rc=$?
-  (( rc == 1 )) && [[ "$out" == *"callers/agent-docs.yml: uses $ref, not pinned"* ]] || { no "$ref: exit $rc: $out"; continue 2; }
+  (( rc == 1 )) && [[ "$out" == *"callers/agent-docs.yml: uses $ref, not pinned"* ]] || missed+=" [$ref: exit $rc: $out]"
 done
-ok
+[[ -z "$missed" ]] && ok || no "$missed"
 
 CASE="a caller with a job of steps fails: a caller holds triggers, permissions and secrets only"
 broken steps
@@ -78,7 +110,7 @@ fails_with "$T/steps" "callers/agent-docs.yml: job extra is not a call to a work
 
 CASE="a caller in the Kit that differs from the caller the installer writes fails"
 broken differs
-sed -i.bak 's#  id-token: write#  id-token: write\n  contents: write#' "$T/differs/workflows/agent-docs.yml"
+replace "$T/differs/workflows/agent-docs.yml" "  id-token: write" $'  id-token: write\n  contents: write'
 fails_with "$T/differs" "workflows/agent-docs.yml: differs from the caller the installer writes (callers/agent-docs.yml)"
 
 CASE="a caller in the Kit the installer does not write fails"

@@ -7,8 +7,12 @@ prints one line per rule broken and exits 1, or prints what it read and exits 0:
 
   - a called workflow (DIR/*.yml under --called, default runners/github-actions/called) holds
     no script of its own: each step either uses an action or runs one command whose first word
-    is a path to a script, with no `;`, `&&`, `||`, pipe, redirect, `$(...)` or backquote, on one
-    line (a `\\` continuation is one line), and no `shell:` but bash or sh;
+    is a path to a script in a checkout (not an absolute path such as /bin/sh, and not an
+    interpreter such as env, bash or python3), with no `;`, `&&`, `||`, pipe, redirect, `$(...)`
+    or backquote, on one line (a `\\` continuation is one line); no `shell:` but bash or sh, on
+    the step or in the job's or the workflow's `defaults:`; and no action given a script as an
+    input (`with: script:`, as actions/github-script takes);
+  - a called workflow's source is named *.yml, the only files the publish job publishes;
   - every `uses:` in a called workflow is pinned to a tag or commit, with no exception;
   - every `uses:` in a caller (--callers, default runners/github-actions/callers: the callers
     the installer writes) is pinned too, but for the one exception, a caller's job running the
@@ -35,6 +39,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "templates", "agent-runner"))
 import holds  # noqa: E402  the staged-workflow policy's reading of a workflow and of `uses:`
 
 NOT_ONE_COMMAND = re.compile(r"[;&|<>`]|\$\(")
+INTERPRETER = re.compile(r"^(env|sh|bash|dash|zsh|ksh|fish|pwsh|powershell|python\d*(\.\d+)?|node|deno|bun|perl|ruby|php|osascript)$")
 
 
 def workflows(folder):
@@ -68,9 +73,17 @@ def script_of_its_own(run):
         first = shlex.split(joined[0])[0]
     except (ValueError, IndexError):
         return "its command cannot be read"
-    if "/" not in first:
-        return f"its command ({first}) is not a path to a script"
+    if "/" not in first or first.startswith(("/", "~")):
+        return f"its command ({first}) is not a path to a script in a checkout"
+    if INTERPRETER.match(os.path.basename(first)):
+        return f"its command ({first}) is an interpreter, not a script"
     return None
+
+
+def default_shell(holder):
+    """The `shell:` a workflow's or a job's `defaults: run:` sets, or None."""
+    run = ((holder.get("defaults") or {}) if isinstance(holder.get("defaults"), dict) else {}).get("run")
+    return run.get("shell") if isinstance(run, dict) else None
 
 
 def check_called(path):
@@ -79,15 +92,23 @@ def check_called(path):
     if data is None or not isinstance(data.get("jobs"), dict):
         return [f"{name}: cannot be read as a workflow"]
     out = []
+    if not path.endswith(".yml"):
+        out.append(f"{name}: a called workflow's source is named <name>.yml; the publish job publishes only those")
+    if default_shell(data) not in (None, "bash", "sh"):
+        out.append(f"{name}: the workflow's defaults hold a script of their own (shell: {default_shell(data)}); call a tested script instead")
     for job_id, job in data["jobs"].items():
         if not isinstance(job, dict):
             continue
+        if default_shell(job) not in (None, "bash", "sh"):
+            out.append(f"{name}: job {job_id}'s defaults hold a script of their own (shell: {default_shell(job)}); call a tested script instead")
         for n, step in enumerate(job.get("steps") or [], 1):
             if not isinstance(step, dict):
                 continue
             label = f"{name}: job {job_id} step {n} ({step.get('name') or step.get('uses') or 'run'})"
             if step.get("shell") not in (None, "bash", "sh"):
                 out.append(f"{label}: a step holds a script of its own (shell: {step['shell']}); call a tested script instead")
+            if isinstance(step.get("with"), dict) and "script" in step["with"]:
+                out.append(f"{label}: a step holds a script of its own (with: script:); call a tested script instead")
             if isinstance(step.get("run"), str):
                 why = script_of_its_own(step["run"])
                 if why:

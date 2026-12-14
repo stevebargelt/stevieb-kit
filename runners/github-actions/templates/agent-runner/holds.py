@@ -17,7 +17,8 @@ must wait for the owner, or nothing when none applies:
         other threshold lowered or removed, an assertion removed from a verify skill's journeys, or
         the review's own rules changed (.github/agent-runner/: this file and the scripts the
         review runs; the review workflow; the coding standards; in the Kit, the publishing of
-        its called workflows and the checks on their text).
+        its called workflows and the checks on their text, with this file's template and their
+        fixtures).
 
   holds.py staged-workflow --name <file name> --staged <file> [--installed <file>]
       the policy a workflow staged under .github/staged-workflows/ must pass to merge without the
@@ -157,6 +158,7 @@ ASSERTION = re.compile(r"\b(expect|assert\w*|toHave\w*|toBe\w*|toContain|toEqual
 REVIEW_RULES = re.compile(
     r"(^|/)\.github/agent-runner/|(^|/)agent-review\.ya?ml$|(^|/)docs/agents/coding-standards\.md$|(^|/)CODING_STANDARDS\.md$"
     r"|^runners/github-actions/bin/(publish-called|check-called|test-publish-called|test-check-called)$"
+    r"|^runners/github-actions/templates/agent-runner/holds\.py$|^runners/github-actions/test/called/"
     r"|^\.github/(staged-)?workflows/kit-publish-called\.ya?ml$")
 CONFIG = re.compile(r"(^|/)([^/]*\.(json|ya?ml|toml|ini|cfg|config\.[a-z]+|conf\.[a-z]+)|\.[a-z]+rc(\.[a-z]+)?|Makefile|[^/]*\.mk)$")
 
@@ -396,11 +398,6 @@ def secret_names(text, data):
     if inherits_secrets(data):
         names.add("secrets: inherit")
     return names
-
-
-def uses_lines(data):
-    """Every `uses:` in the workflow: each step's and each reusable workflow job's."""
-    return [ref for ref, _ in uses_refs(data)]
 
 
 def uses_refs(data):
