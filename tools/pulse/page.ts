@@ -38,6 +38,9 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   const sessIdle = state.sessions.filter((s) => s.state === 'idle');
   const subs = state.sessions.reduce((n, s) => n + s.subagents, 0);
   const items = state.items;
+  // Waits on a session agent, not the owner: a `session` item stuck only for that hold (a frozen promotion or red
+  // checks come first in stuckOf, and those are the owner's). renderDrawer has the same test.
+  const waitsOnSession = (i: (typeof items)[number]) => i.stage === 'session' && !!i.stuck?.why.startsWith('Held for a session agent');
   const from = nowMs - 24 * 3600_000;
   // state.runs reaches back 7 days for the timeline; the hero counts the last 24 hours.
   const ended = state.runs.filter((r) => r.state === 'done' && r.end !== null && Date.parse(r.end) >= from);
@@ -48,9 +51,9 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   // The item an agent run is on: one of the pull requests it runs on, else (a run on no PR) the issue whose title it carries.
   const itemOf = (r: PulseState['runs'][number]) => items.find((i) => i.repo === r.repo && (r.pr !== null ? i.prs.includes(r.pr) : i.title === r.title));
 
-  // Hero: the verdict, then four numbers. A session item waits on a session agent, not the owner: not stuck here.
+  // Hero: the verdict, then four numbers. An item that waits on a session agent, not the owner, is not stuck here.
   const stuck = items
-    .filter((i) => i.stuck && i.stage !== 'session')
+    .filter((i) => i.stuck && !waitsOnSession(i))
     .sort((a, b) => (a.stuck!.sev === b.stuck!.sev ? Date.parse(a.since) - Date.parse(b.since) : a.stuck!.sev === 'high' ? -1 : 1));
   const high = stuck.filter((i) => i.stuck!.sev === 'high').length;
   const inFlight = items.filter((i) => i.stage !== 'merged');
@@ -86,7 +89,7 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
     `<small>${finished} agent runs finished · ${runsWaiting.length} waiting</small>` +
     `<small class="spend">$${esc(spend.toFixed(2))} agent spend${unreported ? ` (${unreported} ${unreported === 1 ? 'run' : 'runs'} not reported)` : ''}</small></div></section>`;
 
-  // Needs you: every stuck item, high first, then the longest stuck.
+  // Needs you: every stuck item (but those waiting on a session agent), high first, then the longest stuck.
   const reading = '<p class="quiet">Reading the pipeline…</p>';
   const needs = !state.pipelineReady
     ? `<section id="needs"><h2>Needs you</h2>${reading}</section>`
@@ -118,7 +121,7 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
   const working = runsWorking.map(itemOf);
   const chip = (i: (typeof items)[number]) => {
     const cls = [
-      i.stuck && i.stage !== 'session' ? (i.stuck.sev === 'high' ? 'stuck' : 'warn') : '',
+      i.stuck && !waitsOnSession(i) ? (i.stuck.sev === 'high' ? 'stuck' : 'warn') : '',
       i.stage === 'merged' ? 'done' : '',
       i.blockedBy.length ? 'blocked' : '',
       working.includes(i) ? 'live' : '',
@@ -129,7 +132,7 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
       (i.pr === null ? '' : `\nPR #${i.pr}`) +
       (i.blockedBy.length ? `\nblocked by ${i.blockedBy.map((n) => `#${n}`).join(', ')}` : '') +
       (i.stage === 'merged' ? `\nmerged ${age} ago` : `\nin stage ${age}`) +
-      (i.stuck ? `\n${i.stage === 'session' ? '' : '⚠ '}${i.stuck.why}` : '');
+      (i.stuck ? `\n${waitsOnSession(i) ? '' : '⚠ '}${i.stuck.why}` : '');
     return `<span class="chip${cls.map((c) => ` ${c}`).join('')}" data-open="${esc(i.id)}" data-tip="${esc(tip)}"><b>#${esc(i.issue)}</b><span>${esc(age)}</span></span>`;
   };
   const projects = [...new Set(items.map((i) => i.project))].sort();
@@ -424,6 +427,8 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
   if (!d) return `${close}<h3>Not in the current reading</h3><p class="dim">${esc(id)} is not in what pulse read last: it may have finished or left the window.</p>`;
 
   type Item = Extract<ItemDetail, { kind: 'issue' }>['item'];
+  // As in renderBody: a `session` item stuck only for its hold waits on a session agent, not the owner.
+  const waitsOnSession = (i: Item) => i.stage === 'session' && !!i.stuck?.why.startsWith('Held for a session agent');
   const trail = (it: Item) => {
     const held = it.stuck && it.stage === 'owner' ? it.stuck.why.replace(/^Held for the owner:?\s*/, '') : '';
     const labels = [
@@ -434,7 +439,7 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
       it.stage === 'owner'
         ? `Held for you${held ? `: ${esc(held)}` : ''}`
         : it.stage === 'session'
-          ? esc(it.stuck?.why ?? 'Held for a session agent')
+          ? esc(waitsOnSession(it) ? it.stuck!.why : 'Held for a session agent')
           : it.stage === 'parked' ? 'Parked: <code>ready-for-human</code>' : 'Auto-merge',
       'Merged',
     ];
@@ -443,7 +448,7 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
     // Each step's time is the latest event that marks it.
     const MARK = ['labelled ready-for-agent', 'labelled agent-working', 'opened pull request', 'labelled agent-review', 'auto-merge', 'merged'];
     const when = (i: number) => [...it.events].reverse().find((e) => e.what.includes(MARK[i]))?.at;
-    const nowCls = it.stage === 'merged' ? 'done' : it.stuck && it.stage !== 'session' ? (it.stuck.sev === 'high' ? 'bad' : 'warn') : 'now';
+    const nowCls = it.stage === 'merged' ? 'done' : it.stuck && !waitsOnSession(it) ? (it.stuck.sev === 'high' ? 'bad' : 'warn') : 'now';
     return `<ol class="trail">${labels
       .map((l, i) => {
         const t = i < at ? when(i) : undefined;
@@ -459,7 +464,7 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
   if (d.kind === 'issue') {
     const it = d.item;
     const alert = it.stuck
-      ? `<div class="alert ${esc(it.stuck.sev)}"><b>${it.stage === 'session' ? 'Waits on a session agent' : it.stuck.sev === 'high' ? 'Stuck' : 'Needs you'}</b> · ${esc(it.stuck.why)}` +
+      ? `<div class="alert ${esc(it.stuck.sev)}"><b>${waitsOnSession(it) ? 'Waits on a session agent' : it.stuck.sev === 'high' ? 'Stuck' : 'Needs you'}</b> · ${esc(it.stuck.why)}` +
         `<div class="cmd"><code>${esc(it.stuck.fix)}</code><button type="button" data-copy="${esc(it.stuck.fix)}">Copy</button></div></div>`
       : '';
     const checks =

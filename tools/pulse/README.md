@@ -119,8 +119,10 @@ requests (an issue built before says `Back in the queue for 40m after a partial 
 run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
 runner's agent-promote.yml files when a dev proof fails, so prod stays on its last promoted commit) is stuck
 (med) at once, in any stage before `merged`. A `session` item carries `Held for a session agent: <reason>` (the
-reason from the pull request's body) the same way, but it waits on a session agent, not the owner: the page
-keeps it out of the verdict and Needs you, and shows it in its own column. The thresholds are
+reason from the pull request's body's `Held for a session agent: … A session agent …` line, else what the label
+means: `its owner steps are .claude/ edits, for a session agent to apply`) the same way, but it waits on a session
+agent, not the owner: the page keeps it out of the verdict and Needs you, and shows it in its own column. A frozen
+promotion or red checks on a `session` item come first and are the owner's, in Needs you as usual. The thresholds are
 `STUCK_AFTER_MS` in `pipeline.ts`; each stuck item carries the `gh` command that unsticks it.
 
 **This machine's sessions**, from transcripts (not processes), every 10 s, reading only what was appended:
@@ -329,8 +331,8 @@ history entry, so Back does not reopen it). Each 10 s refresh fetches it again a
 no longer in the reading shows "Not in the current reading"; when pulse does not answer, the drawer says so.
 
 - **Issue** (a pipeline item): links to the issue and its PR; when stuck, a red (`high`) or amber (`med`)
-  alert with why and the `fix` command with Copy (a `session` item's alert says "Waits on a session agent", not
-  "Needs you"); **Path to merge**, a stepper from `ready-for-agent` to Merged (done steps green with their time
+  alert with why and the `fix` command with Copy (a `session` item held only for its session agent says "Waits on
+  a session agent", not "Needs you"); **Path to merge**, a stepper from `ready-for-agent` to Merged (done steps green with their time
   from `events`, the current one "for 2h 10m", red when stuck `high`, amber `med`, green when merged; a
   `session` item's step is "Held for a session agent: <reason>", not amber); **Checks on PR #p** (✓ ✕ ● ○, the word in the tooltip, each
   with its duration, a failing one in red); **Agent runs for #n**, the last 5, each opening its own drawer.

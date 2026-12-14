@@ -430,6 +430,21 @@ describe('renderDrawer with pulse --sample', () => {
     expect(draw('example/cedar-api#25')).toContain('<li class="failed"><span class="icon" data-tip="failed">✕</span><span class="name">test (node 20)</span>');
   });
 
+  it('keeps a needs-session item in Needs you, amber, when a frozen promotion is why it is stuck (#206)', () => {
+    const frozen = {
+      id: 'owner/acorn#121', project: 'acorn', repo: 'owner/acorn', issue: 121, title: 'Format on save hook', pr: 60, prs: [60],
+      stage: 'session' as const, since: '2026-01-02T11:58:00Z', blockedBy: [], checks: 'green' as const, failing: [], events: [],
+      stuck: { sev: 'med' as const, why: 'Promotion frozen: a dev proof failed, so prod stays on its last promoted commit', fix: 'gh issue view 121 --repo owner/acorn --web' },
+    };
+    const s = makeState({ sample: false, ready: true, pipelineReady: true, repoCount: 1, repos: [], rateRemaining: null, errors: [], runs: [], sessions: [], items: [frozen], merged7d: [] }, now);
+    const html = renderBody(s, now.getTime());
+    const needs = html.slice(html.indexOf('<section id="needs">'), html.indexOf('<section id="pipeline">'));
+    expect(needs).toContain('<h2>Needs you <span class="count">1</span></h2>');
+    expect(html).toContain('<span class="chip warn" data-open="owner/acorn#121"');
+    const drawer = renderDrawer(frozen.id, { kind: 'issue', item: frozen, checkRuns: [], runs: [] }, now.getTime());
+    expect(drawer).toContain('<div class="alert med"><b>Needs you</b> · Promotion frozen');
+  });
+
   it('shows a needs-session item as waiting on a session agent, with the reason, not as needing the owner (#206)', () => {
     const html = draw('example/cedar-api#26');
     expect(html).toContain('<div class="alert med"><b>Waits on a session agent</b> · Held for a session agent: its owner steps are .claude/ edits, for a session agent to apply');

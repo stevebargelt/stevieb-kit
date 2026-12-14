@@ -194,11 +194,18 @@ describe('stuck', () => {
     expect(held('Closes #39')).toMatchObject({ sev: 'med', why: 'Held for the owner' });
   });
 
-  it('session, with the reason agent-review.yml wrote, else a plain hold (#206)', () => {
-    const body = 'Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for a session agent: its owner steps are .claude/ edits, for a session agent to apply. A session agent applies the .claude/ steps, then merges it.\n';
+  it('session, with the reason agent-review.yml wrote, else what the label means (#206)', () => {
+    const body = 'Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for a session agent: it needs a hook. A session agent applies the .claude/ steps, then merges it.\n';
     const held = (b: string) => item({ pr: pull({ body: b, labels: labels('needs-session') }) })!.stuck;
-    expect(held(body)).toEqual({ sev: 'med', why: 'Held for a session agent: its owner steps are .claude/ edits, for a session agent to apply', fix: 'gh pr view 52 --repo owner/acorn --web' });
-    expect(held('Closes #39')).toMatchObject({ sev: 'med', why: 'Held for a session agent' });
+    expect(held(body)).toEqual({ sev: 'med', why: 'Held for a session agent: it needs a hook', fix: 'gh pr view 52 --repo owner/acorn --web' });
+    // agent-review leaves a body whose Owner section lists the .claude/ steps as it was: the label says why.
+    const steps = 'Closes #39\n\n## 🙋 Owner: do this before merging\n1. Apply this diff to `.claude/settings.json`:\n';
+    expect(held(steps)).toMatchObject({ sev: 'med', why: 'Held for a session agent: its owner steps are .claude/ edits, for a session agent to apply' });
+  });
+
+  it('session, but a frozen promotion comes first: that is the owner’s (#206)', () => {
+    const frozen = item({ issue: issue({ labels: labels('promotion-frozen') }), pr: pull({ labels: labels('needs-session') }) })!;
+    expect(frozen).toMatchObject({ stage: 'session', stuck: { why: expect.stringMatching(/^Promotion frozen/) } });
   });
 
   it('parked', () => {
