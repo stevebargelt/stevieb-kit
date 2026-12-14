@@ -29,6 +29,14 @@
 set -euo pipefail
 # The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# A grep that finds nothing (status 1) is an answer; one that fails (status 2: a bad
+# pattern, a missing file) is not. Never `|| true` where nothing found means nothing to
+# hold: a failure would read as nothing to hold, and the change would merge unchecked.
+found() { grep "$@" || (( $? == 1 )); }
+# The folder of each file in $2 matching the pattern $1, "." for one at the top: the
+# Terraform roots it touches. Plain awk, the same under GNU and BSD tools (GNU sed's
+# `t; s#…#` is refused by macOS's sed, the Kit's issue #195).
+tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
 # gh_file <branch> <path> <file>: writes GitHub's copy of the path on that branch to the file.
 # Returns 2 when the branch has no such file (404), 1 when it could not be read.
 gh_file() {
@@ -51,8 +59,9 @@ gh_file() {
 plan_roots() {
   local files=$1 tf_dirs modules=false root name out lock now
   rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
-  tf_dirs=$(grep -E '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' <<<"$files" \
-    | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
+  # Roots that cannot be worked out return 1, and hold: an empty list would plan nothing and hold nothing.
+  tf_dirs=$(tf_dirs_of '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' "$files") || return 1
+  tf_file_dirs=$(tf_dirs_of '\.tf$' "$files") || return 1
   grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
   if [[ -n "${TF_PLANS:-}" ]]; then
     now=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null) || now=""
@@ -80,8 +89,9 @@ plan_roots() {
 }
 # `review-hold.sh plan` (the plan job): only the plans, into RUNNER_TEMP/plans, and no holds.
 if [[ "${1:-}" == plan ]]; then
-  plan_roots "$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')"
-  exit 0
+  plan_files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+  plan_roots "$plan_files"
+  exit
 fi
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
@@ -93,7 +103,8 @@ awk 'tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/
      on && seen && /^[[:space:]]*$/ {on=0}
      on && /[^[:space:]]/ {seen=1}
      on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on' <<<"$body" \
-  | grep -viE '^\W*(nothing|none)\b' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" || true
+  | found -viE '^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" \
+  || { echo "its owner steps could not be read"; exit 0; }
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
@@ -118,19 +129,22 @@ printf '%s\n' "$automerge_hold" > "$RUNNER_TEMP/rule-hold.txt"
 # A staged workflow's own step ("Read the staged workflow in the diff, then merge.") is no
 # owner step: the staged-workflow policy below reads the workflow in the owner's place. Only a
 # line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
-grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" || true
-! grep -qE '\w' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
+found -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" \
+  || { echo "its owner steps could not be read"; exit 0; }
+! grep -qE '[[:alnum:]_]' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
 ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
 # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
 # a large pull request's iOS or held files past that would get through.
 files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
-held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
+# All of grep's output is read (no head): head closing early would kill grep with SIGPIPE.
+held=$(found -E "$HOLD_PATHS" <<<"$files" | awk 'NR <= 5') \
+  || { echo "its held paths could not be checked, so nothing checked what it changes"; exit 0; }
 [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
 # Staged workflows (the Kit's issue #139): the policy (holds.py staged-workflow, from the base
 # branch) stands in for the owner's read. Each staged file on the branch is read against the
 # copy it replaces on the base branch: no new secret, no wider permissions, no risky trigger,
 # every action pinned, no agent workflow. A file it cannot read holds.
-staged=$(grep -E '^\.github/staged-workflows/' <<<"$files" || true)
+staged=$(found -E '^\.github/staged-workflows/' <<<"$files")
 if [[ -n "$staged" ]]; then
   policy=""
   while IFS= read -r f; do
@@ -146,7 +160,8 @@ if [[ -n "$staged" ]]; then
     policy+=$(python3 "$here/holds.py" staged-workflow --name "$name" --staged "$RUNNER_TEMP/staged.yml" --installed "$installed" 2>/dev/null \
       || echo "the staged-workflow policy could not run on $name")$'\n'
   done <<<"$staged"
-  policy=$(grep . <<<"$policy" | head -3 | paste -sd ';' - | sed 's/;/; /g' || true)
+  policy=$(found . <<<"$policy" | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
+    || { echo "the staged-workflow policy's findings could not be read"; exit 0; }
   [[ -z "$policy" ]] || { echo "$policy"; exit 0; }
 fi
 # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
@@ -161,9 +176,15 @@ fi
 evidence=$(awk '/^[[:space:]]*(```|~~~)/ {fence = !fence} h = (!fence && /^#+([[:space:]]|$)/) {match($0, /^#+/); d = RLENGTH}
                 h && tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; level=d; next}
                 h && d <= level {on=0} on' <<<"$body")
-# The last grep reads all its input (no -q): under pipefail, an early exit would kill the grep
-# before it with SIGPIPE on a long file list, fail the test and let the change through.
-if [[ -n "${MACOS_PATHS:-}" ]] && grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' >/dev/null \
+# The iOS files are read in full (no -q, no head): under pipefail, an early exit would kill the
+# grep before it with SIGPIPE. A grep that fails (an unreadable MACOS_PATHS) holds: read as "no
+# iOS change", an unverified one would merge.
+ios_files=""
+if [[ -n "${MACOS_PATHS:-}" ]]; then
+  ios_files=$(found -E "$MACOS_PATHS" <<<"$files" | found -vE '\.(ya?ml|json|md)$') \
+    || { echo "its iOS paths could not be checked, so nothing checked it was verified on a simulator"; exit 0; }
+fi
+if [[ -n "$ios_files" ]] \
   && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
   echo "iOS change not verified on a simulator"; exit 0
 fi
@@ -176,7 +197,8 @@ if ! gh pr diff "$PR" --repo "$REPO" > "$RUNNER_TEMP/pr.diff" 2>/dev/null; then
     "repos/$REPO/compare/$(jq -rn --arg b "$BASE" --arg h "$HEAD_REF" '"\($b | @uri)...\($h | @uri)"')" > "$RUNNER_TEMP/pr.diff" 2>/dev/null \
     || { echo "its diff could not be read, so nothing checked it"; exit 0; }
 fi
-plan_roots "$files"
+no_roots="its Terraform roots could not be worked out, so nothing planned what it changes"
+plan_roots "$files" || { echo "$no_roots"; exit 0; }
 # Terraform in a folder that is neither a root the installer found (a root added since)
 # nor a module is never planned, so it holds as a plan that could not run. So does a
 # module change in an app with no root to plan it.
@@ -185,8 +207,8 @@ while IFS= read -r d; do
   if [[ "$d" =~ (^|/)modules(/|$) ]]; then [[ -n "${TF_ROOTS// /}" ]] && continue
   else grep -qxF "$d" <<<"$(tr ' ' '\n' <<<"${TF_ROOTS:-}")" && continue; fi
   : > "$RUNNER_TEMP/plans/${d//\//_}.failed"
-done < <(grep -E '\.tf$' <<<"$files" | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u || true)
-reason=$(python3 "$here/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | head -3 | paste -sd ';' - | sed 's/;/; /g') \
+done <<<"$tf_file_dirs"
+reason=$(python3 "$here/holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
   || { echo "its hold rules could not run"; exit 0; }
 [[ -z "$reason" ]] || { echo "$reason"; exit 0; }
 # The review's large fixes merge only when their second review passed. That review's own

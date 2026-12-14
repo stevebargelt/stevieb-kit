@@ -245,14 +245,18 @@ def facts(root, visibility=None, variables=None):
     for s in c.files:
         if not re.fullmatch(r"\.claude/skills/verify-[^/]+/SKILL\.md", s):
             continue
-        lines = c.read(s).splitlines()
+        # Read as the installer reads it: line by line (c.read's text mode turns a CRLF into \n),
+        # only the frontmatter, and the value any YAML true (true, True, TRUE), bare or quoted,
+        # with an optional comment (YAML's # needs whitespace before it, so true#x is a string).
+        lines = c.read(s).split("\n")
         front = []
-        if lines and lines[0] == "---":
+        if lines[0] == "---":
             for l in lines[1:]:
                 if l == "---":
                     break
                 front.append(l)
-        hidden = any(re.fullmatch(r"disable-model-invocation:\s*true\s*", l) for l in front)
+        hidden = any(re.fullmatch(r"""disable-model-invocation:\s*(true|True|TRUE|"(true|True|TRUE)"|'(true|True|TRUE)')\s*(\s#.*)?""", l)
+                     for l in front)
         skills.append({"name": s[len(".claude/skills/"):-len("/SKILL.md")], "path": s, "skill_tool_can_load": not hidden})
         if hidden:
             notes.append(f"{s} sets disable-model-invocation: true, so the Skill tool cannot load it and runner agents will write `verify: not run`. Remove that line from its frontmatter on the default branch.")

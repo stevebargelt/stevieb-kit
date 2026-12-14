@@ -250,6 +250,11 @@ if (( ! UPDATE )); then
     grep -qiF 'load it with the Skill tool' <<<"$agent" || bad+=" agent.yml does not load the skill with the Skill tool;"
     grep -qiF 'load it with the Skill tool' <<<"$first" || bad+=" agent-review.yml's first review does not load the skill with the Skill tool;"
     grep -qiF 'load it with the Skill tool' <<<"$second" || bad+=" agent-review.yml's second review does not load the skill with the Skill tool;"
+    # With no SKILL.md fallback, each of those runs must also be allowed the Skill tool.
+    allows_skill='--allowedTools "([^"]*,)?Skill(,[^"]*)?"'
+    grep -qE -- "$allows_skill" <<<"$agent" || bad+=" agent.yml does not allow the Skill tool;"
+    grep -qE -- "$allows_skill" <<<"$first" || bad+=" agent-review.yml's first review does not allow the Skill tool;"
+    grep -qE -- "$allows_skill" <<<"$second" || bad+=" agent-review.yml's second review does not allow the Skill tool;"
     for wf in agent.yml agent-review.yml; do
       body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
       grep -qF 'read its SKILL.md' <<<"$body" && bad+=" $wf still falls back to reading SKILL.md;"
@@ -349,20 +354,36 @@ if (( ! UPDATE )); then
 fi
 
 # A verify skill with disable-model-invocation: true is one the Skill tool cannot load, so the
-# dry run names it in a note. The node fixture's skill gets the flag in a second commit.
+# dry run names it in a note. Each case commits its own SKILL.md to the node fixture, and the
+# fixture's own skill is put back afterwards, so no later test sees the flag.
 if (( ! UPDATE )); then
   skill_md="$T/code/node/.claude/skills/verify-node/SKILL.md"
   note='note: .claude/skills/verify-node/SKILL.md sets disable-model-invocation: true'
+  hidden_dry_run() { # SKILL.md content -> the dry run's output (the content is committed first)
+    printf '%b' "$1" > "$skill_md" \
+      && (cd "$T/code/node" && git commit -qam "case" && git push -q origin main) \
+      && PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run 2>&1
+  }
   if grep -qF "$note" "$GOLDEN/node.txt"; then
     echo "FAIL  hidden verify skill: the node golden file already has the note"; FAILED=1
-  elif ! { sed -i.bak '2i\
-disable-model-invocation: true' "$skill_md" && rm -f "$skill_md.bak" \
-         && (cd "$T/code/node" && git commit -qam hide && git push -q origin main); }; then
-    echo "FAIL  hidden verify skill: could not commit the flag to the node fixture"; FAILED=1
-  elif PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run 2>&1 | grep -qF "$note"; then
-    echo "ok    hidden verify skill: the dry run names a skill the Skill tool cannot load"
   else
-    echo "FAIL  hidden verify skill: the dry run does not name a skill with disable-model-invocation: true"; FAILED=1
+    cp "$skill_md" "$T/verify-node-SKILL.md"
+    # Each case: want (note | none), its name, its SKILL.md (printf %b escapes).
+    while IFS='|' read -r want name content; do
+      if out="$(hidden_dry_run "$content")"; then
+        if grep -qF "$note" <<<"$out"; then got=note; else got=none; fi
+        if [[ $got == "$want" ]]; then
+          echo "ok    hidden verify skill: $name gives $want"
+        else
+          echo "FAIL  hidden verify skill: $name gives $got, not $want"; FAILED=1
+        fi
+      else
+        echo "FAIL  hidden verify skill: $name: the dry run failed"; FAILED=1
+      fi
+    done < "$RUNNER_DIR/test/hidden-skill-cases.txt" # bin/test-app-facts runs the same cases through app facts
+    cp "$T/verify-node-SKILL.md" "$skill_md" \
+      && (cd "$T/code/node" && git commit -qam restore && git push -q origin main) \
+      || { echo "FAIL  hidden verify skill: could not put the node fixture's skill back"; FAILED=1; }
   fi
 fi
 
@@ -1206,6 +1227,10 @@ fi
 # rendered into the golden files (bin/test-update-branch, Kit #130).
 if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
+fi
+
+if (( ! UPDATE )); then
+  "$RUNNER_DIR/bin/test-dependencies" || FAILED=1
 fi
 
 # macOS for all of an app's agent work, where the app opts in with AGENT_RUNNER=macos (Kit #133):

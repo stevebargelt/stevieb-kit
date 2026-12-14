@@ -483,6 +483,14 @@ CASE="the iOS hold lets a change with a passing iOS verify line auto-merge"
 reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- **verify:** iOS Home: passed, list shows \"Item one\" (home.png)")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
+CASE="the iOS hold holds, saying so, when its iOS paths cannot be read (a grep that fails is not a grep that found nothing)"
+reason=$(ios_hold '(' ios/App/Home.swift "${EV}- tests pass")
+[[ "$reason" == "its iOS paths could not be checked, so nothing checked it was verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="the iOS hold does not hold a change outside its iOS paths"
+reason=$(ios_hold "$IOS_PATHS" $'src/app.ts\nios/App/Info.json' "${EV}- tests pass")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
 CASE="the iOS hold reads a passing line in a numbered list"
 reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}1. verify: iOS Home: passed, list shows \"Item one\"")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
@@ -680,5 +688,43 @@ enforce "no Standards/Spec sections" '{"autoMergeRequest": null, "isDraft": fals
 grep -q '^Auto-merge after review: the review skipped the code-review skill (no Standards/Spec sections); it changes ' "$T/summary" \
   && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
+
+# --- pick's condition: which pull request events start a review ---
+# The `if:` of the pick job, read as text (the template's @@...@@ slots are not YAML), joined to one line.
+awk '/^  pick:$/ {p=1; next} p && /^    if: >-$/ {on=1; next} on && !/^      / {exit} on' \
+  "$HOME_REPO/templates/agent-runner/agent-review.yml" | tr -s ' \n' ' ' > "$T/pick-if.txt"
+# picks <event json>: prints true when the condition starts a review for that event. Evaluates the
+# expression's subset (&&, ||, ==, !=, 'strings', github.* and vars.* paths) as Ruby.
+picks() {
+  ruby -rjson -e 'ctx = JSON.parse(ARGV[1]); ctx["github"]["repository"] ||= "o/r"
+    expr = File.read(ARGV[0]).gsub(/\b(github|vars)((?:\.[A-Za-z_]\w*)+)/) { "ctx.dig(#{([$1] + $2.split(".").drop(1)).map(&:inspect).join(", ")})" }
+    print(eval(expr) ? "true" : "false")' "$T/pick-if.txt" "$1"
+}
+# event <action> <draft> <author> [label] [paused]: a pull_request event on a branch of o/r.
+event() {
+  printf '{"vars": {"AGENT_PAUSED": "%s"}, "github": {"repository": "o/r", "event": {"action": "%s", "label": {"name": "%s"},
+    "pull_request": {"state": "open", "draft": %s, "user": {"login": "%s"}, "head": {"repo": {"full_name": "o/r"}}}}}}' \
+    "${5:-}" "$1" "${4:-}" "$2" "$3"
+}
+: > "$T/step.log"; : > "$T/gh.log"
+[[ -s "$T/pick-if.txt" ]] || no "could not find pick's if: in agent-review.yml"
+
+CASE="agent-review reviews a draft pull request claude[bot] opens"
+[[ "$(picks "$(event opened true 'claude[bot]')")" == true ]] && ok || no "skipped: $(cat "$T/pick-if.txt")"
+
+# #157: a review whose pull request merged under it opened its fixes as a ready pull request (#154), never reviewed.
+CASE="agent-review reviews a ready pull request claude[bot] opens (a review's follow-up)"
+[[ "$(picks "$(event opened false 'claude[bot]')")" == true ]] && ok || no "skipped: $(cat "$T/pick-if.txt")"
+
+CASE="agent-review does not review a pull request a person opens"
+[[ "$(picks "$(event opened false someone)")" == false && "$(picks "$(event opened true someone)")" == false ]] \
+  && ok || no "reviewed: $(cat "$T/pick-if.txt")"
+
+CASE="agent-review reviews any pull request given the agent-review label"
+[[ "$(picks "$(event labeled false someone agent-review)")" == true && "$(picks "$(event labeled false someone bug)")" == false ]] \
+  && ok || no "$(cat "$T/pick-if.txt")"
+
+CASE="agent-review reviews nothing while AGENT_PAUSED is true"
+[[ "$(picks "$(event opened false 'claude[bot]' '' true)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
 
 exit $FAILED

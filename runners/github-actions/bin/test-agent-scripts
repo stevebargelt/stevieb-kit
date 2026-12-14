@@ -355,7 +355,7 @@ check "refresh: a failed git archive fails the copy step, whatever tar makes of 
 
 missing=""
 # Every script a rendered step calls, and pick-runner.sh, which agent-gate.sh calls beside it.
-for f in $({ grep -ohE 'agent-runner/[a-z-]+\.sh' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; } | sort -u); do
+for f in $({ grep -ohE 'agent-runner/[a-z-]+\.sh' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; } | sort -u); do
   { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
     || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" \
     || { [[ "$f" == review-*.sh ]] && grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install' "$RUNNER_DIR/bin/install-agent-action"; }; } \
@@ -365,7 +365,7 @@ code=0; [[ -z "$missing" ]]
 check "wiring: the installer copies every script a rendered step calls, and those they call${missing:+ (missing:$missing)}"
 
 missing=""
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh dependencies.sh agent-result.sh mention-not-run.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
   [[ -x "$TEMPLATES/$f" ]] || missing+=" $f"
 done
