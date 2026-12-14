@@ -209,7 +209,7 @@ jobs:
     runs-on: ${{ needs.gate.outputs.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
 
@@ -221,7 +221,7 @@ jobs:
       # Every Bash command is allowed: Bash(node:*) alone already runs arbitrary code,
       # and the runner is thrown away after the run. A narrow list only made runs fail.
       - id: claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           CHECKS_TOKEN: ${{ github.token }}
         with:
@@ -341,7 +341,7 @@ jobs:
 
       # What the verify skill captured in the real app (screenshots, logs), which the pull
       # request's Evidence names.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: agent-evidence-${{ needs.gate.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}
