@@ -690,10 +690,10 @@ jobs:
           # pattern, a missing file) is not. Never `|| true` where nothing found means nothing to
           # hold: a failure would read as nothing to hold, and the change would merge unchecked.
           found() { grep "$@" || (( $? == 1 )); }
-          # The folder of each changed file matching the pattern, "." for one at the top: the
+          # The folder of each file in $2 matching the pattern $1, "." for one at the top: the
           # Terraform roots it touches. Plain awk, the same under GNU and BSD tools (GNU sed's
           # `t; s#…#` is refused by macOS's sed, the Kit's issue #195).
-          tf_dirs_of() { found -E "$1" <<<"$files" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
+          tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
           # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
           # It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
@@ -793,8 +793,8 @@ jobs:
           rm -rf "$RUNNER_TEMP/plans" "$RUNNER_TEMP/tf"; mkdir -p "$RUNNER_TEMP/plans"
           # Roots that cannot be worked out hold: an empty list would plan nothing and hold nothing.
           no_roots="its Terraform roots could not be worked out, so nothing planned what it changes"
-          tf_dirs=$(tf_dirs_of '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$') || { echo "$no_roots"; exit 0; }
-          tf_file_dirs=$(tf_dirs_of '\.tf$') || { echo "$no_roots"; exit 0; }
+          tf_dirs=$(tf_dirs_of '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' "$files") || { echo "$no_roots"; exit 0; }
+          tf_file_dirs=$(tf_dirs_of '\.tf$' "$files") || { echo "$no_roots"; exit 0; }
           modules=false; grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
           for root in ${TF_ROOTS:-}; do
             [[ "$modules" == true ]] || grep -qxF "$root" <<<"$tf_dirs" || continue
