@@ -784,7 +784,7 @@ step_run() {
 }
 # The scripts as review-rules.sh puts them: side by side, each running its siblings and holds.py.
 cp "$TPL/review-no-merge.sh" "$TPL/review-enforce.sh" "$TPL/review-hold.sh" "$T/rt/"; cp "$TPL/review-skill.sh" "$T/review-skill.sh"
-step_run "Merge when nothing holds" > "$T/merge.sh"
+cp "$TPL/review-merge.sh" "$T/merge.sh"
 # guard <command>: the hook's exit code for that Bash command (2 refuses it).
 guard() { jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$T/rt/review-no-merge.sh" 2>/dev/null; echo $?; }
 
@@ -845,12 +845,17 @@ merges=$(grep -cE 'gh pr merge [^ ]* *--auto|--auto --squash' <<<"$prompts" || t
 [[ "$hooks" == 2 && "$actions" == 2 && "$merges" == 0 ]] && ok || no "steps with the hook: $hooks of $actions; prompts telling it to merge: $merges"
 
 CASE="the only auto-merge in agent-review is the workflow's own step, after the holds are enforced"
-auto=$(grep -nE 'gh pr merge .*--auto( |$)' "$REVIEW" | grep -v -- '--disable-auto' || true)
+auto=$(cat "$REVIEW" "$TPL"/review-*.sh | grep -E 'gh pr merge .*--auto( |$)' | grep -v -- '--disable-auto' || true)
+script_auto=$(grep -E 'gh pr merge .*--auto( |$)' "$TPL/review-merge.sh" | grep -v -- '--disable-auto' || true)
 enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
 merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
-[[ $(grep -c . <<<"$auto") == 1 && "$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
-   && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at && ${auto%%:*} -gt merge_at ]] \
-  && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
+merge_step=$(awk '/^      - name: Merge when nothing holds$/ {on=1; print; next} on && /^      - |^@@/ {exit} on' "$REVIEW")
+[[ $(grep -c . <<<"$auto") == 1 && "$script_auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
+   && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at ]] \
+  && grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"' <<<"$merge_step" \
+  && grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' <<<"$merge_step" \
+  && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}" <<<"$merge_step" \
+  && grep -qw review-merge.sh "$TPL/review-rules.sh" && ok || no "auto-merge lines: $auto"$'\n'"step: $merge_step"
 
 # A pull request in memory: gh stub over $M (state, draft, reviews, what was posted).
 # Its contents API is the stand-in above with no origin: every base file is a 404 (the old rule).

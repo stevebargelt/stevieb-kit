@@ -81,22 +81,17 @@ jobs:
       # Runner: MACOS_RUNNER for work that touches MACOS_PATHS, else ubuntu-latest; empty MACOS_RUNNER means always Linux (the Kit's docs/adr/0002).
       MACOS_RUNNER: '@@MACOS_RUNNER@@'
       MACOS_PATHS: '@@MACOS_PATHS@@'
+      MACOS_ALWAYS: '@@MACOS_ALWAYS_ON@@'
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
       - id: pick
         run: |
           set -euo pipefail
-          # The runner: macOS only when the pull request changes the iOS app's paths.
-          runner=ubuntu-latest
-          if [[ -n "$MACOS_RUNNER" ]]; then
-            if files=$(gh pr diff "$PR" --repo "$REPO" --name-only 2>/dev/null); then
-              # Only source changes there: a generated spec or config file (yaml, json, md) under
-              # the iOS paths needs no Xcode (meatgeekv2 #739, #722: an hour of macOS, no xcodebuild).
-              grep -E "$MACOS_PATHS" <<<"$files" | grep -vE '\.(ya?ml|json|md)$' | grep -q . && runner=$MACOS_RUNNER || true
-            else
-              runner=$MACOS_RUNNER   # the diff is too large to list: assume iOS
-            fi
-          fi
-          @@MACOS_ALWAYS@@
+          runner=$(.github/agent-runner/pick-runner.sh pr "$PR")
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "Runner for #$PR: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -375,11 +370,20 @@ jobs:
               sys.exit(1)
 
 @@AGENT_RAN ${{ github.event.pull_request.number }}@@
+      - name: The runner's scripts after the agent
+        if: always() && steps.ran.outputs.cause != 'ran'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/not-reviewed.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$RUNNER_TEMP/after-agent/not-reviewed.sh"
       # Nothing was reviewed: the run fails, so the pull request never looks reviewed, and says on
-      # it why and what happens next. A branch made before a runner update changed this workflow on
-      # the default branch runs the older copy, which the action refuses (Kit #103): agent-update-branch
-      # merges the default branch in and adds agent-review, which runs this again from the new copy.
-      # Once per head commit: the same head skipping again means the update did not land.
+      # it why and what happens next (not-reviewed.sh). A branch made before a runner update
+      # changed this workflow on the default branch runs the older copy, which the action refuses
+      # (Kit #103): agent-update-branch merges the default branch in and adds agent-review, which
+      # runs this again from the new copy.
       - name: Fail when Claude did not review
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
@@ -389,38 +393,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
-        run: |
-          set -euo pipefail
-          why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
-          # The cause is in the marker: only an earlier skip for being behind caps the dispatch.
-          marker="<!-- agent-review-skipped ${CAUSE:-unknown} $HEAD_SHA -->"
-          {
-            echo "$marker"
-            echo "## Not reviewed"; echo
-            echo "This review run reviewed nothing: $why ($RUN_URL)"; echo
-            case "$CAUSE" in
-              behind)
-                tried=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[].body' | grep -cF "$marker" || true)
-                mergeable=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable || echo UNKNOWN)
-                if (( tried > 0 )); then
-                  echo "Its branch was already sent for an update at this commit, and the review skipped again. Merge \`$DEFAULT_BRANCH\` into this branch yourself (\`gh pr update-branch $PR\`), then add the \`agent-review\` label."
-                elif gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR" -f review=true; then
-                  echo "An agent is merging \`$DEFAULT_BRANCH\` into this branch ($UPDATE_URL), and then adds the \`agent-review\` label to review it again. Nothing to do unless that run comments here that it could not."
-                  if [[ "$mergeable" == CONFLICTING ]]; then
-                    echo; echo "This branch conflicts with \`$DEFAULT_BRANCH\`, so the agent has to resolve the conflicts first. If it cannot, it says so here: then resolve them yourself and add the \`agent-review\` label."
-                  fi
-                else
-                  echo "The branch update could not be started. Merge \`$DEFAULT_BRANCH\` into this branch (\`gh pr update-branch $PR\`, or resolve its conflicts), then add the \`agent-review\` label."
-                fi ;;
-              changes-workflow)
-                echo "Stage the workflow change as the whole file under \`.github/staged-workflows/\` instead (the merge installs it), then add the \`agent-review\` label." ;;
-              *)
-                echo "Add the \`agent-review\` label to run it again. If it ends the same way, read the run's log." ;;
-            esac
-          } > "$RUNNER_TEMP/not-reviewed.md"
-          gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/not-reviewed.md"
-          echo "::error title=Not reviewed::$why"
-          exit 1
+        run: bash "$RUNNER_TEMP/after-agent/not-reviewed.sh"
 
 @@REDACT@@
 @@TRANSCRIPT ${{ github.event.pull_request.number }}-review@@
@@ -664,40 +637,14 @@ jobs:
           REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
 
-      # The only merge: auto-merge on the head the holds were read on, so the pull request merges
-      # itself when the required checks pass (at once when they already have). It runs with the
-      # Claude App's token, exchanged for this run's OIDC token as the action does, because only an
-      # App token's merge starts main's CI, the deploy and the release job; the built-in token's
-      # would start none. The token is revoked when the step ends. A failure is the owner's to finish.
       - name: Merge when nothing holds
         # Each reviewer's environment check is read by the runner here, not by a shell a reviewer could have changed.
         if: ${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}
         env:
           HEAD_SHA: ${{ steps.enforce.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          # Never without the first review's own word that it is clean, whatever handed this step a head.
-          if [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
-            echo "::error title=Not merged::#$PR has no clean file from the first review"; exit 1
-          fi
-          app=""
-          revoke() { [[ -z "$app" ]] || curl -q -sS -X DELETE -H "Authorization: Bearer $app" -H "Accept: application/vnd.github+json" "${GITHUB_API_URL:-https://api.github.com}/installation/token" >/dev/null || true; }
-          trap revoke EXIT
-          oidc=$(curl -q -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=claude-code-github-action" | jq -r '.value // empty') || oidc=""
-          [[ -z "$oidc" ]] || echo "::add-mask::$oidc"
-          [[ -z "$oidc" ]] || app=$(curl -q -sSf -X POST -H "Authorization: Bearer $oidc" https://api.anthropic.com/api/github/github-app-token-exchange | jq -r '.token // .app_token // empty') || app=""
-          [[ -z "$app" ]] || echo "::add-mask::$app"
-          if [[ -n "$app" ]] && GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"; then
-            echo "Merge: auto-merge on for #$PR at $HEAD_SHA, by the workflow" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          why="turning on auto-merge failed"; [[ -n "$app" ]] || why="the Claude App's token could not be had"
-          echo "::error title=Not merged::Nothing holds #$PR, but $why"
-          echo "Merge: nothing holds #$PR, but $why" >> "$GITHUB_STEP_SUMMARY"
-          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null || true
-          gh pr comment "$PR" --repo "$REPO" --body "Nothing holds this pull request, but $why ($RUN_URL). Merge it yourself once the checks pass, or add the \`agent-review\` label to run the review again." >/dev/null || true
-          exit 1
+          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"
 @@VERIFY{@@
 
       # What the verify skill captured in the real app on the final head, which the pull
