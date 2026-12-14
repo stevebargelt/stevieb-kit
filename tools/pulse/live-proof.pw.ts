@@ -195,6 +195,20 @@ test('109.1: a promoting repository’s row says what prod runs', async ({ page 
   ok('109.1 acorn’s Repositories row shows prod runs 3f9c2e1, 2 commits behind; a repository without promotion shows no prod');
 });
 
+test('182.1: each repository’s row has its holds line, and hovering it shows the reasons and their waits', async ({ page }) => {
+  await open(page);
+  const acorn = page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.holds');
+  await expect(acorn).toHaveText('held 9 of 20 pull requests in 14 days (45%)');
+  await expect(page.locator('#repos li', { hasText: 'owner/birch-app' }).locator('.holds')).toHaveText('held 0 of 6 pull requests in 14 days (0%)');
+  await expect(page.locator('#repos li', { hasText: 'owner/driftwood' }).locator('.holds')).toHaveText('no pull requests in 14 days');
+  await acorn.hover();
+  const tip = page.locator('#tip');
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText('a staged workflow to read: 4 held, median 26h 30m to merge (4 merged)');
+  await expect(tip).toContainText('iOS change not verified on a simulator: 1 held, none merged yet');
+  ok('182.1 acorn’s row says held 9 of 20 pull requests in 14 days (45%), and its tooltip lists the reasons with their median waits');
+});
+
 test('81.1: before the first pipeline read finishes, the page already shows Now and Reading the pipeline…', async ({ page }) => {
   const slow = await startPulse({ PULSE_SAMPLE_PIPELINE_DELAY_MS: '600000' });
   try {
