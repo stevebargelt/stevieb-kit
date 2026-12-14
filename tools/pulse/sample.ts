@@ -5,7 +5,7 @@ import { stuckOf, type Checks, type PipelineItem, type Stage } from './pipeline.
 import type { AgentRun, Step, Usage } from './runs.js';
 import { splitSegments, type Session } from './sessions.js';
 import type { Entry } from './transcripts.js';
-import { makeState, type PulseState } from './state.js';
+import { makeState, type Holds, type PulseState } from './state.js';
 
 const PROJECTS = ['acorn', 'birch-app', 'cedar-api', 'driftwood'];
 const JOBS = ['build', 'review', '@claude reply', 'dev checks', 'docs pass'];
@@ -87,7 +87,20 @@ export function sampleState(now: Date, seed = 4313): PulseState {
   const merged7d = [3, 5, 2, 6, 4, 7, items.filter((i) => i.stage === 'merged').length];
   // acorn promotes (agent-promote.yml), 2 commits behind main; birch-app promotes, but prod is none of main's newest 50 commits.
   const prods = [{ sha: '3f9c2e1a7b', at: new Date(now.getTime() - 95 * 60_000).toISOString(), behind: 2 }, { sha: null, at: null, behind: 50 }];
-  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? ('old' as const) : ('verification' as const), ...(prods[i] ? { prod: prods[i] } : {}) }));
+  // Each repository's holds line over 14 days: acorn held 9 of 20, for four reasons; birch-app held none of 6; cedar-api
+  // held 1 of 3, still open; driftwood opened none.
+  const holds: Holds[] = [
+    { days: 14, opened: 20, held: 9, reasons: [
+      { kind: 'staged-workflow', reason: 'a staged workflow to read', held: 4, merged: 4, medianWaitHours: 26.5 },
+      { kind: 'held-path', reason: 'a held path', held: 3, merged: 2, medianWaitHours: 3.2 },
+      { kind: 'review', reason: 'a review that did not finish or whose fixes were too large', held: 1, merged: 1, medianWaitHours: 0.8 },
+      { kind: 'other', reason: 'iOS change not verified on a simulator', held: 1, merged: 0, medianWaitHours: null },
+    ] },
+    { days: 14, opened: 6, held: 0, reasons: [] },
+    { days: 14, opened: 3, held: 1, reasons: [{ kind: 'owner-steps', reason: 'other owner steps', held: 1, merged: 0, medianWaitHours: null }] },
+    { days: 14, opened: 0, held: 0, reasons: [] },
+  ];
+  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? ('old' as const) : ('verification' as const), ...(prods[i] ? { prod: prods[i] } : {}), holds: holds[i] }));
   return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, repos, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now);
 }
 
