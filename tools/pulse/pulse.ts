@@ -125,6 +125,14 @@ export class Pulse {
         } catch (e) {
           this.errors.set('promotion', e instanceof Error ? e.message : String(e));
         }
+        // Each repository's holds line, at most once an hour per repository (README: "The holds line"): it reads
+        // nothing until a repository's hour is up. It fails on its own line, and keeps the last line read.
+        try {
+          await gh.source.readHolds(now);
+          this.errors.delete('holds');
+        } catch (e) {
+          this.errors.set('holds', e instanceof Error ? e.message : String(e));
+        }
       }
     } finally {
       this.githubBusy = false;

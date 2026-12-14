@@ -236,6 +236,22 @@ describe('renderBody', () => {
     expect(none).not.toContain('id="repos"');
   });
 
+  it('shows each repository’s holds line, the share held, with the reasons and their median waits in its tooltip (#182)', () => {
+    const s = makeState({ sample: false, ready: true, pipelineReady: true, repoCount: 3, rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [],
+      repos: [
+        { repo: 'owner/acorn', rule: 'old', holds: { days: 14, opened: 83, held: 48, reasons: [
+          { kind: 'staged-workflow', reason: 'a staged workflow to read', held: 23, merged: 20, medianWaitHours: 40 },
+          { kind: 'other', reason: 'iOS change not verified on a simulator', held: 2, merged: 0, medianWaitHours: null },
+        ] } },
+        { repo: 'owner/birch', rule: 'old', holds: { days: 14, opened: 1, held: 0, reasons: [] } },
+        { repo: 'owner/cedar', rule: 'old', holds: { days: 14, opened: 0, held: 0, reasons: [] } },
+      ] }, now);
+    const html = renderBody(s, now.getTime());
+    expect(html).toContain('<b>owner/acorn</b> old rule (AGENT_AUTOMERGE) · <span class="holds" data-tip="a staged workflow to read: 23 held, median 40h 0m to merge (20 merged)\niOS change not verified on a simulator: 2 held, none merged yet">held 48 of 83 pull requests in 14 days (58%)</span></li>');
+    expect(html).toContain('<span class="holds" data-tip="nothing held">held 0 of 1 pull request in 14 days (0%)</span>');
+    expect(html).toContain('<span class="holds" data-tip="nothing held">no pull requests in 14 days</span>');
+  });
+
   it('shows what prod runs on the row of a repository with promotion, and a frozen promotion in Needs you (#109)', () => {
     const frozen = {
       id: 'owner/acorn#120', project: 'acorn', repo: 'owner/acorn', issue: 120, title: 'Promotion frozen: dev proof failed after #118', pr: null, prs: [],

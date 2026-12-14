@@ -307,6 +307,14 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
         (!r.prod ? '' : ` · <span class="prod">` + (r.prod.sha === null
           ? `prod runs none of the newest ${esc(r.prod.behind)} ${commits(r.prod.behind)}`
           : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur(ago(r.prod.at!)))} ago, ${esc(r.prod.behind)} ${commits(r.prod.behind)} behind`) + `</span>`) +
+        // The holds line (#182): the share of its pull requests a hold stopped; the reasons in its tooltip.
+        (!r.holds ? '' : ` · <span class="holds" data-tip="${esc(
+          r.holds.reasons.length
+            ? r.holds.reasons.map((h) => `${h.reason}: ${h.held} held, ` + (h.medianWaitHours === null ? 'none merged yet' : `median ${dur(h.medianWaitHours * 3600_000)} to merge (${h.merged} merged)`)).join('\n')
+            : 'nothing held')}">` +
+          (r.holds.opened
+            ? `held ${esc(r.holds.held)} of ${esc(r.holds.opened)} pull ${r.holds.opened === 1 ? 'request' : 'requests'} in ${esc(r.holds.days)} days (${esc(Math.round((100 * r.holds.held) / r.holds.opened))}%)`
+            : `no pull requests in ${esc(r.holds.days)} days`) + `</span>`) +
         `</li>`).join('') +
       `</ul></section>`
     : '';
