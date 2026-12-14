@@ -430,6 +430,58 @@ if (( ! UPDATE )); then
   fi
 fi
 
+# No template job reports a status check context an app commonly requires of its own CI (#155).
+# A job's context is its `name:`, else its id; a required context that an agent workflow's job
+# also reports can pass on that job instead of the app's CI gate. A job that would report one is
+# named after its workflow instead (vercel-bootstrap-read). The one list of reserved contexts:
+RESERVED_CONTEXTS="check test build lint"
+if (( ! UPDATE )); then
+  reserved_jobs() { # template dir, or the golden dir -> "file: job <id|name>" for each job reporting a reserved context
+    local f
+    for f in "$1"/*.yml "$1"/*.txt; do
+      [[ -f "$f" ]] || continue
+      awk -v reserved="$RESERVED_CONTEXTS" -v file="$(basename "$f")" '
+        BEGIN {n = split(reserved, r, " "); for (i = 1; i <= n; i++) is_reserved[r[i]] = 1}
+        /^===== / {injobs = 0; next}
+        /^jobs:[[:space:]]*(#.*)?$/ {injobs = 1; next}
+        /^[^[:space:]#]/ {injobs = 0}
+        {line = $0; sub(/[[:space:]]+#.*$/, "", line)} # a trailing comment hides nothing
+        injobs && line ~ /^  [^[:space:]#][^:]*:[[:space:]]*$/ {
+          job = line; sub(/^  /, "", job); sub(/:[[:space:]]*$/, "", job); gsub(/["'"'"']/, "", job)
+          if (job in is_reserved) print file ": job " job
+          next
+        }
+        injobs && line ~ /^    name:/ {
+          name = line; sub(/^    name:[[:space:]]*/, "", name); gsub(/["'"'"']/, "", name)
+          if (name in is_reserved) print file ": job " job " named " name
+        }' "$f"
+    done
+  }
+  bad="$(reserved_jobs "$RUNNER_DIR/templates/agent-runner"; reserved_jobs "$GOLDEN"; reserved_jobs "$GOLDEN/source-env")"
+  if [[ -n "$bad" ]]; then
+    echo "FAIL  reserved contexts: a template job reports a context apps require of their CI ($RESERVED_CONTEXTS); name it after its workflow (vercel-bootstrap-read)"
+    sed 's/^/        /' <<<"$bad"; FAILED=1
+  else
+    echo "ok    reserved contexts: no template job reports $RESERVED_CONTEXTS"
+  fi
+  # The check catches a job whose id or name is reserved, and passes a job named after its workflow.
+  mkdir -p "$T/reserved"
+  for word in $RESERVED_CONTEXTS; do
+    printf 'name: New\njobs:\n  %s:\n    runs-on: ubuntu-latest\n' "$word" > "$T/reserved/agent-new.yml"
+    if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job $word"
+    else echo "FAIL  reserved contexts: misses a job $word"; FAILED=1; fi
+  done
+  printf 'jobs:\n  new-read:\n    name: "check"\n    runs-on: ubuntu-latest\n' > "$T/reserved/agent-new.yml"
+  if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job named check"
+  else echo "FAIL  reserved contexts: misses a job named check"; FAILED=1; fi
+  printf 'jobs:\n  lint:  # a comment\n    runs-on: ubuntu-latest\n' > "$T/reserved/agent-new.yml"
+  if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job lint with a comment after it"
+  else echo "FAIL  reserved contexts: misses a job lint with a comment after it"; FAILED=1; fi
+  printf 'jobs:\n  new-check:\n    name: New check\n    steps:\n      - name: check\n        run: true\n' > "$T/reserved/agent-new.yml"
+  if [[ -z "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: passes new-check, and a step named check"
+  else echo "FAIL  reserved contexts: refuses new-check, or a step named check"; FAILED=1; fi
+fi
+
 # A merge installs staged workflows (agent-install-workflows.yml runs on push to main and checks
 # pull requests): no golden file has the old install-workflows label or its approval trigger.
 if (( ! UPDATE )); then
@@ -836,8 +888,8 @@ if (( ! UPDATE )); then
     echo "FAIL  bootstrap: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
   elif ! grep -qx '    environment: "Vercel-production"' <<<"$boot" || ! grep -qx '          SOURCE: "Vercel-production"' <<<"$boot"; then
     echo "FAIL  bootstrap: the fill job does not run in the detected environment Vercel-production"; FAILED=1
-  elif [[ "$(awk '/^  [a-z]+:$/ {job = $1} /^    if: / {print job " " $0}' <<<"$boot")" != "check:     if: github.ref_name == github.event.repository.default_branch"$'\n'"fill:     if: needs.check.outputs.complete != 'true'" ]]; then
-    echo "FAIL  bootstrap: check does not run only on the default branch, or fill not only while check reads vercel-preview incomplete"; FAILED=1
+  elif [[ "$(awk '/^  [a-z-]+:$/ {job = $1} /^    if: / {print job " " $0}' <<<"$boot")" != "vercel-bootstrap-read:     if: github.ref_name == github.event.repository.default_branch"$'\n'"fill:     if: needs.vercel-bootstrap-read.outputs.complete != 'true'" ]]; then
+    echo "FAIL  bootstrap: vercel-bootstrap-read does not run only on the default branch, or fill not only while it reads vercel-preview incomplete"; FAILED=1
   elif [[ "$(awk '/^on:$/ {on = 1; next} /^[a-z]/ {on = 0} on' <<<"$boot")" != "  push:"$'\n'"    branches: [main]"$'\n'"  workflow_dispatch:" ]]; then
     echo "FAIL  bootstrap: it does not run on push to main and by hand only"; FAILED=1
   elif grep -q '^environment vercel-preview: .*Run, with the IDs' "$g" || grep -q '^  gh secret set VERCEL_TOKEN' "$g" \
