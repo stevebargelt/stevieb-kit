@@ -309,6 +309,29 @@ PY
 )
 code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner" "$wiring"; else pass "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner"; fi
 
+wiring=$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-review.yml"
+    elif on and not line.startswith("note: "): text.append(line)
+pick = yaml.safe_load("".join(text))["jobs"]["pick"]
+steps, bad = pick["steps"], []
+w = steps[0].get("with", {})
+if not (steps[0].get("uses", "").startswith("actions/checkout@") and w.get("sparse-checkout") == ".github/agent-runner"
+        and w.get("ref") == "${{ github.event.repository.default_branch }}" and w.get("persist-credentials") is False):
+    bad.append("pick: does not check out .github/agent-runner from the default branch first")
+runs = [s for s in steps if "run" in s]
+if len(runs) != 1 or runs[0].get("id") != "pick" or '$(.github/agent-runner/pick-runner.sh pr "$PR")' not in runs[0]["run"]:
+    bad.append(f"pick: its step does not take the runner from pick-runner.sh pr: {[s.get('run') for s in runs]}")
+for k in ("MACOS_RUNNER", "MACOS_PATHS", "MACOS_ALWAYS", "PR", "REPO"):
+    if k not in pick.get("env", {}): bad.append(f"pick: no {k}")
+if pick.get("outputs", {}).get("runner") != "${{ steps.pick.outputs.runner }}": bad.append("pick: no runner output")
+print("\n".join(bad))
+PY
+)
+code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent-review.yml's pick job takes its runner from pick-runner.sh pr, from the default branch" "$wiring"; else pass "wiring: agent-review.yml's pick job takes its runner from pick-runner.sh pr, from the default branch"; fi
+
 # --- the steps that read the scripts ---------------------------------------------------------
 step_of() { # workflow job step-name -> $T/step.sh, the rendered step's run
   python3 - "$GOLDEN" "$@" > "$T/step.sh" <<'PY'
@@ -323,7 +346,8 @@ PY
 }
 runstep() { bash --noprofile --norc -e "$T/step.sh" > "$T/out.log" 2>&1; code=$?; }   # GitHub's default bash: no pipefail
 after="The runner's scripts after the agent"
-for wjs in "agent.yml implement agent-result.sh" "agent-mention.yml respond mention-not-run.sh" "agent-update-branch.yml resolve update-result.sh"; do
+for wjs in "agent.yml implement agent-result.sh" "agent-mention.yml respond mention-not-run.sh" "agent-update-branch.yml resolve update-result.sh" \
+           "agent-review.yml review not-reviewed.sh"; do
   read -r wf job script <<<"$wjs"
   reset; step_of "$wf" "$job" "$after"
   mkdir -p "$T/after-agent"; echo 'echo planted by the agent' > "$T/after-agent/$script"; echo x > "$T/after-agent/other.sh"
@@ -366,7 +390,7 @@ check "wiring: the installer copies every script a rendered step calls, and thos
 
 missing=""
 for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh dependencies.sh agent-result.sh mention-not-run.sh \
-         update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
+         update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh; do
   [[ -x "$TEMPLATES/$f" ]] || missing+=" $f"
 done
 code=0; [[ -z "$missing" ]]
