@@ -328,12 +328,12 @@ fi
 # install-agent-action adds none to an app's .github/zizmor.yml under unpinned-uses, so a tag pin
 # fails here instead of in the app's lint.
 if (( ! UPDATE )); then
-  unpinned_uses() { # template dir, or the golden dir -> "file:line: uses: ..." for each tag-pinned action
+  unpinned_uses() { # template dir, or the golden dir -> "file:line: uses: ..." for each action not pinned to a SHA with its tag in a comment
     local f
     for f in "$1"/*.yml "$1"/*.txt; do
       [[ -f "$f" ]] || continue
       grep -nE '^[[:space:]]*(- )?uses:' "$f" | grep -vE "uses:[[:space:]]*[\"']?(\./|docker://)" \
-        | grep -vE '@[0-9a-f]{40}["'"'"']?([[:space:]]|$)' | sed "s|^|$(basename "$f"):|"
+        | grep -vE '@[0-9a-f]{40}["'"'"']?[[:space:]]+# v[0-9][0-9.]*[[:space:]]*$' | sed "s|^|$(basename "$f"):|"
     done
   }
   if grep -qE '"unpinned-uses": \[' "$RUNNER_DIR/bin/install-agent-action"; then
@@ -352,6 +352,9 @@ if (( ! UPDATE )); then
   printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v5\n' > "$T/pins/agent-new.yml"
   if [[ -n "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: catches uses: actions/checkout@v5"
   else echo "FAIL  pinned actions: misses uses: actions/checkout@v5"; FAILED=1; fi
+  printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n' > "$T/pins/agent-new.yml"
+  if [[ -n "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: catches a SHA pin with no tag comment"
+  else echo "FAIL  pinned actions: misses a SHA pin with no tag comment"; FAILED=1; fi
   printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: ./.github/actions/local\n' > "$T/pins/agent-new.yml"
   if [[ -z "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: passes a SHA pin and a local action"
   else echo "FAIL  pinned actions: refuses a SHA pin or a local action"; FAILED=1; fi
