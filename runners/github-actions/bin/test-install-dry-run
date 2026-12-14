@@ -250,6 +250,11 @@ if (( ! UPDATE )); then
     grep -qiF 'load it with the Skill tool' <<<"$agent" || bad+=" agent.yml does not load the skill with the Skill tool;"
     grep -qiF 'load it with the Skill tool' <<<"$first" || bad+=" agent-review.yml's first review does not load the skill with the Skill tool;"
     grep -qiF 'load it with the Skill tool' <<<"$second" || bad+=" agent-review.yml's second review does not load the skill with the Skill tool;"
+    # With no SKILL.md fallback, each of those runs must also be allowed the Skill tool.
+    allows_skill='--allowedTools "([^"]*,)?Skill(,[^"]*)?"'
+    grep -qE -- "$allows_skill" <<<"$agent" || bad+=" agent.yml does not allow the Skill tool;"
+    grep -qE -- "$allows_skill" <<<"$first" || bad+=" agent-review.yml's first review does not allow the Skill tool;"
+    grep -qE -- "$allows_skill" <<<"$second" || bad+=" agent-review.yml's second review does not allow the Skill tool;"
     for wf in agent.yml agent-review.yml; do
       body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
       grep -qF 'read its SKILL.md' <<<"$body" && bad+=" $wf still falls back to reading SKILL.md;"
@@ -320,7 +325,7 @@ fi
 MODEL_ID='claude-((opus|sonnet|haiku|fable|instant)-)?v?[0-9][a-z0-9.:-]*'
 KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 if (( ! UPDATE )); then
-  for paths in "runners/github-actions/templates runners/github-actions/coding-standards.md skills" \
+  for paths in "runners/github-actions/templates runners/github-actions/called runners/github-actions/callers runners/github-actions/coding-standards.md skills" \
                "runners/github-actions/test/golden"; do
     # shellcheck disable=SC2086  # $paths is a list of repo paths without spaces
     hits="$(cd "$KIT_DIR" && grep -rnoE "$MODEL_ID" $paths 2>&1)"; rc=$?
@@ -340,29 +345,45 @@ fi
 # --setting-sources in a template's claude_args, or in what the installer appends to them, would
 # leave the skill out of the Skill tool (#85). The golden files hold the installer's output.
 if (( ! UPDATE )); then
-  if hits="$(cd "$KIT_DIR" && grep -rn -- '--setting-sources' runners/github-actions/templates runners/github-actions/test/golden)"; then
+  if hits="$(cd "$KIT_DIR" && grep -rn -- '--setting-sources' runners/github-actions/templates runners/github-actions/called runners/github-actions/callers runners/github-actions/test/golden)"; then
     echo "FAIL  setting sources: a workflow passes --setting-sources, so the Skill tool may not see the app's verify skill"
     sed 's/^/        /' <<< "$hits"; FAILED=1
   else
-    echo "ok    setting sources: no template or rendered workflow narrows them, so the Skill tool sees .claude/skills"
+    echo "ok    setting sources: no template, called workflow, caller or rendered workflow narrows them, so the Skill tool sees .claude/skills"
   fi
 fi
 
 # A verify skill with disable-model-invocation: true is one the Skill tool cannot load, so the
-# dry run names it in a note. The node fixture's skill gets the flag in a second commit.
+# dry run names it in a note. Each case commits its own SKILL.md to the node fixture, and the
+# fixture's own skill is put back afterwards, so no later test sees the flag.
 if (( ! UPDATE )); then
   skill_md="$T/code/node/.claude/skills/verify-node/SKILL.md"
   note='note: .claude/skills/verify-node/SKILL.md sets disable-model-invocation: true'
+  hidden_dry_run() { # SKILL.md content -> the dry run's output (the content is committed first)
+    printf '%b' "$1" > "$skill_md" \
+      && (cd "$T/code/node" && git commit -qam "case" && git push -q origin main) \
+      && PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run 2>&1
+  }
   if grep -qF "$note" "$GOLDEN/node.txt"; then
     echo "FAIL  hidden verify skill: the node golden file already has the note"; FAILED=1
-  elif ! { sed -i.bak '2i\
-disable-model-invocation: true' "$skill_md" && rm -f "$skill_md.bak" \
-         && (cd "$T/code/node" && git commit -qam hide && git push -q origin main); }; then
-    echo "FAIL  hidden verify skill: could not commit the flag to the node fixture"; FAILED=1
-  elif PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run 2>&1 | grep -qF "$note"; then
-    echo "ok    hidden verify skill: the dry run names a skill the Skill tool cannot load"
   else
-    echo "FAIL  hidden verify skill: the dry run does not name a skill with disable-model-invocation: true"; FAILED=1
+    cp "$skill_md" "$T/verify-node-SKILL.md"
+    # Each case: want (note | none), its name, its SKILL.md (printf %b escapes).
+    while IFS='|' read -r want name content; do
+      if out="$(hidden_dry_run "$content")"; then
+        if grep -qF "$note" <<<"$out"; then got=note; else got=none; fi
+        if [[ $got == "$want" ]]; then
+          echo "ok    hidden verify skill: $name gives $want"
+        else
+          echo "FAIL  hidden verify skill: $name gives $got, not $want"; FAILED=1
+        fi
+      else
+        echo "FAIL  hidden verify skill: $name: the dry run failed"; FAILED=1
+      fi
+    done < "$RUNNER_DIR/test/hidden-skill-cases.txt" # bin/test-app-facts runs the same cases through app facts
+    cp "$T/verify-node-SKILL.md" "$skill_md" \
+      && (cd "$T/code/node" && git commit -qam restore && git push -q origin main) \
+      || { echo "FAIL  hidden verify skill: could not put the node fixture's skill back"; FAILED=1; }
   fi
 fi
 
@@ -1326,6 +1347,53 @@ GH
       echo "ok    claude login: off at run time, the redact step does nothing"
     fi
   fi
+fi
+
+# The called workflows (ADR 0008) get the checks above on rendered text: the model IDs and
+# setting sources with the templates, and here the Vercel token's and the prod secrets' rules,
+# on the called workflows laid out as a golden file is, under their source names. A caller hands
+# its secrets on with `secrets: inherit` by design, so the token's rules read the called
+# workflows only. The rules on their steps and `uses:` are bin/check-called's.
+if (( ! UPDATE )); then
+  called_text() { # called dir -> the called workflows as one golden-format text
+    local f; for f in "$1"/*.yml; do
+      [[ -e "$f" ]] || continue
+      printf '===== .github/workflows/%s\n' "$(basename "$f")"; cat "$f"
+    done
+  }
+  prod_leaks() { # golden-format file -> each job given the prod environment but promote's
+    awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
+         /environment: prod/ && !(wf == ".github/workflows/agent-promote.yml" && job == "promote:") {print "prod environment in " wf " job " job}' "$1"
+  }
+  called_rules() { # called dir -> one line per broken rule
+    called_text "$1" > "$T/called.txt"
+    token_leaks "$T/called.txt"; prod_leaks "$T/called.txt"
+  }
+  bad="$(called_rules "$RUNNER_DIR/called")"
+  if [[ -n "$bad" ]]; then
+    echo "FAIL  called workflows: the Vercel token could reach an agent, or prod's secrets a job but promote"; sed 's/^/        /' <<<"$bad"; FAILED=1
+  else
+    echo "ok    called workflows: the Vercel token and prod's secrets stay in the jobs allowed them"
+  fi
+  # The checks catch it in a called workflow: the token in an agent's job, every secret handed
+  # on, prod given to another job, a full model ID, narrowed setting sources.
+  mkdir -p "$T/called-bad"
+  printf 'jobs:\n  agent:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        env:\n          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}\n' > "$T/called-bad/agent.yml"
+  printf 'jobs:\n  review:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n' > "$T/called-bad/agent-review.yml"
+  printf 'jobs:\n  record:\n    environment: prod\n    runs-on: ubuntu-latest\n' > "$T/called-bad/agent-promote.yml"
+  bad="$(called_rules "$T/called-bad")"
+  missed=""
+  for want in "the token is outside" "every secret is handed on" "prod environment in .github/workflows/agent-promote.yml job record:"; do
+    [[ "$bad" == *"$want"* ]] || missed+=" [$want]"
+  done
+  printf 'claude_args: --model %s --setting-sources user\n' "claude-sonnet-$((4))-5" > "$T/called-bad/agent-docs.yml"
+  grep -qoE "$MODEL_ID" "$T/called-bad/agent-docs.yml" || missed+=" [model ID]"
+  grep -q -- '--setting-sources' "$T/called-bad/agent-docs.yml" || missed+=" [setting sources]"
+  if [[ -z "$missed" ]]; then echo "ok    called workflows: the checks catch a leaked token, inherited secrets, prod in another job, a model ID, narrowed setting sources"
+  else echo "FAIL  called workflows: the checks miss:$missed"; FAILED=1; fi
+  # check-called: no step holds a script of its own, every uses: is pinned, and every caller in
+  # the Kit is the caller the installer writes; its own test, then the Kit's files.
+  "$RUNNER_DIR/bin/test-check-called" || FAILED=1
 fi
 
 exit $FAILED
