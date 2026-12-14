@@ -739,7 +739,7 @@ DOC=runners/github-actions/docs/new-page.md
 CASE="check: every file under runners/github-actions/ and .github/agent-runner/ is listed, and no free file names a token, merges or pushes"
 out=$(python3 "$KIT_RULE" --manifest "$KIT_LIST" --check "$KIT" 2>&1) && ok || no "$out"
 
-# check_free <file> <content>: what check prints for a repository whose one new file has <content>.
+# check_with <file> <content>: what check prints for a repository whose one new file has <content>.
 CK="$T/check"
 check_with() {
   rm -rf "$CK"; mkdir -p "$CK/.github/agent-runner" "$(dirname "$CK/$1")"

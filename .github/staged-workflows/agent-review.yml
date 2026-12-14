@@ -96,12 +96,9 @@ jobs:
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       BASE: ${{ github.event.pull_request.base.ref }}
-      # The Kit's runner rule and its list are read from here, not from the base a pull request picks.
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
-      # Changes under these paths always wait for the owner. A runner change (runners/github-actions/,
-      # .github/agent-runner/) waits when main's .github/agent-runner/kit-runner-files.txt lists one
-      # of its files held, or does not list it (.github/agent-runner/kit-runner-holds.py).
+      # Changes under these paths always wait for the owner.
       HOLD_PATHS: '^\.github/workflows/|^\.github/staged-workflows/|(^|/)migrations/'
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       # The review's own code changes above this many lines wait for the owner.
@@ -147,9 +144,6 @@ jobs:
           [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
           ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
-          # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100. A
-          # renamed file counts under its old name too, so moving a file out of a held path holds.
-          # A list that cannot be read, or one GitHub cut short, holds.
           if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
             echo "its changed files could not be listed, so nothing decided its merge"; exit 0
           fi
@@ -157,13 +151,6 @@ jobs:
           (( $(wc -l <<<"$files") < 3000 )) || { echo "it changes 3000 files or more, more than GitHub lists, so nothing decided its merge"; exit 0; }
           held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
-          # A runner change (the Kit's issue #139, gate 3; docs/adr/0008): main's
-          # .github/agent-runner/kit-runner-files.txt lists every runner file held or free, and main's
-          # kit-runner-holds.py holds a changed file listed held or not listed, by path alone. Main's
-          # copies (the default branch's, whatever base the pull request picked), so a pull request
-          # cannot loosen them. The rule runs when the file list or the diff names a runner file. No copy
-          # on main, a diff that cannot be read, or a diff and file list that disagree hold: when the
-          # rule cannot decide, it holds.
           diff_read=true
           gh pr diff "$PR" --repo "$REPO" > "$RUNNER_TEMP/pr.diff" 2>/dev/null || diff_read=false
           if grep -qE '^runners/github-actions/|^\.github/agent-runner/' <<<"$files" \
