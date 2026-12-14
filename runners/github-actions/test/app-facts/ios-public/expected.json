@@ -1,0 +1,39 @@
+{
+  "visibility": "PUBLIC",
+  "toolchain": {
+    "xcode": {
+      "project": "Pocket/Pocket.xcodeproj",
+      "scheme": "Pocket",
+      "xcode_app": "/Applications/Xcode_26.0.app",
+      "destination": "platform=iOS Simulator,name=iPhone 17,OS=latest"
+    },
+    "node": null,
+    "go": null
+  },
+  "runner": {
+    "default": "macos-26",
+    "macos": "macos-26",
+    "macos_paths": "^Pocket/|^api/",
+    "macos_always": false,
+    "doctor": "ubuntu-latest"
+  },
+  "verify_skills": [],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": false,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [
+    "ios-runner"
+  ],
+  "notes": []
+}
