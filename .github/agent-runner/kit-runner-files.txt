@@ -1,0 +1,92 @@
+# kit-runner-files.txt: every file under runners/github-actions/ and the Kit's .github/agent-runner/,
+# held or free (the Kit's issue #139, gate 3; docs/adr/0008). The Kit's review runs main's copy of
+# kit-runner-holds.py with main's copy of this list on each pull request's changed files:
+#
+#   - a changed file listed held waits for the owner;
+#   - a changed file listed free merges itself after review and a green `check`;
+#   - a changed file listed neither waits for the owner, and `check` fails until it is listed.
+#
+# A path matching both a held and a free line is held. `*` matches within one folder, `**` across
+# folders. A new file is listed in the pull request that adds it, and that pull request holds,
+# because it changes this list. `check` (runners/github-actions/bin/test-holds) also fails while a
+# file listed free names a token or a secret, merges a pull request or turns on auto-merge by any
+# route, or pushes: list it held.
+#
+# Held: whatever decides a hold or a merge; the review's prompt, its checks and the baseline
+# standards; whatever receives or uses a secret or a token; the workflow install job and its script;
+# every workflow template (secrets and permissions are wired there); the installer, while it renders
+# any of those; this list, the rule, and the tests and fixtures that pin them.
+
+# --- The rule, this list, and every copy the Kit's own runs use ---
+held .github/agent-runner/**
+
+# --- Every template the installer copies into an app: each runs in a job that holds a token ---
+held runners/github-actions/templates/agent-runner/agent-architecture.yml
+held runners/github-actions/templates/agent-runner/agent-checks.sh
+held runners/github-actions/templates/agent-runner/agent-checks.yml
+held runners/github-actions/templates/agent-runner/agent-docs.yml
+held runners/github-actions/templates/agent-runner/agent-install-workflows.yml
+held runners/github-actions/templates/agent-runner/agent-mention.yml
+held runners/github-actions/templates/agent-runner/agent-promote.yml
+held runners/github-actions/templates/agent-runner/agent-ran.sh
+held runners/github-actions/templates/agent-runner/agent-review.yml
+held runners/github-actions/templates/agent-runner/agent-settings-check.yml
+held runners/github-actions/templates/agent-runner/agent-settings.py
+held runners/github-actions/templates/agent-runner/agent-update-branch.yml
+held runners/github-actions/templates/agent-runner/agent-usage.py
+held runners/github-actions/templates/agent-runner/agent-vercel-bootstrap.yml
+held runners/github-actions/templates/agent-runner/agent-vercel-preview.yml
+held runners/github-actions/templates/agent-runner/agent-verify-doctor.yml
+held runners/github-actions/templates/agent-runner/agent-verify-upkeep.yml
+held runners/github-actions/templates/agent-runner/agent.yml
+held runners/github-actions/templates/agent-runner/app-facts.py
+held runners/github-actions/templates/agent-runner/automerge-rule.sh
+held runners/github-actions/templates/agent-runner/generated-merge.py
+held runners/github-actions/templates/agent-runner/holds.py
+held runners/github-actions/templates/agent-runner/owner-checks.py
+held runners/github-actions/templates/agent-runner/promote.py
+held runners/github-actions/templates/agent-runner/promote.sh
+held runners/github-actions/templates/agent-runner/request-review.sh
+held runners/github-actions/templates/agent-runner/staged-copies.sh
+held runners/github-actions/templates/agent-runner/verify-doctor.sh
+held runners/github-actions/templates/agent-runner/verify-upkeep.sh
+held runners/github-actions/templates/agent-runner/wait-checks.sh
+
+# --- The installer (renders every template, the Claude login step and the reviewer's prompt), the
+# baseline standards it copies into every app, and the script that sets each app's repository ---
+held runners/github-actions/bin/install-agent-action
+held runners/github-actions/coding-standards.md
+held runners/github-actions/bin/repo-lockdown
+
+# --- Tests and fixtures that pin the hold rules, the merge rule, the install job or what the
+# installer renders ---
+held runners/github-actions/bin/test-holds
+held runners/github-actions/test/holds/**
+held runners/github-actions/bin/test-automerge-rule
+held runners/github-actions/bin/test-install-dry-run
+held runners/github-actions/test/golden/**
+held runners/github-actions/bin/test-install-workflows
+held runners/github-actions/bin/test-wait-checks
+held runners/github-actions/bin/test-request-review
+
+# --- Tests, docs and fixtures of what is not a rule, held because they name a token or a secret,
+# or call an API path the backstop reads as a push (`check` moved them here) ---
+held runners/github-actions/bin/agent-logs
+held runners/github-actions/bin/test-agent-ran
+held runners/github-actions/bin/test-app-facts
+held runners/github-actions/bin/test-macos-runner
+held runners/github-actions/bin/test-owner-checks
+held runners/github-actions/bin/test-promote
+held runners/github-actions/bin/test-update-branch
+held runners/github-actions/bin/test-verify-upkeep
+held runners/github-actions/docs/agent-runner-setup.md
+held runners/github-actions/docs/agent-runners.md
+held runners/github-actions/test/settings/**
+
+# --- Free: a new doc, and the tests and fixtures of what is not a rule ---
+free runners/github-actions/docs/*.md
+free runners/github-actions/bin/test-agent-settings
+free runners/github-actions/bin/test-repo-lockdown
+free runners/github-actions/test/app-facts/**
+free runners/github-actions/test/fixtures/**
+free runners/github-actions/test/usage/**

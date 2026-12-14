@@ -1,148 +1,185 @@
 #!/usr/bin/env python3
 """kit-runner-holds.py: the Kit's hold rule for a pull request that changes the agent runner.
 
-The Kit's own review (.github/workflows/agent-review.yml) runs main's copy of this file on the
-pull request's diff, so a pull request cannot loosen the rule that reviews it. A runner change
-merges itself after review and a green `check`, as any pull request does, unless it changes
-(the Kit's issue #139, gate 3; docs/adr/0008):
+Every file under runners/github-actions/ and the Kit's .github/agent-runner/ is listed, held or
+free, by path or glob, in .github/agent-runner/kit-runner-files.txt (the Kit's issue #139, gate 3;
+docs/adr/0008). The rule decides by path alone, never by what a changed line says:
 
-  - the review's own rules: the review template (agent-review.yml), its hold rules (holds.py), the
-    auto-merge rule (automerge-rule.sh), or anything the Kit's review runs from .github/agent-runner/,
-    this file among them;
-  - how secrets reach jobs, or what holds a pull request: an added or removed line under
-    runners/github-actions/ that names a secret (secrets.*, WORKFLOW_INSTALL_TOKEN,
-    CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY), the job's token (GH_TOKEN, github.token), a
-    permission, a trigger that runs with secrets, the Claude login for the app, the transcript (its
-    scrub, its encryption, its key), the hold paths, the needs-owner label, or `gh pr merge`. A
-    binary file there holds, and so does a file moved in from where the rule does not read.
+  kit-runner-holds.py --manifest <list> --files <changed files> --diff <unified diff>
 
-Tests (bin/test-*, test/) and docs (docs/) never run with a secret and are not read: a golden file
-only shows what the installer and templates, which are read, render. Nor is a comment line (#),
-unless it holds a ${{ }} expression, which Actions fills in even there.
+prints one line per reason the pull request waits for the owner, or nothing. The Kit's review
+(.github/workflows/agent-review.yml) runs main's copy of this file with main's copy of the list,
+so a pull request cannot loosen the rule that reviews it. A changed file listed held holds; one
+listed neither holds; one listed free does not. The changed files come from GitHub's file list,
+which names a renamed file's old name too, and the diff must name the same files under the runner:
+a list or a diff that cannot be read, text that is not a diff, or a diff that does not name a
+listed file holds, saying why. When the rule cannot decide, it holds.
 
-  kit-runner-holds.py --diff <unified diff>
+  kit-runner-holds.py --manifest <list> --check <repository>
 
-prints one line per reason the pull request waits for the owner, or nothing. A diff it cannot
-read holds: when it cannot decide, it holds.
+is `check`'s side (runners/github-actions/bin/test-holds): it fails, naming each file, while a file
+under those folders is listed neither held nor free, or while a file listed free names a token or a
+secret, merges a pull request or turns on auto-merge by any route (`gh pr merge`, the REST merge
+endpoint, the GraphQL mutations), or pushes. Those words only ever move a file to held; they never
+let one merge.
 """
 import argparse
 import re
+import subprocess
 import sys
 
-RUNNER = "runners/github-actions/"
-# The review's own rules: any change to these files holds, whatever the change.
-REVIEW_RULES = re.compile(
-    r"^runners/github-actions/templates/agent-runner/(holds\.py|automerge-rule\.sh|agent-review\.yml)$"
-    r"|^\.github/agent-runner/"
-)
-# Files under the runner that never run in a job with a secret: tests, fixtures, golden files, docs.
-# (coding-standards.md is read: the installer copies it to every app, for the agent to follow.)
-NOT_RUN = re.compile(r"^runners/github-actions/(test/|bin/test-|docs/)")
-# A changed line about how secrets reach jobs, or about what holds a pull request.
-SENSITIVE = [
-    (re.compile(r"\bsecrets\b|\\x73ecrets", re.I), "a secret"),
-    (re.compile(r"WORKFLOW_INSTALL_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY"), "a secret"),
-    (re.compile(r"\bGH_TOKEN\b|\bGITHUB_TOKEN\b|github\.token|persist-credentials"), "a token"),
-    (re.compile(r"^\s*permissions\s*:|\b(read|write)-all\b|^\s*[a-z-]+\s*:\s*(read|write|none)\s*(#.*)?$"),
-     "a job's permissions"),
-    (re.compile(r"\b(pull_request_target|workflow_run|issue_comment|repository_dispatch)\b"),
-     "a trigger that runs with secrets"),
-    (re.compile(r"claude[-_ ]login", re.I), "the Claude login for the app"),
-    (re.compile(r"REDACT|TRANSCRIPT|AGENT_LOG_KEY|execution_file", re.I), "the transcript"),
-    (re.compile(r"\bHOLD(_PATHS|_V)?\b|needs-owner|gh pr merge"), "what holds a pull request"),
+SCOPE = ("runners/github-actions/", ".github/agent-runner/")
+
+# A free file that matches any of these fails `check` until it is listed held. Read over the whole
+# file, with shell line continuations joined, so a command split over lines still matches.
+BACKSTOP = [
+    (re.compile(r"\bsecrets\b|\\x73ecrets", re.I), "names a secret"),
+    # GH_TOKEN, GITHUB_TOKEN, WORKFLOW_INSTALL_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, AGENT_LOG_KEY…
+    (re.compile(r"[A-Z0-9]_(TOKEN|KEY|SECRET|PASSWORD)\b"), "names a token"),
+    (re.compile(r"github\.token|persist-credentials|oauth", re.I), "names a token"),
+    (re.compile(r"\bgh\s+pr\s+merge\b"), "merges a pull request (gh pr merge)"),
+    (re.compile(r"pulls/[^\s'\"]*/merge\b|/merges\b"), "merges a pull request (the REST merge endpoint)"),
+    (re.compile(r"mergePullRequest|enablePullRequestAutoMerge|mergeBranch|enqueuePullRequest", re.I),
+     "merges a pull request (GraphQL)"),
+    (re.compile(r"\bgit\s+(?:-\S+\s+(?:\S+\s+)?)*push\b|git-push"), "pushes (git push)"),
+    (re.compile(r"/git/refs|/contents/|createCommitOnBranch|updateRef", re.I), "pushes (the API)"),
 ]
 
 
-BINARY = object()
+def glob_re(glob):
+    """A glob as a regular expression: `**` matches across folders, `*` within one."""
+    out, i = "", 0
+    while i < len(glob):
+        if glob.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif glob[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif glob[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(glob[i]), i + 1
+    return re.compile(out + r"\Z")
 
 
-class MovedFrom(str):
-    """The old name of a renamed file."""
+def load_manifest(path):
+    """{"held": [regex…], "free": [regex…]}. A line it cannot read is an error: a list that cannot
+    be read cannot decide."""
+    kinds = {"held": [], "free": []}
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) != 2 or parts[0] not in kinds:
+                raise ValueError(f"{path}:{n} is not `held <glob>` or `free <glob>`")
+            kinds[parts[0]].append(glob_re(parts[1]))
+    if not kinds["held"]:
+        raise ValueError(f"{path} lists nothing held")
+    return kinds
 
 
-def files_and_lines(diff):
-    """Yields (path, None) for each file, (path, MovedFrom(old)) for a renamed one, (path, BINARY)
-    for a binary one, and (path, line) for each added or removed line."""
-    path, in_hunk = None, False
+def classify(manifest, path):
+    """held, free, unlisted, or None for a file outside the runner. Held wins over free."""
+    if not path.startswith(SCOPE):
+        return None
+    if any(r.match(path) for r in manifest["held"]):
+        return "held"
+    if any(r.match(path) for r in manifest["free"]):
+        return "free"
+    return "unlisted"
+
+
+def diff_files(diff):
+    """Every file name a unified diff names, both names of a renamed one."""
+    names = []
     for line in diff.splitlines():
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
-            # A name holding " b/" splits two ways: it cannot be read for certain.
+            # A quoted name, or one holding " b/", cannot be split for certain.
             if not m or line.count(" b/") > 1:
-                raise ValueError(line)
-            # A rename touches both names.
-            for p in dict.fromkeys(m.groups()):
-                yield p, None
-            path, in_hunk = m.group(2), False
-            if m.group(1) != path:
-                yield path, MovedFrom(m.group(1))
-        elif line.startswith("@@"):
-            in_hunk = True
-        elif not in_hunk:
-            # A file's header ("--- a/…", "+++ b/…", "index", "rename"…). Inside a hunk an added
-            # "++ x" is "+++ x", a line like any other.
-            if line.startswith("Binary files "):
-                yield path, BINARY
-        elif line and line[0] in "+-" and path:
-            yield path, line[1:]
+                raise ValueError(f"a file name it cannot read: {line[:120]}")
+            names += m.groups()
+    if not names:
+        raise ValueError("it is not a diff")
+    return set(names)
 
 
-def read(path):
-    """Whether the rule reads this file's lines: the runner's own, but for tests and docs."""
-    return path.startswith(RUNNER) and not NOT_RUN.search(path) and not REVIEW_RULES.search(path)
+def listed(paths, n=5):
+    paths = sorted(paths)
+    more = f", and {len(paths) - n} more" if len(paths) > n else ""
+    return ", ".join(paths[:n]) + more
 
 
-def holds(diff):
-    if not diff.strip():
-        raise ValueError("it is empty")
-    rules, secret = [], []
-    for path, line in files_and_lines(diff):
-        if line is None:
-            if REVIEW_RULES.search(path) and path not in rules:
-                rules.append(path)
-            continue
-        if not read(path):
-            continue
-        if line is BINARY:
-            secret.append((path, "a binary file", ""))
-            continue
-        # A file moved in from where the rule does not read it brings lines nobody read.
-        if isinstance(line, MovedFrom):
-            if not read(line) and not REVIEW_RULES.search(line):
-                secret.append((path, f"moved in from {line}", ""))
-            continue
-        # A comment changes nothing a job does, but for an expression: Actions fills in ${{ }}
-        # inside a run block's comment too.
-        if line.lstrip().startswith("#") and not line.lstrip().startswith("#!") and "${{" not in line:
-            continue
-        for pattern, what in SENSITIVE:
-            if pattern.search(line):
-                secret.append((path, what, line.strip()))
-                break
+def holds(manifest, files, diff):
+    files = {f.strip() for f in files.splitlines() if f.strip()}
+    if not files:
+        raise ValueError("its file list is empty")
+    named = diff_files(diff)
     out = []
-    if rules:
-        out.append("it changes the review's own rules (" + ", ".join(rules[:5]) + ")")
-    if secret:
-        path, what, line = secret[0]
-        more = f", and {len(secret) - 1} more line{'s' if len(secret) > 2 else ''}" if len(secret) > 1 else ""
-        shown = f": `{line[:80]}`" if line else ""
-        out.append(f"it changes how secrets reach jobs or what holds a pull request ({path}, {what}{shown}{more})")
+    # Every runner file in the file list is in the diff, and every one in the diff is in the list.
+    missing = {f for f in files ^ named if f.startswith(SCOPE)}
+    if missing:
+        out.append(f"its diff and its file list do not name the same runner files ({listed(missing)}), so the Kit's runner rule could not decide")
+    kinds = {}
+    for f in files | named:
+        kinds.setdefault(classify(manifest, f), set()).add(f)
+    if kinds.get("held"):
+        out.append(f"it changes runner files the Kit holds for the owner ({listed(kinds['held'])})")
+    if kinds.get("unlisted"):
+        out.append(f"it changes runner files .github/agent-runner/kit-runner-files.txt does not list ({listed(kinds['unlisted'])})")
+    return out
+
+
+def check(manifest, root):
+    """Each reason `check` fails, one per file."""
+    ls = subprocess.run(["git", "-C", root, "ls-files", "-z", "--", *SCOPE],
+                        capture_output=True, check=True).stdout.decode()
+    out = []
+    for path in sorted(p for p in ls.split("\0") if p):
+        kind = classify(manifest, path)
+        if kind == "unlisted":
+            out.append(f"{path}: listed neither held nor free in .github/agent-runner/kit-runner-files.txt")
+        elif kind == "free":
+            with open(f"{root}/{path}", "rb") as f:
+                data = f.read()
+            if b"\0" in data:
+                out.append(f"{path}: listed free, but binary, so nothing can read it: list it held")
+                continue
+            text = re.sub(r"\\\r?\n\s*", " ", data.decode("utf-8", "replace"))
+            for pattern, what in BACKSTOP:
+                m = pattern.search(text)
+                if m:
+                    out.append(f"{path}: listed free, but {what} (`{m.group(0)}`): list it held")
+                    break
     return out
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--diff", required=True)
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--files")
+    p.add_argument("--diff")
+    p.add_argument("--check", metavar="REPOSITORY")
     a = p.parse_args()
+    if a.check:
+        reasons = check(load_manifest(a.manifest), a.check)
+        for r in reasons:
+            print(r)
+        return 1 if reasons else 0
     try:
+        manifest = load_manifest(a.manifest)
+        with open(a.files, encoding="utf-8", errors="replace") as f:
+            files = f.read()
         with open(a.diff, encoding="utf-8", errors="replace") as f:
             diff = f.read()
-        reasons = holds(diff)
-    except (OSError, ValueError) as e:
-        print(f"its diff could not be read ({e}), so the Kit's runner rule could not decide")
-        return
+        reasons = holds(manifest, files, diff)
+    except (OSError, TypeError, ValueError) as e:
+        print(f"the Kit's runner rule could not decide ({e})")
+        return 0
     for r in reasons:
         print(r)
+    return 0
 
 
 if __name__ == "__main__":
