@@ -16,7 +16,8 @@ no API and needs no token. It prints one JSON object:
   hold_paths           the paths whose changes always wait for the owner
   mutation             whether the app has a mutation workflow, whose findings the review acts on
   terraform_roots      the folders the review plans
-  vercel               the web app on Vercel: its vercel.json, folder and Node version, or null
+  vercel               the web app on Vercel: its vercel.json, folder and Node version, or null;
+                       its source_env (where its Vercel token lives) is always unknown here
   dev_deploy_workflow  the name of the workflow that deploys dev, or null
   promotion            whether promotion applies (it does with a dev deploy)
   opt_ins              macos (AGENT_RUNNER=macos, public only) and claude_login (AGENT_CLAUDE_LOGIN)
@@ -230,7 +231,10 @@ def facts(root, visibility=None, variables=None):
             vnode = {"file": ".nvmrc"}
         else:
             vnode = {"value": "24"}
-        vercel = {"config": configs[0], "dir": vdir, "node": vnode}
+        # The environment agent-vercel-bootstrap.yml fills vercel-preview from: the installer
+        # reads it from the repository's GitHub environments, which are not in the checkout.
+        vercel = {"config": configs[0], "dir": vdir, "node": vnode,
+                  "source_env": unknown("read from the repository's GitHub environments, which app facts is not given")}
 
     # --- the dev deploy -----------------------------------------------------------------------
     names = [m.group(1) for m in (re.match(r"""^name:\s*['"]?([^'"]*)['"]?\s*$""", l) for l in workflows.splitlines()) if m]

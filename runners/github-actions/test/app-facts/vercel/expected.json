@@ -21,6 +21,9 @@
     "dir": "web",
     "node": {
       "file": "web/.nvmrc"
+    },
+    "source_env": {
+      "unknown": "read from the repository's GitHub environments, which app facts is not given"
     }
   },
   "dev_deploy_workflow": null,

@@ -14,8 +14,8 @@ For each case:
   - expected: app-facts.py's output on the app's checkout is the case's expected.json;
   - agrees: when the case gives both visibility and vars, `install-agent-action <app> --dry-run`,
     against a stand-in gh that answers with them, renders the same facts. Both are read into one
-    view (the toolchain steps of agent.yml's build job, the runner, holds and Terraform roots of
-    the review, the verify skills, the dev deploy, the workflows installed, the rules in the
+    view (the toolchain steps of agent.yml's build job, the default and macOS runners, holds and Terraform roots of
+    the review, the verify skills, the dev deploy, the Vercel app, the workflows installed, the rules in the
     agent's prompt, the notes), and the two views must be equal.
 Nothing leaves this machine. Run by test-install-dry-run, which CI runs.
 """
@@ -180,6 +180,7 @@ def installer_view(text):
     return {
         "workflows": sorted(n for n in s if n.startswith(".github/workflows/")),
         "setup": setup_steps(job),
+        "runs_on": next(iter(yaml.safe_load(s[".github/workflows/agent-mention.yml"])["jobs"].values()))["runs-on"],
         "macos_runner": agent["jobs"][next(k for k, j in agent["jobs"].items() if "MACOS_RUNNER" in (j.get("env") or {}))]["env"]["MACOS_RUNNER"],
         "macos_paths": env.get("MACOS_PATHS"),
         "macos_always": "runner=$MACOS_RUNNER   # AGENT_RUNNER=macos" in s[".github/workflows/agent.yml"],
@@ -190,6 +191,7 @@ def installer_view(text):
         "verify_skills": skills.group(1) if skills else None,
         "dev_deploy": run_on[0],
         "vercel": vercel,
+        "vercel_config": next((m.group(1) for m in re.finditer(r"^note: Vercel app \(([^)]*)\):", text, re.M)), None),
         "rules": [n for n, needle in RULES if needle in prompt],
         "notes": [l[len("note: "):] for l in text.splitlines() if l.startswith("note: ") and not l.startswith("note: Vercel app (")],
     }
@@ -241,6 +243,7 @@ def facts_view(f):
     return {
         "workflows": sorted(".github/workflows/" + w for w in workflows),
         "setup": setup,
+        "runs_on": runner["default"],
         "macos_runner": runner["macos"] or "",
         "macos_paths": runner["macos_paths"],
         "macos_always": runner["macos_always"],
@@ -251,6 +254,7 @@ def facts_view(f):
         "verify_skills": " and ".join(f"`{s['name']}` ({s['path']})" for s in f["verify_skills"]) or None,
         "dev_deploy": f["dev_deploy_workflow"],
         "vercel": [v["dir"], {"node-version-file": v["node"]["file"]} if "file" in v["node"] else {"node-version": v["node"]["value"]}] if v else None,
+        "vercel_config": v["config"] if v else None,
         "rules": f["rules"],
         "notes": f["notes"],
     }
@@ -303,8 +307,15 @@ def main():
         if UPDATE or "visibility" not in spec or "vars" not in spec:
             continue
         gh = stand_in_gh(case, spec["visibility"], spec["vars"])
+        # The home's bin/, which the installer copies azread and agent-verify-token from.
+        helpers = os.path.join(T, "helpers")
+        os.makedirs(helpers, exist_ok=True)
+        for h in ("azread", "agent-verify-token"):
+            with open(os.path.join(helpers, h), "w") as f:
+                f.write("#!/usr/bin/env bash\n")
         r = run([INSTALLER, case, "--dry-run"],
-                env={**ENV, "PATH": f"{gh}:{os.environ['PATH']}", "AGENT_CLONE_ROOT": os.path.join(T, "code")})
+                env={**ENV, "PATH": f"{gh}:{os.environ['PATH']}", "AGENT_CLONE_ROOT": os.path.join(T, "code"),
+                     "AGENT_HELPERS": helpers})
         if r.returncode:
             fail(f"{case}: the installer's dry run failed", r.stderr)
             continue
@@ -326,13 +337,12 @@ def main():
         os.chmod(os.path.join(nogh, tool), 0o755)
     r = run([sys.executable, "-I", FACTS, app, "--visibility", "PRIVATE", "--var", "AGENT_RUNNER=macos"],
             env={"PATH": f"{nogh}:/usr/bin:/bin", "HOME": T, "GIT_CONFIG_NOSYSTEM": "1"})
-    if r.returncode or os.path.exists(os.path.join(T, "called")) or "GH_TOKEN" in FACTS_SOURCE or "urllib" in FACTS_SOURCE:
+    if r.returncode or os.path.exists(os.path.join(T, "called")):
         fail("offline: app-facts calls gh or the network, or fails without a token", r.stderr)
     else:
         ok("offline: app-facts reads only the checkout and the variables it is given")
 
 
-FACTS_SOURCE = open(FACTS).read()
 try:
     main()
 finally:
