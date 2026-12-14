@@ -12,7 +12,8 @@
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again into a new folder, so the reviewer cannot change it either.
+# read again into a new folder, so the reviewer cannot rewrite it in RUNNER_TEMP. (The read uses
+# the checkout's git, which the reviewer could also change: issue #203.)
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
