@@ -241,11 +241,17 @@ if (( ! UPDATE )); then
     for s in $skills; do grep -qF "$s" <<<"$second" || bad+=" agent-review.yml's second review does not name $s;"; done
     grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$second" && grep -qF 'verify: iOS <screen>: passed' <<<"$second" \
       || bad+=" agent-review.yml's second review lacks the evidence folder or the iOS verify line;"
-    # Which way the action loaded the skill is #85's open question: the agent says it in the Evidence.
-    grep -qF 'verify: skill loaded by the Skill tool' <<<"$(awk -v w=".github/workflows/agent.yml" '/^===== / {on = ($2 == w)} on' "$g")" \
-      || bad+=" agent.yml does not ask which way the skill loaded;"
+    # The action loads the checkout's .claude/skills into the Skill tool (#85: see the setting
+    # sources check below), so each Claude run's own prompt loads the skill that one way, with no
+    # fallback to reading SKILL.md.
+    agent="$(awk -v w=".github/workflows/agent.yml" '/^===== / {on = ($2 == w)} on' "$g")"
+    grep -qiF 'load it with the Skill tool' <<<"$agent" || bad+=" agent.yml does not load the skill with the Skill tool;"
+    grep -qiF 'load it with the Skill tool' <<<"$first" || bad+=" agent-review.yml's first review does not load the skill with the Skill tool;"
+    grep -qiF 'load it with the Skill tool' <<<"$second" || bad+=" agent-review.yml's second review does not load the skill with the Skill tool;"
     for wf in agent.yml agent-review.yml; do
       body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
+      grep -qF 'read its SKILL.md' <<<"$body" && bad+=" $wf still falls back to reading SKILL.md;"
+      grep -qF 'skill loaded by' <<<"$body" && bad+=" $wf still asks which way the skill loaded;"
       for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
       grep -qE '^          name: agent-evidence-' <<<"$body" || bad+=" $wf uploads no agent-evidence artifact;"
       # The upload reads the folder the prompt tells the agent to copy the evidence into.
@@ -324,6 +330,37 @@ if (( ! UPDATE )); then
     sed 's/^/        /' <<< "$hits"; FAILED=1; break
   done
   (( rc == 1 )) && echo "ok    model IDs: aliases only"
+fi
+
+# The verify step loads the app's skill with the Skill tool, which sees .claude/skills only while
+# the action's setting sources include `project` (its default: user, project and local). A
+# --setting-sources in a template's claude_args, or in what the installer appends to them, would
+# leave the skill out of the Skill tool (#85). The golden files hold the installer's output.
+if (( ! UPDATE )); then
+  if hits="$(cd "$KIT_DIR" && grep -rn -- '--setting-sources' runners/github-actions/templates runners/github-actions/test/golden)"; then
+    echo "FAIL  setting sources: a workflow passes --setting-sources, so the Skill tool may not see the app's verify skill"
+    sed 's/^/        /' <<< "$hits"; FAILED=1
+  else
+    echo "ok    setting sources: no template or rendered workflow narrows them, so the Skill tool sees .claude/skills"
+  fi
+fi
+
+# A verify skill with disable-model-invocation: true is one the Skill tool cannot load, so the
+# dry run names it in a note. The node fixture's skill gets the flag in a second commit.
+if (( ! UPDATE )); then
+  skill_md="$T/code/node/.claude/skills/verify-node/SKILL.md"
+  note='note: .claude/skills/verify-node/SKILL.md sets disable-model-invocation: true'
+  if grep -qF "$note" "$GOLDEN/node.txt"; then
+    echo "FAIL  hidden verify skill: the node golden file already has the note"; FAILED=1
+  elif ! { sed -i.bak '2i\
+disable-model-invocation: true' "$skill_md" && rm -f "$skill_md.bak" \
+         && (cd "$T/code/node" && git commit -qam hide && git push -q origin main); }; then
+    echo "FAIL  hidden verify skill: could not commit the flag to the node fixture"; FAILED=1
+  elif PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run 2>&1 | grep -qF "$note"; then
+    echo "ok    hidden verify skill: the dry run names a skill the Skill tool cannot load"
+  else
+    echo "FAIL  hidden verify skill: the dry run does not name a skill with disable-model-invocation: true"; FAILED=1
+  fi
 fi
 
 # Every action a template uses is pinned to a full commit SHA (`uses: owner/action@<sha> # v4.1.0`),
