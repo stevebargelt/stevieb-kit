@@ -78,7 +78,7 @@ open=$(fail_within_deadline deps open-blockers "$ISSUE") || could_not_read "this
 not_repos=$(awk '/\(not a repository\)$/ { sub(/\(not a repository\)$/, ""); print }' <<<"$open" | paste -sd ' ' -)
 open=$(awk '!/\(not a repository\)$/' <<<"$open")
 if [[ -n "$not_repos" ]]; then
-  comment_once "not a repository: $not_repos" "A Blocked by line names $not_repos, but no repository of that name can be read, so it does not block this issue. When it was meant as a blocker, write it as owner/repository#n or as the issue's link."
+  comment_once "not a repository: $not_repos" "A Blocked by line names $not_repos, but no repository of that name can be read, so it does not block this issue. When it was meant as a blocker, write it as owner/repository#n or as the issue's link. A private repository this repository's token cannot see reads as no repository too: then take ready-for-agent off until that blocker closes."
 fi
 unreadable=$(awk '/\(unreadable\)$/ { sub(/\(unreadable\)$/, ""); print }' <<<"$open" | paste -sd ' ' -)
 if [[ -n "$unreadable" ]]; then

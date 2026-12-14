@@ -423,6 +423,7 @@ for prose in "see path/to#3" "and/or#3" "v1.2/v1.3#3" "src/app.ts#3" "-bad/name#
   case="gate: 'Blocked by: $prose' is not a repository: it does not block, and gets one comment across three runs"
   [[ $code -eq 0 && $comments -eq 1 ]] && grep -q 'ready=true' "$T/output" \
     && jq -r '.[0].body' "$T/world/7.comments" | grep -q 'no repository of that name can be read, so it does not block' \
+    && jq -r '.[0].body' "$T/world/7.comments" | grep -q 'A private repository this repository.s token cannot see reads as no repository too' \
     && pass "$case" || fail "$case" "exit $code, $comments comments: $out / $(cat "$T/world/7.comments" 2>/dev/null) / $(cat "$GH_LOG")"
 done
 
