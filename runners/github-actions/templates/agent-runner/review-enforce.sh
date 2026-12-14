@@ -36,7 +36,9 @@ head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
 # A review that skipped the code-review skill holds it, and has its own comment already;
 # the other holds still count, and still get theirs.
 skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
-held=$(bash "$here/review-hold.sh")
+# review-hold.sh failing is no answer: it holds, and auto-merge goes off. (Before the review,
+# its failure fails the job, so no review runs and nothing merges.)
+held=$(bash "$here/review-hold.sh") || held="its hold rules failed (exit $?), so nothing checked what it changes"
 # The first review's own word that it is clean: its "clean" file, from a review step that
 # finished. Going from draft to ready is no such word, since a pull request can be ready
 # before the review starts (a re-run by label, a branch update): findings left unfixed hold.
@@ -73,6 +75,6 @@ fi
 {
   echo "## 🙋 Needs the owner before merging"; echo
   echo "Why: $reason.$note"
-  if grep -qE '\w' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
+  if grep -qE '[[:alnum:]_]' "$RUNNER_TEMP/owner-steps.md"; then echo; cat "$RUNNER_TEMP/owner-steps.md"; fi
 } > "$RUNNER_TEMP/hold.md"
 gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/hold.md"
