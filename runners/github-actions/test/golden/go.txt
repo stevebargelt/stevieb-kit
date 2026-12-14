@@ -1162,7 +1162,7 @@ jobs:
           why = []
           for who, got in (("first", e["FIRST"]), ("second", e["SECOND"])):
               if got == "unchecked":
-                  why.append(f"the {who} reviewer's environment could not be checked (a variable that loads code into any program, such as LD_PRELOAD, was set, or the check failed)")
+                  why.append(f"the {who} reviewer's environment could not be checked (a variable that loads code into any program, such as LD_PRELOAD, or DEVELOPER_DIR, which picks macOS's python3, was set, or the check failed)")
               elif got != "true":
                   why.append(f"the {who} reviewer changed the job's environment, which every later step runs with: {got}")
           if e["SCRIPTS_AFTER"] != "success":
