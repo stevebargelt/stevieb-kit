@@ -97,7 +97,7 @@ for p in runners/github-actions/bin/publish-called runners/github-actions/bin/ch
          runners/github-actions/bin/test-publish-called runners/github-actions/bin/test-check-called \
          .github/workflows/kit-publish-called.yml .github/staged-workflows/kit-publish-called.yml \
          runners/github-actions/templates/agent-runner/holds.py runners/github-actions/test/called/good/called/agent-docs.yml \
-         runners/github-actions/called/README.md runners/github-actions/callers/agent-docs.yml \
+         runners/github-actions/called/.gitkeep runners/github-actions/callers/agent-docs.yml \
          runners/github-actions/bin/test-install-dry-run; do
   printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+b\n' "$p" "$p" "$p" "$p" > "$T/rule.diff"
   got=$(python3 "$HOLDS" check --diff "$T/rule.diff" --plans "$T" 2>&1)

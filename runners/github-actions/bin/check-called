@@ -52,7 +52,9 @@ NOT_ONE_COMMAND = re.compile(r"[;&|<>`]|\$\(")
 FULL_SHA = re.compile(r"@[0-9a-f]{40}$")
 # The one variable a script's path may start with: the Kit's checkout under RUNNER_TEMP.
 KIT_CHECKOUT = re.compile(r"^(\$RUNNER_TEMP|\$\{RUNNER_TEMP\})/kit/")
-INTERPRETER = re.compile(r"^(env|sh|bash|dash|zsh|ksh|fish|pwsh|powershell|python\d*(\.\d+)?|node|deno|bun|perl|ruby|php|osascript)$")
+INTERPRETER = re.compile(r"^(env|sh|bash|dash|zsh|ksh|fish|pwsh|powershell|python\d*(\.\d+)?|pypy\d*(\.\d+)?|node|deno|bun|bunx|tsx|ts-node|npx|npm|pnpm|yarn|corepack|uv|uvx|pipx|poetry|perl|ruby|php|osascript)$")
+SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\.yml")
+SHELL_STARTUP_ENV = ("BASH_ENV", "ENV")
 
 
 def workflows(folder):
@@ -101,8 +103,36 @@ def script_of_its_own(run):
 
 def default_shell(holder):
     """The `shell:` a workflow's or a job's `defaults: run:` sets, or None."""
-    run = ((holder.get("defaults") or {}) if isinstance(holder.get("defaults"), dict) else {}).get("run")
-    return run.get("shell") if isinstance(run, dict) else None
+    return default_run(holder).get("shell")
+
+
+def default_run(holder):
+    defaults = holder.get("defaults")
+    run = defaults.get("run") if isinstance(defaults, dict) else None
+    return run if isinstance(run, dict) else {}
+
+
+def outside_checkout(working_directory):
+    if not isinstance(working_directory, str):
+        return None
+    if working_directory.startswith(("/", "~")) or "$" in working_directory or ".." in working_directory.split("/"):
+        return working_directory
+    return None
+
+
+def shell_startup_env(holder):
+    env = holder.get("env")
+    return sorted(k for k in env if k in SHELL_STARTUP_ENV) if isinstance(env, dict) else []
+
+
+def runs_outside(label, holder, key_of):
+    out = []
+    wd = outside_checkout(key_of(holder))
+    if wd:
+        out.append(f"{label}: runs from {wd}, outside the checkout; a script's path is read from the checkout")
+    for key in shell_startup_env(holder):
+        out.append(f"{label}: sets {key}, which makes the shell run a script of its own first; call a tested script instead")
+    return out
 
 
 def only_workflow_call(on):
@@ -119,12 +149,13 @@ def check_called(path):
     if data is None or not isinstance(data.get("jobs"), dict):
         return [f"{name}: cannot be read as a workflow"]
     out = []
-    if not path.endswith(".yml"):
-        out.append(f"{name}: a called workflow's source is named <name>.yml; the publish job publishes only those")
+    if not SOURCE_NAME.fullmatch(os.path.basename(path)):
+        out.append(f"{name}: a called workflow's source is named <name>.yml, <name> of a-z, 0-9 and -; the publish job publishes only those, and a caller may call only those")
     if not only_workflow_call(data.get("on")):
         out.append(f"{name}: on: is not workflow_call alone ({sorted(holds.triggers(data.get('on'))) or 'none'}); a called workflow runs only when called")
     if default_shell(data) not in (None, "bash", "sh"):
         out.append(f"{name}: the workflow's defaults hold a script of their own (shell: {default_shell(data)}); call a tested script instead")
+    out += runs_outside(f"{name}: the workflow", data, lambda h: default_run(h).get("working-directory"))
     for job_id, job in data["jobs"].items():
         if not isinstance(job, dict):
             continue
@@ -133,12 +164,14 @@ def check_called(path):
                 out.append(f"{name}: job {job_id} has a {key}:; a called workflow runs no image of its own")
         if default_shell(job) not in (None, "bash", "sh"):
             out.append(f"{name}: job {job_id}'s defaults hold a script of their own (shell: {default_shell(job)}); call a tested script instead")
+        out += runs_outside(f"{name}: job {job_id}", job, lambda h: default_run(h).get("working-directory"))
         for n, step in enumerate(job.get("steps") or [], 1):
             if not isinstance(step, dict):
                 continue
             label = f"{name}: job {job_id} step {n} ({step.get('name') or step.get('uses') or 'run'})"
             if step.get("shell") not in (None, "bash", "sh"):
                 out.append(f"{label}: a step holds a script of its own (shell: {step['shell']}); call a tested script instead")
+            out += runs_outside(label, step, lambda h: h.get("working-directory"))
             if isinstance(step.get("uses"), str) and step["uses"].startswith("docker://"):
                 out.append(f"{label}: a step runs an image of its own (docker://); call a tested script instead")
             if isinstance(step.get("with"), dict) and "script" in step["with"]:

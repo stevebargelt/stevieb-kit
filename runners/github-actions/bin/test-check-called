@@ -166,6 +166,44 @@ CASE="--called-only reads only the called workflows, and fails on one"
 out=$( cd "$T/link" && "$CHECK" --called-only --called called 2>&1 ); rc=$?
 (( rc == 1 )) && [[ "$out" == *"is a symlink"* ]] && ok || no "exit $rc: $out"
 
+CASE="a called workflow's source a caller could not call fails: agent_docs.yml"
+broken under
+mv "$T/under/called/agent-docs.yml" "$T/under/called/agent_docs.yml"
+fails_with "$T/under" "called/agent_docs.yml: a called workflow's source is named <name>.yml, <name> of a-z, 0-9 and -"
+
+missed=""
+for run in './node_modules/.bin/tsx -e x' './.venv/bin/pypy3 -c x' './node_modules/.bin/npx x' './node_modules/.bin/ts-node -e x' './bin/uv run x'; do
+  broken interp; in_step "$T/interp" "$run"
+  out=$(check "$T/interp"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"job docs step 3"*"is an interpreter"* ]] || missed+=" [$run: exit $rc: $out]"
+done
+CASE="a step running a package runner or another interpreter from a checkout fails"
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="a step that runs from outside the checkout fails: working-directory: /tmp"
+broken wd
+replace "$T/wd/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - working-directory: /tmp\n        run: ./scripts/report.sh'
+fails_with "$T/wd" "step 3 (run): runs from /tmp, outside the checkout"
+
+CASE="a job whose defaults run from outside the checkout fails"
+broken jobwd
+replace "$T/jobwd/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: ../elsewhere'
+fails_with "$T/jobwd" "job docs: runs from ../elsewhere, outside the checkout"
+
+missed=""
+for where in step job workflow; do
+  broken bashenv
+  case $where in
+    step) replace "$T/bashenv/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - env:\n          BASH_ENV: ./payload\n        run: ./scripts/report.sh' ;;
+    job) replace "$T/bashenv/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    env:\n      BASH_ENV: ./payload' ;;
+    workflow) replace "$T/bashenv/called/agent-docs.yml" "permissions: {}" $'permissions: {}\n\nenv:\n  BASH_ENV: ./payload' ;;
+  esac
+  out=$(check "$T/bashenv"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"sets BASH_ENV, which makes the shell run a script of its own first"* ]] || missed+=" [$where: exit $rc: $out]"
+done
+CASE="BASH_ENV set on a step, a job or the workflow fails"
+[[ -z "$missed" ]] && ok || no "$missed"
+
 CASE="the Kit's own called workflows and callers pass"
 out=$( cd "$KIT_DIR" && "$CHECK" 2>&1 ); [[ $? == 0 ]] && ok || no "$out"
 
