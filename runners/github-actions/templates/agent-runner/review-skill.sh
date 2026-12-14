@@ -3,6 +3,9 @@
 # nothing when the skill was used or nothing is left to hold.
 #
 #   bash "$REVIEW_SCRIPTS/review-skill.sh"     (review-result.sh runs it, from its own folder)
+#   bash "$here/review-skill.sh" quiet         (review-enforce.sh, in the merge job: the same
+#                                              check, from GitHub's API, with no comment, label
+#                                              or auto-merge change, which review-result.sh made)
 #
 # A review this run posted (claude[bot]'s, since REVIEW_SINCE) has both of the skill's sections,
 # a "Standards" heading and a "Spec" heading. Half the reviews skipped the skill, every one that
@@ -48,6 +51,7 @@ if [[ "$state" != OPEN ]]; then
 fi
 echo "Code-review skill: skipped ($posted reviews this run posted, $reason)" >> "$GITHUB_STEP_SUMMARY"
 echo "$reason" > "$RUNNER_TEMP/skill-skipped"
+[[ "${1:-}" != quiet ]] || exit 0
 gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true
 gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null
 gh pr comment "$PR" --repo "$REPO" --body "The review skipped the code-review skill ($reason). Add \`agent-review\` to run it again." >/dev/null

@@ -27,11 +27,13 @@ must wait for the owner, or nothing when none applies:
       uses: pinned to a tag or SHA, and no agent workflow (agent*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
-  holds.py fix-lines <from> <to>
+  holds.py fix-lines [--repo owner/name] <from> <to>
       prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
       changed on the branch itself (first parent: not main's commits a merge brought in): the
       review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
-      review run on the new head before anything merges.
+      review run on the new head before anything merges. With --repo, the commits come from
+      GitHub's API instead of the checkout's git (agent-review.yml's merge job has no checkout
+      a reviewer could have changed).
 
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.
@@ -473,7 +475,33 @@ def staged_workflow(args):
 NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\.(md|snap)$")
 
 
+# Commits fix-lines --repo walks back before it gives up: a review's own fixes are a few.
+FIX_COMMITS = 100
+
+
+def fix_lines_api(repo, since, to):
+    """The same count from GitHub's copy of the branch (`gh api repos/<repo>/commits/<sha>`), for
+    a runner with no checkout: from <to>, first parents only, back to <since>; merges count nothing."""
+    n, sha = 0, to
+    for _ in range(FIX_COMMITS):
+        if sha == since:
+            return n
+        c = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/commits/{sha}"],
+                                      capture_output=True, text=True, check=True).stdout)
+        parents = c.get("parents") or []
+        if len(parents) == 1:
+            n += sum(f.get("additions", 0) + f.get("deletions", 0) for f in c.get("files") or []
+                     if not NOT_CODE.search(f.get("filename", "")))
+        if not parents:
+            break
+        sha = parents[0]["sha"]
+    raise SystemExit(f"fix-lines: {since} is not a first-parent ancestor of {to} within {FIX_COMMITS} commits")
+
+
 def fix_lines(args):
+    if args.repo:
+        print(fix_lines_api(args.repo, args.since, args.to))
+        return
     out = subprocess.run(["git", "log", "--first-parent", "--no-merges", "--numstat", "--format=", f"{args.since}..{args.to}"],
                          capture_output=True, text=True, check=True).stdout
     n = 0
@@ -497,6 +525,7 @@ def main():
     w.add_argument("--installed", default="", help="the installed copy on the base branch; empty for a new workflow")
     w.set_defaults(func=staged_workflow)
     f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed")
+    f.add_argument("--repo", default="", help="owner/name: read the commits from GitHub's API (full shas), not the checkout's git")
     f.add_argument("since")
     f.add_argument("to")
     f.set_defaults(func=fix_lines)

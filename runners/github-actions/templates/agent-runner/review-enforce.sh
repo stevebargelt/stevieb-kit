@@ -4,16 +4,22 @@
 # with a comment that repeats the owner's steps, so the notification has them. When none applies
 # to a ready pull request whose review counts, it hands its head to the merge step.
 #
-#   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the step "Enforce the holds" (id enforce;
-#                                              REVIEW_SCRIPTS: the folder read again after the reviews)
+#   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the step "Enforce the holds" (id enforce) in
+#                                              agent-review.yml's merge job; REVIEW_SCRIPTS: the
+#                                              folder that job read from GitHub's API
 #
-# Reads PR, REPO, CLAUDE_OUTCOME and SECOND_OUTCOME, and what review-hold.sh reads. Outputs
+# It runs on a runner no reviewer ran on (issue #210): a reviewer's Bash could replace `gh` or
+# `bash` in a folder on PATH, use sudo, change gh's config or leave a process running, and nothing
+# after it on the same runner could be trusted. So it reads nothing the review job left on disk:
+# the review job's outputs come in as variables (CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN and
+# SECOND_CLEAN, the reviews' "clean" word, REVIEW_START, REVIEW_SINCE, SECOND_START and
+# SECOND_SINCE), and it checks the code-review skill again from GitHub's API (review-skill.sh
+# quiet). Reads PR and REPO too, and what review-hold.sh reads. Outputs
 # (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
 # holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #
-# agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again from GitHub's API into a new folder, so the reviewer cannot change it either.
+# agent-review.yml runs the base branch's copy, which review-rules.sh reads from GitHub's API, so
+# a pull request cannot change the script that reviews it.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-install-workflows.
@@ -35,6 +41,8 @@ fi
 head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
 # A review that skipped the code-review skill holds it, and has its own comment already;
 # the other holds still count, and still get theirs.
+rm -f "$RUNNER_TEMP/skill-skipped" "$RUNNER_TEMP/skill-used"
+bash "$here/review-skill.sh" quiet >/dev/null || true
 skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
 held=$(bash "$here/review-hold.sh")
 # The first review's own word that it is clean: its "clean" file, from a review step that
@@ -42,7 +50,7 @@ held=$(bash "$here/review-hold.sh")
 # before the review starts (a re-run by label, a branch update): findings left unfixed hold.
 if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
   held="the review did not finish (${CLAUDE_OUTCOME:-not run})${held:+; $held}"
-elif [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
+elif [[ "${FIRST_CLEAN:-}" != clean ]]; then
   held="the review did not find it clean (its review says what is left)${held:+; $held}"
 fi
 reason=$held
