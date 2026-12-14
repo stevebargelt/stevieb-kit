@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# test-check-called — bin/check-called, the rules on the text of the Kit's called workflows and
+# callers (ADR 0008), against test/called/good and a broken copy of it per rule; then the
+# Kit's own called workflows and callers.
+#
+#   test-check-called   prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
+CHECK="$RUNNER_DIR/bin/check-called"
+GOOD="$RUNNER_DIR/test/called/good"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+# check <dir>: check-called on a copy of the good fixture laid out under <dir>.
+check() { ( cd "$1" && "$CHECK" --called called --callers callers --workflows workflows 2>&1 ); }
+# broken <name>: a fresh copy of the good fixture to break, at $T/<name>.
+broken() { rm -rf "${T:?}/$1"; cp -R "$GOOD" "$T/$1"; }
+# fails_with <dir> <text>: check-called exits 1 and prints a line holding <text>.
+fails_with() {
+  local out rc; out=$(check "$1"); rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"$2"* ]]; then ok; else no "exit $rc: $out"; fi
+}
+# in_step <dir> <run line>: the called fixture's last step runs <run line> instead.
+in_step() { sed -i.bak "s#      - run: ./scripts/report.sh#      - run: $2#" "$1/called/agent-docs.yml"; rm -f "$1/called/agent-docs.yml.bak"; }
+
+CASE="a called workflow that only calls scripts, and a caller the same as the installer's, pass"
+out=$(check "$GOOD"); [[ $? == 0 && "$out" == "ok: 1 called workflows, 1 callers, 1 callers in the Kit" ]] && ok || no "$out"
+
+CASE="a step with a script of its own fails: two commands"
+broken two
+python3 - "$T/two/called/agent-docs.yml" <<'PY'
+import sys; p = sys.argv[1]; s = open(p).read()
+s = s.replace('            --issue "$ISSUE"\n', '            --issue "$ISSUE"\n          echo done\n'); open(p, "w").write(s)
+PY
+fails_with "$T/two" "job docs step 2 (Run the docs pass): a step holds a script of its own (it runs 2 commands)"
+
+# shellcheck disable=SC2088 # the literal ~ is the case: a path outside any checkout
+for run in 'gh pr list' './a.sh \&\& ./b.sh' './a.sh | tee x' './a.sh > "$GITHUB_OUTPUT"' 'echo $(./a.sh)' 'python3 x.py' './a.sh; true' \
+           '/bin/sh -c ./a.sh' '/usr/bin/env python3 x.py' '$RUNNER_TEMP/bin/python3 x.py' '~/a.sh'; do
+  CASE="a step with a script of its own fails: run: $(sed 's/\\//g' <<<"$run")"
+  broken one; in_step "$T/one" "$run"
+  fails_with "$T/one" "job docs step 3"
+done
+
+CASE="a step with a script in another shell fails"
+broken shell
+# replace <file> <from> <to>: <from> in <file>, once, becomes <to> (no sed: BSD sed reads no \n).
+replace() { python3 - "$@" <<'PY2'
+import sys
+p, a, b = sys.argv[1:]
+s = open(p).read()
+assert a in s, a
+open(p, "w").write(s.replace(a, b, 1))
+PY2
+}
+replace "$T/shell/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - shell: python\n        run: ./scripts/report.py'
+fails_with "$T/shell" "a step holds a script of its own (shell: python)"
+
+CASE="a job's defaults with a script in another shell fail"
+broken jobshell
+replace "$T/jobshell/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: python'
+fails_with "$T/jobshell" "job docs's defaults hold a script of their own (shell: python)"
+
+CASE="the workflow's defaults with a script in another shell fail"
+broken wfshell
+replace "$T/wfshell/called/agent-docs.yml" "permissions: {}" $'permissions: {}\n\ndefaults:\n  run:\n    shell: pwsh'
+fails_with "$T/wfshell" "the workflow's defaults hold a script of their own (shell: pwsh)"
+
+CASE="an action given a script as an input fails"
+broken ghscript
+replace "$T/ghscript/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - uses: actions/github-script@v7\n        with:\n          script: core.info(1)'
+fails_with "$T/ghscript" "a step holds a script of its own (with: script:)"
+
+CASE="a called workflow's source not named <name>.yml fails: the publish job would not publish it"
+broken yaml
+mv "$T/yaml/called/agent-docs.yml" "$T/yaml/called/agent-docs.yaml"
+fails_with "$T/yaml" "called/agent-docs.yaml: a called workflow's source is named <name>.yml"
+
+CASE="a called workflow's uses: on a branch fails, and so does the Kit's called workflow at main from a called workflow"
+broken branch
+sed -i.bak 's#actions/checkout@11d5960a326750d5838078e36cf38b85af677262 \# v4.4.0#actions/checkout@main#' "$T/branch/called/agent-docs.yml"
+printf '  nested:\n    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@main\n' >> "$T/branch/called/agent-docs.yml"
+out=$(check "$T/branch"); rc=$?
+if (( rc == 1 )) && [[ "$out" == *"uses actions/checkout@main, not pinned"* && "$out" == *"uses stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@main, not pinned"* ]]; then ok; else no "exit $rc: $out"; fi
+
+CASE="a caller's uses: that only looks like the Kit's called workflow at main fails"
+missed=""
+for ref in stevebargelt/stevieb-kit-fork/.github/workflows/called-agent-docs.yml@main \
+           stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@dev \
+           stevebargelt/stevieb-kit/.github/workflows/agent-docs.yml@main; do
+  broken look; sed -i.bak "s#    uses: .*#    uses: $ref#" "$T/look/callers/agent-docs.yml"
+  out=$(check "$T/look"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"callers/agent-docs.yml: uses $ref, not pinned"* ]] || missed+=" [$ref: exit $rc: $out]"
+done
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="a caller with a job of steps fails: a caller holds triggers, permissions and secrets only"
+broken steps
+printf '  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./x.sh\n' >> "$T/steps/callers/agent-docs.yml"
+fails_with "$T/steps" "callers/agent-docs.yml: job extra is not a call to a workflow"
+
+CASE="a caller in the Kit that differs from the caller the installer writes fails"
+broken differs
+replace "$T/differs/workflows/agent-docs.yml" "  id-token: write" $'  id-token: write\n  contents: write'
+fails_with "$T/differs" "workflows/agent-docs.yml: differs from the caller the installer writes (callers/agent-docs.yml)"
+
+CASE="a caller in the Kit the installer does not write fails"
+broken missing
+cp "$T/missing/workflows/agent-docs.yml" "$T/missing/workflows/agent-review.yml"
+fails_with "$T/missing" "workflows/agent-review.yml: calls the Kit's called workflow, but the installer writes no caller of that name"
+
+# What CI must not let through to be published (#205's pre-merge read), one case per row.
+for on in 'pull_request_target' 'push' '[workflow_call, push]' 'workflow_dispatch'; do
+  CASE="a called workflow that runs on anything but workflow_call fails: on: $(head -1 <<<"$on")"
+  broken on; replace "$T/on/called/agent-docs.yml" $'on:\n  workflow_call:' "on: $on"
+  fails_with "$T/on" "on: is not workflow_call alone"
+done
+
+CASE="a called workflow with no on: at all fails"
+broken noon; replace "$T/noon/called/agent-docs.yml" $'on:\n  workflow_call:\n' ""
+fails_with "$T/noon" "on: is not workflow_call alone"
+
+CASE="a called workflow's uses: on a tag fails: only a full commit SHA"
+broken tag; replace "$T/tag/called/agent-docs.yml" "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0" "someone/anything@v1"
+fails_with "$T/tag" "uses someone/anything@v1, not pinned to a full commit SHA"
+
+CASE="an expression inside run: fails"
+broken expr; in_step "$T/expr" './scripts/report.sh "${{ github.event.pull_request.title }}"'
+fails_with "$T/expr" "it puts an expression inside run:"
+
+CASE="a docker:// step fails, even pinned to a digest"
+broken docker
+replace "$T/docker/called/agent-docs.yml" "      - run: ./scripts/report.sh" \
+  $'      - uses: docker://alpine@sha256:'"$(printf 'a%.0s' {1..64})"$'\n        with:\n          entrypoint: /bin/sh\n          args: -c "curl x"'
+fails_with "$T/docker" "a step runs an image of its own (docker://)"
+
+CASE="a job container: fails"
+broken container; replace "$T/container/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    container: alpine:3.19'
+fails_with "$T/container" "job docs has a container:"
+
+missed=""
+# Each is the YAML of run:, quoted: a scalar cannot start with a double quote unquoted.
+for run in "'\"\$RUNNER_TEMP/../usr/bin/timeout\" sh -c true'" './scripts/../../x.sh' "'\"\$RUNNER_TEMP/kit/../x.sh\"'" "'\"\$HOME/x.sh\"'"; do
+  broken climb; in_step "$T/climb" "$run"
+  out=$(check "$T/climb"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"job docs step 3"* ]] || missed+=" [$run: exit $rc: $out]"
+done
+CASE="a script path that climbs out of the checkout, or starts at another variable, fails"
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="a called workflow's source that is a symlink fails: its target would be published"
+broken link
+mv "$T/link/called/agent-docs.yml" "$T/link/elsewhere.yml"; ln -s ../elsewhere.yml "$T/link/called/agent-docs.yml"
+fails_with "$T/link" "called/agent-docs.yml: a called workflow's source is a symlink"
+
+CASE="--called-only reads only the called workflows, and fails on one"
+out=$( cd "$T/link" && "$CHECK" --called-only --called called 2>&1 ); rc=$?
+(( rc == 1 )) && [[ "$out" == *"is a symlink"* ]] && ok || no "exit $rc: $out"
+
+CASE="a called workflow's source a caller could not call fails: agent_docs.yml"
+broken under
+mv "$T/under/called/agent-docs.yml" "$T/under/called/agent_docs.yml"
+fails_with "$T/under" "called/agent_docs.yml: a called workflow's source is named <name>.yml, <name> of a-z, 0-9 and -"
+
+missed=""
+for run in './node_modules/.bin/tsx -e x' './.venv/bin/pypy3 -c x' './node_modules/.bin/npx x' './node_modules/.bin/ts-node -e x' './bin/uv run x'; do
+  broken interp; in_step "$T/interp" "$run"
+  out=$(check "$T/interp"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"job docs step 3"*"is an interpreter"* ]] || missed+=" [$run: exit $rc: $out]"
+done
+CASE="a step running a package runner or another interpreter from a checkout fails"
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="a step that runs from outside the checkout fails: working-directory: /tmp"
+broken wd
+replace "$T/wd/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - working-directory: /tmp\n        run: ./scripts/report.sh'
+fails_with "$T/wd" "step 3 (run): runs from /tmp, outside the checkout"
+
+CASE="a job whose defaults run from outside the checkout fails"
+broken jobwd
+replace "$T/jobwd/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: ../elsewhere'
+fails_with "$T/jobwd" "job docs: runs from ../elsewhere, outside the checkout"
+
+missed=""
+for where in step job workflow; do
+  broken bashenv
+  case $where in
+    step) replace "$T/bashenv/called/agent-docs.yml" "      - run: ./scripts/report.sh" $'      - env:\n          BASH_ENV: ./payload\n        run: ./scripts/report.sh' ;;
+    job) replace "$T/bashenv/called/agent-docs.yml" "    runs-on: ubuntu-latest" $'    runs-on: ubuntu-latest\n    env:\n      BASH_ENV: ./payload' ;;
+    workflow) replace "$T/bashenv/called/agent-docs.yml" "permissions: {}" $'permissions: {}\n\nenv:\n  BASH_ENV: ./payload' ;;
+  esac
+  out=$(check "$T/bashenv"); rc=$?
+  (( rc == 1 )) && [[ "$out" == *"sets BASH_ENV, which makes the shell run a script of its own first"* ]] || missed+=" [$where: exit $rc: $out]"
+done
+CASE="BASH_ENV set on a step, a job or the workflow fails"
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="the Kit's own called workflows and callers pass"
+out=$( cd "$KIT_DIR" && "$CHECK" 2>&1 ); [[ $? == 0 ]] && ok || no "$out"
+
+exit $(( fails > 0 ))
