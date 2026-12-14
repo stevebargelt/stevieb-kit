@@ -43,16 +43,19 @@ must wait for the owner, or nothing when none applies:
       fails; a file that cannot be read as a workflow fails too.
 
   holds.py owner-steps --body <file> --base <ref> --out <file>
-      reads the body's "🙋 Owner: do this before merging" section, from its heading to the next
-      heading at its level or above, or the end of the body, writes it whole to --out (empty
-      when it is the single line "Nothing, merges itself when green.") and prints what it asks:
+      reads every "🙋 Owner: do this before merging" section in the body, each from its heading
+      to the next heading at its level or above, or the end of the body (a heading inside a
+      fence or an HTML comment is no heading), writes them whole to --out (empty when the one
+      section is the single line "Nothing, merges itself when green.") and prints what it asks:
         nothing   the nothing line, or only a staged workflow's own step;
         session   nothing but blocks of one "Apply this diff to `.claude/skills/<path>`:" line,
                   an optional "Why not automated" line and one fenced diff that only adds to or
                   modifies that regular, non-executable file and applies with `git apply
                   --check` to <ref>;
+        power     the same blocks, but one makes a skill gain power (skill_gains_power);
         claude    the same blocks, but one edits .claude/ outside .claude/skills/;
         steps     anything else;
+        many      more than one such section;
         missing   no such section.
 
   holds.py fix-lines <from> <to>
@@ -629,41 +632,55 @@ def fence_close(line, mark):
     return len(l) >= len(mark) and set(l) == {mark[0]}
 
 
-def owner_section(body):
-    lines, mark, start, section = body.split("\n"), "", None, []
-    for line in lines:
+def fence_open(line):
+    m = FENCE_OPEN.match(line)
+    return m if m and not (m.group(2)[0] == "`" and "`" in m.group(3)) else None
+
+
+def owner_sections(body):
+    sections, mark, start, comment = [], "", None, False
+    for line in body.split("\n"):
         line = line.rstrip("\r")
         if start is not None:
-            if not mark and (m := HEADING.match(line)) and len(m.group(1)) <= start:
-                break
-            if mark and fence_close(line, mark):
-                mark = ""
-            elif not mark and (m := FENCE_OPEN.match(line)):
-                mark = m.group(2)
-            elif not mark and FOOTER.match(line):
+            if not mark and not comment and (m := HEADING.match(line)) and len(m.group(1)) <= start:
+                start = None
+            else:
+                if comment:
+                    comment = "-->" not in line
+                elif mark and fence_close(line, mark):
+                    mark = ""
+                elif not mark and (m := fence_open(line)):
+                    mark = m.group(2)
+                elif not mark and "<!--" in line:
+                    comment = "-->" not in line.split("<!--")[-1]
+                elif not mark and FOOTER.match(line):
+                    continue
+                sections[-1].append(line)
                 continue
-            section.append(line)
+        if comment:
+            comment = "-->" not in line
             continue
         if mark:
             if fence_close(line, mark):
                 mark = ""
             continue
-        if m := FENCE_OPEN.match(line):
+        if m := fence_open(line):
             mark = m.group(2)
+            continue
+        if "<!--" in line:
+            comment = "-->" not in line.split("<!--")[-1]
             continue
         if OWNER_HEADING.match(line):
             h = HEADING.match(line)
             start = len(h.group(1)) if h else 7
             rest = line[OWNER_HEADING_END.search(line).end():].lstrip("*: ")
-            if rest.strip():
-                section.append(rest)
-    if start is None:
-        return None
-    while section and not section[0].strip():
-        section.pop(0)
-    while section and not section[-1].strip():
-        section.pop()
-    return section
+            sections.append([rest] if rest.strip() else [])
+    for section in sections:
+        while section and not section[0].strip():
+            section.pop(0)
+        while section and not section[-1].strip():
+            section.pop()
+    return sections
 
 
 def diff_of(lines, path):
@@ -720,15 +737,103 @@ def diff_of(lines, path):
     return "\n".join(lines[head:]) + "\n", new
 
 
-def applies(patch, path, new, base):
+def applied(patch, path, new, base):
+    """The file's text on <base> ("" for a new file) and after the patch, or None when the
+    patch does not apply there to a regular, non-executable file."""
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
         subprocess.run(["git", "read-tree", base], env=env, check=True, capture_output=True)
         listed = subprocess.run(["git", "ls-files", "-s", "--", path], env=env, check=True, capture_output=True, text=True).stdout
         if new != (listed == "") or (listed and not listed.startswith("100644 ")):
-            return False
-        r = subprocess.run(["git", "apply", "--cached", "--check", "-"], input=patch, env=env, capture_output=True, text=True)
-        return r.returncode == 0
+            return None
+        before = "" if new else subprocess.run(["git", "show", ":" + path], env=env, check=True, capture_output=True, text=True).stdout
+        if subprocess.run(["git", "apply", "--cached", "-"], input=patch, env=env, capture_output=True, text=True).returncode != 0:
+            return None
+        after = subprocess.run(["git", "show", ":" + path], env=env, check=True, capture_output=True, text=True).stdout
+        return before, after
+
+
+SKILL_KEYS = {"name", "description", "allowed-tools", "hooks", "model", "license", "metadata", "argument-hint",
+              "disable-model-invocation", "user-invocable", "when_to_use", "version"}
+COMMAND = re.compile(r"!`")
+
+
+def frontmatter(text):
+    """A SKILL.md's frontmatter as a mapping ({} for none); ValueError when it cannot be read,
+    holds a duplicate key, or a key SKILL_KEYS does not know."""
+    import yaml  # PyYAML, on every GitHub-hosted runner
+
+    class Strict(yaml.SafeLoader):
+        pass
+
+    def mapping(loader, node, deep=False):
+        keys = [loader.construct_object(k, deep=deep) for k, _ in node.value]
+        if len(keys) != len(set(map(repr, keys))):
+            raise ValueError("a duplicate key")
+        return loader.construct_mapping(node, deep=deep)
+
+    Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+    lines = text.split("\n")
+    if not lines or lines[0].rstrip() != "---":
+        return {}
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in ("---", "...")), None)
+    if end is None:
+        raise ValueError("no end")
+    try:
+        data = yaml.load("\n".join(lines[1:end]), Loader=Strict)
+    except yaml.YAMLError as e:
+        raise ValueError(str(e))
+    data = {} if data is None else data
+    if not isinstance(data, dict) or not all(isinstance(k, str) and k in SKILL_KEYS for k in data):
+        raise ValueError("a key it does not know")
+    return data
+
+
+def tools_of(v):
+    if v is None:
+        return set()
+    if isinstance(v, str):
+        return {t for t in re.split(r",|\s+(?![^()]*\))", v) if t.strip()}
+    if isinstance(v, list) and all(isinstance(t, str) for t in v):
+        return {t.strip() for t in v}
+    raise ValueError("allowed-tools it cannot read")
+
+
+def hooks_of(v):
+    if v is None:
+        return set()
+    if not isinstance(v, dict) or not all(isinstance(e, list) for e in v.values()):
+        raise ValueError("hooks it cannot read")
+    return {json.dumps([k, e], sort_keys=True) for k, es in v.items() for e in es}
+
+
+def skill_gains_power(path, before, after):
+    """Why a skill file's change from <before> ("" for none) to <after> takes effect on the
+    machine that loads it without asking, or None. Gaining power: emptying the file, adding or
+    changing a !`command` line, or, in a SKILL.md, frontmatter that cannot be read or adds to
+    allowed-tools or hooks."""
+    if not after.strip():
+        return "it empties the file"
+    old = [l for l in before.split("\n") if COMMAND.search(l)]
+    if any(COMMAND.search(l) and l not in old for l in after.split("\n")):
+        return "it adds a !`command` line"
+    if os.path.basename(path) != "SKILL.md":
+        return None
+    try:
+        new = frontmatter(after)
+        new_tools, new_hooks = tools_of(new.get("allowed-tools")), hooks_of(new.get("hooks"))
+    except ValueError as e:
+        return f"its frontmatter cannot be read ({e})"
+    try:
+        old = frontmatter(before)
+        old_tools, old_hooks = tools_of(old.get("allowed-tools")), hooks_of(old.get("hooks"))
+    except ValueError:
+        old_tools, old_hooks = set(), set()
+    if not new_tools <= old_tools:
+        return "it adds to allowed-tools"
+    if not new_hooks <= old_hooks:
+        return "it adds hooks"
+    return None
 
 
 def path_ok(path):
@@ -743,7 +848,7 @@ def owner_kind(section, base):
     rest = [l for l in section if not STAGED_STEP.match(l)]
     if len(rest) < len(section) and not any(l.strip() for l in rest):
         return "nothing"
-    i, paths, skills = 0, set(), True
+    i, paths, skills, power = 0, set(), True, False
     while i < len(rest):
         if not rest[i].strip():
             i += 1
@@ -757,7 +862,7 @@ def owner_kind(section, base):
         why = False
         if i < len(rest) and WHY.match(rest[i]):
             why, i = True, i + 1
-        f = FENCE_OPEN.match(rest[i]) if i < len(rest) else None
+        f = fence_open(rest[i]) if i < len(rest) else None
         if not f or f.group(3).strip() not in ("diff", "patch"):
             return "steps"
         indent, mark, i, body = len(f.group(1)), f.group(2), i + 1, []
@@ -775,22 +880,29 @@ def owner_kind(section, base):
             return "steps"
         patch, new = got
         try:
-            if not applies(patch, path, new, base):
-                return "steps"
-        except (subprocess.CalledProcessError, OSError):
+            texts = applied(patch, path, new, base)
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
+            return "steps"
+        if texts is None:
             return "steps"
         if not path.startswith(".claude/skills/"):
             skills = False
+        elif skill_gains_power(path, *texts):
+            power = True
     if not paths:
         return "steps"
-    return "session" if skills else "claude"
+    return "power" if power else "session" if skills else "claude"
 
 
 def owner_steps(args):
     with open(args.body, encoding="utf-8") as f:
-        section = owner_section(f.read())
-    kind = owner_kind(section, args.base)
-    shown = [] if section is None or (len(section) == 1 and NOTHING.match(section[0])) else section
+        sections = owner_sections(f.read())
+    if len(sections) > 1:
+        kind, shown = "many", [l for s in sections for l in s + [""]][:-1]
+    else:
+        section = sections[0] if sections else None
+        kind = owner_kind(section, args.base)
+        shown = [] if section is None or (len(section) == 1 and NOTHING.match(section[0])) else section
     with open(args.out, "w", encoding="utf-8") as f:
         f.write("".join(l + "\n" for l in shown))
     print(kind)

@@ -239,12 +239,14 @@ jobs:
                that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. A change to a file under `.claude/`, which the runner may not write, is
+               blank lines inside it. An owner step never goes outside this section: the hold reads the section only
+               up to the next heading, so a step under any other heading is never read. Write the section once. A change to a file under `.claude/`, which the runner may not write, is
                written as: the line "Apply this diff to `.claude/<file>`:", right below it the change as a fenced `diff`
                (a longer fence, ````diff, when the diff holds a ``` line) that only edits or adds that one regular file
                and applies to the base branch as written, and the line "Why not automated: the runner may not write
                `.claude/`." With only such steps, each for a file under `.claude/skills/`, the pull request waits with
-               `needs-session` for a session agent to apply them. For any other `.claude/` file (settings, hooks,
+               `needs-session` for a session agent to apply them, unless one adds to a skill's `allowed-tools` or
+               `hooks`, adds a !`command` line, or empties a file: that waits with `needs-owner`. For any other `.claude/` file (settings, hooks,
                agents, commands) it waits with `needs-owner`: a session agent applies it once the owner says so. Any
                other line in the section makes it the owner's. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 

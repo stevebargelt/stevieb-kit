@@ -58,6 +58,8 @@ case "$owner" in
   nothing) ;;
   session) session="its owner steps are .claude/ edits, for a session agent to apply" ;;
   claude) echo "its owner steps are .claude/ edits outside .claude/skills/, which a session agent may apply once the owner says so"; exit 0 ;;
+  power) echo "its owner steps change a skill so it gains power (allowed-tools, hooks, a !\`command\` line or an emptied file)"; exit 0 ;;
+  many) echo "its body has more than one \"🙋 Owner: do this before merging\" section"; exit 0 ;;
   missing) echo "its body has no \"🙋 Owner: do this before merging\" section"; exit 0 ;;
   steps) echo "the pull request has steps for the owner"; exit 0 ;;
   *) echo "its owner steps could not be read"; exit 0 ;;
