@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# test-verify-skill: the Kit's own verify skill, verify-pulse (#85). It drives pulse's sample page, and the
+# Kit's runner is wired to it. Reads the skill and workflows where a merge leaves them (.claude/skills,
+# .github/workflows), or where an agent staged them (.github/staged-skills, .github/staged-workflows).
+#   1. the Kit's agent.yml and agent-review.yml name verify-pulse, load it with the Skill tool and upload
+#      ${{ runner.temp }}/agent-evidence/ as agent-evidence-<issue>-<run>-<attempt>;
+#   2. agent-install-workflows.yml installs staged skills (what moves verify-pulse into .claude/skills);
+#   3. the skill's frontmatter names it verify-pulse and lets the Skill tool load it;
+#   4. `drive --doctor` passes, and `drive <dir> all` prints PASS for every journey in the feature map
+#      and saves its screenshot and accessibility-tree text;
+#   5. an unknown journey prints FAIL and exits 1.
+# Needs `npm ci` here and Playwright's Chromium, as live-proof does.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
+pick() { if [[ -e "$1" ]]; then echo "$1"; else echo "$2"; fi; }
+
+skill="$(pick .github/staged-skills/verify-pulse .claude/skills/verify-pulse)"
+[[ -f "$skill/SKILL.md" ]] || { echo "FAIL  no verify-pulse skill in .github/staged-skills or .claude/skills"; exit 1; }
+
+for wf in agent.yml agent-review.yml; do
+  f="$(pick ".github/staged-workflows/$wf" ".github/workflows/$wf")"
+  grep -qF '`verify-pulse` (.claude/skills/verify-pulse/SKILL.md)' "$f" && pass "$f names verify-pulse" || fail "$f does not name verify-pulse"
+  grep -qF 'load it with the Skill tool' "$f" || grep -qF 'Load it with the Skill tool' "$f" \
+    && pass "$f loads it with the Skill tool" || fail "$f does not load it with the Skill tool"
+  grep -qE '^ +path: \$\{\{ runner\.temp \}\}/agent-evidence/$' "$f" && grep -qE '^ +name: agent-evidence-\$\{\{ [a-z.]+\.issue \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$' "$f" \
+    && pass "$f uploads agent-evidence-<issue>-<run>-<attempt>" || fail "$f does not upload the evidence folder"
+done
+inst="$(pick .github/staged-workflows/agent-install-workflows.yml .github/workflows/agent-install-workflows.yml)"
+grep -qF '.claude/skills/$(basename "$1")' "$inst" && pass "$inst installs staged skills into .claude/skills" || fail "$inst does not install staged skills"
+
+front="$(awk 'NR == 1 && $0 != "---" {exit} NR > 1 && $0 == "---" {exit} NR > 1' "$skill/SKILL.md")"
+grep -qx 'name: verify-pulse' <<<"$front" && pass "SKILL.md is named verify-pulse" || fail "SKILL.md's frontmatter does not name verify-pulse"
+grep -qE '^disable-model-invocation:[[:space:]]*true' <<<"$front" && fail "SKILL.md sets disable-model-invocation: true, which the Skill tool cannot load" || pass "the Skill tool can load SKILL.md"
+
+out="$("$skill/drive" --doctor 2>&1)" && grep -q '^doctor: ok, http://127.0.0.1:[0-9]*/ shows SAMPLE DATA$' <<<"$out" \
+  && pass "drive --doctor: $out" || fail "drive --doctor: $out"
+
+dir="$(mktemp -d)"; trap 'rm -rf "$dir"' EXIT
+journeys=$(sed -nE 's/^\| [a-z]+ \|.*\| `([a-z]+)` \|$/\1/p' "$skill/SKILL.md")
+[[ -n "$journeys" ]] || fail "SKILL.md's feature map names no journeys"
+if out="$("$skill/drive" "$dir" all 2>&1)"; then pass "drive all exits 0"; else fail "drive all exits 1: $out"; fi
+for j in $journeys; do
+  line="$(grep "^PASS $j: " <<<"$out" || true)"
+  if [[ -n "$line" && -s "$dir/$j.png" && -s "$dir/$j.txt" ]]; then pass "$line ($j.png, $j.txt)"; else fail "journey $j: ${line:-no PASS line}"; fi
+done
+
+if out="$("$skill/drive" "$dir" nosuch 2>&1)"; then fail "an unknown journey exits 0"; else
+  grep -q '^FAIL nosuch: no such journey' <<<"$out" && pass "an unknown journey prints FAIL and exits 1" || fail "an unknown journey: $out"
+fi
+
+[[ $fails -eq 0 ]] || { echo "$fails failed"; exit 1; }
+echo "PASS verify-pulse"

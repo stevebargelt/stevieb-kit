@@ -24,6 +24,13 @@ PULSE_SAMPLE_PIPELINE_DELAY_MS=60000 tools/pulse/pulse --sample   # the sample, 
 `PASS pulse live proof`. CI's `check` job runs it on every pull request and on `main`. Run it here after
 `npm ci` and, once, `npx playwright install chromium`.
 
+### The verify skill
+
+`.claude/skills/verify-pulse` is the Kit's own verify skill, the one the agent runner's verify step loads: its
+`drive` starts `pulse --sample` the same way, runs the journeys of its feature map in headless Chromium and saves a
+screenshot and an accessibility-tree excerpt per journey for the pull request's Evidence. `tools/pulse/test-verify-skill`
+runs every journey, and checks that the Kit's `agent.yml` and `agent-review.yml` load the skill and upload its evidence.
+
 Started at login on macOS by a launchd agent that keeps it running and logs to
 `~/Library/Logs/pulse/pulse.log`, where each start logs, once, how long its first reading took (sessions,
 agent runs and pipeline). It records the `node` and `PATH` of the shell you install it from, so run
