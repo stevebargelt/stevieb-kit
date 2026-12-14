@@ -5,7 +5,8 @@
 #   1. the Kit's agent.yml and agent-review.yml name verify-pulse, load it with the Skill tool and upload
 #      ${{ runner.temp }}/agent-evidence/ as agent-evidence-<issue>-<run>-<attempt>;
 #   2. agent-install-workflows.yml installs staged skills (what moves verify-pulse into .claude/skills);
-#   3. the skill's frontmatter names it verify-pulse and lets the Skill tool load it;
+#   3. the skill's frontmatter names it verify-pulse and lets the Skill tool load it, and drive.mjs
+#      type-checks (tsc --checkJs, its lint);
 #   4. `drive --doctor` passes, and `drive <dir> all` prints PASS for every journey in the feature map
 #      and saves its screenshot and accessibility-tree text;
 #   5. an unknown journey prints FAIL and exits 1.
@@ -35,6 +36,10 @@ grep -qF '.claude/skills/$(basename "$1")' "$inst" && pass "$inst installs stage
 front="$(awk 'NR == 1 && $0 != "---" {exit} NR > 1 && $0 == "---" {exit} NR > 1' "$skill/SKILL.md")"
 grep -qx 'name: verify-pulse' <<<"$front" && pass "SKILL.md is named verify-pulse" || fail "SKILL.md's frontmatter does not name verify-pulse"
 grep -qE '^disable-model-invocation:[[:space:]]*true' <<<"$front" && fail "SKILL.md sets disable-model-invocation: true, which the Skill tool cannot load" || pass "the Skill tool can load SKILL.md"
+
+out="$(cd tools/pulse && npx tsc --noEmit --allowJs --checkJs --target ES2022 --module NodeNext \
+  --moduleResolution NodeNext --types node --skipLibCheck "$root/$skill/drive.mjs" 2>&1)" \
+  && pass "drive.mjs type-checks (tsc --checkJs)" || fail "drive.mjs does not type-check: $out"
 
 out="$("$skill/drive" --doctor 2>&1)" && grep -q '^doctor: ok, http://127.0.0.1:[0-9]*/ shows SAMPLE DATA$' <<<"$out" \
   && pass "drive --doctor: $out" || fail "drive --doctor: $out"

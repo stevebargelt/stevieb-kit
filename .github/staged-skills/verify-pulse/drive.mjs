@@ -1,3 +1,4 @@
+// @ts-check
 // verify-pulse's journeys (SKILL.md): starts `pulse --sample` from the committed bundle on a free port,
 // drives the page in headless Chromium, and saves a screenshot and an accessibility-tree excerpt per journey.
 //   node drive.mjs <repo root> --doctor
@@ -20,17 +21,25 @@ try {
   process.exit(1);
 }
 
-const freePort = () =>
+/** @returns {Promise<number>} a free port on 127.0.0.1 */
+const anyPort = () =>
   new Promise((resolve) => {
     const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = s.address().port;
+      const p = /** @type {net.AddressInfo} */ (s.address()).port;
       s.close(() => resolve(p));
     });
   });
 
+// Never 4313, the owner's pulse: the OS may hand it out when the owner's pulse is not running.
+async function freePort() {
+  for (;;) {
+    const port = await anyPort();
+    if (port !== 4313) return port;
+  }
+}
+
 async function startPulse() {
   const port = await freePort();
-  if (port === 4313) throw new Error('refusing port 4313, the owner’s pulse');
   const child = spawn(path.join(pulseDir, 'pulse'), ['--sample'], {
     env: { PATH: process.env.PATH ?? '', HOME: '/nonexistent', PULSE_PORT: String(port) },
   });

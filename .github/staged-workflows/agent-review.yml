@@ -192,7 +192,9 @@ jobs:
           set -euo pipefail
           gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
+          # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
+          # issue still has that issue as its spec, and its verify evidence is named for it.
+          issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part[[:space:]]+of)[[:space:]]+#[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
           echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
           # Where the review starts: the hold rules count the review's own commits after it.
           reason=$(bash "$RUNNER_TEMP/hold.sh")
@@ -267,7 +269,8 @@ jobs:
                Doctor, Cleanup and isolation rules; never drive the owner's own instance; keep it under about
                10 minutes. A journey that passed for the author and fails for you is a finding: fix it as above.
                When a behaviour you drive is not in the feature map, or a handle the map names no longer exists,
-               keep or add the Evidence line `verify: map drift, <feature>` (the weekly verify upkeep reads it).
+               keep or add the Evidence line `verify: map drift, <feature>`, and fix the map on this branch: the Kit has no verify upkeep, so
+               stage the whole skill folder, changed, at .github/staged-skills/verify-pulse/ (its merge installs it).
                Copy the evidence into `${{ runner.temp }}/agent-evidence/` (uploaded as the artifact
                `agent-evidence-${{ steps.hold.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}`, readable by anyone who can read the
                repository, so nothing secret), and replace the Evidence's `verify:` lines with yours: what was
