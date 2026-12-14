@@ -197,9 +197,27 @@ check "pick-runner: macOS for an iOS path in the body or Swift work in a comment
 reset; export MACOS_RUNNER=macos-26 MACOS_PATHS='' MACOS_ALWAYS=true; got=$(pick 'The web page' '')
 [[ "$got" == macos-26 ]]
 check "pick-runner: MACOS_ALWAYS (AGENT_RUNNER=macos): macOS for any work"
-reset; run pick-runner.sh pr 3
+reset; run pick-runner.sh branch 3
 [[ $code -eq 2 ]]
-check "pick-runner: anything but issue <n> is a usage error"
+check "pick-runner: anything but issue|pr <n> is a usage error"
+# pr: the stand-in answers `pr diff` with $DIFF, or fails when it is "too large".
+mkdir -p "$T/prbin"
+cat > "$T/prbin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+[[ "$1 $2" == "pr diff" ]] || exit 0
+[[ "$DIFF" != "too large" ]] || exit 1
+printf '%s\n' "$DIFF"
+GH
+chmod +x "$T/prbin/gh"
+prpick() { DIFF="$1" PATH="$T/prbin:$PATH" bash --noprofile --norc -eo pipefail "$TEMPLATES/pick-runner.sh" pr 5 2>&1; }
+reset; export MACOS_RUNNER=macos-26 MACOS_PATHS='^ios/'
+got="$(prpick 'ios/App/Main.swift'),$(prpick $'ios/openapi.yaml\nios/README.md\nweb/x.ts'),$(prpick 'web/x.ts'),$(prpick 'too large')"
+[[ "$got" == "macos-26,ubuntu-latest,ubuntu-latest,macos-26" ]]
+check "pick-runner: a pull request gets macOS for iOS source, not for yaml, json or md there or other paths, and for a diff too large to list ($got)"
+reset; export MACOS_RUNNER=macos-26 MACOS_PATHS='' MACOS_ALWAYS=true; got=$(prpick 'web/x.ts')
+[[ "$got" == macos-26 ]]
+check "pick-runner: a pull request with MACOS_ALWAYS: macOS for any change"
 
 # --- agent-result.sh ---------------------------------------------------------------------
 printf '[{"type":"system"},{"type":"result","result":"I could not reach the API.","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"az login"}}]}]' > "$T/exec.json"
@@ -261,8 +279,9 @@ for job, script, sid in (("release", "agent-release.sh", None), ("restart", "age
     if sid and runs and runs[0].get("id") != sid: bad.append(f"{job}: the step's id is not {sid}")
 steps = jobs["implement"]["steps"]
 ids = [s.get("id") or s.get("name") or s.get("run") for s in steps]
-cp = 'cp -R .github/agent-runner "$RUNNER_TEMP/agent-runner"'
-if cp not in ids or ids.index(cp) > ids.index("claude"): bad.append("implement: does not copy the scripts before the agent runs")
+cp = "The runner's scripts"
+if cp not in ids or ids.index(cp) > ids.index("claude") or 'git archive "origin/$DEFAULT_BRANCH" .github/agent-runner' not in steps[ids.index(cp)]["run"]:
+    bad.append("implement: does not copy the scripts from the default branch before the agent runs")
 r = steps[ids.index("Check the result")]
 if r.get("run") != 'bash "$RUNNER_TEMP/agent-runner/agent-result.sh"' or r.get("if") != "always()": bad.append(f"implement: Check the result runs {r.get('run')!r}")
 for k in ("REPO", "ISSUE", "RUN_URL", "EXECUTION_FILE", "CAUSE", "WHY", "DEFAULT_BRANCH"):
@@ -277,13 +296,15 @@ code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent.yml's steps call the scr
 missing=""
 # Every script a rendered step calls, and pick-runner.sh, which agent-gate.sh calls beside it.
 for f in $({ grep -ohE 'agent-runner/[a-z-]+\.sh' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; } | sort -u); do
-  grep -qE "^for f in .*\b$f\b|\"\\\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" && [[ -f "$TEMPLATES/$f" ]] || missing+=" $f"
+  { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
+    || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action"; } && [[ -f "$TEMPLATES/$f" ]] || missing+=" $f"
 done
 code=0; [[ -z "$missing" ]]
 check "wiring: the installer copies every script a rendered step calls, and those they call${missing:+ (missing:$missing)}"
 
 missing=""
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh; do
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
+         update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
   [[ -x "$TEMPLATES/$f" ]] || missing+=" $f"
 done
 code=0; [[ -z "$missing" ]]

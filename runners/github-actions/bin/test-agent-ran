@@ -235,6 +235,25 @@ case="mention: the failure step runs only when Claude did not run"
 f=$(step agent-mention.yml respond "Fail when Claude did not run" if)
 [[ "$f" == "always() && steps.ran.outputs.cause != 'ran'" ]] && pass "$case" || fail "$case" "$f"
 
+# The failure step runs mention-not-run.sh, copied from the default branch before Claude runs: a
+# behind pull request's branch, the case it answers, may predate the script (Kit #166).
+case="mention: the failure step runs mention-not-run.sh, copied from the default branch before Claude runs"
+order=$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-mention.yml"
+    elif on: text.append(line)
+steps = yaml.safe_load("".join(text))["jobs"]["respond"]["steps"]
+ids = [s.get("id") or s.get("name") for s in steps]
+cp = steps[ids.index("The runner's scripts")]["run"] if "The runner's scripts" in ids else ""
+print(ids.index("The runner's scripts") < ids.index("claude") if cp else False,
+      'git archive "origin/$DEFAULT_BRANCH" .github/agent-runner' in cp,
+      steps[ids.index("Fail when Claude did not run")]["run"] == 'bash "$RUNNER_TEMP/agent-runner/mention-not-run.sh"')
+PY
+)
+[[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
+
 # agent.yml: the issue's run. Its Check the result reads the cause.
 agent_env() { export GH_TOKEN=x ISSUE=5 RUN_URL=https://example.invalid/run GITHUB_RUN_ID=1; }
 reset; agent_env; export CAUSE=behind WHY="w."

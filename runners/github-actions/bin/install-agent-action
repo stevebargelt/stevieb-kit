@@ -713,9 +713,13 @@ install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks
 install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
 # Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
-# What agent.yml's jobs run: the release of blocked issues, the restart after a partial pull
-# request, the gate and its runner pick, and the result check. Each has its test (bin/test-agent-scripts).
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh; do
+# What the steps of agent.yml, agent-mention.yml and agent-update-branch.yml run, so none holds a
+# decision of its own: agent.yml's release of blocked issues, restart after a partial pull request,
+# gate, runner pick and result check (bin/test-agent-scripts); @claude's answer when Claude did not
+# run (bin/test-agent-ran); the branch update's find, refresh, plain update and result check
+# (bin/test-update-branch). Each job reads them from the default branch.
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
+         update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
   install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
 done
 # Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
