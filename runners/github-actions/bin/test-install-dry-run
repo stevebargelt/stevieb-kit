@@ -1121,6 +1121,11 @@ CURL
     run_step bypass "${bypass_env[@]}" VERCEL_BODY='<html>gateway</html>'; rc=$?
     fill_case "bypass: an answer that is not JSON fails, saying so" \
       bash -c '(( $1 != 0 )) && grep -q "::error::Vercel GET /v9/projects/prj_1: the answer is not" "$3" && ! grep -q "secret set" "$2/calls"' _ "$rc" "$T/fill-envs" "$T/step.out"
+    # Vercel answers 2xx with JSON that is not the project (null): the step fails, generating nothing.
+    rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
+    run_step bypass "${bypass_env[@]}" VERCEL_BODY='null'; rc=$?
+    fill_case "bypass: an answer that is not an object fails, generating nothing" \
+      bash -c '(( $1 != 0 )) && grep -q "::error::Vercel GET /v9/projects/prj_1: the answer is not" "$3" && ! grep -q "PATCH" "$2/curl-calls" && ! grep -q "secret set" "$2/calls"' _ "$rc" "$T/fill-envs" "$T/step.out"
     # A WORKFLOW_INSTALL_TOKEN that cannot set repository secrets fails, naming the scope.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
     printf '%s\n' "ExistingBypassSecret000000000000 automation-bypass" > "$T/fill-envs/bypasses"
@@ -1479,7 +1484,8 @@ if (( ! UPDATE )); then
   vstep "Keep the Vercel bypass secret out of the transcript" > "$T/vredact.sh"
   sec="BypassTest$RANDOM$RANDOM"
   rt="$T/vercel temp"; mkdir -p "$rt"; : > "$T/vgithub-env"
-  out="$(SECRET="$sec" RUNNER_TEMP="$rt" GITHUB_ENV="$T/vgithub-env" bash -e "$T/vbypass.sh" 2>&1)"; rc=$?
+  # Set with a trailing newline (echo … | gh secret set): the files and the scrub hold it without.
+  out="$(SECRET="$sec"$'\n' RUNNER_TEMP="$rt" GITHUB_ENV="$T/vgithub-env" bash -e "$T/vbypass.sh" 2>&1)"; rc=$?
   hdr="$(sed -n 's/^VERCEL_BYPASS_HEADER=//p' "$T/vgithub-env")"
   cmd="$(sed -n 's/^VERCEL_BYPASS_COMMAND=//p' "$T/vgithub-env")"
   mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }

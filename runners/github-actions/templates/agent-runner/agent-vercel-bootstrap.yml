@@ -20,7 +20,7 @@
 #          past it to view a deployment, never deploy, so the agent jobs hold it and send it.
 #          @@VERCEL_SOURCE_ENV@@ is vercel-preview itself when no other environment holds the token.
 # It runs on each push to main and by hand (`gh workflow run agent-vercel-bootstrap.yml`). No
-# checkout and no action: only gh, and curl to Vercel's API, and nothing it reads is echoed (GitHub
+# checkout and no action: only gh, and curl and jq for Vercel's API, and nothing it reads is echoed (GitHub
 # masks secrets anyway, and the bypass step masks the secret it reads from Vercel).
 # Each job runs .github/agent-runner/vercel-bootstrap.sh as the default branch holds it, read with
 # the read-only token.

@@ -84,7 +84,7 @@ fill() {
 
 bypass() {
   set -e
-  scopes='WORKFLOW_INSTALL_TOKEN needs Read and write for "Secrets" on a fine-grained token: edit it at https://github.com/settings/personal-access-tokens'
+  local scopes='WORKFLOW_INSTALL_TOKEN needs Read and write for "Secrets" on a fine-grained token: edit it at https://github.com/settings/personal-access-tokens'
   need_token
   local names auth q pick project bypass from generated
   names="$(repo_secrets)" || fail "could not list the repository's secrets"
@@ -101,17 +101,21 @@ bypass() {
     out="$(curl -sS -X "$1" -H @"$auth" -H 'Content-Type: application/json' ${3:+--data "$3"} -w '\n%{http_code}' "https://api.vercel.com$2$q" 2> "$RUNNER_TEMP/curl.err")" \
       || { echo "::error::Vercel $1 $2: $(head -1 "$RUNNER_TEMP/curl.err")" >&2; return 1; }
     code="${out##*$'\n'}"; out="${out%$'\n'*}"
-    [[ "$code" == 2?? ]] || { echo "::error::Vercel $1 $2: HTTP $code ($(jq -r '.error.message // empty' <<<"$out" 2>/dev/null | head -1)). The token in $SOURCE needs access to the project" >&2; return 1; }
+    local hint="Vercel's API failed: run the workflow again later"
+    [[ "$code" == 40[134] ]] && hint="The token in $SOURCE needs access to the project"
+    [[ "$code" == 2?? ]] || { echo "::error::Vercel $1 $2: HTTP $code ($(jq -r '.error.message // empty' <<<"$out" 2>/dev/null | head -1)). $hint" >&2; return 1; }
     printf '%s' "$out"
   }
-  pick='[.protectionBypass // {} | to_entries[] | select(.value.scope == "automation-bypass") | .key][0] // empty'
+  # One JSON object in, its automation bypass (or nothing) out. Anything else, an empty answer
+  # included, fails, so a broken answer is never taken for a project without one.
+  pick='input | if type == "object" then [.protectionBypass // {} | to_entries[] | select(.value.scope == "automation-bypass") | .key][0] // empty else error("not an object") end'
   project="$(vercel_api GET "/v9/projects/$VERCEL_PROJECT_ID")"
-  bypass="$(jq -r "$pick" <<<"$project" 2>/dev/null)" \
+  bypass="$(jq -rn "$pick" <<<"$project" 2>/dev/null)" \
     || { echo "::error::Vercel GET /v9/projects/$VERCEL_PROJECT_ID: the answer is not the project's JSON"; exit 1; }
   from="the project's existing one"
   if [[ -z "$bypass" ]]; then
     generated="$(vercel_api PATCH "/v1/projects/$VERCEL_PROJECT_ID/protection-bypass" '{"generate":{"note":"Agent runner: view previews"}}')"
-    bypass="$(jq -r "$pick" <<<"$generated" 2>/dev/null)" \
+    bypass="$(jq -rn "$pick" <<<"$generated" 2>/dev/null)" \
       || { echo "::error::Vercel PATCH /v1/projects/$VERCEL_PROJECT_ID/protection-bypass: the answer is not JSON"; exit 1; }
     from="one generated now"
     [[ -n "$bypass" ]] || { echo "::error::Vercel generated no Protection Bypass for Automation"; exit 1; }
