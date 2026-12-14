@@ -469,6 +469,50 @@ out=$(run_hold $'infra/envs/stage/main.tf\ninfra/envs/dev/stage/main.tf')
 [[ "$out" == "its Terraform plan for infra_envs_dev_stage could not run, so nothing showed what it changes; its Terraform plan for infra_envs_stage could not run, so nothing showed what it changes" ]] \
   && ok || no "$out"
 
+# A stand-in BSD sed (macOS): it reads a t or b label to the end of the command, so GNU's
+# `t; s#…#` names a label that does not exist and the whole expression is refused (the Kit's
+# issue #195). Anything else goes to the machine's own sed.
+BSD="$T/bsd"; mkdir -p "$BSD"
+cat > "$BSD/sed" <<SED
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [[ "\$a" =~ (^|[\;{])[[:space:]]*[bt][[:space:]]*\; ]]; then echo "sed: 1: \"\$a\": undefined label" >&2; exit 1; fi
+done
+exec $(command -v sed) "\$@"
+SED
+# A sort that cannot run (no room for its temporary file): the roots cannot be worked out.
+FAILING="$T/failing"; mkdir -p "$FAILING"
+printf '#!/bin/sh\necho "sort: cannot create temporary file: No space left on device" >&2\nexit 2\n' > "$FAILING/sort"
+chmod +x "$BSD/sed" "$FAILING/sort"
+
+CASE="the stand-in BSD sed refuses the GNU-only roots expression, as macOS's does"
+out=$(echo a/b.tf | "$BSD/sed" -E 's#/[^/]*$##; t; s#.*#.#' 2>&1); rc=$?
+[[ $rc != 0 && "$out" == *"undefined label"* ]] && ok || no "exit $rc: $out"
+
+CASE="hold.sh under BSD sed works out the roots: it plans the root a pull request changes, and holds Terraform in no installed root"
+a=$(PATH="$BSD:$PATH" run_hold infra/envs/dev/main.tf); planned=$(cat "$T/tf.log")
+b=$(PATH="$BSD:$PATH" run_hold infra/envs/stage/main.tf)
+[[ -z "$a" && "$planned" == "init infra/envs/dev" \
+  && "$b" == "its Terraform plan for infra_envs_stage could not run, so nothing showed what it changes" ]] \
+  && ok || no "dev printed: '$a', planned: '$planned'; stage printed: '$b'; stderr: $(cat "$T/hold.err")"
+
+CASE="hold.sh under BSD sed plans a top-level root (main.tf at the root is the root .)"
+out=$(PATH="$BSD:$PATH" run_hold main.tf TF_ROOTS=.)
+[[ -z "$out" && "$(cat "$T/tf.log")" == "init ." ]] && ok || no "printed: '$out'; planned: $(cat "$T/tf.log"); stderr: $(cat "$T/hold.err")"
+
+CASE="hold.sh holds, saying so, when the Terraform roots cannot be worked out"
+out=$(PATH="$FAILING:$PATH" run_hold infra/envs/dev/main.tf)
+[[ "$out" == "its Terraform roots could not be worked out, so nothing planned what it changes" ]] \
+  && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="hold.sh holds, saying so, when its path rules cannot be read (a grep that fails is not a grep that found nothing)"
+out=$(run_hold .github/workflows/ci.yml HOLD_PATHS='(')
+[[ "$out" == "its held paths could not be checked, so nothing checked what it changes" ]] \
+  && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
+
+CASE="Enforce the holds holds when hold.sh itself fails, rather than failing with auto-merge left on"
+grep -qF 'held=$(bash "$RUNNER_TEMP/hold.sh") || held="its hold rules failed' "$REVIEW" && ok || no "a failing hold.sh fails the step"
+
 CASE="hold.sh holds when the base branch has no holds.py"
 mv "$T/rt/holds.py" "$T/holds.py.away"; out=$(run_hold a.ts); mv "$T/holds.py.away" "$T/rt/holds.py"
 [[ "$out" == "its hold rules could not run" ]] && ok || no "$out"
