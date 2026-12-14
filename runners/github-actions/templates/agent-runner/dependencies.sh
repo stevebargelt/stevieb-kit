@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# dependencies.sh — which issues block an issue, and which issues an issue blocks, for agent.yml.
+# dependencies.sh — which issues block an issue, and which issues an issue blocks, for agent.yml's
+# gate (agent-gate.sh) and release (agent-release.sh), which call it from beside them.
 #
 #   .github/agent-runner/dependencies.sh blocked-by <issue>   the issues <issue> is blocked by
 #   .github/agent-runner/dependencies.sh blocking <issue>     the open ready-for-agent issues <issue> blocks
