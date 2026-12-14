@@ -207,8 +207,8 @@ function stuckOf(item, ctx, now2) {
     return { sev: "high", why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
   if (item.stage === "owner") {
-    const held = /Held for the owner: (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? "");
-    return { sev: "med", why: held ? `Held for the owner: ${held[1]}` : "Held for the owner", fix: `gh pr view ${pr} --repo ${repo} --web` };
+    const held = /Held for (the owner|a person or session agent with the owner's say-so|a session agent): (.+?)\.(?: Read it| A session agent applies|\s*$)/m.exec(ctx.prBody ?? "");
+    return { sev: "med", why: held ? `Held for ${held[1]}: ${held[2]}` : "Held for the owner", fix: `gh pr view ${pr} --repo ${repo} --web` };
   }
   if (item.stage === "parked") {
     return { sev: "med", why: "Agent parked it: ready-for-human", fix: `gh issue view ${issue} --repo ${repo} --web` };
@@ -1894,7 +1894,7 @@ function renderDrawer(id, d, nowMs) {
   const steps = (list2) => `<ul class="steps">${list2.map((s2) => `<li class="${esc(s2.state)}"><span class="icon" data-tip="${esc(s2.state)}">${ICON[s2.state] ?? "\u25CB"}</span><span class="name">${esc(s2.name)}</span><span class="dim">${esc(secs(s2.durationMs))}</span></li>`).join("")}</ul>`;
   if (!d) return `${close}<h3>Not in the current reading</h3><p class="dim">${esc(id)} is not in what pulse read last: it may have finished or left the window.</p>`;
   const trail = (it) => {
-    const held = it.stuck && it.stage === "owner" ? it.stuck.why.replace(/^Held for the owner:?\s*/, "") : "";
+    const held = it.stuck && it.stage === "owner" ? it.stuck.why.replace(/^Held for (the owner|a person or session agent with the owner's say-so|a session agent):?\s*/, "") : "";
     const labels = [
       "Labelled <code>ready-for-agent</code>",
       "Agent run builds it",

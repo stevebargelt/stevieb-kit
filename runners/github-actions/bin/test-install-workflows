@@ -613,12 +613,13 @@ grep -q -- '--add-label needs-owner' "$T/gh.log" \
   && ok || no "$(cat "$T/gh.log" "$T/body.md" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
 CASE="agent-review's Enforce step labels .claude/ owner steps needs-session, and says a session agent applies them"
-enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts '1. Add `"env": {}` to `.claude/settings.json`.'
+session_step=$'1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"env": {}}\n```'
+enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$session_step"
 grep -q -- '--add-label needs-session' "$T/gh.log" && ! grep -q -- '--add-label needs-owner' "$T/gh.log" \
   && grep -q -- '--disable-auto' "$T/gh.log" \
   && grep -qxF "## 🙋 Needs a session agent before merging" "$T/hold.md" \
   && grep -qF 'Why: its owner steps are .claude/ edits, for a session agent to apply.' "$T/hold.md" \
-  && grep -qF '1. Add `"env": {}` to `.claude/settings.json`.' "$T/hold.md" \
+  && grep -qF '1. Apply this diff to `.claude/settings.json`:' "$T/hold.md" && grep -qxF '+{"env": {}}' "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
 CASE="agent-review's hold step clears needs-session as well as needs-owner when the review runs again"

@@ -778,14 +778,16 @@ jobs:
           # the first blank line after its steps, the next heading, a Closes line, a --- rule, the
           # generated-by footer or "Checks after merge" (older bodies: "Check by hand").
           # Its steps go, verbatim, into the hold comment. Inside a fenced block (a diff for a session
-          # agent to apply), a blank line, a `---` or a `#` line is part of the step, not its end.
-          awk 'tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/ {on=1; sub(/^.*([Mm]erging|[Ll]eft undone)[*: ]*/, ""); print; next}
+          # agent to apply), a blank line, a `---` or a `#` line is part of the step, not its end, and it
+          # is kept whole: only outside a fence is a "Nothing"/"None" line dropped.
+          awk 'function out(l) { if (tolower(l) !~ /^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)/) print l }
+               tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/ {on=1; sub(/^.*([Mm]erging|[Ll]eft undone)[*: ]*/, ""); out($0); next}
                on && /^[[:space:]]*(```|~~~)/ {fence=!fence; seen=1; print; next}
                on && fence {print; next}
                on && seen && /^[[:space:]]*$/ {on=0}
                on && /[^[:space:]]/ {seen=1}
-               on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on' <<<"$body" \
-            | grep -viE '^\W*(nothing|none)\b' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" || true
+               on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on {out($0)}' <<<"$body" \
+            | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$RUNNER_TEMP/owner-steps.md" || true
           # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
           # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
           # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
@@ -808,11 +810,20 @@ jobs:
           # Steps that are all .claude/ edits (the Kit's issue #139) need no owner: the runner may not
           # write .claude/, so a session agent applies them, and the pull request waits for one with
           # needs-session (written to hold-label; any other hold is needs-owner). They are .claude/
-          # edits when every line outside a fenced block names .claude/; the fenced blocks are the diff.
-          # This hold is decided last: any other hold below comes first, and is the owner's.
+          # edits when every line outside a fenced block names .claude/, there is at least one fenced
+          # block, and every fenced block is a `diff` (or `patch`) whose file headers (---, +++, diff
+          # --git, rename/copy) all name .claude/ (or /dev/null). Any other fence (a script, a
+          # command) or a file outside .claude/ is the owner's. This hold is decided last: any other
+          # hold below comes first, and is the owner's.
           session=""
           if grep -qE '\w' "$RUNNER_TEMP/other-steps.md"; then
-            if awk '/^[[:space:]]*(```|~~~)/ {fence=!fence; next} fence || !/[^[:space:]]/ {next} !/\.claude\// {bad=1} END {exit bad || fence}' "$RUNNER_TEMP/other-steps.md"; then
+            if awk '/^[[:space:]]*(```|~~~)/ {if (!fence && $0 !~ /^[[:space:]]*(```|~~~)[[:space:]]*(diff|patch)[[:space:]]*$/) bad=1; fence=!fence; next}
+                    fence && /^[[:space:]]*(\+\+\+|---) / {if ($0 !~ /^[[:space:]]*(\+\+\+|---) (([ab]\/)?\.claude\/|\/dev\/null)/) bad=1; if ($0 ~ /^[[:space:]]*\+\+\+ /) files++; next}
+                    fence && /^[[:space:]]*(rename|copy) (from|to) / {if ($0 !~ /^[[:space:]]*(rename|copy) (from|to) \.claude\//) bad=1; next}
+                    fence && /^[[:space:]]*diff / {if ($0 !~ /^[[:space:]]*diff --git a\/\.claude\/[^ ]* b\/\.claude\/[^ ]*[[:space:]]*$/) bad=1; next}
+                    fence || !/[^[:space:]]/ {next}
+                    !/\.claude\// {bad=1}
+                    END {exit bad || fence || !files}' "$RUNNER_TEMP/other-steps.md"; then
               session="its owner steps are .claude/ edits, for a session agent to apply"
             else
               echo "the pull request has steps for the owner"; exit 0
@@ -1068,7 +1079,7 @@ jobs:
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
                Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
                each saying `No findings.` when it has none. The workflow checks for both headings: a run whose reviews
-               lack them does not count as a review, and the pull request waits for the owner.
+               lack them does not count as a review, and the pull request waits for a person or session agent with the owner's say-so.
             3. Fix every real finding on this branch. Run the checks AGENTS.md lists for CI; they must pass.
                Commit following AGENTS.md's conventions and push. Wait for checks only with
                `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}` (see the rules on waiting): never
@@ -1365,7 +1376,7 @@ jobs:
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
                Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
                each saying `No findings.` when it has none. The workflow checks for both headings in your own review:
-               the first review's do not count for you, and without them the pull request waits for the owner.
+               the first review's do not count for you, and without them the pull request waits for a person or session agent with the owner's say-so.
             3. Fix every real finding on this branch, run the checks AGENTS.md lists for CI, commit following AGENTS.md's
                conventions and push. Wait for checks only with `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}`.
                Never run `az` itself, `terraform apply` or `supabase`, and never deploy. Keep the pull request body's

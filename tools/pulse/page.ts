@@ -416,7 +416,7 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
 
   type Item = Extract<ItemDetail, { kind: 'issue' }>['item'];
   const trail = (it: Item) => {
-    const held = it.stuck && it.stage === 'owner' ? it.stuck.why.replace(/^Held for the owner:?\s*/, '') : '';
+    const held = it.stuck && it.stage === 'owner' ? it.stuck.why.replace(/^Held for (the owner|a person or session agent with the owner's say-so|a session agent):?\s*/, '') : '';
     const labels = [
       'Labelled <code>ready-for-agent</code>',
       'Agent run builds it',

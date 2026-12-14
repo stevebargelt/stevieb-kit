@@ -188,6 +188,14 @@ describe('stuck', () => {
     expect(held('Closes #39')).toMatchObject({ sev: 'med', why: 'Held for the owner' });
   });
 
+  it("owner, with the reason in agent-review.yml's wording since the Kit's issue #139", () => {
+    const held = (b: string) => item({ pr: pull({ body: b, labels: labels('needs-owner') }) })!.stuck;
+    expect(held("Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for a person or session agent with the owner's say-so: it changes .github/workflows/ci.yml. Read it, then merge it.\n"))
+      .toMatchObject({ why: "Held for a person or session agent with the owner's say-so: it changes .github/workflows/ci.yml" });
+    expect(held('Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for a session agent: its owner steps are .claude/ edits, for a session agent to apply. A session agent applies the .claude/ steps, then merges it.\n'))
+      .toMatchObject({ why: 'Held for a session agent: its owner steps are .claude/ edits, for a session agent to apply' });
+  });
+
   it('parked', () => {
     expect(item({ issue: issue({ labels: labels('ready-for-human') }) })!.stuck).toEqual({ sev: 'med', why: 'Agent parked it: ready-for-human', fix: 'gh issue view 39 --repo owner/acorn --web' });
   });

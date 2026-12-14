@@ -348,8 +348,9 @@ export function stuckOf(item: PipelineItem, ctx: StuckContext, now: Date): Stuck
     return { sev: 'high', why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
   if (item.stage === 'owner') {
-    const held = /Held for the owner: (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? '');
-    return { sev: 'med', why: held ? `Held for the owner: ${held[1]}` : 'Held for the owner', fix: `gh pr view ${pr} --repo ${repo} --web` };
+    // agent-review.yml's wording: "Held for the owner" before the Kit's issue #139, then who the hold asks for.
+    const held = /Held for (the owner|a person or session agent with the owner's say-so|a session agent): (.+?)\.(?: Read it| A session agent applies|\s*$)/m.exec(ctx.prBody ?? '');
+    return { sev: 'med', why: held ? `Held for ${held[1]}: ${held[2]}` : 'Held for the owner', fix: `gh pr view ${pr} --repo ${repo} --web` };
   }
   if (item.stage === 'parked') {
     return { sev: 'med', why: 'Agent parked it: ready-for-human', fix: `gh issue view ${issue} --repo ${repo} --web` };
