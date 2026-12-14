@@ -2,7 +2,8 @@
 # review-result.sh — a run must leave the pull request ready for review, or a comment saying
 # why not.
 #
-#   bash "$RUNNER_TEMP/review-result.sh"       as the step "Check the result"
+#   bash "$REVIEW_SCRIPTS/review-result.sh"    as the step "Check the result" (REVIEW_SCRIPTS: the
+#                                              folder read again after the reviews)
 #
 # Reads PR, REPO, BASE, RUN_URL, EXECUTION_FILE (the reviewer's transcript) and DEFAULT_BRANCH.
 #

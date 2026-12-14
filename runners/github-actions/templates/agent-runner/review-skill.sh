@@ -2,7 +2,7 @@
 # review-skill.sh — whether the review used the code-review skill. Prints the reason, or
 # nothing when the skill was used or nothing is left to hold.
 #
-#   bash "$RUNNER_TEMP/review-skill.sh"        (review-result.sh runs it)
+#   bash "$REVIEW_SCRIPTS/review-skill.sh"     (review-result.sh runs it, from its own folder)
 #
 # A review this run posted (claude[bot]'s, since REVIEW_SINCE) has both of the skill's sections,
 # a "Standards" heading and a "Spec" heading. Half the reviews skipped the skill, every one that

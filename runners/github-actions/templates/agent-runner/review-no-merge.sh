@@ -13,7 +13,10 @@
 #                                              the hook's JSON on stdin; exit 2 refuses
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that guards its review. Installed beside the other
+# pull request cannot change the script that guards its review. The second reviewer's hook runs
+# the copy read again after the first reviewer stopped (the first could write to RUNNER_TEMP).
+# (The read uses the checkout's git, which a reviewer could also change: issue #203.)
+# Installed beside the other
 # runner scripts by the Kit's runners/github-actions/bin/install-agent-action; change the
 # template there. Tested by the Kit's runners/github-actions/bin/test-install-workflows.
 

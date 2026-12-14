@@ -612,7 +612,8 @@ CASE="the merge guard refuses a command it cannot read"
 [[ "$(printf 'not json' | bash "$T/rt/review-no-merge.sh" 2>/dev/null; echo $?)" == 2 ]] && ok || no "unreadable input let through"
 
 CASE="both agent steps run the merge guard on Bash, and no prompt tells the agent to merge"
-hooks=$(grep -c '"hooks": {"PreToolUse": \[{"matcher": "Bash", "hooks": \[{"type": "command", "command": "bash ${{ runner.temp }}/review-no-merge.sh"}\]}\]}' "$REVIEW")
+# The first reviewer's guard is RUNNER_TEMP's; the second's is the copy read again after the first.
+hooks=$(grep -cE '"hooks": \{"PreToolUse": \[\{"matcher": "Bash", "hooks": \[\{"type": "command", "command": "bash \$\{\{ (runner\.temp|steps\.scripts-first\.outputs\.dir) \}\}/review-no-merge\.sh"\}\]\}\]\}' "$REVIEW")
 actions=$(grep -c 'uses: anthropics/claude-code-action@' "$REVIEW")
 prompts=$(awk '/^ *prompt: \|$/ {on=1; next} on && /^      - / {on=0} on' "$REVIEW")
 merges=$(grep -cE 'gh pr merge [^ ]* *--auto|--auto --squash' <<<"$prompts" || true)

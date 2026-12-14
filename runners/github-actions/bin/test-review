@@ -198,7 +198,10 @@ grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.
   && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
 
 CASE="no step after a reviewer starts runs a script from RUNNER_TEMP, and each read after one is the same"
+# The first reviewer's own hook and standards are RUNNER_TEMP's (read before it starts); from
+# the read after it on, nothing (the second reviewer's hook and standards included) is.
 after=$(awk '/^      - id: claude$/ {on=1} on' "$Y" | grep -vE '^ *#' | grep -E 'RUNNER_TEMP/(review-[a-z-]+\.sh|holds\.py)' || true)
+after+=$(awk '/^      - id: scripts-first$/ {on=1} on' "$Y" | grep -vE '^ *#' | grep -E 'runner\.temp \}\}/(review-[a-z-]+\.sh|holds\.py|rules/)' || true)
 first=$(block scripts-first | sed -n '/run: |/,$p'); last=$(block scripts-after | sed -n '/run: |/,$p')
 order=$(grep -nE '^      - id: (claude|scripts-first|fixes|second|scripts-after)$|@@TRANSCRIPT@second' "$Y" | sed 's/.*id: //; s/.*@@TRANSCRIPT@second.*/transcript-second/' | paste -sd, -)
 [[ -z "$after" && -n "$first" && "$first" == "$last" && "$order" == claude,scripts-first,fixes,second,transcript-second,scripts-after ]] \
