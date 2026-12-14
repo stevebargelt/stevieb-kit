@@ -12,7 +12,11 @@
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again into a new folder, so the reviewer cannot change it either.
+# read again from GitHub's API into a new folder, so the reviewer cannot change it either. The
+# files it compares (the auto-merge rule, each staged workflow and the installed copy it
+# replaces) come from GitHub's API too, never from the checkout's git, which the reviewer can
+# change. What it still reads through git: the diff of a pull request too large for the API,
+# and the review's own fixes (fix-lines).
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
@@ -20,6 +24,15 @@
 set -euo pipefail
 # The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# gh_file <branch> <path> <file>: writes GitHub's copy of the path on that branch to the file.
+# Returns 2 when the branch has no such file (404), 1 when it could not be read.
+gh_file() {
+  local err
+  err=$(gh api -H "Accept: application/vnd.github.raw" \
+    "repos/$REPO/contents/$(jq -rn --arg p "$2" '$p | split("/") | map(@uri) | join("/")')?ref=$(jq -rn --arg r "refs/heads/$1" '$r | @uri')" \
+    2>&1 >"$3") && return 0
+  [[ "$err" == *"HTTP 404"* ]] && return 2 || return 1
+}
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
 # It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
@@ -37,7 +50,7 @@ awk 'tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/
 # base branch's copy, so a pull request cannot rewrite or delete the rule that decides its own
 # merge (ADR 0006). A base with no copy yet keeps the old rule.
 rule=$(mktemp "$RUNNER_TEMP/automerge-rule.XXXXXX")
-if git show "refs/remotes/origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$rule" 2>/dev/null; then
+if gh_file "$BASE" .github/agent-runner/automerge-rule.sh "$rule"; then
   decided=$(bash "$rule")
 else
   decided="old rule: $BASE has no .github/agent-runner/automerge-rule.sh"$'\n'
@@ -64,16 +77,17 @@ held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
 # every action pinned, no agent workflow. A file it cannot read holds.
 staged=$(grep -E '^\.github/staged-workflows/' <<<"$files" || true)
 if [[ -n "$staged" ]]; then
-  git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" "+refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF" 2>/dev/null || { echo "its staged workflows could not be read, so the policy could not decide"; exit 0; }
   policy=""
   while IFS= read -r f; do
     name=${f##*/}
-    # A staged file the branch deleted installs nothing.
-    git cat-file -e "refs/remotes/origin/$HEAD_REF:$f" 2>/dev/null || continue
+    # A staged file the branch deleted installs nothing: GitHub has no such file on the branch.
+    rc=0; gh_file "$HEAD_REF" "$f" "$RUNNER_TEMP/staged.yml" || rc=$?
+    (( rc != 2 )) || continue
+    (( rc == 0 )) || { policy+="its staged workflows could not be read, so the policy could not decide"$'\n'; break; }
     if [[ ! "$name" =~ \.ya?ml$ ]]; then policy+="it stages $f, which is not a workflow file"$'\n'; continue; fi
-    git show "refs/remotes/origin/$HEAD_REF:$f" > "$RUNNER_TEMP/staged.yml"
-    installed=""
-    if git show "refs/remotes/origin/$BASE:.github/workflows/$name" > "$RUNNER_TEMP/installed.yml" 2>/dev/null; then installed="$RUNNER_TEMP/installed.yml"; fi
+    installed=$RUNNER_TEMP/installed.yml; rc=0; gh_file "$BASE" ".github/workflows/$name" "$installed" || rc=$?
+    (( rc != 2 )) || installed=""
+    (( rc == 0 || rc == 2 )) || { policy+="its staged workflows could not be read, so the policy could not decide"$'\n'; break; }
     policy+=$(python3 "$here/holds.py" staged-workflow --name "$name" --staged "$RUNNER_TEMP/staged.yml" --installed "$installed" 2>/dev/null \
       || echo "the staged-workflow policy could not run on $name")$'\n'
   done <<<"$staged"

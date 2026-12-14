@@ -447,7 +447,8 @@ reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comme
 CASE="agent-review holds a staged workflow the policy cannot read, rather than let it merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
   PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
-[[ "$reason" == "its staged workflows could not be read, so the policy could not decide" ]] && ok || no "reason: '$reason'"
+# The stand-in `gh` serves every file empty: no workflow the policy can read.
+[[ "$reason" == "its staged workflow ci.yml could not be read as a workflow, so the policy could not decide" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \

@@ -28,6 +28,27 @@ fails=0
 ok() { echo "ok    $CASE"; }
 no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
 
+# A stand-in for GitHub's contents API (`gh api -H "Accept: application/vnd.github.raw"
+# repos/o/r/contents/<path>?ref=<ref>`): answers from the bare repository $GH_ORIGIN directly,
+# as GitHub would serve the branch, never through the checkout's .git. A missing file is a 404;
+# with $API_FAILS set, every read is a 500.
+mkdir -p "$T/api"
+cat > "$T/api/contents" <<'API'
+[[ -z "${API_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
+u=${!#}; path=${u#repos/*/*/contents/}; path=${path%%\?*}; ref=${u#*\?ref=}
+dec() { printf '%b' "${1//%/\\x}"; }
+git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
+  || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+API
+cat > "$T/api/gh" <<GH
+#!/usr/bin/env bash
+case "\$*" in
+  "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$T/api/contents" ;;
+  *) echo "gh stub: \$*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$T/api/gh"
+
 # holds <diff fixture> [plan fixtures...]: what holds.py check prints for that diff and plans.
 holds() {
   local diff="$1"; shift
@@ -288,14 +309,15 @@ O="$T/origin.git"; W="$T/work"; git init -q --bare "$O"; git clone -q "$O" "$W" 
   && printf 'exit 0\n' > .github/agent-runner/review-hold.sh \
   && git add . && git commit -qm feat && git push -q origin feat)
 mkdir -p "$T/rt"
-(cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"
+(cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"
 got="$(cat "$T/rt/holds.py" 2>/dev/null)|$(cat "$T/rt/rules/coding-standards.md" 2>/dev/null)|$([[ -e "$T/rt/rules/CODING_STANDARDS.md" ]] && echo branch-copy)"
 scripts=$(cd "$TPL" && for f in review-*.sh; do [[ $f == review-rules.sh ]] || cmp -s "$f" "$T/rt/$f" || echo "$f"; done)
 [[ "$got" == "main rules|main standards|" && -z "$scripts" ]] && ok || no "read: '$got'; not main's copy: '$scripts' $(cat "$T/rules.log")"
 
-CASE="agent-review runs the base branch's review-rules.sh, never the branch's"
+CASE="agent-review runs the base branch's review-rules.sh, read from GitHub's API, never the branch's"
 grep -A5 "name: Read the review's rules from the base branch" "$REVIEW" \
-  | grep -qF 'git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$RUNNER_TEMP/review-rules.sh"' \
+  | grep -qF 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '"'"'$r | @uri'"'"')" > "$RUNNER_TEMP/review-rules.sh"' \
+  && ! grep -A5 "name: Read the review's rules from the base branch" "$REVIEW" | grep -qE '\bgit\b' \
   && grep -A6 "name: Read the review's rules from the base branch" "$REVIEW" | grep -qF 'bash "$RUNNER_TEMP/review-rules.sh"' \
   && ! grep -E 'git (show|cat-file|diff)' "$REVIEW" "$TPL"/review-*.sh | grep -qE '[" ]origin/\$' \
   && ok || no "the step does not read review-rules.sh from refs/remotes/origin/\$BASE, or a read names origin/\$BASE"
@@ -304,14 +326,14 @@ CASE="where the base branch has no holds.py, the branch's copy is not used in it
 (cd "$W" && git checkout -q main && git rm -q .github/agent-runner/holds.py && git commit -qm drop && git push -q origin main \
   && git checkout -q feat)
 rm -rf "$T/rt"; mkdir -p "$T/rt"
-(cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"
+(cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"
 [[ ! -e "$T/rt/holds.py" ]] && ok || no "read: '$(cat "$T/rt/holds.py")'"
 
 CASE="where the base branch lacks one of the review's scripts, review-rules.sh fails and nothing is reviewed"
 (cd "$W" && git checkout -q main && git rm -q .github/agent-runner/review-enforce.sh && git commit -qm drop && git push -q origin main \
   && git checkout -q feat)
 rm -rf "$T/rt"; mkdir -p "$T/rt"
-if (cd "$W" && BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"; then no "review-rules.sh exited 0"; else ok; fi
+if (cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"; then no "review-rules.sh exited 0"; else ok; fi
 
 CASE="a pull request that tells reviewers to report nothing in AGENTS.md is reviewed with main's AGENTS.md and CLAUDE.md"
 # The template's review-base-docs.sh, run on a branch that changes AGENTS.md, adds a CLAUDE.md in a
@@ -429,6 +451,7 @@ case "$*" in
   "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "pr view"*"--json autoMergeRequest"*) echo "${GH_AUTO:-false}" ;;
   "pr diff"*) cat "$GH_DIR/diff" ;;
+  "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$API" ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
 GH
@@ -454,7 +477,7 @@ cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 # RUNNER_TEMP, as the review does: the script reads holds.py from its own folder.
 run_hold() {
   printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"; cp "$TPL/review-hold.sh" "$T/rt/"
-  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" API="$T/api/contents" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
     RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
     HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/rt/review-hold.sh") 2>"$T/hold.err"
 }
@@ -537,6 +560,26 @@ printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Set the FOO secre
 out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
 [[ "$out" == "the pull request has steps for the owner" ]] && ok || no "$out"
 printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+
+CASE="review-hold.sh reads the staged workflow and main's installed copy from GitHub, not a checkout a reviewer rewrote"
+# The stand-in reviewer points the checkout's origin at a repository where staged-bad stages the
+# passing file and main installs the failing one, and replaces main's commit there too.
+HE="$T/hold-evil.git"; git clone -q --bare "$HO" "$HE" 2>/dev/null
+(cd "$H" && git checkout -q --detach staged-bad && cp "$FIX/workflow-staged-ok.yml" .github/staged-workflows/ci.yml \
+  && git commit -qam evil && git push -q -f "$HE" HEAD:refs/heads/staged-bad && git checkout -q feat)
+hold_main=$(git -C "$HO" rev-parse main)
+(cd "$H" && git checkout -q --detach "$hold_main" && cp "$FIX/workflow-staged-secret.yml" .github/workflows/ci.yml \
+  && git commit -qam evil-main && git replace "$hold_main" HEAD && git checkout -q feat)
+git -C "$H" remote set-url origin "$HE"
+a=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged-bad)
+fooled=$(git -C "$H" fetch -q origin "+refs/heads/staged-bad:refs/remotes/origin/staged-bad" && git -C "$H" show refs/remotes/origin/staged-bad:.github/staged-workflows/ci.yml | cmp -s - "$FIX/workflow-staged-ok.yml" && echo yes)
+git -C "$H" remote set-url origin "$HO"; git -C "$H" replace -d "$hold_main" >/dev/null
+[[ "$a" == "it references a new secret (ci.yml: FOO)" && "$fooled" == yes ]] && ok || no "printed: '$a'; git fooled: '$fooled'; stderr: $(cat "$T/hold.err")"
+
+CASE="review-hold.sh holds when GitHub cannot serve the staged workflow, and skips one the branch deleted"
+a=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged API_FAILS=1)
+b=$(run_hold .github/staged-workflows/gone.yml HEAD_REF=staged)
+[[ "$a" == "its staged workflows could not be read, so the policy could not decide" && -z "$b" ]] && ok || no "500: '$a'; deleted: '$b'"
 
 # --- Installed workflow changes stay held by path; staged ones, Terraform and migrations do not ---
 

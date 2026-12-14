@@ -10,7 +10,9 @@
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again into a new folder, so the reviewer cannot change it either.
+# read again from GitHub's API into a new folder, so the reviewer cannot change it either.
+# The new head it counts and checks out still comes through the checkout's git (git fetch
+# origin), which the first reviewer could change.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-review.

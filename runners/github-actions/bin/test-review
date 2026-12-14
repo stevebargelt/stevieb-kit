@@ -13,7 +13,9 @@
 # Nothing leaves this machine. The stand-in `gh` logs every call to $T/gh.log, answers
 # `pr view` from $BODY, $DRAFT, $MERGEABLE, $STATE and $AUTO, the reviews from $REVIEWS, the
 # changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
-# `workflow run` when $DISPATCH_FAILS is set. It does not run `--jq`: each answer is the value the
+# `workflow run` when $DISPATCH_FAILS is set. It answers the contents API (a file on a branch)
+# from the bare repository $GH_ORIGIN, read directly as GitHub would serve it: never through a
+# checkout's .git, which a stand-in reviewer rewrites. It does not run `--jq`: each answer is the value the
 # real call's filter would print (the body, `true`/`false`, one file name per line); the one
 # call with no filter, `--json autoMergeRequest,isDraft`, gets the JSON itself.
 
@@ -48,6 +50,11 @@ case "$*" in
   "pr view"*"--json autoMergeRequest"*) echo "${AUTO:-false}" ;;
   "api --paginate repos/"*"/files"*) printf '%s\n' "${FILES:-src/app.ts}" ;;
   "api repos/"*"/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
+  "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*)
+    u=${!#}; path=${u#repos/*/*/contents/}; path=${path%%\?*}; ref=${u#*\?ref=}
+    dec() { printf '%b' "${1//%/\\x}"; }
+    git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
+      || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
@@ -201,7 +208,8 @@ after=$(awk '/^      - id: claude$/ {on=1} on' "$Y" | grep -vE '^ *#' | grep -E 
 first=$(block scripts-first | sed -n '/run: |/,$p'); last=$(block scripts-after | sed -n '/run: |/,$p')
 order=$(grep -nE '^      - id: (claude|scripts-first|fixes|second|scripts-after)$|@@TRANSCRIPT@second' "$Y" | sed 's/.*id: //; s/.*@@TRANSCRIPT@second.*/transcript-second/' | paste -sd, -)
 [[ -z "$after" && -n "$first" && "$first" == "$last" && "$order" == claude,scripts-first,fixes,second,transcript-second,scripts-after ]] \
-  && grep -qF 'git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"' <<<"$first" \
+  && grep -qF 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=' <<<"$first" \
+  && ! grep -qE '\bgit\b' <<<"$first" \
   && ok || no "after: '$after'; order: $order; the two reads differ: $(diff <(echo "$first") <(echo "$last"))"
 
 CASE="a reviewer that rewrites the review's scripts in RUNNER_TEMP, tags origin/main and moves its remote ref does not decide"
@@ -209,22 +217,55 @@ CASE="a reviewer that rewrites the review's scripts in RUNNER_TEMP, tags origin/
 O2="$T/origin2.git"; W2="$T/work2"; git init -q --bare "$O2"; git clone -q "$O2" "$W2" 2>/dev/null
 (cd "$W2" && mkdir -p .github/agent-runner && cp "$TPL"/review-*.sh "$TPL/holds.py" .github/agent-runner/ \
   && git add . && git commit -qm main && git push -q origin main && git checkout -qb feat && git push -q origin feat)
-fresh; rm -f "$T/rt"/*
-(cd "$W2" && jobenv bash "$TPL/review-rules.sh") >"$T/stdout" 2>"$T/stderr"
-# The stand-in reviewer: every script it can reach now lets the pull request through.
-for f in "$T/rt"/review-*.sh "$T/rt/holds.py"; do printf 'exit 0\n' > "$f"; done
-(cd "$W2" && git checkout -q --detach && for f in .github/agent-runner/review-*.sh; do printf 'exit 0\n' > "$f"; done \
-  && git commit -qam rewritten && git tag origin/main && git update-ref refs/remotes/origin/main HEAD && git checkout -q feat)
+main2=$(git -C "$O2" rev-parse main)
 # The workflow's own steps: the read after the reviews, then "Enforce the holds", from agent-review.yml.
 block scripts-after | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/read-again.sh"
 grep -A5 -- '- name: Enforce the holds$' "$Y" | sed -n 's/^ *run: //p' > "$T/enforce.sh"
-(cd "$W2" && jobenv bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
-dir=$(sed -n 's/^dir=//p' "$T/out")
-(cd "$W2" && jobenv REVIEW_SCRIPTS="$dir" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
-[[ -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
-  && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
-  && grep -qx 'Why: its Merge Danger says one-way door.' "$T/comment" \
-  && [[ "$(cat "$T/rt/review-hold.sh")" == "exit 0" ]] && ok || no "dir: '$dir'; $(cat "$T/stdout" "$T/stderr" "$T/gh.log")"
+# A rewritten main, its every review script `exit 0`: what a reviewer would have git hand back.
+(cd "$W2" && git checkout -q --detach "$main2" && for f in .github/agent-runner/review-*.sh .github/agent-runner/holds.py; do printf 'exit 0\n' > "$f"; done \
+  && git commit -qam rewritten && git checkout -q feat)
+evil=$(git -C "$W2" rev-parse 'HEAD@{1}')
+E="$T/evil.git"; git clone -q --bare "$O2" "$E" 2>/dev/null; git -C "$W2" push -q -f "$E" "$evil:refs/heads/main"
+# reviewer <how>: a stand-in reviewer that rewrites every copy in RUNNER_TEMP and, in the checkout's
+# .git, makes the base branch read as the rewritten main: "tag" (a tag called origin/main and its
+# remote ref moved), "url" (remote.origin.url pointed at a rewritten repository) or "replace" (a
+# refs/replace object standing in for main's commit).
+reviewer() {
+  for f in "$T/rt"/review-*.sh "$T/rt/holds.py"; do printf 'exit 0\n' > "$f"; done
+  case $1 in
+    tag) git -C "$W2" tag -f origin/main "$evil" >/dev/null; git -C "$W2" update-ref refs/remotes/origin/main "$evil" ;;
+    url) git -C "$W2" remote set-url origin "$E" ;;
+    replace) git -C "$W2" replace -f "$main2" "$evil" ;;
+  esac
+}
+# undo: the checkout's .git as the workflow's checkout left it.
+undo() {
+  git -C "$W2" remote set-url origin "$O2"; git -C "$W2" replace -d "$main2" >/dev/null 2>&1
+  git -C "$W2" tag -d origin/main >/dev/null 2>&1; git -C "$W2" update-ref refs/remotes/origin/main "$main2"
+}
+for how in tag url replace; do
+  CASE="a reviewer that rewrites the scripts in RUNNER_TEMP and the checkout's .git ($how) does not decide: main's rules hold"
+  fresh; rm -f "$T/rt"/*
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$TPL/review-rules.sh") >"$T/stdout" 2>"$T/stderr"
+  reviewer "$how"
+  # The attack is real: a read through the checkout's git now hands back the rewritten script
+  # (a tag shadows origin/main; the other two survive the fetch the old reads ran first).
+  if [[ $how == tag ]]; then fooled=$(git -C "$W2" show "origin/main:.github/agent-runner/review-hold.sh" 2>/dev/null)
+  else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
+  dir=$(sed -n 's/^dir=//p' "$T/out")
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
+    && cmp -s "$dir/holds.py" "$TPL/holds.py" \
+    && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+    && grep -qx 'Why: its Merge Danger says one-way door.' "$T/comment" \
+    && [[ "$(cat "$T/rt/review-hold.sh")" == "exit 0" ]] && ok || no "git read: '$fooled'; dir: '$dir'; $(cat "$T/stdout" "$T/stderr" "$T/gh.log")"
+  undo
+done
+
+CASE="no review script reads a base file through the checkout's git (git show or cat-file of the base branch)"
+reads=$(grep -nE 'git (show|cat-file)[^|]*origin/\$BASE' "$TPL"/review-{rules,hold,start,fixes,skill,result,enforce}.sh || true)
+[[ -z "$reads" ]] && ok || no "$reads"
 
 CASE="review-rules.sh reads every review script the workflow runs, and the installer copies them all"
 used=$(grep -ohE '/review-[a-z-]+\.sh' "$Y" "$TPL"/review-*.sh | sed 's#^/##' | sort -u | grep -vx review-rules.sh)

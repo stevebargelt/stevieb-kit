@@ -128,13 +128,12 @@ jobs:
       # pull request cannot change the rules that review it: the hold rules (holds.py), the
       # coding standards the reviewer applies and the review's own scripts (review-rules.sh).
       # (This workflow is main's already: a pull request can only stage a workflow, and a staged
-      # agent workflow is always held.) Each read names refs/remotes/origin/$BASE, which a tag
-      # called origin/<branch> cannot shadow.
+      # agent workflow is always held.) Each read is GitHub's copy of refs/heads/$BASE, through its
+      # API, never the checkout's git, which the reviewer can change (a remote URL, refs/replace).
       - name: Read the review's rules from the base branch
         run: |
           set -euo pipefail
-          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
-          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$RUNNER_TEMP/review-rules.sh"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$RUNNER_TEMP/review-rules.sh"
           bash "$RUNNER_TEMP/review-rules.sh"
 
       - name: Set up Terraform for the plan
@@ -349,16 +348,16 @@ jobs:
 @@REDACT@@
 @@TRANSCRIPT ${{ github.event.pull_request.number }}-review@@
       # The reviewer could write to RUNNER_TEMP, and so to the scripts review-rules.sh put there.
-      # Every script that runs after a reviewer is the base branch's, read again once it stopped
-      # into a new folder, and run from that folder (the step's REVIEW_SCRIPTS).
+      # Every script that runs after a reviewer is the base branch's, read again from GitHub's API
+      # once it stopped (never through the checkout's git, which the reviewer could change) into a
+      # new folder, and run from that folder (the step's REVIEW_SCRIPTS).
       - id: scripts-first
         name: Read the review's scripts again after the review
         if: always() && steps.claude.outcome == 'success' && steps.ran.outputs.cause == 'ran'
         run: |
           set -euo pipefail
-          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
-          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
@@ -441,9 +440,8 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
-          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
