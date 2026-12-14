@@ -83,13 +83,14 @@ check "a pass older than the last 50 runs still switches the rule over" skill tr
 installed="$RUNNER_DIR/../../.github/agent-runner/automerge-rule.sh"
 if cmp -s "$installed" "$SCRIPT"; then echo "ok    the Kit's installed copy matches the template"
 else echo "FAIL  the Kit's .github/agent-runner/automerge-rule.sh is missing or differs from the template"; fails=$((fails + 1)); fi
-# install-agent-action copies it next to wait-checks.sh, and agent-review.yml runs the base
-# branch's copy of that path, never the pull request's own.
+# install-agent-action copies it next to wait-checks.sh, and agent-review.yml's hold rules
+# (review-hold.sh) run the base branch's copy of that path, never the pull request's own.
+HOLD="$RUNNER_DIR/templates/agent-runner/review-hold.sh"
 if grep -q 'install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"' "$RUNNER_DIR/bin/install-agent-action" \
-  && grep -qF 'git show "origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$RUNNER_TEMP/automerge-rule.sh"' "$RUNNER_DIR/templates/agent-runner/agent-review.yml" \
-  && grep -qF 'decided=$(bash "$RUNNER_TEMP/automerge-rule.sh")' "$RUNNER_DIR/templates/agent-runner/agent-review.yml" \
-  && ! grep -q 'bash .github/agent-runner/automerge-rule.sh' "$RUNNER_DIR/templates/agent-runner/agent-review.yml"; then
-  echo "ok    the installer copies the rule, and agent-review.yml runs the base branch's copy"
-else echo "FAIL  the installer's copy of automerge-rule.sh and agent-review.yml's path disagree"; fails=$((fails + 1)); fi
+  && grep -qF 'git show "refs/remotes/origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$rule"' "$HOLD" \
+  && grep -qF 'decided=$(bash "$rule")' "$HOLD" \
+  && ! grep -q 'bash .github/agent-runner/automerge-rule.sh' "$HOLD" "$RUNNER_DIR/templates/agent-runner/agent-review.yml"; then
+  echo "ok    the installer copies the rule, and agent-review's hold rules run the base branch's copy"
+else echo "FAIL  the installer's copy of automerge-rule.sh and review-hold.sh's path disagree"; fails=$((fails + 1)); fi
 
 (( fails == 0 )) || { echo "$fails failed"; exit 1; }
