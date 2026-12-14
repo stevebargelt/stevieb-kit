@@ -4,20 +4,29 @@
 # prod deploy's environment usually allows only main, so a pull request's preview cannot use it:
 # this job, on main in that environment, copies what vercel-preview lacks into it.
 #   vercel-bootstrap-read  (no environment, no Vercel secrets) reads whether vercel-preview holds
-#          the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID. When it
-#          does, or the read is refused (it fails, naming the scopes), the run ends here: nothing
+#          the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID, and the
+#          repository the secret VERCEL_AUTOMATION_BYPASS_SECRET. When all are there, or the read
+#          is refused (it fails, naming the scopes), the run ends here: nothing
 #          waits on @@VERCEL_SOURCE_ENV@@'s rules, and no deployment is made there. Not named
 #          `check`: apps require that context of their own CI (the Kit's #155).
 #   fill   in @@VERCEL_SOURCE_ENV@@: creates vercel-preview if missing, sets the secret VERCEL_TOKEN
 #          from that environment's, and VERCEL_ORG_ID and VERCEL_PROJECT_ID as variables (they
 #          are not secret; any session reads them with `gh variable list --env vercel-preview`).
 #          It sets only what is missing, so a token the owner put there is never replaced.
+#          Then, when the repository lacks VERCEL_AUTOMATION_BYPASS_SECRET, it reads the Vercel
+#          project's Protection Bypass for Automation through Vercel's API, or generates one when
+#          the project has none, and stores it as that repository secret (the Kit's #159). Vercel
+#          Deployment Protection puts each preview behind Vercel's login; the bypass lets a request
+#          past it to view a deployment, never deploy, so the agent jobs hold it and send it.
+#          @@VERCEL_SOURCE_ENV@@ is vercel-preview itself when no other environment holds the token.
 # It runs on each push to main and by hand (`gh workflow run agent-vercel-bootstrap.yml`). No
-# checkout and no action: only gh, and nothing it reads is echoed (GitHub masks secrets anyway).
+# checkout and no action: only gh, and curl to Vercel's API, and nothing it reads is echoed (GitHub
+# masks secrets anyway, and the step masks the bypass secret it reads from Vercel).
 # Once vercel-preview is complete, the next install-agent-action drops this workflow.
 #
-# WORKFLOW_INSTALL_TOKEN, the owner's fine-grained token, needs Read and write for "Secrets" and
-# "Environments", and for "Administration" when vercel-preview does not exist yet. Without them
+# WORKFLOW_INSTALL_TOKEN, the owner's fine-grained token, needs Read and write for "Secrets" (the
+# repository's, and the environment's) and "Environments", and for "Administration" when
+# vercel-preview does not exist yet. Without them
 # the fill job fails, naming what is missing.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 name: Agent Vercel bootstrap
@@ -59,9 +68,11 @@ jobs:
           if gh api "repos/$REPO/environments/vercel-preview" > /dev/null 2> "$RUNNER_TEMP/gh.err"; then
             secrets="$(gh secret list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2> "$RUNNER_TEMP/gh.err")" || fail "could not list vercel-preview's secrets"
             vars="$(gh variable list --env vercel-preview --repo "$REPO" --json name -q '.[].name' 2> "$RUNNER_TEMP/gh.err")" || fail "could not list vercel-preview's variables"
-            if grep -qx VERCEL_TOKEN <<<"$secrets" && [[ "$(grep -cxE 'VERCEL_(ORG|PROJECT)_ID' <<<"$vars")" == 2 ]]; then
+            repo_secrets="$(gh secret list --repo "$REPO" --json name -q '.[].name' 2> "$RUNNER_TEMP/gh.err")" || fail "could not list the repository's secrets"
+            if grep -qx VERCEL_TOKEN <<<"$secrets" && [[ "$(grep -cxE 'VERCEL_(ORG|PROJECT)_ID' <<<"$vars")" == 2 ]] \
+               && grep -qx VERCEL_AUTOMATION_BYPASS_SECRET <<<"$repo_secrets"; then
               complete=true
-              echo "vercel-preview holds VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID: nothing to do"
+              echo "vercel-preview holds VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID, and the repository VERCEL_AUTOMATION_BYPASS_SECRET: nothing to do"
             fi
           else
             grep -q 'HTTP 404' "$RUNNER_TEMP/gh.err" || fail "could not read the environment vercel-preview"
@@ -114,3 +125,45 @@ jobs:
               echo "variable $v: set from $SOURCE"
             fi
           done
+
+      - name: Store the Vercel preview bypass secret
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          REPO: ${{ github.repository }}
+          SOURCE: "@@VERCEL_SOURCE_ENV@@"
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID || vars.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          scopes='WORKFLOW_INSTALL_TOKEN needs Read and write for "Secrets" on a fine-grained token: edit it at https://github.com/settings/personal-access-tokens'
+          fail() { echo "::error::$1 ($(head -1 "$RUNNER_TEMP/gh.err")). $scopes"; exit 1; }
+          names="$(gh secret list --repo "$REPO" --json name -q '.[].name' 2> "$RUNNER_TEMP/gh.err")" || fail "could not list the repository's secrets"
+          if grep -qx VERCEL_AUTOMATION_BYPASS_SECRET <<<"$names"; then
+            echo "repository secret VERCEL_AUTOMATION_BYPASS_SECRET: already set, left as it is"; exit 0
+          fi
+          # The token goes to curl in a mode-600 header file (curl -H @file), never on its command
+          # line, and the file goes when the step ends.
+          auth="$RUNNER_TEMP/vercel-auth"; trap 'rm -f "$auth"' EXIT
+          (umask 077; printf 'Authorization: Bearer %s' "$VERCEL_TOKEN" > "$auth")
+          q=""; [[ "$VERCEL_ORG_ID" == team_* ]] && q="?teamId=$VERCEL_ORG_ID"
+          vercel_api() { # method, path, [JSON body] -> the response body; fails naming the call and its status
+            local out code
+            out="$(curl -sS -X "$1" -H @"$auth" -H 'Content-Type: application/json' ${3:+--data "$3"} -w '\n%{http_code}' "https://api.vercel.com$2$q" 2> "$RUNNER_TEMP/curl.err")" \
+              || { echo "::error::Vercel $1 $2: $(head -1 "$RUNNER_TEMP/curl.err")" >&2; return 1; }
+            code="${out##*$'\n'}"; out="${out%$'\n'*}"
+            [[ "$code" == 2?? ]] || { echo "::error::Vercel $1 $2: HTTP $code ($(jq -r '.error.message // empty' <<<"$out" 2>/dev/null | head -1)). The token in $SOURCE needs access to the project" >&2; return 1; }
+            printf '%s' "$out"
+          }
+          pick='.protectionBypass // {} | to_entries[] | select(.value.scope == "automation-bypass") | .key'
+          project="$(vercel_api GET "/v9/projects/$VERCEL_PROJECT_ID")"
+          bypass="$(jq -r "$pick" <<<"$project" | head -1)"; from="the project's existing one"
+          if [[ -z "$bypass" ]]; then
+            generated="$(vercel_api PATCH "/v1/projects/$VERCEL_PROJECT_ID/protection-bypass" '{"generate":{"note":"Agent runner: view previews"}}')"
+            bypass="$(jq -r "$pick" <<<"$generated" | head -1)"; from="one generated now"
+            [[ -n "$bypass" ]] || { echo "::error::Vercel generated no Protection Bypass for Automation"; exit 1; }
+          fi
+          echo "::add-mask::$bypass"
+          printf '%s' "$bypass" | gh secret set VERCEL_AUTOMATION_BYPASS_SECRET --repo "$REPO" > /dev/null 2> "$RUNNER_TEMP/gh.err" \
+            || fail "could not set the repository secret VERCEL_AUTOMATION_BYPASS_SECRET"
+          echo "repository secret VERCEL_AUTOMATION_BYPASS_SECRET: set from the Vercel project's Protection Bypass for Automation, $from"
