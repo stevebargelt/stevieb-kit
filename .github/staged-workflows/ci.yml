@@ -168,7 +168,8 @@ jobs:
   # the owner's Mac, under BSD sed and a locale-ordered sort, so its output must match the golden
   # files and agree with app facts there too. The hosted image has only bash 3.2 and Homebrew's
   # Python without PyYAML, and the tests put Homebrew's folders first on their PATH, so the job
-  # installs a current bash with Homebrew and PyYAML into each python3 the tests can find.
+  # installs PyYAML into each python3 the tests can find, and a current bash with Homebrew for the
+  # dry runs only, after the hold rules and automerge rule tests have run under bash 3.2.
   macos:
     runs-on: macos-latest
     timeout-minutes: 15
@@ -185,10 +186,8 @@ jobs:
         run: |
           /bin/bash --version | head -1
           /bin/bash -n runners/github-actions/bin/install-agent-action
-      - name: A current bash, and PyYAML for every python3 the tests can find
+      - name: PyYAML for every python3 the tests can find
         run: |
-          brew install bash
-          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
           for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
             [[ -x "$py" ]] || continue
             echo "PyYAML for $py"
@@ -199,10 +198,18 @@ jobs:
           # the tests run it, so a package only in the user's site does not count.
           py="$(PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH" command -v python3)"
           "$py" -I -c 'import yaml; print("PyYAML", yaml.__version__, "for", "'"$py"'")'
+      # The hold rules and the automerge rule run under the image's bash 3.2, as an app's review
+      # does on a hosted macOS runner (the Kit's #195), so they run before a current bash is installed.
+      - name: The bash the hold rules and automerge rule tests run under
+        run: bash --version | head -1
       - name: hold rules test (macOS)
         run: runners/github-actions/bin/test-holds
       - name: automerge-rule test (macOS)
         run: runners/github-actions/bin/test-automerge-rule
+      - name: A current bash for the installer's dry runs
+        run: |
+          brew install bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       # The dry runs on macOS, which run the app facts test (bin/test-app-facts) too.
       - name: Installer dry runs and app facts test (macOS)
         run: |
