@@ -374,6 +374,17 @@ order=$(grep -nE '^      - id: (start|env-before|claude|env-first|second|env-sec
   && [[ "$(grep -c "^          own = " "$Y")" == 3 && "$(grep "^          own = " "$Y" | sort -u | wc -l)" -eq 1 ]] \
   && ok || no "order: $order; the two checks differ, or a gate does not read them"
 
+CASE="both checks read env-before's outputs and review-fixes.sh's, under the names the check reads"
+envs() { block "$1" | sed -n '/^        env:$/,/^        run: |$/p'; }
+want='        env:
+          ENV_BEFORE: ${{ steps.env-before.outputs.env }}
+          PATH_BEFORE: ${{ steps.env-before.outputs.path }}
+          FIXES_START: ${{ steps.fixes.outputs.start }}
+          FIXES_SINCE: ${{ steps.fixes.outputs.since }}
+        run: |'
+[[ "$(envs env-first)" == "$want" && "$(envs env-second)" == "$want" ]] \
+  && grep -qE '^      - id: fixes$' "$Y" && ok || no "env-first: $(envs env-first); env-second: $(envs env-second)"
+
 CASE="both environment checks are skipped, never same, when a loader variable or DEVELOPER_DIR (which picks the python3 macOS's /usr/bin/python3 runs) is set"
 gates=$(grep -A2 -E '^      - id: env-(first|second)$' "$Y" | grep -E '^        if: ')
 missing=""
