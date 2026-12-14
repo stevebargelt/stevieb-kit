@@ -22,12 +22,12 @@
 # It runs on each push to main and by hand (`gh workflow run agent-vercel-bootstrap.yml`). No
 # checkout and no action: only gh, and curl to Vercel's API, and nothing it reads is echoed (GitHub
 # masks secrets anyway, and the step masks the bypass secret it reads from Vercel).
-# Once vercel-preview is complete, the next install-agent-action drops this workflow.
+# Once vercel-preview is complete and the repository holds VERCEL_AUTOMATION_BYPASS_SECRET, the
+# next install-agent-action drops this workflow.
 #
 # WORKFLOW_INSTALL_TOKEN, the owner's fine-grained token, needs Read and write for "Secrets" (the
 # repository's, and the environment's) and "Environments", and for "Administration" when
-# vercel-preview does not exist yet. Without them
-# the fill job fails, naming what is missing.
+# vercel-preview does not exist yet. Without them the fill job fails, naming what is missing.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 name: Agent Vercel bootstrap
 
