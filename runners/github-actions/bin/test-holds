@@ -564,6 +564,7 @@ owner_case() {
 owner_case "a step that names .claude/ but has no diff" '1. Set the PROD_DB secret, then run `.claude/scripts/migrate --drop`.\n'
 owner_case "a .claude/ step whose fence is a script, not a diff" '1. Edit `.claude/settings.json` (see .claude/notes):\n```sh\nterraform destroy\n```\n'
 owner_case "a .claude/ step whose diff edits a file outside .claude/" '1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/src/app.ts\n@@ -1 +1 @@\n-a\n+b\n```\n'
+owner_case "a .claude/ step whose diff climbs out of .claude/ with .." '1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/../.github/workflows/ci.yml\n+++ b/.claude/../.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n```\n'
 owner_case "a .claude/ step whose diff is a git rename out of .claude/" '1. Apply this diff to `.claude/x.md`:\n```diff\ndiff --git a/.claude/x.md b/src/x.md\nrename from .claude/x.md\nrename to src/x.md\n```\n'
 
 CASE="hold.sh keeps a fenced diff whole in the steps: a blank line and none/nothing lines inside it stay"

@@ -700,12 +700,13 @@ jobs:
           # needs-session (written to hold-label; any other hold is needs-owner). They are .claude/
           # edits when every line outside a fenced block names .claude/, there is at least one fenced
           # block, and every fenced block is a `diff` (or `patch`) whose file headers (---, +++, diff
-          # --git, rename/copy) all name .claude/ (or /dev/null). Any other fence (a script, a
+          # --git, rename/copy) all name .claude/ (or /dev/null), with no `..` that climbs out of it. Any other fence (a script, a
           # command) or a file outside .claude/ is the owner's. This hold is decided last: any other
           # hold below comes first, and is the owner's.
           session=""
           if grep -qE '\w' "$RUNNER_TEMP/other-steps.md"; then
             if awk '/^[[:space:]]*(```|~~~)/ {if (!fence && $0 !~ /^[[:space:]]*(```|~~~)[[:space:]]*(diff|patch)[[:space:]]*$/) bad=1; fence=!fence; next}
+                    fence && /^[[:space:]]*(\+\+\+ |--- |rename |copy |diff )/ && /[[:space:]\/]\.\.(\/|[[:space:]]|$)/ {bad=1}
                     fence && /^[[:space:]]*(\+\+\+|---) / {if ($0 !~ /^[[:space:]]*(\+\+\+|---) (([ab]\/)?\.claude\/|\/dev\/null)/) bad=1; if ($0 ~ /^[[:space:]]*\+\+\+ /) files++; next}
                     fence && /^[[:space:]]*(rename|copy) (from|to) / {if ($0 !~ /^[[:space:]]*(rename|copy) (from|to) \.claude\//) bad=1; next}
                     fence && /^[[:space:]]*diff / {if ($0 !~ /^[[:space:]]*diff --git a\/\.claude\/[^ ]* b\/\.claude\/[^ ]*[[:space:]]*$/) bad=1; next}
