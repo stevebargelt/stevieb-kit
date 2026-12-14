@@ -17,7 +17,10 @@ For each case:
     view (the toolchain steps of agent.yml's build job, the default and macOS runners, holds and Terraform roots of
     the review, the verify skills, the dev deploy, the Vercel app, the workflows installed, the rules in the
     agent's prompt, the notes), and the two views must be equal.
-Nothing leaves this machine. Run by test-install-dry-run, which CI runs.
+Then input an app's repository controls (a regex metacharacter in the Xcode folder, a file name
+that is not UTF-8, an INTERNAL visibility, a symlink out of the checkout) must end in exit 0, JSON
+and the right fact. Nothing leaves this machine. Run by test-install-dry-run, which CI runs on
+Linux, and by CI's app-facts-macos job on macOS.
 """
 import json
 import os
@@ -341,6 +344,74 @@ def main():
         fail("offline: app-facts calls gh or the network, or fails without a token", r.stderr)
     else:
         ok("offline: app-facts reads only the checkout and the variables it is given")
+
+    hostile()
+
+
+def hostile_app(name, files, links=(), index_only=()):
+    """A git checkout with these files, symlinks ({path: target}) and index entries whose names
+    no file system need hold (bytes, added with update-index, never written to disk)."""
+    d = os.path.join(T, "hostile", name)
+    os.makedirs(d)
+    run(["git", "init", "-q", d])
+    for path, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+        with open(os.path.join(d, path), "w") as f:
+            f.write(text)
+    for path, target in dict(links).items():
+        os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+        os.symlink(target, os.path.join(d, path))
+    run(["git", "add", "-A"], cwd=d)
+    for raw in index_only:
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=d, env=ENV, input=b"x\n",
+                              capture_output=True).stdout.decode().strip()
+        subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b"," + raw],
+                       cwd=d, env=ENV, check=True)
+    return d
+
+
+def hostile():
+    """Input an app's repository controls never crashes app-facts: it exits 0 and prints JSON,
+    with the fact the input touches worked out or unknown."""
+    outside = os.path.join(T, "outside")
+    os.makedirs(outside)
+    with open(os.path.join(outside, "ci.yml"), "w") as f:
+        f.write("env:\n  NODE_VERSION: 99\n")
+    workflow = "on:\n  pull_request:\n    paths:\n      - 'My(App/**'\n"
+    cases = [
+        ("an Xcode project path with a regex metacharacter",
+         hostile_app("regex", {"My(App/My.xcodeproj/project.pbxproj": "{}\n", ".github/workflows/ios.yml": workflow}),
+         ["--visibility", "PUBLIC", "--vars", "{}"],
+         lambda f: f["runner"]["macos_paths"] == r"^My\(App/" and f["toolchain"]["xcode"]["project"] == "My(App/My.xcodeproj"),
+        ("a tracked file whose name is not valid UTF-8",
+         hostile_app("utf8", {"package.json": "{}\n"}, index_only=[b"caf\xe9/go.mod"]),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["toolchain"]["node"]["install"] == "npm install" and f["toolchain"]["go"]["version_file"] == "caf�/go.mod"),
+        ("a visibility of internal, which runs like a private repository",
+         hostile_app("internal", {"Pocket/Pocket.xcodeproj/project.pbxproj": "{}\n"}),
+         ["--visibility", "internal", "--vars", "{}"],
+         lambda f: f["visibility"] == "INTERNAL" and f["runner"]["default"] == "ubuntu-latest"
+         and f["toolchain"]["xcode"] is None and any(n.startswith("Swift/Xcode found in a private repo") for n in f["notes"])),
+        ("a tracked symlink that points outside the checkout, which is not read",
+         hostile_app("symlink", {"package.json": "{}\n"}, links={".github/workflows/ci.yml": os.path.join(outside, "ci.yml")}),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["toolchain"]["node"]["version"] == {"value": "24"}),
+    ]
+    for what, app, args, holds in cases:
+        args = [a if a != "{}" else os.path.join(T, "empty-vars.json") for a in args]
+        with open(os.path.join(T, "empty-vars.json"), "w") as f:
+            f.write("{}")
+        r = run([sys.executable, "-I", FACTS, app, *args])
+        try:
+            got = json.loads(r.stdout)
+        except ValueError:
+            got = None
+        if r.returncode or got is None:
+            fail(f"hostile: {what}: app-facts exits {r.returncode} without JSON", r.stderr)
+        elif not holds(got):
+            fail(f"hostile: {what}: the fact it touches is wrong", json.dumps(got, indent=2))
+        else:
+            ok(f"hostile: {what}: exits 0 with the fact")
 
 
 try:

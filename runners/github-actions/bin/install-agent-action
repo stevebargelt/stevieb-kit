@@ -160,13 +160,17 @@ if has '\.xcodeproj/'; then
     # of the workflows that trigger on that folder (MeatGeek's ios.yml adds its API spec).
     xcdir="$(dirname "$xcproj")"
     [[ "$xcdir" == . ]] && xcdir="$(dirname "$(grep -E '\.swift$' <<<"$FILES" | head -1)")"
+    # A folder as a literal in an extended regex: `My(App` must not be read as a group.
+    ere() { sed -E 's#[][\.^$|?*+(){}]#\\&#g'; }
+    xcdir_re="$(ere <<<"$xcdir")"
     paths="$xcdir"
     for f in $({ grep -E '^\.github/workflows/[^/]+\.ya?ml$' <<<"$FILES" || true; } | { grep -vE '/agent[^/]*\.ya?ml$' || true; }); do
       wf="$(git -C "$CLONE" show "$BASE:$f")"
-      grep -qE "^[[:space:]]*-[[:space:]]*['\"]?$xcdir/\*\*" <<<"$wf" || continue
+      grep -qE "^[[:space:]]*-[[:space:]]*['\"]?$xcdir_re/\*\*" <<<"$wf" || continue
       paths+=$'\n'"$(sed -nE "s#^[[:space:]]*-[[:space:]]*['\"]?([^'\" ]+)/\*\*['\"]?[[:space:]]*\$#\1#p" <<<"$wf")"
     done
-    MACOS_PATHS="$(sort -u <<<"$paths" | grep -v '^$' | sed 's#^#^#; s#$#/#; s#\.#\\.#g' | paste -sd'|' -)"
+    # Byte order (LC_ALL=C), so a Mac and Linux write the same list.
+    MACOS_PATHS="$(LC_ALL=C sort -u <<<"$paths" | grep -v '^$' | ere | sed 's#^#^#; s#$#/#' | paste -sd'|' -)"
     SETUP+="      - name: Resolve Swift packages
         if: runner.os == 'macOS'
         run: xcodebuild -resolvePackageDependencies -project $xcproj -clonedSourcePackagesDirPath \"\$RUNNER_TEMP/SourcePackages\" -disablePackageRepositoryCache -skipPackagePluginValidation
@@ -293,7 +297,7 @@ fi
 HOLD='^\.github/workflows/'
 # The app's Terraform roots, which the review plans when a pull request changes them: every
 # folder with a .tf file that is not a module (under modules/), "." for the repository's top.
-TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | grep -vE '(^|/)modules/' | sed -E 's#/[^/]*$##; t; s#.*#.#' | sort -u | paste -sd' ' - || true)"
+TF_ROOTS="$(grep -E '\.tf$' <<<"$FILES" | grep -vE '(^|/)modules/' | sed -E -e 's#/[^/]*$##' -e t -e 's#.*#.#' | LC_ALL=C sort -u | paste -sd' ' - || true)"
 # Mutation testing (wiki/mutation-testing.md): its config decides what is reported, so the owner reviews it.
 has '(^|/)stryker\.(conf|config)\.' && HOLD+='|(^|/)stryker\.'
 has '^tools/mutation/' && HOLD+='|^tools/mutation/'

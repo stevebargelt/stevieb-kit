@@ -1,0 +1,11 @@
+name: iOS
+on:
+  pull_request:
+    paths:
+      - 'My.App/**'
+      - 'api.v1/**'
+jobs:
+  test:
+    runs-on: macos-26
+    steps:
+      - run: xcodebuild test
