@@ -618,6 +618,15 @@ PY
   if (( rc != 0 )) && [[ ! -e "$st/rt/transcript.json.age" ]]; then
     echo "ok    save transcript: when age cannot be had the step fails, and nothing unencrypted is left to upload"
   else echo "FAIL  save transcript: a failed download: exit $rc, printed: $out"; FAILED=1; fi
+  awk '/- name: Save the transcript$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/node.txt" > "$st/save-step.sh"
+  printf '#!/bin/sh\nexit 1\n' > "$st/bin/gh"; chmod +x "$st/bin/gh"
+  rm -rf "$st/rt"; mkdir "$st/rt"; echo first > "$st/rt/transcript.json.age"
+  out="$(PATH="$st/bin:$PATH" RUNNER_TEMP="$st/rt" REPO=o/r DEFAULT_BRANCH=main EXECUTION_FILE="$st/exec.json" KEY=age1key bash -e "$st/save-step.sh" 2>&1)"; rc=$?
+  rm -f "$st/bin/gh"
+  if (( rc != 0 )) && [[ -s "$st/save-step.sh" && ! -e "$st/rt/transcript.json.age" ]]; then
+    echo "ok    save transcript: a save step that cannot read its script leaves no earlier review's transcript to upload under its label"
+  else echo "FAIL  save transcript: a failed read: exit $rc, left: $(ls "$st/rt"), printed: $out"; FAILED=1; fi
 fi
 
 # A Vercel app (vercel.json) gets agent-vercel-preview.yml, and no other app does (ADR 0006,

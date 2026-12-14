@@ -322,7 +322,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -676,7 +676,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -784,7 +784,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -1171,7 +1171,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -1333,7 +1333,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -1664,7 +1664,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -1752,7 +1752,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -1895,7 +1895,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -2017,7 +2017,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -2126,7 +2126,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
@@ -2335,7 +2335,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
           bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
