@@ -31,12 +31,13 @@ no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1))
 # A stand-in for GitHub's contents API (`gh api -H "Accept: application/vnd.github.raw"
 # repos/o/r/contents/<path>?ref=<ref>`): answers from the bare repository $GH_ORIGIN directly,
 # as GitHub would serve the branch, never through the checkout's .git. A missing file is a 404;
-# with $API_FAILS set, every read is a 500.
+# with $API_FAILS set, every read is a 500; with $API_FAILS_PATH set, a read of that path is.
 mkdir -p "$T/api"
 cat > "$T/api/contents" <<'API'
 [[ -z "${API_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
 u=${!#}; path=${u#repos/*/*/contents/}; path=${path%%\?*}; ref=${u#*\?ref=}
 dec() { printf '%b' "${1//%/\\x}"; }
+[[ "$(dec "$path")" != "${API_FAILS_PATH:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
 git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
   || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 API
@@ -328,6 +329,12 @@ CASE="where the base branch has no holds.py, the branch's copy is not used in it
 rm -rf "$T/rt"; mkdir -p "$T/rt"
 (cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"
 [[ ! -e "$T/rt/holds.py" ]] && ok || no "read: '$(cat "$T/rt/holds.py")'"
+
+CASE="when GitHub cannot serve the base's coding standards (a 500, not a 404), review-rules.sh fails rather than review without them"
+rm -rf "$T/rt"; mkdir -p "$T/rt"
+if (cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" API_FAILS_PATH=docs/agents/coding-standards.md REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"; then
+  no "review-rules.sh exited 0; standards: '$(cat "$T/rt/rules/coding-standards.md" 2>/dev/null)'"
+else grep -q 'could not read docs/agents/coding-standards.md' "$T/rules.log" && ok || no "$(cat "$T/rules.log")"; fi
 
 CASE="where the base branch lacks one of the review's scripts, review-rules.sh fails and nothing is reviewed"
 (cd "$W" && git checkout -q main && git rm -q .github/agent-runner/review-enforce.sh && git commit -qm drop && git push -q origin main \

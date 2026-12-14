@@ -32,10 +32,18 @@ base_file() {
   gh api -H "Accept: application/vnd.github.raw" \
     "repos/$REPO/contents/$(jq -rn --arg p "$1" '$p | split("/") | map(@uri) | join("/")')?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')"
 }
+# optional <path> <file>: a file the base may lack. A 404 (the base has none) leaves no file;
+# any other failure (a 500, a rate limit) fails this step, so nothing is reviewed without it.
+optional() {
+  local err
+  err=$(base_file "$1" 2>&1 >"$2") && return 0
+  rm -f "$2"
+  [[ "$err" == *"HTTP 404"* ]] || { echo "could not read $1 from $BASE: $err" >&2; exit 1; }
+}
 mkdir -p "$here/rules"
-base_file .github/agent-runner/holds.py > "$here/holds.py" 2>/dev/null || rm -f "$here/holds.py"
+optional .github/agent-runner/holds.py "$here/holds.py"
 for f in docs/agents/coding-standards.md CODING_STANDARDS.md; do
-  base_file "$f" > "$here/rules/${f##*/}" 2>/dev/null || rm -f "$here/rules/${f##*/}"
+  optional "$f" "$here/rules/${f##*/}"
 done
 # The review's own scripts. Every one must come from the base branch: one it lacks fails here.
 for s in review-base-docs.sh review-hold.sh review-start.sh review-fixes.sh review-skill.sh review-result.sh review-enforce.sh; do
