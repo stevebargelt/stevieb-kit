@@ -40,6 +40,33 @@ export interface RepoRule {
   rule: 'old' | 'verification';
   /** What prod runs, for a repository with promotion (agent-promote.yml); absent without it, or before it is read. */
   prod?: Prod;
+  /** How many of its pull requests a hold stopped over the last 14 days, and why (holds.ts); absent before it is read,
+   * which is at most once an hour. */
+  holds?: Holds;
+}
+
+/** What a hold's reason is grouped as: a staged workflow to read, a held path, other owner steps, a one-way door, a
+ * loosened check, a review that did not finish or whose fixes were too large, or `other` (shown as the reason itself). */
+export type HoldKind = 'staged-workflow' | 'held-path' | 'owner-steps' | 'one-way' | 'loosened' | 'review' | 'other';
+
+/** A repository's holds line: the pull requests opened in the last `days`, how many of them agent-review's hold comment
+ * stopped, and those holds by reason, the most held first. */
+export interface Holds {
+  days: number;
+  opened: number;
+  held: number;
+  reasons: HoldReason[];
+}
+
+export interface HoldReason {
+  kind: HoldKind;
+  /** The kind's name, or for `other` the comment's `Why:` line itself. */
+  reason: string;
+  held: number;
+  /** How many of them have merged. */
+  merged: number;
+  /** The median hours from the first hold comment to the merge, over those merged; null when none has. */
+  medianWaitHours: number | null;
 }
 
 /** A repository's last promoted commit: the newest of its default branch's newest 50 commits whose `prod-promoted`
