@@ -25,6 +25,15 @@ held .github/agent-runner/**
 # a job that holds a token, or decides what a job does ---
 held runners/github-actions/templates/**
 
+# --- The called workflows every app runs at main, their callers, the job that publishes them with
+# the install token, the check on their text, and its tests (ADR 0008, from #205) ---
+held runners/github-actions/called/**
+held runners/github-actions/callers/**
+held runners/github-actions/bin/publish-called
+held runners/github-actions/bin/check-called
+held runners/github-actions/bin/test-publish-called
+held runners/github-actions/bin/test-check-called
+
 # --- The installer (renders every template, the Claude login step and the reviewer's prompt), the
 # baseline standards it copies into every app, and the script that sets each app's repository ---
 held runners/github-actions/bin/install-agent-action

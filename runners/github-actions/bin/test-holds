@@ -831,6 +831,12 @@ held|runners/github-actions/bin/test-repo-lockdown
 held|runners/github-actions/bin/test-agent-settings
 held|runners/github-actions/bin/test-review
 held|runners/github-actions/test/fixtures/go/go.mod
+held|runners/github-actions/called/agent-review.yml
+held|runners/github-actions/callers/agent-review.yml
+held|runners/github-actions/bin/publish-called
+held|runners/github-actions/bin/check-called
+held|runners/github-actions/bin/test-publish-called
+held|runners/github-actions/bin/test-check-called
 CASES
 [[ -z "$missed" ]] && ok || no "passed:$missed"
 
