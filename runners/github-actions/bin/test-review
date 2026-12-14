@@ -11,7 +11,8 @@
 # Nothing leaves this machine. The stand-in `gh` logs every call to $T/gh.log, answers
 # `pr view` from $BODY, $DRAFT, $MERGEABLE, $STATE and $AUTO, the reviews from $REVIEWS, the
 # changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
-# `workflow run` when $DISPATCH_FAILS is set.
+# `workflow run` when $DISPATCH_FAILS is set. It does not run `--jq`: each answer is the value the
+# real call's filter would print (the body, `true`/`false`, one file name per line).
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -67,7 +68,8 @@ fresh() {
 # step <script> [VAR=value...]: runs it as its step does, in the checkout, with the job's env.
 step() {
   local script=$1; shift
-  (cd "$W" && env RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
+  # Unset what a review job exports, so the scripts see only this case's values.
+  (cd "$W" && env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
     PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
     MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 "$@" \
     bash "$T/rt/$script") >"$T/stdout" 2>"$T/stderr"
