@@ -1,0 +1,40 @@
+{
+  "visibility": "PRIVATE",
+  "toolchain": {
+    "xcode": null,
+    "node": {
+      "version": {
+        "value": "24"
+      },
+      "package_manager": "pnpm",
+      "package_manager_version": "10",
+      "install": "pnpm install --frozen-lockfile",
+      "cache": "pnpm"
+    },
+    "go": null
+  },
+  "runner": {
+    "default": "ubuntu-latest",
+    "macos": null,
+    "macos_paths": "",
+    "macos_always": false,
+    "doctor": "ubuntu-latest"
+  },
+  "verify_skills": [],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": false,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [],
+  "notes": []
+}
