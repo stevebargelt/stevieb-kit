@@ -9,8 +9,8 @@ merges itself after review and a green `check`, as any pull request does, unless
   - the review's own rules: the review template (agent-review.yml), its hold rules (holds.py), the
     auto-merge rule (automerge-rule.sh), or anything the Kit's review runs from .github/agent-runner/,
     this file among them;
-  - how secrets reach jobs, or what holds a pull request: an added or removed line, in the runner's
-    templates or installer, that names a secret (secrets.*, WORKFLOW_INSTALL_TOKEN,
+  - how secrets reach jobs, or what holds a pull request: an added or removed line under
+    runners/github-actions/ (a binary file there always holds) that names a secret (secrets.*, WORKFLOW_INSTALL_TOKEN,
     CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY), the Claude login for the app, the transcript (its
     scrub, its encryption, its key), the hold paths, the needs-owner label, or `gh pr merge`.
 
@@ -50,7 +50,7 @@ BINARY = object()
 def files_and_lines(diff):
     """Yields (path, None) for each file, (path, BINARY) for a binary one, and (path, line) for each
     added or removed line."""
-    path = None
+    path, in_hunk = None, False
     for line in diff.splitlines():
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.+?) b/(.+)$", line)
@@ -59,11 +59,14 @@ def files_and_lines(diff):
             # A rename touches both names.
             for p in dict.fromkeys(m.groups()):
                 yield p, None
-            path = m.group(2)
-        elif line.startswith(("+++ ", "--- ", "rename ", "similarity ", "index ", "new file", "deleted file", "old mode", "new mode")):
-            continue
-        elif line.startswith("Binary files "):
-            yield path, BINARY
+            path, in_hunk = m.group(2), False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk:
+            # A file's header ("--- a/…", "+++ b/…", "index", "rename"…). Inside a hunk an added
+            # "++ x" is "+++ x", a line like any other.
+            if line.startswith("Binary files "):
+                yield path, BINARY
         elif line and line[0] in "+-" and path:
             yield path, line[1:]
 

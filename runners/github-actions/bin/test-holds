@@ -591,6 +591,11 @@ printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,2 +1,1 @@\n-          TO
 out=$(runner "$T/rm.diff")
 [[ "$out" == *"(runners/github-actions/bin/install-agent-action, a secret: \`TOKEN: \${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\`, and 1 more line)" ]] && ok || no "$out"
 
+CASE="the runner rule reads a changed line that looks like a file header (\"++ …\" added is \"+++ …\")"
+printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,2 @@\n x\n+++ ${{ secrets.FOO }}\n' "$AIA" "$AIA" "$AIA" "$AIA" > "$T/hdr.diff"
+out=$(runner "$T/hdr.diff")
+[[ "$out" == *"($AIA, a secret: \`++ \${{ secrets.FOO }}\`)" ]] && ok || no "$out"
+
 CASE="the runner rule reads no comment, test, golden file or doc, which never run with a secret"
 out=""
 for d in "$(edit "$AIA" '# old' '# copies them with WORKFLOW_INSTALL_TOKEN')" \
