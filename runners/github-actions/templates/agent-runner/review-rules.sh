@@ -30,6 +30,6 @@ for f in docs/agents/coding-standards.md CODING_STANDARDS.md; do
   git show "refs/remotes/origin/$BASE:$f" > "$here/rules/${f##*/}" 2>/dev/null || rm -f "$here/rules/${f##*/}"
 done
 # The review's own scripts. Every one must come from the base branch: one it lacks fails here.
-for s in review-base-docs.sh review-hold.sh review-no-merge.sh review-start.sh review-fixes.sh review-skill.sh review-result.sh review-enforce.sh; do
+for s in review-base-docs.sh review-hold.sh review-no-merge.sh review-start.sh review-fixes.sh review-skill.sh review-result.sh review-enforce.sh review-merge.sh; do
   git show "refs/remotes/origin/$BASE:.github/agent-runner/$s" > "$here/$s"
 done
