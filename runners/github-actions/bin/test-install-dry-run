@@ -1208,9 +1208,6 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
 fi
 
-# The build's dependency reads (templates/agent-runner/dependencies.sh, Kit #197): a failed read
-# never starts a blocked issue, a 404 from the dependencies API counts as none, and the grep -E
-# calls in agent.yml and the scripts its jobs call are POSIX (bin/test-dependencies).
 if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-dependencies" || FAILED=1
 fi

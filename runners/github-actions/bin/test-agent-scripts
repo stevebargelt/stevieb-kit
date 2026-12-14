@@ -354,8 +354,7 @@ rm -rf "$T/agent-runner"; export DEFAULT_BRANCH=nope; cd "$g" || exit 1; PATH="$
 check "refresh: a failed git archive fails the copy step, whatever tar makes of an empty archive"
 
 missing=""
-# Every script a rendered step calls, pick-runner.sh, which agent-gate.sh calls beside it, and
-# dependencies.sh, which agent-gate.sh and agent-release.sh call beside them.
+# Every script a rendered step calls, and pick-runner.sh, which agent-gate.sh calls beside it.
 for f in $({ grep -ohE 'agent-runner/[a-z-]+\.sh' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; } | sort -u); do
   { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
     || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" \

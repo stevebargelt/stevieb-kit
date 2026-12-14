@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # agent-gate.sh — agent.yml's gate: is this issue ready for the agent? Open, labelled
 # ready-for-agent, not ready-for-human, no open blocker (GitHub's blocked-by links and any
-# "Blocked by: #n" line in its body, read by dependencies.sh), and no open pull request already
-# closing it. When it is, picks the runner (pick-runner.sh), labels the issue agent-working and
-# comments the run's link.
+# "Blocked by: #n" line in its body), and no open pull request already closing it. When it is,
+# picks the runner (pick-runner.sh), labels the issue agent-working and comments the run's link.
 #
 #   .github/agent-runner/agent-gate.sh
 #
@@ -28,7 +27,6 @@ fi
 [[ "$labels" == *",ready-for-agent,"* ]] || skip "it is not labelled ready-for-agent"
 [[ "$labels" != *",ready-for-human,"* ]] || skip "it is labelled ready-for-human"
 
-# A failed read is never "nothing blocks it": the gate stops, red, and says so.
 blockers=$("$(dirname "$0")/dependencies.sh" blocked-by "$ISSUE") || {
   echo "Not starting #$ISSUE: its blockers could not be read (the log says which read failed). Re-run this job, or take ready-for-agent off and add it again, to retry." | tee -a "$GITHUB_STEP_SUMMARY"
   echo "::error::could not read #$ISSUE's blockers"
@@ -36,7 +34,12 @@ blockers=$("$(dirname "$0")/dependencies.sh" blocked-by "$ISSUE") || {
 }
 open=""
 for b in $blockers; do
-  read -r bs reason < <(gh api "repos/$REPO/issues/$b" --jq '"\(.state) \(.state_reason // "none")"')
+  blocker=$(gh api "repos/$REPO/issues/$b" --jq '"\(.state) \(.state_reason // "none")"') || {
+    echo "Not starting #$ISSUE: the state of its blocker #$b could not be read. Re-run this job, or take ready-for-agent off and add it again, to retry." | tee -a "$GITHUB_STEP_SUMMARY"
+    echo "::error::could not read the state of #$ISSUE's blocker #$b"
+    exit 1
+  }
+  read -r bs reason <<<"$blocker"
   [[ "$bs" == closed && "$reason" == completed ]] || open+=" #$b($bs${reason:+, $reason})"
 done
 [[ -z "$open" ]] || skip "blocked by$open"

@@ -17,9 +17,6 @@ set -euo pipefail
 
 kind="${1:-}" n="${2:-}"
 [[ "$kind" =~ ^(issue|pr)$ && "$n" =~ ^[0-9]+$ ]] || { echo "usage: pick-runner.sh issue|pr <number>" >&2; exit 2; }
-# Swift work by name. Not a bare "ios": infra and CI issues name ios.yml or iOS alerts
-# (meatgeekv2 #740, #718 got macOS for that). POSIX classes, not \b: BSD grep (macOS) reads them
-# the same way.
 MACOS_WORDS='\.swift([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(swiftui|xcodebuild|xcodeproj|xctest|testflight)([^[:alnum:]_]|$)'
 
 runner=ubuntu-latest

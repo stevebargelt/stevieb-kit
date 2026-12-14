@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # agent-release.sh — agent.yml's release: issue CLOSED was closed as completed, so start the agent
 # on each open ready-for-agent issue it was blocking (GitHub's blocking links, or a "Blocked by:
-# #CLOSED" line in the issue's body, read by dependencies.sh). Each started run re-checks its other
-# blockers in the gate. Exits 1, starting none, when those issues could not be read.
+# #CLOSED" line in the issue's body). Each started run re-checks its other blockers in the gate.
 #
 #   .github/agent-runner/agent-release.sh
 #
@@ -11,7 +10,6 @@
 
 set -euo pipefail
 
-# A failed read stops here, red, rather than leave the issues it blocks waiting unsaid.
 blocked=$("$(dirname "$0")/dependencies.sh" blocking "$CLOSED") || {
   echo "::error::#$CLOSED closed, but the issues it blocks could not be read (above): none were started. Re-run this job."
   exit 1

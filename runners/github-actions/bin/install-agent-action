@@ -715,7 +715,6 @@ install -m 755 "$TEMPLATES/staged-copies.sh" "$WT/.github/agent-runner/staged-co
 # The weekly upkeep's plan (agent-verify-upkeep.yml) and the Doctor's steps (agent-verify-doctor.yml).
 install -m 755 "$TEMPLATES/verify-upkeep.sh" "$WT/.github/agent-runner/verify-upkeep.sh"
 install -m 755 "$TEMPLATES/verify-doctor.sh" "$WT/.github/agent-runner/verify-doctor.sh"
-# Which issues block an issue, and which it blocks, for agent-gate.sh and agent-release.sh.
 install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runner/dependencies.sh"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
