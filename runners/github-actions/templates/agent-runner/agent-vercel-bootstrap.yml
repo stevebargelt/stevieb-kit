@@ -3,10 +3,11 @@
 # one types the token or looks up the IDs. GitHub never lets anyone read a secret back, and a
 # prod deploy's environment usually allows only main, so a pull request's preview cannot use it:
 # this job, on main in that environment, copies what vercel-preview lacks into it.
-#   check  (no environment, no Vercel secrets) reads whether vercel-preview holds the secret
-#          VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID. When it does, or
-#          the read is refused (it fails, naming the scopes), the run ends here: nothing waits on
-#          @@VERCEL_SOURCE_ENV@@'s rules, and no deployment is made there.
+#   vercel-bootstrap-read  (no environment, no Vercel secrets) reads whether vercel-preview holds
+#          the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID. When it
+#          does, or the read is refused (it fails, naming the scopes), the run ends here: nothing
+#          waits on @@VERCEL_SOURCE_ENV@@'s rules, and no deployment is made there. Not named
+#          `check`: apps require that context of their own CI (the Kit's #155).
 #   fill   in @@VERCEL_SOURCE_ENV@@: creates vercel-preview if missing, sets the secret VERCEL_TOKEN
 #          from that environment's, and VERCEL_ORG_ID and VERCEL_PROJECT_ID as variables (they
 #          are not secret; any session reads them with `gh variable list --env vercel-preview`).
@@ -33,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
+  vercel-bootstrap-read:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -68,8 +69,8 @@ jobs:
           echo "complete=$complete" >> "$GITHUB_OUTPUT"
 
   fill:
-    needs: check
-    if: needs.check.outputs.complete != 'true'
+    needs: vercel-bootstrap-read
+    if: needs.vercel-bootstrap-read.outputs.complete != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: "@@VERCEL_SOURCE_ENV@@"
