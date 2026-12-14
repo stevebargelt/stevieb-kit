@@ -38,14 +38,21 @@ async function freePort() {
   }
 }
 
+// VERIFY_PULSE_BIN and VERIFY_PULSE_START_MS are for test-verify-skill only: a pulse that never starts.
+const startMs = Number(process.env.VERIFY_PULSE_START_MS ?? 15_000);
+
 async function startPulse() {
   const port = await freePort();
-  const child = spawn(path.join(pulseDir, 'pulse'), ['--sample'], {
+  const child = spawn(process.env.VERIFY_PULSE_BIN ?? path.join(pulseDir, 'pulse'), ['--sample'], {
     env: { PATH: process.env.PATH ?? '', HOME: '/nonexistent', PULSE_PORT: String(port) },
   });
   await new Promise((resolve, reject) => {
     let out = '';
-    const timer = setTimeout(() => reject(new Error(`pulse did not start in 15 s: ${out}`)), 15_000);
+    // A pulse that never prints its start line is stopped, not left running after drive exits.
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`pulse did not start in ${startMs / 1000} s: ${out}`));
+    }, startMs);
     child.stdout.on('data', (d) => {
       out += d.toString();
       if (out.includes(`on http://127.0.0.1:${port}`)) { clearTimeout(timer); resolve(); }
@@ -103,6 +110,17 @@ const journeys = {
     const prod = one(await page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.prod').innerText());
     if (!prod.startsWith('prod runs ')) throw new Error(`acorn's row says "${prod}"`);
     return { handle: '#repos', showed: `owner/acorn's row says "${prod}"` };
+  },
+  async holds(page) {
+    const line = page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.holds');
+    const text = one(await line.innerText());
+    if (!/^held \d+ of \d+ pull requests? in \d+ days \(\d+%\)$/.test(text)) throw new Error(`acorn's holds line says "${text}"`);
+    await line.hover();
+    const tip = page.locator('#tip');
+    await tip.waitFor();
+    const reasons = (await tip.innerText()).split('\n').map(one).filter(Boolean);
+    if (!reasons.some((r) => /: \d+ held, /.test(r))) throw new Error(`its tooltip says "${reasons.join('; ')}"`);
+    return { handle: '#repos', showed: `owner/acorn's holds line says "${text}", its tooltip "${reasons[0]}" and ${reasons.length - 1} more` };
   },
 };
 

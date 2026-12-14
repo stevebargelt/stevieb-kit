@@ -9,8 +9,12 @@
 #      type-checks (tsc --checkJs, its lint);
 #   4. `drive --doctor` passes, and `drive <dir> all` prints PASS for every journey in the feature map
 #      and saves its screenshot and accessibility-tree text;
-#   5. an unknown journey prints FAIL and exits 1.
-# Needs `npm ci` here and Playwright's Chromium, as live-proof does.
+#   5. an unknown journey prints FAIL and exits 1;
+#   6. a pulse that never prints its start line makes the Doctor fail, and drive stops it;
+#   7. SKILL.md's Doctor block, run as written in a copy of the tree with no node_modules (a fresh clone),
+#      installs what it needs and passes.
+# Needs `npm ci` here and Playwright's Chromium, as live-proof does. Step 7 runs `npm ci` and
+# `npx playwright install --with-deps chromium` again, in the copy.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
@@ -56,6 +60,29 @@ done
 if out="$("$skill/drive" "$dir" nosuch 2>&1)"; then fail "an unknown journey exits 0"; else
   grep -q '^FAIL nosuch: no such journey' <<<"$out" && pass "an unknown journey prints FAIL and exits 1" || fail "an unknown journey: $out"
 fi
+
+fake="$dir/never-starts"
+printf '#!/usr/bin/env bash\necho $$ > "%s"\nexec sleep 600\n' "$dir/never-starts.pid" > "$fake"; chmod +x "$fake"
+if out="$(VERIFY_PULSE_BIN="$fake" VERIFY_PULSE_START_MS=1000 "$skill/drive" --doctor 2>&1)"; then fail "a pulse that never starts: the Doctor exits 0"
+elif ! grep -q '^doctor: pulse did not start in 1 s' <<<"$out"; then fail "a pulse that never starts: $out"
+else
+  pid="$(cat "$dir/never-starts.pid")"; sleep 0.5
+  if kill -0 "$pid" 2>/dev/null; then kill "$pid"; fail "a pulse that never starts is left running (pid $pid)"
+  else pass "a pulse that never starts fails the Doctor, and drive stops it"; fi
+fi
+
+# A copy of the tree as a clone has it: tracked and new files, no node_modules. The skill goes where its
+# install puts it, so the Doctor block runs exactly as SKILL.md writes it.
+fresh="$dir/fresh"; mkdir -p "$fresh"
+git ls-files -z --cached --others --exclude-standard | tar --null -T - --ignore-failed-read -cf - 2>/dev/null | tar -xf - -C "$fresh"
+git -C "$fresh" init -q
+if [[ ! -e "$fresh/.claude/skills/verify-pulse" ]]; then mkdir -p "$fresh/.claude/skills"; cp -R "$skill" "$fresh/.claude/skills/verify-pulse"; fi
+doctor="$(awk '/^## /{on = ($0 == "## Doctor")} on && /^```/{inblock = !inblock; next} on && inblock' "$skill/SKILL.md")"
+if [[ -e "$fresh/tools/pulse/node_modules" ]]; then fail "the copy has tools/pulse/node_modules"
+elif ! grep -q 'drive --doctor' <<<"$doctor"; then fail "SKILL.md's Doctor block does not run drive --doctor"
+elif out="$(cd "$fresh" && bash -euo pipefail -c "$doctor" 2>&1)" && grep -q '^doctor: ok, ' <<<"$out"; then
+  pass "the Doctor block on a tree with no node_modules: $(grep '^doctor: ok, ' <<<"$out")"
+else fail "the Doctor block on a tree with no node_modules: $(tail -5 <<<"$out")"; fi
 
 [[ $fails -eq 0 ]] || { echo "$fails failed"; exit 1; }
 echo "PASS verify-pulse"

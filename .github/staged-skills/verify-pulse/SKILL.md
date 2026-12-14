@@ -25,12 +25,16 @@ TypeScript reaches the bundle only after `tools/pulse/build-bundle`, which the c
 
 ## Doctor
 
+Run from the repository root, on a fresh clone too: it installs Launch's packages and Chromium first.
+
 ```bash
+(cd tools/pulse && npm ci && npx playwright install --with-deps chromium)
 .claude/skills/verify-pulse/drive --doctor
 ```
 
 Prints `doctor: ok, <url> shows SAMPLE DATA` once the sample page answers, else what is missing (the
-packages, Chromium, or a pulse that does not start). Fix what it names before driving.
+packages, Chromium, or a pulse that does not start, which `drive` stops after 15 s). Fix what it names
+before driving.
 
 ## Feature map
 
@@ -43,6 +47,7 @@ packages, Chromium, or a pulse that does not start). Fix what it names before dr
 | now | `runs.ts`, `sessions.ts`: the Now cards | `#now .card` | `now` |
 | timeline | `history.ts`: the 24h and 7d chart | `button[data-zoom="7d"]`, `#day text.tick` | `timeline` |
 | repos | `github.ts`, `lockdown.ts`: Repositories and promotion | `#repos li .prod` | `repos` |
+| holds | `holds.ts`: each repository's holds line and its tooltip | `#repos li .holds`, `#tip` | `holds` |
 
 Drive only the features the diff touches. A behaviour the map has no row for, or a handle that no longer
 matches, is map drift: add the Evidence line `verify: map drift, <feature>`.

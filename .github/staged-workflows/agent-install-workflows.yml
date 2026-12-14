@@ -3,8 +3,8 @@
 # instead. The owner reads it in the pull request's diff and merges: the merge is the approval.
 # A pull request that stages a workflow is always held from auto-merge (agent-review.yml's held
 # paths), so no agent merges one. The agent may not write under .claude/ either, so it stages a
-# skill as the whole folder at .github/staged-skills/<name>/ (agent-verify-upkeep.yml does, for
-# the app's verify skill). A staged skill is not held: the agent proved each change by driving the
+# skill as the whole folder at .github/staged-skills/<name>/ (an agent that fixes verify-pulse's
+# feature map does). A staged skill is not held: the agent proved each change by driving the
 # app and agent-review reviews it, so it merges like any agent pull request.
 #
 #   stale (pull_request): fails while a staged copy the pull request writes is stale, that is,
