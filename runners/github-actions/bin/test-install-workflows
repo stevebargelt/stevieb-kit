@@ -654,12 +654,13 @@ grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
   && ! grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
 
 # enforce <skill-skipped reason or ""> <view json> [changed file]: runs the "Enforce the holds" step
-# on a pull request whose body says it merges itself, with fresh logs. AUTOMERGE=true; nothing else
-# held unless the changed file (default src/app.ts) holds it.
+# on a pull request whose body says it merges itself, after a first review that finished and wrote
+# its clean file, with fresh logs. AUTOMERGE=true; nothing else held unless the changed file (default src/app.ts) holds it.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped" "$T/body.md"
   [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
-  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
+  echo clean > "$T/first-review-clean"
+  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \
     bash "$T/enforce.sh" >/dev/null 2>>"$T/step.log")

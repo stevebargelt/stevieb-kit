@@ -432,17 +432,31 @@ jobs:
           # Merging is the workflow's, never the agent's (meatgeekv2 #961: the reviewer merged a
           # held pull request before "Enforce the holds" ran, and that step then did nothing). Each
           # agent step runs this as a PreToolUse hook on Bash: it refuses a command whose text names
-          # a merge or auto-merge (gh pr merge, a gh alias for it, the REST merge endpoints, the
-          # GraphQL mutations), and anything it cannot read. It reads text, so it is a guard against
-          # a slip, not a sandbox: "Enforce the holds" fails the run on a merge that got past it.
-          # The workflow's own step merges, after the holds (Merge when nothing holds).
+          # a merge or auto-merge (gh pr merge, with flags before merge or quotes inside it too, a gh
+          # alias for it, the REST merge endpoints, the GraphQL mutations), a git push to the base
+          # branch (or main or master), and anything it cannot read. It reads the command's text, so
+          # it is a guard against a slip, not a sandbox: a merge inside a script file the agent
+          # writes and then runs gets past it, and "Enforce the holds" fails the run on a merge that
+          # got past it. The workflow's own step merges, after the holds (Merge when nothing holds).
           cat > "$RUNNER_TEMP/no-merge.sh" <<'EOF'
           cmd=$(jq -r '.tool_input.command // ""' 2>/dev/null) \
             || { echo "Refused: the merge guard could not read this command." >&2; exit 2; }
-          if grep -qiE 'pr[[:space:]]+merge|pulls/[^[:space:]]*/merge|/merges([^[:alnum:]_]|$)|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch' <<<"$cmd"; then
+          # Quotes and backslashes out first, so gh pr "merge" reads as gh pr merge.
+          flat=$(tr -d "\"'\\\\" <<<"$cmd")
+          # A word, then its flags (each with an optional value), then the subcommand: gh pr --repo o/r merge.
+          flags='([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+'
+          end='([[:space:];&|)]|$)'
+          if grep -qiE "(^|[^[:alnum:]_-])pr${flags}merge${end}|pulls/[^[:space:]]*/merge|/merges([^[:alnum:]_]|$)|enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch" <<<"$flat"; then
             echo "Refused: merging a pull request or turning on auto-merge is the workflow's, never the agent's. Mark it ready with gh pr ready when the review is clean; the workflow merges it after enforcing the holds." >&2
             exit 2
           fi
+          for b in main master ${BASE:-}; do
+            b=$(sed 's/[][\.*^$+?(){}|/]/\\&/g' <<<"$b")
+            if grep -qE "(^|[^[:alnum:]_-])git${flags}push[[:space:]]([^;&|]*[[:space:]])?(\+?[^[:space:];&|:]*:)?\+?(refs/heads/)?${b}${end}" <<<"$flat"; then
+              echo "Refused: pushing to the base branch is a merge, and merging is the workflow's, never the agent's. Push to the pull request's own branch." >&2
+              exit 2
+            fi
+          done
           exit 0
           EOF
 
@@ -453,6 +467,8 @@ jobs:
           # An earlier run's merge step may have left auto-merge on: off until this run's holds are
           # enforced, so green checks cannot merge the pull request mid-review.
           gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true
+          # Only the first review itself may say the pull request is clean (Enforce the holds).
+          rm -f "$RUNNER_TEMP/first-review-clean"
           body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
           # "Part of #<n>" too, as owner-checks.py reads it: a pull request that finishes part of an
           # issue still has that issue as its spec, and its verify evidence is named for it.
@@ -602,12 +618,14 @@ jobs:
                  looking up in the code and docs each command, value and click path it needs; never a bare name
                  or a pointer to a doc. Drop an item that only repeats what CI already proves. File nothing yourself: after
                  the merge, these items join the repository's Owner checks issue by themselves.
-            5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`.
-               Never merge it and never turn on auto-merge: merging is the workflow's. After you finish, it enforces the
+            5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`,
+               then `echo clean > ${{ runner.temp }}/first-review-clean`: without that file the workflow never merges it,
+               and holds a ready pull request for the owner. When real findings are left, write no such file, even when
+               the pull request was ready before you started. Never merge it and never turn on auto-merge: merging is the workflow's. After you finish, it enforces the
                holds (an owner step, a held path, a one-way door, loosened checks, a review without both headings, the
                auto-merge rule, which says `${{ steps.hold.outputs.automerge }}`) and turns auto-merge on only when none
                applies. When your own fixes changed more than ${{ env.REVIEW_FIX_LINES }} lines of code, a second review
-               reads them first. A hook refuses any command that would merge.
+               reads them first. A hook refuses merge commands.
 
             If it is still not clean after two rounds of fixes, leave the pull request as a draft and comment
             on it with what is left and why.
@@ -747,7 +765,7 @@ jobs:
                `echo clean > ${{ runner.temp }}/second-review-clean`: without that file the workflow holds the pull
                request for the owner. When they are not clean, write no such file and comment on the pull request with
                what is left and why. Never merge it and never turn on auto-merge: merging is the workflow's, after it
-               enforces the holds, and a hook refuses any command that would merge.
+               enforces the holds, and a hook refuses merge commands.
 
 @@TRANSCRIPT@second ${{ github.event.pull_request.number }}-second-review@@
 
@@ -806,6 +824,7 @@ jobs:
         id: enforce
         if: always() && steps.ran.outputs.cause == 'ran'
         env:
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           SECOND_OUTCOME: ${{ steps.second.outcome }}
         run: |
           set -euo pipefail
@@ -825,6 +844,14 @@ jobs:
           # the other holds still count, and still get theirs.
           skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
           held=$(bash "$RUNNER_TEMP/hold.sh")
+          # The first review's own word that it is clean: its "clean" file, from a review step that
+          # finished. Going from draft to ready is no such word, since a pull request can be ready
+          # before the review starts (a re-run by label, a branch update): findings left unfixed hold.
+          if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
+            held="the review did not finish (${CLAUDE_OUTCOME:-not run})${held:+; $held}"
+          elif [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
+            held="the review did not find it clean (its review says what is left)${held:+; $held}"
+          fi
           reason=$held
           if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
           view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
@@ -863,12 +890,16 @@ jobs:
       # App token's merge starts main's CI, the deploy and the release job; the built-in token's
       # would start none. The token is revoked when the step ends. A failure is the owner's to finish.
       - name: Merge when nothing holds
-        if: ${{ !cancelled() && steps.enforce.outputs.merge == 'true' }}
+        if: ${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' }}
         env:
           HEAD_SHA: ${{ steps.enforce.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # Never without the first review's own word that it is clean, whatever handed this step a head.
+          if [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
+            echo "::error title=Not merged::#$PR has no clean file from the first review"; exit 1
+          fi
           app=""
           revoke() { [[ -z "$app" ]] || curl -q -sS -X DELETE -H "Authorization: Bearer $app" -H "Accept: application/vnd.github+json" "${GITHUB_API_URL:-https://api.github.com}/installation/token" >/dev/null || true; }
           trap revoke EXIT
