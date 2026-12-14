@@ -524,7 +524,10 @@ name: Agent review
 # with the needs-owner label and a comment repeating the owner's steps. A hold stays only where
 # no machine can stand in for the owner (the Kit's docs/adr/0006): steps in the body's
 # "🙋 Owner: do this before merging" section (what merging needs first), a workflow change
-# (a held path), "Door: one-way" in its Merge Danger (a change a revert does not undo), and
+# (a held path) or a staged workflow that fails the staged-workflow policy (holds.py
+# staged-workflow: a new secret, wider permissions, a risky trigger, an unpinned action or any
+# agent workflow; one that passes merges itself), "Door: one-way" in its Merge Danger (a change
+# a revert does not undo), and
 # what .github/agent-runner/holds.py finds in the diff itself: a destructive migration, a
 # Terraform plan that destroys or replaces a stateful resource, or checks the pull request
 # loosens (a test deleted or skipped, a threshold lowered, the review's own rules changed).
@@ -619,7 +622,7 @@ jobs:
       BASE: ${{ github.event.pull_request.base.ref }}
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
       # Changes under these paths always wait for the owner.
-      HOLD_PATHS: '^\.github/workflows/|^\.github/staged-workflows/'
+      HOLD_PATHS: '^\.github/workflows/'
       # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
       MACOS_PATHS: ''
       # The app's Terraform roots: the review plans each one the pull request changes.
@@ -636,8 +639,9 @@ jobs:
       # The review's rules come from the base branch, never from the pull request's branch, so a
       # pull request cannot change the rules that review it: the hold rules (holds.py) and the
       # coding standards the reviewer applies. (This workflow is main's already: a pull request
-      # can only stage a workflow, and a staged one is held.) Where the base has no holds.py, the
-      # branch's copy is never used in its place: the hold rules cannot run, and that holds.
+      # can only stage a workflow, and a staged agent workflow is always held.) Where the base has
+      # no holds.py, the branch's copy is never used in its place: the hold rules cannot run, and
+      # that holds.
       - name: Read the review's rules from the base branch
         run: |
           set -euo pipefail
@@ -776,13 +780,39 @@ jobs:
           automerge_hold=$(sed -n 2p <<<"$decided")
           printf '%s\n' "$automerge_hold" > "$RUNNER_TEMP/rule-hold.txt"
           [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
-          ! grep -qE '\w' "$RUNNER_TEMP/owner-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
+          # A staged workflow's own step ("Read the staged workflow in the diff, then merge.") is no
+          # owner step: the staged-workflow policy below reads the workflow in the owner's place. Only a
+          # line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
+          grep -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$RUNNER_TEMP/owner-steps.md" > "$RUNNER_TEMP/other-steps.md" || true
+          ! grep -qE '\w' "$RUNNER_TEMP/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
           ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
           # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
           # a large pull request's iOS or held files past that would get through.
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
           held=$(grep -E "$HOLD_PATHS" <<<"$files" | head -5 || true)
           [[ -z "$held" ]] || { echo "it changes $(echo "$held" | paste -sd, - | sed 's/,/, /g')"; exit 0; }
+          # Staged workflows (the Kit's issue #139): the policy (holds.py staged-workflow, from the base
+          # branch) stands in for the owner's read. Each staged file on the branch is read against the
+          # copy it replaces on the base branch: no new secret, no wider permissions, no risky trigger,
+          # every action pinned, no agent workflow. A file it cannot read holds.
+          staged=$(grep -E '^\.github/staged-workflows/' <<<"$files" || true)
+          if [[ -n "$staged" ]]; then
+            git fetch -q origin "$BASE" "$HEAD_REF" 2>/dev/null || { echo "its staged workflows could not be read, so the policy could not decide"; exit 0; }
+            policy=""
+            while IFS= read -r f; do
+              name=${f##*/}
+              # A staged file the branch deleted installs nothing.
+              git cat-file -e "origin/$HEAD_REF:$f" 2>/dev/null || continue
+              if [[ ! "$name" =~ \.ya?ml$ ]]; then policy+="it stages $f, which is not a workflow file"$'\n'; continue; fi
+              git show "origin/$HEAD_REF:$f" > "$RUNNER_TEMP/staged.yml"
+              installed=""
+              if git show "origin/$BASE:.github/workflows/$name" > "$RUNNER_TEMP/installed.yml" 2>/dev/null; then installed="$RUNNER_TEMP/installed.yml"; fi
+              policy+=$(python3 "$RUNNER_TEMP/holds.py" staged-workflow --name "$name" --staged "$RUNNER_TEMP/staged.yml" --installed "$installed" 2>/dev/null \
+                || echo "the staged-workflow policy could not run on $name")$'\n'
+            done <<<"$staged"
+            policy=$(grep . <<<"$policy" | head -3 | paste -sd ';' - | sed 's/;/; /g' || true)
+            [[ -z "$policy" ]] || { echo "$policy"; exit 0; }
+          fi
           # iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
           # filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
           # which the macOS reviewer writes. `verify: not run` is not one. The status is the word right
@@ -1033,7 +1063,8 @@ jobs:
             5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`.
                Then run `gh pr merge ${{ github.event.pull_request.number }} --auto --squash`, so it merges itself once the
                required checks pass, only if all of these hold for the body as it now stands: the owner section says
-               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Merge Danger is not
+               "Nothing" (or has only the staged workflow step), the pull request changes no path matching `${{ env.HOLD_PATHS }}`,
+               each staged workflow passes `python3 ${{ runner.temp }}/holds.py staged-workflow` against main's copy, the Merge Danger is not
                one-way, nothing above loosens its checks, the review you posted in step 2 has both `### Standards` and
                `### Spec` headings, and the repository's auto-merge rule allows it (it says
                `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). Otherwise leave it: the workflow adds
@@ -1294,7 +1325,8 @@ jobs:
             4. When the fixes are clean (no real findings left, checks pass), make sure the pull request is ready for
                review (`gh pr ready ${{ github.event.pull_request.number }}`), and run
                `gh pr merge ${{ github.event.pull_request.number }} --auto --squash` only if the body's owner section says
-               "Nothing", the pull request changes no path matching `${{ env.HOLD_PATHS }}`, the Merge Danger is not
+               "Nothing" (or has only the staged workflow step), the pull request changes no path matching `${{ env.HOLD_PATHS }}`,
+               each staged workflow passes `python3 ${{ runner.temp }}/holds.py staged-workflow` against main's copy, the Merge Danger is not
                one-way, nothing loosens its checks (as the first review's step 1 lists them), the review you posted in
                step 2 has both `### Standards` and `### Spec` headings, and the repository's auto-merge rule allows it (it says `${{ steps.hold.outputs.automerge }}`; `allowed` means yes). When they are not clean,
                leave auto-merge off and comment on the pull request with what is left and why.
@@ -2158,9 +2190,9 @@ jobs:
 ===== .github/workflows/agent-install-workflows.yml
 # Installs the workflow and skill changes an agent cannot push. GitHub refuses the Claude App anything
 # under .github/workflows/, so an agent stages the whole file at .github/staged-workflows/<name>.yml
-# instead. The owner reads it in the pull request's diff and merges: the merge is the approval.
-# A pull request that stages a workflow is always held from auto-merge (agent-review.yml's held
-# paths), so no agent merges one. The agent may not write under .claude/ either, so it stages a
+# instead. agent-review.yml reads each staged workflow against main's copy with the staged-workflow
+# policy (holds.py staged-workflow): one that passes merges itself after review, and one that fails,
+# or any agent workflow, is held for the owner, whose merge is then the approval. The agent may not write under .claude/ either, so it stages a
 # skill as the whole folder at .github/staged-skills/<name>/ (agent-verify-upkeep.yml does, for
 # the app's verify skill). A staged skill is not held: the agent proved each change by driving the
 # app and agent-review reviews it, so it merges like any agent pull request.

@@ -18,6 +18,15 @@ must wait for the owner, or nothing when none applies:
         the review's own rules changed (.github/agent-runner/: this file and the scripts the
         review runs; the review workflow; the coding standards).
 
+  holds.py staged-workflow --name <file name> --staged <file> [--installed <file>]
+      the policy a workflow staged under .github/staged-workflows/ must pass to merge without the
+      owner (the Kit's docs/adr/0004), read against the copy it replaces on main: no new
+      secrets.*, permissions not widened and no job's beyond the workflow's (or beyond what
+      that job already had on main), no new
+      pull_request_target, workflow_run, issue_comment or repository_dispatch trigger, every
+      uses: pinned to a tag or SHA, and no agent workflow (agent*.yml). One line per rule it
+      fails; a file that cannot be read as a workflow fails too.
+
   holds.py fix-lines <from> <to>
       prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
       changed on the branch itself (first parent: not main's commits a merge brought in): the
@@ -250,6 +259,214 @@ def check(args):
         print(r)
 
 
+# --- Staged workflows ---------------------------------------------------------------------
+
+# Triggers that run a workflow with secrets on what someone else wrote.
+RISKY_TRIGGERS = ("pull_request_target", "workflow_run", "issue_comment", "repository_dispatch")
+# A permission's levels, from least to most.
+LEVEL = {"none": 0, "read": 1, "write": 2}
+# Every scope a token can hold, for write-all and read-all.
+SCOPES = ("actions", "attestations", "checks", "contents", "deployments", "discussions", "id-token",
+          "issues", "models", "packages", "pages", "pull-requests", "repository-projects",
+          "security-events", "statuses")
+READ_ALL = {s: LEVEL["read"] for s in SCOPES}
+WRITE_ALL = {s: LEVEL["write"] for s in SCOPES}
+LEVEL_NAME = {lvl: name for name, lvl in LEVEL.items()}
+# secrets.NAME, secrets['NAME'], or secrets as a whole (secrets.*, toJSON(secrets), secrets[expr]).
+# Expressions ignore case, so this does too.
+SECRET_REF = re.compile(r"\bsecrets\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\]|(\.\s*\*|\[|\)|\s*\}\}))", re.I)
+# Inside an expression, any `secrets` that is not secrets.NAME or secrets['NAME'] passes the
+# whole context somewhere: toJSON(secrets || github), join(secrets, ','), contains(secrets, 'x').
+SECRET_WHOLE = re.compile(r"\bsecrets\b(?!\s*(?:\.\s*[A-Za-z_]|\[\s*['\"]))", re.I)
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+# A tag (v4, v1.2.3, 1.2) or a full commit SHA. A branch name (main, master, a feature branch) is neither.
+PINNED = re.compile(r"^(v?\d+(\.\d+)*([-+][\w.]+)?|[0-9a-f]{40})$")
+AGENT_WORKFLOW = re.compile(r"^agent[^/]*\.ya?ml$", re.I)
+
+
+def load_workflow(text):
+    """The workflow as data, or None when it is not a YAML mapping. YAML reads `on:` as True."""
+    import yaml  # PyYAML, on every GitHub-hosted runner
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    if True in data:
+        # Both `on:` and `"on":` in one file: read the triggers of each.
+        unquoted = data.pop(True)
+        data["on"] = sorted(triggers(unquoted) | triggers(data["on"])) if "on" in data else unquoted
+    return data
+
+
+def permissions(value):
+    """A permissions block as {scope: level}, or None when it is absent (the repository's
+    default, which may be write-all). An unknown form reads as write on every scope."""
+    if value is None:
+        return None
+    if value == "write-all":
+        return dict(WRITE_ALL)
+    if value == "read-all":
+        return dict(READ_ALL)
+    if value == {} or value == "":
+        return {}
+    if isinstance(value, dict):
+        return {str(k): LEVEL.get(str(v), LEVEL["write"]) for k, v in value.items()}
+    return dict(WRITE_ALL)
+
+
+def wider(new, old):
+    """The scopes `new` grants above `old`. Dropping a block for the repository default may widen
+    it (that default can be write-all); an old copy that had none is read as read-all (GitHub's
+    default for a new repository), so a write the new copy adds still counts."""
+    if new is None:
+        return [] if old is None else ["the repository default (no permissions block)"]
+    old = READ_ALL if old is None else old
+    return sorted(f"{s}: {LEVEL_NAME[lvl]}" for s, lvl in new.items() if lvl > old.get(s, 0))
+
+
+def triggers(on):
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, (list, dict)):
+        return {str(t) for t in on}
+    return set()
+
+
+def yaml_strings(node):
+    """Every key and string value in the parsed workflow, with YAML's quoting and escapes undone."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield str(k)
+            yield from yaml_strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from yaml_strings(v)
+    elif isinstance(node, str):
+        yield node
+
+
+def expressions(node, key=None):
+    """Every expression in the parsed workflow: each ${{ }} in a key or string, and each `if:`
+    value (an expression with or without ${{ }})."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from expressions(str(k))
+            yield from expressions(v, str(k).lower())
+    elif isinstance(node, list):
+        for v in node:
+            yield from expressions(v)
+    elif isinstance(node, str):
+        yield from EXPRESSION.findall(node)
+        if key == "if":
+            yield node
+
+
+def inherits_secrets(node):
+    """Whether any job passes `secrets: inherit`, however it is quoted or written."""
+    if isinstance(node, dict):
+        return any((str(k).lower() == "secrets" and str(v).strip().lower() == "inherit") or inherits_secrets(v)
+                   for k, v in node.items())
+    if isinstance(node, list):
+        return any(inherits_secrets(v) for v in node)
+    return False
+
+
+def secret_names(text, data):
+    """The secrets a workflow reads, from its text and its parsed strings (names ignore case)."""
+    names = set()
+    for chunk in [text, *yaml_strings(data)]:
+        for m in SECRET_REF.finditer(chunk):
+            names.add((m.group(1) or m.group(2) or "").upper() or "secrets as a whole")
+    if any(SECRET_WHOLE.search(e) for e in expressions(data)):
+        names.add("secrets as a whole")
+    if inherits_secrets(data):
+        names.add("secrets: inherit")
+    return names
+
+
+def uses_lines(data):
+    """Every `uses:` in the workflow: each step's and each reusable workflow job's."""
+    out = []
+    for job in (data.get("jobs") or {}).values():
+        if not isinstance(job, dict):
+            continue
+        if isinstance(job.get("uses"), str):
+            out.append(job["uses"])
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and isinstance(step.get("uses"), str):
+                out.append(step["uses"])
+    return out
+
+
+def unpinned(ref):
+    if ref.startswith("./"):
+        return False  # this repository's own action, at this commit
+    if ref.startswith("docker://"):
+        # A digest, or a tag held to the same rule as an action's (alpine:3.19, node:20-alpine):
+        # latest, main or a missing tag moves.
+        image = ref[len("docker://"):]
+        if "@sha256:" in image:
+            return False
+        last = image.split("/")[-1]
+        return ":" not in last or not PINNED.match(last.rsplit(":", 1)[1])
+    return "@" not in ref or not PINNED.match(ref.rsplit("@", 1)[1])
+
+
+def workflow_policy(name, staged, installed):
+    """The policy rules a staged workflow fails against the one it replaces (None: a new
+    workflow), one line each. No line: the staged workflow may merge without the owner."""
+    if AGENT_WORKFLOW.match(name):
+        return [f"it changes an agent workflow ({name}), which runs the agents and their review"]
+    new = load_workflow(staged)
+    old = load_workflow(installed) if installed is not None else {}
+    if new is None or old is None:
+        return [f"its staged workflow {name} could not be read as a workflow, so the policy could not decide"]
+    reasons = []
+    added = sorted(secret_names(staged, new) - (secret_names(installed, old) if installed is not None else set()))
+    if added:
+        reasons.append(f"it references a new secret ({name}: {', '.join(added)})")
+    # A new workflow is read against read-all: reading is what CI does, and only a write is new.
+    old_top = permissions(old.get("permissions")) if installed is not None else READ_ALL
+    new_top = permissions(new.get("permissions"))
+    grown = wider(new_top, old_top)
+    if grown:
+        reasons.append(f"it widens the workflow's permissions ({name}: {', '.join(grown)})")
+    old_jobs = old.get("jobs") if isinstance(old.get("jobs"), dict) else {}
+    for job_id, job in (new.get("jobs") or {}).items():
+        if not isinstance(job, dict) or "permissions" not in job:
+            continue
+        mine = permissions(job.get("permissions")) or {}
+        # Beyond the workflow's own, unless the installed copy of the same job already had them.
+        # A workflow with no block of its own is read as read-all, as in wider().
+        allowed = dict(new_top if new_top is not None else READ_ALL)
+        before = old_jobs.get(job_id) if isinstance(old_jobs.get(job_id), dict) else {}
+        for s, lvl in (permissions(before.get("permissions")) or {}).items():
+            allowed[s] = max(allowed.get(s, 0), lvl)
+        grown = wider(mine, allowed)
+        if grown:
+            reasons.append(f"its job {job_id} has permissions beyond the workflow's ({name}: {', '.join(grown)})")
+    risky = sorted((triggers(new.get("on")) - triggers(old.get("on"))) & set(RISKY_TRIGGERS))
+    if risky:
+        reasons.append(f"it adds a trigger that runs with secrets on others' input ({name}: {', '.join(risky)})")
+    loose = [u for u in uses_lines(new) if unpinned(u)]
+    if loose:
+        reasons.append(f"it uses an action not pinned to a tag or SHA ({name}: {', '.join(loose[:3])})")
+    return reasons
+
+
+def staged_workflow(args):
+    with open(args.staged) as fh:
+        staged = fh.read()
+    installed = None
+    if args.installed:
+        with open(args.installed) as fh:
+            installed = fh.read()
+    for r in workflow_policy(args.name, staged, installed):
+        print(r)
+
+
 # --- The review's own fixes ---------------------------------------------------------------
 
 # Tests (TEST_FILE, the same paths the loosened-check rules read as tests), fixtures and docs.
@@ -274,6 +491,11 @@ def main():
     c.add_argument("--diff", required=True, help="the pull request's unified diff against its base")
     c.add_argument("--plans", required=True, help="folder of <root>.json Terraform plans and <root>.failed markers")
     c.set_defaults(func=check)
+    w = sub.add_parser("staged-workflow", help="print one line per policy rule a staged workflow fails")
+    w.add_argument("--name", required=True, help="the workflow's file name (ci.yml)")
+    w.add_argument("--staged", required=True, help="the staged copy (.github/staged-workflows/<name>)")
+    w.add_argument("--installed", default="", help="the installed copy on the base branch; empty for a new workflow")
+    w.set_defaults(func=staged_workflow)
     f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed")
     f.add_argument("since")
     f.add_argument("to")
