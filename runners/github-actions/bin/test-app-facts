@@ -20,7 +20,10 @@ For each case:
 Then each case in test/hidden-skill-cases.txt (which test-install-dry-run gives the installer too),
 committed as the node fixture's verify skill: app-facts must call the skill hidden exactly when the
 installer names it in a note, and both must give what the case wants.
-Nothing leaves this machine. Run by test-install-dry-run, which CI runs.
+Then input an app's repository controls (a regex metacharacter in the Xcode folder, a file name
+that is not UTF-8, an INTERNAL visibility, a symlink out of the checkout) must end in exit 0, JSON
+and the right fact. Nothing leaves this machine. Run by test-install-dry-run, which CI runs on
+Linux, and on macOS by CI's app-facts-macos job (through test-install-dry-run).
 """
 import codecs
 import json
@@ -389,6 +392,109 @@ def main():
         fail("offline: app-facts calls gh or the network, or fails without a token", r.stderr)
     else:
         ok("offline: app-facts reads only the checkout and the variables it is given")
+
+    hostile()
+
+
+def hostile_app(name, files, links=(), index_only=(), untracked_links=()):
+    """A git checkout with these files, symlinks ({path: target}), index entries whose names
+    no file system need hold (bytes, added with update-index, never written to disk), and
+    symlinks made after the add, so git does not track them ({path: target})."""
+    d = os.path.join(T, "hostile", name)
+    os.makedirs(d)
+    run(["git", "init", "-q", d])
+    for path, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+        with open(os.path.join(d, path), "w") as f:
+            f.write(text)
+    for path, target in dict(links).items():
+        os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+        os.symlink(target, os.path.join(d, path))
+    run(["git", "add", "-A"], cwd=d)
+    for raw in index_only:
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=d, env=ENV, input=b"x\n",
+                              capture_output=True).stdout.decode().strip()
+        subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b"," + raw],
+                       cwd=d, env=ENV, check=True)
+    for path, target in dict(untracked_links).items():
+        os.symlink(target, os.path.join(d, path))
+    return d
+
+
+def hostile():
+    """Input an app's repository controls never crashes app-facts: it exits 0 and prints JSON,
+    with the fact the input touches worked out or unknown."""
+    outside = os.path.join(T, "outside")
+    os.makedirs(outside)
+    with open(os.path.join(outside, "ci.yml"), "w") as f:
+        f.write("env:\n  NODE_VERSION: 99\n")
+    workflow = "on:\n  pull_request:\n    paths:\n      - 'My(App/**'\n"
+    os.makedirs(os.path.join(outside, "dot-github", "workflows"))
+    with open(os.path.join(outside, "dot-github", "workflows", "ci.yml"), "w") as f:
+        f.write("env:\n  NODE_VERSION: 99\n")
+    spaces = "name:" + " " * 3000 + '"a"b\n'
+    cases = [
+        ("an Xcode project path with a regex metacharacter",
+         hostile_app("regex", {"My(App/My.xcodeproj/project.pbxproj": "{}\n", ".github/workflows/ios.yml": workflow}),
+         ["--visibility", "PUBLIC", "--vars", "{}"],
+         lambda f: f["runner"]["macos_paths"] == r"^My\(App/" and f["toolchain"]["xcode"]["project"] == "My(App/My.xcodeproj"),
+        ("a tracked file whose name is not valid UTF-8",
+         hostile_app("utf8", {"package.json": "{}\n"}, index_only=[b"caf\xe9/go.mod"]),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["toolchain"]["node"]["install"] == "npm install" and f["toolchain"]["go"]["version_file"] == "caf�/go.mod"),
+        ("a visibility of internal, which runs like a private repository",
+         hostile_app("internal", {"Pocket/Pocket.xcodeproj/project.pbxproj": "{}\n"}),
+         ["--visibility", "internal", "--vars", "{}"],
+         lambda f: f["visibility"] == "INTERNAL" and f["runner"]["default"] == "ubuntu-latest"
+         and f["toolchain"]["xcode"] is None and any(n.startswith("Swift/Xcode found in a private repo") for n in f["notes"])),
+        ("a tracked symlink that points outside the checkout, which is not read",
+         hostile_app("symlink", {"package.json": "{}\n"}, links={".github/workflows/ci.yml": os.path.join(outside, "ci.yml")}),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["toolchain"]["node"]["version"] == {"value": "24"}),
+        ("a tracked symlink that points inside the checkout, which is not followed either",
+         hostile_app("symlink-inside", {"package.json": "{}\n", "notes/ci.yml": "env:\n  NODE_VERSION: 99\n"},
+                     links={".github/workflows/ci.yml": "../../notes/ci.yml"}),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["toolchain"]["node"]["version"] == {"value": "24"}),
+        ("a tracked file under a folder that is a symlink out of the checkout, which is not read",
+         hostile_app("symlink-folder", {"package.json": "{}\n"}, index_only=[b".github/workflows/ci.yml"],
+                     untracked_links={".github": os.path.join(outside, "dot-github")}),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["toolchain"]["node"]["version"] == {"value": "24"}),
+        ("an Xcode project in a folder whose name has a newline, in a public repository",
+         hostile_app("newline", {"package.json": "{}\n"}, index_only=[b"e\nvil/Evil.xcodeproj/project.pbxproj"]),
+         ["--visibility", "PUBLIC", "--vars", "{}"],
+         lambda f: f["toolchain"]["xcode"]["project"] == "e\nvil/Evil.xcodeproj" and f["runner"]["macos_paths"] == "^e\nvil/"),
+        ("a workflow `name:` line of 3,000 spaces, read in under 5 seconds",
+         hostile_app("spaces", {".github/workflows/w.yml": spaces + "name: Deploy to dev\n"}),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["dev_deploy_workflow"] == "Deploy to dev"),
+        ("a verify skill that names disable-model-invocation after its frontmatter, which the Skill tool loads",
+         hostile_app("frontmatter", {".claude/skills/verify-web/SKILL.md":
+                                     "---\nname: verify-web\ndescription: x\n---\ndisable-model-invocation: true\n"}),
+         ["--visibility", "PRIVATE", "--vars", "{}"],
+         lambda f: f["verify_skills"] == [{"name": "verify-web", "path": ".claude/skills/verify-web/SKILL.md",
+                                           "skill_tool_can_load": True}]),
+    ]
+    for what, app, args, holds in cases:
+        args = [a if a != "{}" else os.path.join(T, "empty-vars.json") for a in args]
+        with open(os.path.join(T, "empty-vars.json"), "w") as f:
+            f.write("{}")
+        try:
+            r = run([sys.executable, "-I", FACTS, app, *args], timeout=5)
+        except subprocess.TimeoutExpired:
+            fail(f"hostile: {what}: app-facts takes more than 5 seconds")
+            continue
+        try:
+            got = json.loads(r.stdout)
+        except ValueError:
+            got = None
+        if r.returncode or got is None:
+            fail(f"hostile: {what}: app-facts exits {r.returncode} without JSON", r.stderr)
+        elif not holds(got):
+            fail(f"hostile: {what}: the fact it touches is wrong", json.dumps(got, indent=2))
+        else:
+            ok(f"hostile: {what}: exits 0 with the fact")
 
 
 try:
