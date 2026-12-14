@@ -15,6 +15,7 @@ cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 printf '%s\n' "gh $*" >> "$GH_LOG"
 if [[ -n "${GH_404:-}" && "$*" == *"$GH_404"* ]]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+if [[ -n "${GH_403:-}" && "$*" == *"$GH_403"* ]]; then echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; fi
 if [[ -n "${GH_FAIL:-}" && "$*" == *"$GH_FAIL"* || -n "${GH_FAIL_TOO:-}" && "$*" == *"$GH_FAIL_TOO"* ]]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
 if [[ -n "${GH_HANG:-}" && "$*" == *"$GH_HANG"* ]]; then exec sleep 30; fi
 q=""; prev=""
@@ -24,15 +25,25 @@ case "$1 $2" in
   "api "*/dependencies/*)
     n=${2#*/issues/}; n=${n%%/*}; kind=${2##*/}
     jq -r "$q" < <(cat "$W/$n.$kind" 2>/dev/null || echo '[]') ;;
+  "api "*/comments)
+    n=${2%/comments}; n=${n##*/}
+    jq -r "$q" < <(cat "$W/$n.comments" 2>/dev/null || echo '[]') ;;
   "api repos/o/r/issues/"*)
     n=${2##*/}; jq -r "$q" < "$W/$n.json" ;;
   "api repos/"*/issues/*)
     f=${2#repos/}; f=${f//\/issues\//_}; f=${f//\//_}
     [[ -f "$W/$f.json" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     jq -r "$q" < "$W/$f.json" ;;
+  "api repos/"*)
+    f=${2#repos/}; f=repo_${f//\//_}
+    [[ -f "$W/$f.json" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    jq -r "$q" < "$W/$f.json" ;;
   "issue list") jq -r "$q" < "$W/ready.json" ;;
   "pr list") jq -r "$q" <<<'[]' ;;
-  "issue edit"|"issue comment"|"workflow run") ;;
+  "issue comment")
+    jq --arg b "$7" '. + [{body: $b}]' < <(cat "$W/$3.comments" 2>/dev/null || echo '[]') > "$W/$3.comments.new"
+    mv "$W/$3.comments.new" "$W/$3.comments" ;;
+  "issue edit"|"workflow run") ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 GH
@@ -54,7 +65,7 @@ ready() { # ready-for-agent issues: "<n>|<body>" ...
   for x in "$@"; do a=$(jq --arg n "${x%%|*}" --arg b "${x#*|}" '. + [{number: ($n | tonumber), body: $b}]' <<<"$a"); done
   printf '%s\n' "$a" > "$T/world/ready.json"
 }
-reset() { rm -f "$T/world"/*; : > "$GH_LOG"; unset GH_FAIL GH_FAIL_TOO GH_404 GH_HANG; ready; }
+reset() { rm -f "$T/world"/*; : > "$GH_LOG"; unset GH_FAIL GH_FAIL_TOO GH_404 GH_403 GH_HANG; ready; }
 deps_run() { out=$(bash "$SCRIPT" "$1" "$2" 2>"$T/err"); code=$?; err=$(cat "$T/err"); }
 
 reset
@@ -168,7 +179,7 @@ if [[ $code -eq 0 && $tries -eq 3 ]] && grep -q 'ready=false' "$T/output" && ! g
    && ! grep -q 'add-label agent-working' "$GH_LOG" \
    && grep -q 'issue comment 7 .*blockers could not be read at .*(try 1 of 3' "$GH_LOG" \
    && grep -q 'workflow run agent.yml --repo o/r --ref main -f issue=7 -f attempt=2' "$GH_LOG" \
-   && grep -q "Not starting #7: its blockers could not be read" "$T/summary" && [[ "$out" == *"HTTP 502"* ]]; then pass "$case"
+   && grep -q "Not starting #7: this issue's blockers could not be read" "$T/summary" && [[ "$out" == *"HTTP 502"* ]]; then pass "$case"
 else fail "$case" "exit $code, $tries tries: $out / output: $(cat "$T/output") / log: $(cat "$GH_LOG")"; fi
 
 gate_run 2
@@ -210,7 +221,7 @@ issue 7 open "" "Blocked by: #3" ready-for-agent
 issue 3 closed completed ""
 GH_HANG="dependencies/blocked_by" DEPENDENCIES_READ_TIMEOUT=2 DEPENDENCIES_DEADLINE=1 gate_run
 case="gate: reads that together outlast the gate's deadline (1s here, under the job's limit) are a failed read: try 2 started"
-[[ $code -eq 0 && $(grep -c 'dependencies/blocked_by' "$GH_LOG") -eq 1 && "$out" == *"not all read within 1s"* ]] \
+[[ $code -eq 0 && $(grep -c 'dependencies/blocked_by' "$GH_LOG") -eq 1 && "$out" == *"not done within 1s"* ]] \
   && grep -q -- '-f issue=7 -f attempt=2' "$GH_LOG" && ! grep -q 'add-label agent-working' "$GH_LOG" \
   && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
 
@@ -240,6 +251,7 @@ case="gate: Blocked by other/repo#3, closed there as completed: started"
 [[ $code -eq 0 ]] && grep -q 'ready=true' "$T/output" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$T/summary")"
 
 rm "$T/world/other_repo_3.json"
+printf '%s\n' '{"full_name": "other/repo"}' > "$T/world/repo_other_repo.json"
 gate_run
 case="gate: Blocked by other/repo#3, which cannot be read (404): not started, and a comment names it"
 [[ $code -eq 0 ]] && grep -q 'ready=false' "$T/output" && grep -q 'issue comment 7 .*other/repo#3 blocks this issue' "$GH_LOG" \
@@ -355,9 +367,153 @@ for f in "$WORKFLOW" "$SCRIPT" "$TEMPLATES/pick-runner.sh" $called; do
 done
 [[ -z "$bad" ]] && pass "$case" || fail "$case" "$bad"
 
+# --- #223: every gate read retried and visible, URL blockers, cross-repository names, the release ---
+
+for read in "issues/7 --jq" "pr list" "issues/7/comments"; do
+  reset
+  issue 7 open "" "Blocked by: see path/to#3" ready-for-agent
+  GH_FAIL="$read" gate_run
+  tries=$(grep -c -- "$read" "$GH_LOG")
+  case="gate: the read of '$read' fails 3 times: not started, a comment saying so, and try 2 started (not a silent red run)"
+  if [[ $code -eq 0 && $tries -eq 3 ]] && grep -q 'ready=false' "$T/output" && ! grep -q 'add-label agent-working' "$GH_LOG" \
+     && grep -q 'issue comment 7 .*could not be read at .*(try 1 of 3' "$GH_LOG" \
+     && grep -q -- '-f issue=7 -f attempt=2' "$GH_LOG"; then pass "$case"
+  else fail "$case" "exit $code, $tries tries: $out / $(cat "$GH_LOG")"; fi
+
+  GH_FAIL="$read" gate_run 3
+  case="gate: the read of '$read' fails on the last try: ready-for-human and a comment saying what to do, red"
+  [[ $code -ne 0 ]] && grep -q 'issue edit 7 --repo o/r --remove-label ready-for-agent --add-label ready-for-human' "$GH_LOG" \
+    && grep -q 'issue comment 7 .*last of 3 tries.*add ready-for-agent' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" \
+    && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+done
+
+reset
+issue 7 open "" "Blocked by: #3" ready-for-agent
+issue 3 closed completed ""
+GH_HANG="issues/7 --jq" DEPENDENCIES_READ_TIMEOUT=1 gate_run
+case="gate: the issue's own read hangs: cut off by its timeout, tried 3 times, try 2 started"
+[[ $code -eq 0 && $(grep -c 'issues/7 --jq' "$GH_LOG") -eq 3 && "$out" == *"timed out after 1s"* ]] \
+  && grep -q -- '-f issue=7 -f attempt=2' "$GH_LOG" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+issue 7 open "" $'Blocked by: https://github.com/other/repo/issues/3\n\nSee https://github.com/other/repo/issues/4' ready-for-agent
+issue other_repo_3 open "" ""
+gate_run
+case="gate: Blocked by an issue's URL, open there: not started, read as other/repo#3 (and a URL off the Blocked by line is not a blocker)"
+[[ $code -eq 0 ]] && grep -q 'ready=false' "$T/output" && grep -q 'blocked by other/repo#3(open' "$T/summary" \
+  && ! grep -q 'other/repo#4' "$T/summary" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$T/summary")"
+
+issue other_repo_3 closed completed ""
+gate_run
+case="gate: Blocked by an issue's URL, closed there as completed: started"
+[[ $code -eq 0 ]] && grep -q 'ready=true' "$T/output" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$T/summary")"
+
+reset
+issue 7 open "" "Blocked by: https://github.com/O/R/issues/3" ready-for-agent
+issue 3 open "" ""
+gate_run
+case="gate: Blocked by this repository's own issue URL: read as the local #3"
+[[ $code -eq 0 ]] && grep -q 'blocked by #3(open' "$T/summary" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$T/summary")"
+
+for prose in "see path/to#3" "and/or#3" "v1.2/v1.3#3" "src/app.ts#3" "-bad/name#3"; do
+  reset
+  issue 7 open "" "Blocked by: $prose" ready-for-agent
+  for _ in 1 2 3; do gate_run; done
+  comments=$(jq '[.[] | select(.body | contains("agent-gate: not a repository"))] | length' "$T/world/7.comments" 2>/dev/null || echo 0)
+  case="gate: 'Blocked by: $prose' is not a repository: it does not block, and gets one comment across three runs"
+  [[ $code -eq 0 && $comments -eq 1 ]] && grep -q 'ready=true' "$T/output" \
+    && jq -r '.[0].body' "$T/world/7.comments" | grep -q 'no repository of that name can be read, so it does not block' \
+    && pass "$case" || fail "$case" "exit $code, $comments comments: $out / $(cat "$T/world/7.comments" 2>/dev/null) / $(cat "$GH_LOG")"
+done
+
+reset
+issue 7 open "" "Blocked by: other/repo#3" ready-for-agent
+printf '%s\n' '{"full_name": "other/repo"}' > "$T/world/repo_other_repo.json"
+for _ in 1 2 3; do GH_403="repos/other/repo/issues/3" gate_run; done
+comments=$(jq length "$T/world/7.comments" 2>/dev/null || echo 0)
+case="gate: Blocked by other/repo#3, which answers 403: not started, and one comment across three runs names it"
+[[ $code -eq 0 && $comments -eq 1 ]] && grep -q 'ready=false' "$T/output" \
+  && jq -r '.[0].body' "$T/world/7.comments" | grep -q 'other/repo#3 blocks this issue, and this repository.s token cannot read it' \
+  && ! grep -q 'add-label agent-working' "$GH_LOG" && pass "$case" || fail "$case" "exit $code, $comments comments: $out / $(cat "$GH_LOG")"
+
+reset
+issue 7 open "" "Blocked by: other/repo#3" ready-for-agent
+printf '%s\n' '{"full_name": "other/repo"}' > "$T/world/repo_other_repo.json"
+gate_run
+comments=$(jq length "$T/world/7.comments" 2>/dev/null || echo 0)
+case="gate: Blocked by other/repo#3, which answers 404 in a repository that exists: not started, and a comment names it"
+[[ $code -eq 0 && $comments -eq 1 ]] && grep -q 'ready=false' "$T/output" && grep -q 'other/repo#3 blocks this issue' "$T/world/7.comments" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+deps 3 blocking "10 11 12"
+ready "10|" "11|" "12|"
+GH_FAIL="-f issue=11" release_run
+case="release: three dependents, the second's start fails: the first and third start, a comment names them, and the release tries again"
+[[ $code -eq 0 ]] && grep -q -- '-f issue=10$' "$GH_LOG" && grep -q -- '-f issue=12$' "$GH_LOG" \
+  && grep -q -- '-f release=3 -f attempt=2' "$GH_LOG" && grep -q 'started the agent on #10, #12' "$T/world/3.comments" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+release_run 2
+case="release: the retry starts only the second"
+[[ $code -eq 0 && $(grep -c -- '-f issue=' "$GH_LOG") -eq 1 ]] && grep -q -- '-f issue=11$' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+release_run
+case="release: a re-run starts nothing twice"
+[[ $code -eq 0 ]] && ! grep -q -- '-f issue=' "$GH_LOG" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+deps 3 blocking "10 11"
+ready "10|" "11|"
+GH_FAIL="-f issue=11" release_run 3
+case="release: a start fails on the last try: the others start, a comment on the closed issue names the one not started and how to start it, red"
+[[ $code -ne 0 ]] && grep -q -- '-f issue=10$' "$GH_LOG" && ! grep -q '^gh workflow run.*-f release=' "$GH_LOG" \
+  && grep -q 'issue comment 3 .*could not be started on #11.*last of 3 tries.*-f release=3' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+deps 3 blocking "10"
+ready "10|"
+GH_FAIL="issues/3/comments" release_run
+case="release: the closed issue's comments cannot be read: starts nothing, and tries again"
+[[ $code -eq 0 ]] && ! grep -q -- '-f issue=' "$GH_LOG" && grep -q -- '-f release=3 -f attempt=2' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+sweep_run() { : > "$GH_LOG"; out=$( DEFAULT_BRANCH=main bash --noprofile --norc -eo pipefail "$TEMPLATES/agent-sweep.sh" 2>&1 ); code=$?; }
+
+reset
+issue 7 open "" "Blocked by: other/repo#3" ready-for-agent
+issue 8 open "" "Blocked by: other/repo#4" ready-for-agent
+issue 9 open "" "Blocked by: #2" ready-for-agent
+issue 10 open "" "Blocked by: other/repo#3" ready-for-agent,agent-working
+issue 11 open "" "Blocked by: other/repo#3, #2" ready-for-agent
+issue other_repo_3 closed completed ""
+issue other_repo_4 open "" ""
+issue 2 open "" ""
+printf '%s\n' '[{"number":7},{"number":8},{"number":9},{"number":10,"labels":[{"name":"agent-working"}]},{"number":11}]' > "$T/world/ready.json"
+sweep_run
+case="sweep: starts the ready issue whose only blocker, in another repository, closed as completed; not one still blocked there or here, nor one being worked"
+[[ $code -eq 0 && "$(grep -c -- '-f issue=' "$GH_LOG")" -eq 1 ]] && grep -q 'workflow run agent.yml --repo o/r --ref main -f issue=7$' "$GH_LOG" \
+  && grep -q 'agent-sweep: started after other/repo#3' "$T/world/7.comments" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+sweep_run
+case="sweep: the next sweep does not start it again"
+[[ $code -eq 0 ]] && ! grep -q -- '-f issue=' "$GH_LOG" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+issue 7 open "" "Blocked by: other/repo#3" ready-for-agent
+issue other_repo_3 closed completed ""
+printf '%s\n' '[{"number":7}]' > "$T/world/ready.json"
+GH_FAIL="-f issue=7" sweep_run
+case="sweep: a start that fails fails the run, and leaves no comment, so the next sweep starts it"
+[[ $code -ne 0 && "$out" == *"could not read or start: #7"* ]] && [[ ! -f "$T/world/7.comments" ]] \
+  && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
 case="the installer copies dependencies.sh, and the gate and release scripts call it from beside them"
 if grep -q 'install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runner/dependencies.sh"' "$RUNNER_DIR/bin/install-agent-action" \
-   && grep -q '"$(dirname "$0")/dependencies.sh" open-blockers' "$GATE" && grep -q '"$(dirname "$0")/dependencies.sh" blocking' "$RELEASE"; then
+   && grep -qF 'deps() { "$(dirname "$0")/dependencies.sh" "$@"; }' "$GATE" && grep -qF 'deps() { "$(dirname "$0")/dependencies.sh" "$@"; }' "$RELEASE" \
+   && grep -qF 'deps open-blockers "$ISSUE"' "$GATE" && grep -qF 'deps blocking "$CLOSED"' "$RELEASE"; then
   pass "$case"; else fail "$case" "the installer line or a call is missing"; fi
 
 KIT="$RUNNER_DIR/../.."
@@ -369,6 +525,16 @@ if [[ -z "$bad" ]] && grep -q 'run: .github/agent-runner/agent-gate.sh' "$KIT_WO
    && grep -q 'run: .github/agent-runner/agent-release.sh' "$KIT_WORKFLOW"; then pass "$case"
 else fail "$case" "${KIT_WORKFLOW#"$KIT/"}: ${bad:-a gate or release step does not call its script}"; fi
 
+case="agent.yml (the template's and the Kit's own) runs the sweep on a schedule, from the default branch's agent-sweep.sh"
+missing=""
+for f in "$WORKFLOW" "$KIT_WORKFLOW"; do
+  for want in "schedule:" "- cron: '23 * * * *'" "if: vars.AGENT_PAUSED != 'true' && github.event_name == 'schedule'" \
+              "run: .github/agent-runner/agent-sweep.sh" "(github.event_name == 'schedule' && 'sweep')"; do
+    grep -qF -- "$want" "$f" || missing+=" ${f##*/github-actions/}: $want;"
+  done
+done
+[[ -z "$missing" ]] && pass "$case" || fail "$case" "$missing"
+
 case="the Kit's own agent.yml passes the gate and release what the template's do (ATTEMPT, DEFAULT_BRANCH, the release input)"
 missing=""
 for want in "ATTEMPT: \${{ github.event.inputs.attempt || '1' }}" "CLOSED: \${{ github.event.inputs.release || github.event.issue.number }}" \
@@ -377,7 +543,7 @@ for want in "ATTEMPT: \${{ github.event.inputs.attempt || '1' }}" "CLOSED: \${{ 
 done
 [[ -z "$missing" ]] && pass "$case" || fail "$case" "$missing"
 
-for f in dependencies.sh agent-gate.sh agent-release.sh pick-runner.sh; do
+for f in dependencies.sh agent-gate.sh agent-release.sh agent-sweep.sh pick-runner.sh; do
   case="the Kit's .github/agent-runner/$f is the template's"
   cmp -s "$TEMPLATES/$f" "$KIT/.github/agent-runner/$f" && pass "$case" \
     || fail "$case" "update .github/agent-runner/$f from runners/github-actions/templates/agent-runner/$f"

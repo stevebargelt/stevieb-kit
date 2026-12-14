@@ -365,7 +365,7 @@ code=0; [[ -z "$missing" ]]
 check "wiring: the installer copies every script a rendered step calls, and those they call${missing:+ (missing:$missing)}"
 
 missing=""
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh dependencies.sh agent-result.sh mention-not-run.sh \
+for f in agent-release.sh agent-sweep.sh agent-restart.sh agent-gate.sh pick-runner.sh dependencies.sh agent-result.sh mention-not-run.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
   [[ -x "$TEMPLATES/$f" ]] || missing+=" $f"
 done

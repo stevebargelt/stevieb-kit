@@ -801,7 +801,7 @@ install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerg
 # gate, runner pick and result check (bin/test-agent-scripts); @claude's answer when Claude did not
 # run (bin/test-agent-ran); the branch update's find, refresh, plain update and result check
 # (bin/test-update-branch). Each job reads them from the default branch.
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
+for f in agent-release.sh agent-sweep.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh; do
   install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
 done
