@@ -263,7 +263,6 @@ def installer_view(text):
         "dev_deploy": run_on[0],
         "vercel": vercel,
         "vercel_config": next((m.group(1) for m in re.finditer(r"^note: Vercel app \(([^)]*)\):", text, re.M)), None),
-        # The workflows with a Vercel bypass step, and the secret it reads (#219).
         "bypass": bypass_view(s),
         "rules": [n for n, needle in RULES if needle in prompt],
         "notes": [l[len("note: "):] for l in text.splitlines() if l.startswith("note: ") and not l.startswith("note: Vercel app (")],

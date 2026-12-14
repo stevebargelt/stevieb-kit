@@ -20,7 +20,7 @@ no API and needs no token. It prints one JSON object:
   vercel               the web app on Vercel: its vercel.json, folder and Node version, or null;
                        its source_env (where its Vercel token lives) is always unknown here;
                        its bypass: the repository secret agents send past Deployment
-                       Protection, and the workflows whose Claude jobs hold it (#219)
+                       Protection, and the workflows whose Claude jobs hold it
   dev_deploy_workflow  the name of the workflow that deploys dev, or null
   promotion            whether promotion applies (it does with a dev deploy)
   opt_ins              macos (AGENT_RUNNER=macos, public only) and claude_login (AGENT_CLAUDE_LOGIN)
@@ -48,9 +48,6 @@ MACOS = "macos-26"
 LINUX = "ubuntu-latest"
 
 
-# The workflows whose Claude jobs open a deployment, so hold the Vercel bypass (the Kit's #219):
-# not agent-architecture.yml, agent-docs.yml, agent-update-branch.yml, nor agent-promote.yml (no
-# Claude step).
 BYPASS_WORKFLOWS = ["agent-checks.yml", "agent-mention.yml", "agent-review.yml", "agent-verify-doctor.yml",
                     "agent-verify-upkeep.yml", "agent.yml"]
 
