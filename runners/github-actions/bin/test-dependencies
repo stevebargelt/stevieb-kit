@@ -214,6 +214,14 @@ else fail "$case" "exit $code: $out / $(cat "$GH_LOG")"; fi
 reset
 issue 7 open "" "Blocked by: #3" ready-for-agent
 issue 3 closed completed ""
+GH_FAIL="issues/3 --jq" gate_run
+case="gate: a blocker's own state cannot be read (HTTP 502, not 404): a failed read, not started, try 2 started"
+[[ $code -eq 0 && $(grep -c 'issues/3 --jq' "$GH_LOG") -eq 3 ]] && grep -q -- '-f issue=7 -f attempt=2' "$GH_LOG" \
+  && ! grep -q 'add-label agent-working' "$GH_LOG" && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
+
+reset
+issue 7 open "" "Blocked by: #3" ready-for-agent
+issue 3 closed completed ""
 GH_HANG="dependencies/blocked_by" DEPENDENCIES_READ_TIMEOUT=1 gate_run
 case="gate: a read that hangs is cut off by its own timeout (1s here), tried 3 times, and is a failed read: try 2 started"
 [[ $code -eq 0 && $(grep -c 'dependencies/blocked_by' "$GH_LOG") -eq 3 && "$out" == *"timed out after 1s"* ]] \
