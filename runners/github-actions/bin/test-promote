@@ -262,8 +262,80 @@ pcheck "promote.sh tell: without the owner's token it fails and tells nothing" \
 psh tell DECISION='{"action":"wait"}' GH_TOKEN=tok
 pcheck "promote.sh tell: with the token it hands promote.py tell the decision" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "tell {\"action\":\"wait\"}" ]]'
-pcheck "agent-promote.yml's suite, next and tell steps call promote.sh, and the installer copies it with promote.py" \
-  '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" suite" "$WF" && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
+# dev, approve, prod, promoted and record against a stand-in gh in $PS/bin: `run list` prints
+# $PS/runs (<run id>:<sha> lines), `run view <id>` prints $PS/ran_<id> (how many jobs ran), a
+# commit's statuses print $PS/decided_<sha>; any other call is logged to $PS/calls.
+mkdir -p "$PS/bin"
+cat > "$PS/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "run list") cat "$PS/runs" 2>/dev/null ;;
+  "run view") cat "$PS/ran_$3" ;;
+  "api repos/example/app/commits/"*) s="${2#repos/example/app/commits/}"; cat "$PS/decided_${s%%/*}" 2>/dev/null || true ;;
+  *) printf '%s\n' "gh $*" >> "$PS/calls" ;;
+esac
+GH
+chmod +x "$PS/bin/gh"
+pg() { psh "$@" PATH="$PS/bin:$PATH" GITHUB_REPOSITORY=example/app DEPLOY_WF=deploy-dev.yml BRANCH=main; }
+printf '%s\n' 11:aaa 12:bbb > "$PS/runs"; echo 0 > "$PS/ran_11"; echo 2 > "$PS/ran_12"
+pg dev
+pcheck "promote.sh dev: dev runs the newest successful deploy whose jobs ran, not one that skipped" \
+  '[[ $code -eq 0 && "$gho" == "sha=bbb" && "$out" == "dev runs bbb" ]]'
+echo failure > "$PS/decided_bbb"
+pg dev
+pcheck "promote.sh dev: a commit already dev-proven failure is not proved again" \
+  '[[ $code -eq 0 && -z "$gho" && "$out" == "bbb is already dev-proven failure" ]]'
+echo pending > "$PS/decided_bbb"
+pg dev
+pcheck "promote.sh dev: a pending proof is proved" '[[ "$gho" == "sha=bbb" ]]'
+echo 0 > "$PS/ran_12"
+pg dev
+pcheck "promote.sh dev: no deploy that deployed, nothing to prove" \
+  '[[ $code -eq 0 && -z "$gho" && "$out" == "no deploy of main that deployed: nothing to prove" ]]'
+pg approve ISSUE=5 BODY="Waiting. <!-- promotion-hold: $S -->"
+pcheck "promote.sh approve: records promotion-approved on the commit the issue names, and closes the issue" \
+  '[[ $code -eq 0 && "$(sed -n 1p "$PS/calls")" == "gh api repos/example/app/statuses/$S -f state=success -f context=promotion-approved -f description=The owner approved promoting this one-way door (#5)" && "$(sed -n 2p "$PS/calls")" == "gh issue close 5 -R example/app --reason completed --comment Approved: promotion goes on." ]]'
+pg approve ISSUE=5 BODY="approve <!-- promotion-hold: abc -->"
+pcheck "promote.sh approve: an issue that names no full commit fails and records nothing" \
+  '[[ $code -ne 0 && "$out" == "::error::issue #5 names no commit" && ! -s "$PS/calls" ]]'
+pg prod PROMOTE_COMMAND=
+pcheck "promote.sh prod: no PROMOTE_COMMAND fails, naming it" \
+  '[[ $code -ne 0 && "$out" == "::error::the prod environment has no PROMOTE_COMMAND variable" ]]'
+pg prod PROMOTE_COMMAND='echo "$SHA $PROMOTE_SECRET"; exit 4' SHA=c3 PROMOTE_SECRET=p
+pcheck "promote.sh prod: runs PROMOTE_COMMAND with SHA and PROMOTE_SECRET, and fails as it fails" \
+  '[[ $code -eq 4 && "$out" == "c3 p" ]]'
+pg promoted SHA=c3 RUN_URL=https://run
+pcheck "promote.sh promoted: records prod-promoted on the commit, linking the run" \
+  '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=success -f context=prod-promoted -f target_url=https://run -f description=Promoted to prod" ]]'
+# record runs from the checkout of the commit dev runs: its own owner-checks.py and promote.py.
+mkdir -p "$PS/app/.github/agent-runner"
+for f in owner-checks promote; do
+  printf 'import os, sys\nopen(os.path.join(os.environ["PS"], "calls"), "a").write("%s " + " ".join(sys.argv[1:]) + "\\n")\nprint("{}")\n' "$f" > "$PS/app/.github/agent-runner/$f.py"
+done
+pushd "$PS/app" > /dev/null || exit 1
+pg record SHA=c3 SUITE=success RUN_URL=https://run
+popd > /dev/null || exit 1
+pcheck "promote.sh record: lists the [dev] items and records dev-proven with the checkout's own scripts" \
+  '[[ $code -eq 0 && "$(paste -sd"|" "$PS/calls")" == "owner-checks list --kind dev|promote record c3 success $PS/tmp/items.jsonl https://run" ]]'
+pcheck "agent-promote.yml's steps call promote.sh, and the installer copies it with promote.py" \
+  '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in dev suite record approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
+pcheck "agent-promote.yml: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" <(sed "/Read promote.sh from the default branch/,+5d" "$WF")'
+# Every job that runs promote.sh from \$RUNNER_TEMP reads it from the default branch first.
+if python3 - "$WF" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+jobs = re.split(r"\n  (?=[a-z-]+:\n)", text.split("\njobs:\n", 1)[1])
+for job in jobs:
+    use = job.find('run: bash "$RUNNER_TEMP/promote.sh"')
+    if use < 0:
+        continue
+    read = job.find('contents/.github/agent-runner/promote.sh?ref=$BRANCH')
+    if not (0 <= read < use and "BRANCH: ${{ github.event.repository.default_branch }}" in job[:use]
+            and "contents: read" in job):
+        sys.exit(job.split(":", 1)[0])
+PY
+then echo "ok    agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"
+else echo "FAIL  agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"; fails=$((fails + 1)); fi
 # The commit dev runs may predate promote.sh (a deploy that finished after the reinstall that
 # brought it in), so the prove job reads it from the default branch, before the suite runs it.
 if python3 - "$WF" <<'PY'
