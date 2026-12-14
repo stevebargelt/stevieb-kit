@@ -68,6 +68,18 @@ _Avoid_: release, deploy to prod, ship
 A rule that stops a pull request merging without the owner. A hold stays only where no machine can stand in for the owner: their real accounts or hardware, a one-way door, judgement of taste, or a change to what checks the pull request (a runner's workflows, a loosened check). Anything a machine can prove is a proof the pull request needs, not a hold.
 _Avoid_: block, gate, approval
 
+**Finding**:
+Something the review reports against a pull request: a defect, a rule broken, a claim the code does not bear out.
+_Avoid_: comment, nit, issue (an issue is a ticket)
+
+**Escape**:
+A bug found after its pull request merged: by verification upkeep, a frozen **promotion**, an owner check that failed, or a bug filed against merged work. Neither the checks nor the review caught it.
+_Avoid_: regression (only one kind), production bug
+
+**Kit check**:
+A deterministic check the Kit runs on every app's pull requests. It reaches every app from one merge to the Kit.
+_Avoid_: lint (only one kind), gate, shared check
+
 **Doc map**:
 The maintained list of a repository's docs that describe the running system, each paired with the source it must agree with and how to check it.
 _Avoid_: doc index, doc registry
