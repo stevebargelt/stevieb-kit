@@ -97,6 +97,74 @@ CASE="the policy fails an action pinned to a branch"
 out=$(policy workflow-staged-unpinned.yml)
 [[ "$out" == "it uses an action not pinned to a tag or SHA (ci.yml: actions/setup-node@main)" ]] && ok || no "$out"
 
+CASE="the policy passes a caller's job running the Kit's called workflow at main (ADR 0008's one exception)"
+out=$(policy workflow-staged-kit-caller.yml docs.yml -); [[ -z "$out" ]] && ok || no "$out"
+
+CASE="the policy fails each look-alike of the exception: another repository, another ref, an uncalled name, a step"
+out=$(policy workflow-staged-kit-lookalike.yml docs.yml -)
+want="it uses an action not pinned to a tag or SHA (docs.yml: stevebargelt/stevieb-kit-fork/.github/workflows/called-agent-docs.yml@main, stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main-next, stevebargelt/stevieb-kit/.github/workflows/agent-docs.yml@main)"
+[[ "$out" == "$want" ]] && ok || no "$out"
+CASE="the policy fails a step that uses the exception's exact text (only a caller's job may)"
+grep -vE '^  (fork|branch|other):|^    uses:' "$FIX/workflow-staged-kit-lookalike.yml" > "$T/step.yml"
+out=$(python3 "$HOLDS" staged-workflow --name docs.yml --staged "$T/step.yml" 2>&1)
+[[ "$out" == "it uses an action not pinned to a tag or SHA (docs.yml: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main)" ]] && ok || no "$out"
+
+CASE="the policy fails a staged published called workflow: only the Kit's publish job writes called-*.yml"
+out=$(policy workflow-installed.yml called-agent-docs.yml -)
+[[ "$out" == "it writes a published called workflow (called-agent-docs.yml); change its source in the Kit's runners/github-actions/called/ instead" ]] && ok || no "$out"
+
+CASE="a change to the publishing of called workflows, or to the checks on their text, is a change to the review's rules"
+missed=""
+for p in runners/github-actions/bin/publish-called runners/github-actions/bin/check-called \
+         runners/github-actions/bin/test-publish-called runners/github-actions/bin/test-check-called \
+         .github/workflows/kit-publish-called.yml .github/staged-workflows/kit-publish-called.yml \
+         runners/github-actions/templates/agent-runner/holds.py runners/github-actions/test/called/good/called/agent-docs.yml \
+         runners/github-actions/called/.gitkeep runners/github-actions/callers/agent-docs.yml \
+         runners/github-actions/bin/test-install-dry-run; do
+  printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+b\n' "$p" "$p" "$p" "$p" > "$T/rule.diff"
+  got=$(python3 "$HOLDS" check --diff "$T/rule.diff" --plans "$T" 2>&1)
+  [[ "$got" == "it changes the review's own rules ($p)" ]] || missed+=" [$p: $got]"
+done
+[[ -z "$missed" ]] && ok || no "not held:$missed"
+
+# called <name of a case> <edit to the source, run in its folder (perl, not sed: BSD sed reads no \n)> [no-published]: holds.py check
+# on a diff that changes the Kit's runners/github-actions/called/agent-docs.yml, in a checkout
+# at $T/<name> whose published copy is the good fixture's, as the review runs it.
+called() {
+  local r="$T/$1" src=runners/github-actions/called/agent-docs.yml
+  mkdir -p "$r/runners/github-actions/called" "$r/.github/workflows"
+  cp "$RUNNER_DIR/test/called/good/called/agent-docs.yml" "$r/$src"
+  [[ "${3:-}" == no-published ]] || cp "$r/$src" "$r/.github/workflows/called-agent-docs.yml"
+  ( cd "$r/runners/github-actions/called" && eval "$2" )
+  printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+b\n' "$src" "$src" "$src" "$src" > "$T/$1.diff"
+  python3 "$HOLDS" check --diff "$T/$1.diff" --plans "$T" --root "$r" 2>&1
+}
+SRC_RULE="it changes the review's own rules (runners/github-actions/called/agent-docs.yml)"
+
+CASE="a called workflow's source the same as its published copy holds only as a review rule"
+out=$(called same ":")
+[[ "$out" == "$SRC_RULE" ]] && ok || no "$out"
+
+CASE="a called workflow's source is judged like a staged workflow against its published copy, naming the rule"
+missed=""
+while IFS='|' read -r edit want; do
+  out=$(called judged "$edit"); [[ "$out" == "$want"$'\n'"$SRC_RULE" ]] || missed+=" [$want: $out]"
+done <<'CASES'
+perl -pi -e 's#ISSUE: .*#ISSUE: \$\{\{ secrets.WORKFLOW_INSTALL_TOKEN }}#' agent-docs.yml|it references a new secret (called/agent-docs.yml: WORKFLOW_INSTALL_TOKEN)
+perl -pi -e 's#^permissions: \{\}#permissions: write-all#' agent-docs.yml|it widens the workflow's permissions (called/agent-docs.yml: actions: write, attestations: write, checks: write, contents: write, deployments: write, discussions: write, id-token: write, issues: write, models: write, packages: write, pages: write, pull-requests: write, repository-projects: write, security-events: write, statuses: write)
+perl -pi -e 's#^  workflow_call:#  workflow_call:\n  push:#' agent-docs.yml|it adds a trigger to a called workflow (called/agent-docs.yml: push)
+perl -pi -e 's#^  workflow_call:#  workflow_call:\n  pull_request_target:#' agent-docs.yml|it adds a trigger that runs with secrets on others' input (called/agent-docs.yml: pull_request_target)
+CASES
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="a new called workflow's source with no published copy holds"
+out=$(called new ":" no-published)
+[[ "$out" == "it adds a called workflow (called/agent-docs.yml) with no published copy yet; the owner reads it before the merge publishes it"$'\n'"$SRC_RULE" ]] && ok || no "$out"
+
+CASE="a called workflow's source that is a symlink holds"
+out=$(called link "mv agent-docs.yml ../x.yml && ln -s ../x.yml agent-docs.yml")
+[[ "$out" == "its called workflow's source is a symlink (called/agent-docs.yml)"$'\n'"$SRC_RULE" ]] && ok || no "$out"
+
 CASE="the policy fails any agent workflow, however harmless the change"
 out=$(policy workflow-installed.yml agent-review.yml)
 [[ "$out" == "it changes an agent workflow (agent-review.yml), which runs the agents and their review" ]] && ok || no "$out"
