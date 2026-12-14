@@ -2,8 +2,9 @@
 # Did claude-code-action run Claude? It ends its step green without running it when this run's
 # copy of the workflow differs from the default branch's ("workflow validation"): a pull request
 # whose branch was made before a runner update runs the older copy from its merge ref (Kit #103).
-# Inlined by install-agent-action into every workflow that must not pass without Claude, as the
-# step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
+# Run by the step with id `ran` in every workflow that must not pass without Claude, which reads it
+# from the default branch on GitHub; the steps after it read what it prints, as lines for
+# $GITHUB_OUTPUT:
 #
 #   cause=ran               the transcript holds a result: Claude ran
 #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
@@ -17,6 +18,8 @@
 # Reads EXECUTION_FILE (the action's execution_file output, empty when it skipped), REPO,
 # DEFAULT_BRANCH, PR (empty when the run is not for a pull request), and GitHub's
 # GITHUB_WORKFLOW_REF and GITHUB_WORKFLOW_SHA. It never fails: a lookup that fails reads as no-result.
+# Tested by the Kit's runners/github-actions/bin/test-agent-ran.
+# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 set -uo pipefail
 
 if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]] &&

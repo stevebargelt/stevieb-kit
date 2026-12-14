@@ -504,10 +504,11 @@ if (( ! UPDATE )); then
 fi
 
 # Every job that runs Claude reports its usage: in each golden file, each claude-code-action step
-# is followed, before the next job, by a "Report the usage" step. That step's run block, as
-# rendered, is then run against the execution files under test/usage/: a result message gives
-# the one agent-usage line pulse reads, and a missing, truncated or incomplete file gives no
-# line and exit 0.
+# is followed, before the next job, by a "Report the usage" step. That step and "Save the
+# transcript" read their scripts from the default branch. agent-usage.py is then run against the
+# execution files under test/usage/: a result message gives the one agent-usage line pulse reads,
+# and a missing, truncated or incomplete file gives no line and exit 0. save-transcript.sh is run
+# against a stand-in curl and age.
 if (( ! UPDATE )); then
   for g in "$GOLDEN"/*.txt; do
     app="$(basename "$g" .txt)"
@@ -521,29 +522,86 @@ if (( ! UPDATE )); then
       echo "ok    $app: every job that runs Claude reports its usage ($(grep -c 'uses: anthropics/claude-code-action' "$g") jobs)"
     fi
   done
-  awk '/- name: Report the usage$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
-       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/node.txt" > "$T/usage.sh"
+  # The usage and transcript steps read their scripts from the default branch on GitHub after the
+  # agent has run, and inline none of them: in every golden file, every such step.
+  bad="$(python3 - "$GOLDEN"/*.txt "$GOLDEN"/source-env/*.txt <<'PY'
+import sys, yaml
+want = {"Report the usage": ("agent-usage.py", 'python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true'),
+        "Save the transcript": ("save-transcript.sh", 'bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"')}
+for g in sys.argv[1:]:
+    docs, cur = {}, None
+    for line in open(g):
+        if line.startswith("===== "): cur = line.split()[1]; docs[cur] = []
+        elif cur and not line.startswith("note: "): docs[cur].append(line)
+    for wf, text in docs.items():
+        if not wf.endswith(".yml"): continue
+        for job, j in (yaml.safe_load("".join(text)).get("jobs") or {}).items():
+            for st in j.get("steps", []):
+                if st.get("name") not in want: continue
+                f, call = want[st["name"]]
+                r, env = st.get("run", ""), st.get("env", {})
+                if (f"contents/.github/agent-runner/{f}?ref=refs/heads/$DEFAULT_BRANCH" not in r or call not in r
+                        or "import json" in r or "age/age" in r or not {"GH_TOKEN", "REPO", "DEFAULT_BRANCH"} <= set(env)):
+                    print(f"{g.rsplit('/', 1)[-1]} {wf} {job}: {st['name']}")
+PY
+)"
+  if [[ -n "$bad" ]]; then
+    echo "FAIL  usage and transcript: a step does not read its script from the default branch: $bad"; FAILED=1
+  else
+    echo "ok    usage and transcript: every step reads its script (agent-usage.py, save-transcript.sh) from the default branch"
+  fi
   USAGE="$RUNNER_DIR/test/usage"
   usage_case() { # name, execution file, expected output
     local out rc
-    out="$(EXECUTION_FILE="$2" bash -e "$T/usage.sh" 2>&1)"; rc=$?
+    out="$(python3 "$RUNNER_DIR/templates/agent-runner/agent-usage.py" "$2" 2>&1)"; rc=$?
     if (( rc == 0 )) && [[ "$out" == "$3" ]]; then
       echo "ok    usage: $1"
     else
       echo "FAIL  usage: $1: exit $rc, printed: ${out:-(nothing)}, wanted: ${3:-(nothing)}"; FAILED=1
     fi
   }
-  if ! grep -q 'agent-usage' "$T/usage.sh"; then
-    echo "FAIL  usage: could not find the Report the usage step in test/golden/node.txt"; FAILED=1
+  usage_case "a result message gives the annotation" "$USAGE/result.json" \
+    '::notice title=agent-usage::{"turns":41,"costUsd":1.23,"input":812345,"output":20311,"durationMs":604000}'
+  usage_case "a missing file gives nothing" "$T/no-such-file.json" ""
+  usage_case "a truncated file gives nothing" "$USAGE/truncated.json" ""
+  usage_case "no result message gives nothing" "$USAGE/no-result.json" ""
+  usage_case "a result without num_turns gives nothing" "$USAGE/no-turns.json" ""
+  usage_case "a cost that is not a finite number gives nothing" "$USAGE/nan.json" ""
+
+  # save-transcript.sh, against a stand-in curl that serves a stand-in age (which writes the
+  # recipient and the transcript into its output) and logs the URL it was asked for.
+  st="$T/save"; mkdir -p "$st/bin" "$st/pkg/age" "$st/rt"
+  printf '#!/bin/sh\n# -r KEY -o OUT IN\n{ echo "to $2"; cat "$5"; } > "$4"\n' > "$st/pkg/age/age"; chmod +x "$st/pkg/age/age"
+  tar -czf "$st/age.tar.gz" -C "$st/pkg" age
+  printf '#!/bin/sh\necho "$2" >> "%s/curl.log"\n[ -z "$CURL_FAIL" ] || exit 22\ncat "%s/age.tar.gz"\n' "$st" "$st" > "$st/bin/curl"; chmod +x "$st/bin/curl"
+  printf '[{"type":"result","result":"done"}]\n' > "$st/exec.json"
+  save() { # RUNNER_OS-RUNNER_ARCH, key, execution file -> $out, $rc
+    rm -rf "$st/rt"; mkdir "$st/rt"; : > "$st/curl.log"
+    out="$(PATH="$st/bin:$PATH" RUNNER_TEMP="$st/rt" RUNNER_OS="${1%-*}" RUNNER_ARCH="${1#*-}" KEY="$2" EXECUTION_FILE="$3" \
+           bash "$RUNNER_DIR/templates/agent-runner/save-transcript.sh" 2>&1)"; rc=$?
+  }
+  save Linux-X64 age1key "$st/exec.json"
+  if (( rc == 0 )) && grep -q 'age-v1.2.1-linux-amd64.tar.gz$' "$st/curl.log" &&
+     [[ "$(head -1 "$st/rt/transcript.json.age")" == "to age1key" ]] && grep -q '"result"' "$st/rt/transcript.json.age"; then
+    echo "ok    save transcript: a transcript is encrypted to AGENT_LOG_KEY with Linux's age"
   else
-    usage_case "a result message gives the annotation" "$USAGE/result.json" \
-      '::notice title=agent-usage::{"turns":41,"costUsd":1.23,"input":812345,"output":20311,"durationMs":604000}'
-    usage_case "a missing file gives nothing" "$T/no-such-file.json" ""
-    usage_case "a truncated file gives nothing" "$USAGE/truncated.json" ""
-    usage_case "no result message gives nothing" "$USAGE/no-result.json" ""
-    usage_case "a result without num_turns gives nothing" "$USAGE/no-turns.json" ""
-    usage_case "a cost that is not a finite number gives nothing" "$USAGE/nan.json" ""
+    echo "FAIL  save transcript: exit $rc, curl: $(cat "$st/curl.log"), printed: $out"; FAILED=1
   fi
+  save macOS-ARM64 age1key "$st/exec.json"
+  if (( rc == 0 )) && grep -q 'darwin-arm64.tar.gz$' "$st/curl.log"; then echo "ok    save transcript: an Apple silicon runner gets darwin-arm64's age"
+  else echo "FAIL  save transcript: macOS-ARM64: exit $rc, curl: $(cat "$st/curl.log")"; FAILED=1; fi
+  save Linux-X64 "" "$st/exec.json"
+  if (( rc == 0 )) && [[ "$out" == *"::warning::AGENT_LOG_KEY is not set"* && ! -e "$st/rt/transcript.json.age" && ! -s "$st/curl.log" ]]; then
+    echo "ok    save transcript: with no AGENT_LOG_KEY it warns and saves nothing"
+  else echo "FAIL  save transcript: no key: exit $rc, printed: $out"; FAILED=1; fi
+  save Linux-X64 age1key "$st/none.json"
+  if (( rc == 0 )) && [[ "$out" == "no transcript" && ! -e "$st/rt/transcript.json.age" ]]; then
+    echo "ok    save transcript: with no transcript it saves nothing"
+  else echo "FAIL  save transcript: no transcript: exit $rc, printed: $out"; FAILED=1; fi
+  CURL_FAIL=1 save Linux-X64 age1key "$st/exec.json"
+  if (( rc != 0 )) && [[ ! -e "$st/rt/transcript.json.age" ]]; then
+    echo "ok    save transcript: when age cannot be had the step fails, and nothing unencrypted is left to upload"
+  else echo "FAIL  save transcript: a failed download: exit $rc, printed: $out"; FAILED=1; fi
 fi
 
 # A Vercel app (vercel.json) gets agent-vercel-preview.yml, and no other app does (ADR 0006,
@@ -1238,6 +1296,10 @@ if (( ! UPDATE )); then
   cat > "$T/login-bin/gh" <<'GH'
 #!/bin/sh
 case "$1 $2 $3" in
+  # The login step's read of redact-token.sh from the default branch; LOGIN_RAW_EXIT fails it.
+  "api -H Accept: application/vnd.github.raw")
+    [ "${LOGIN_RAW_EXIT:-0}" = 0 ] || exit "$LOGIN_RAW_EXIT"
+    case "$4" in */contents/.github/agent-runner/redact-token.sh\?ref=refs/heads/main) cat "$LOGIN_TEMPLATES/redact-token.sh" ;; *) exit 1 ;; esac ;;
   "repo view"*) echo PRIVATE ;;
   "variable get AGENT_CLAUDE_LOGIN") echo true ;;
   # The lockdown's read (bin/repo-lockdown): a private repository, which it leaves alone.
@@ -1246,6 +1308,7 @@ case "$1 $2 $3" in
 esac
 GH
   chmod +x "$T/login-bin/gh"
+  export LOGIN_TEMPLATES="$RUNNER_DIR/templates/agent-runner"
   if ! PATH="$T/login-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run > "$T/login.txt" 2> "$T/login.err"; then
     echo "FAIL  claude login: the dry run failed"; sed 's/^/        /' "$T/login.err"; FAILED=1
   else
@@ -1262,7 +1325,7 @@ GH
     # Jobs that run Claude, not Claude steps: a job's one login step serves all of its Claude runs.
     jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
                  /uses: anthropics\/claude-code-action/ {print wf " " job}' "$T/login.txt" | sort -u | wc -l | tr -d ' ')"
-    gated="$(grep -A1 -- '- name: Claude login for the app$' "$T/login.txt" | grep -c "if: vars.AGENT_CLAUDE_LOGIN == 'true'")"
+    gated="$(grep -A2 -- '- name: Claude login for the app$' "$T/login.txt" | grep -c "if: vars.AGENT_CLAUDE_LOGIN == 'true'")"
     if [[ -n "$bad" ]]; then
       echo "FAIL  claude login: $bad"; FAILED=1
     elif (( gated != jobs )); then
@@ -1281,10 +1344,33 @@ GH
            body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$T/login.txt"
     }
     step_body "Claude login for the app" > "$T/login.sh"
-    step_body "Keep the Claude token out of the transcript" > "$T/redact.sh"
+    # The redact step runs redact-token.sh, which the login step read from the default branch, and
+    # only when the login step succeeded: with the login off at run time, or the read failed, there
+    # is no token to take out and no script to run.
+    redact_ok=1
+    while IFS= read -r l; do
+      [[ "$l" == "run: bash \"\$RUNNER_TEMP/claude-login/redact-token.sh\"" ]] || redact_ok=0
+    done < <(grep -A5 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" | grep -o 'run: .*')
+    while IFS= read -r l; do
+      [[ "$l" == *"&& steps.claude-login.outcome == 'success'" ]] || redact_ok=0
+    done < <(grep -A1 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" | grep 'if: ')
+    [[ "$(grep -c -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt")" -gt 0 ]] || redact_ok=0
+    if (( redact_ok )); then
+      echo "ok    claude login: every redact step runs redact-token.sh, only after a login step that succeeded"
+    else
+      echo "FAIL  claude login: a redact step does not run redact-token.sh, or runs without a login step that succeeded"; FAILED=1
+    fi
+    redact() { bash "$RT_FOR_REDACT/claude-login/redact-token.sh"; }
     tok="sk-ant-oat01-test-$RANDOM$RANDOM"
     rt="$T/runner-temp"; mkdir -p "$rt"; : > "$T/github-env"
-    out="$(TOKEN="$tok" RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
+    rt_fail="$T/runner-temp-fail"; mkdir -p "$rt_fail"
+    out="$(LOGIN_RAW_EXIT=1 PATH="$T/login-bin:$PATH" TOKEN="$tok" REPO=o/r DEFAULT_BRANCH=main RUNNER_TEMP="$rt_fail" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
+    if (( rc == 0 )) || [[ -e "$rt_fail/claude-login/token" || -s "$T/github-env" ]]; then
+      echo "FAIL  claude login: a failed read of redact-token.sh still handed out the token (exit $rc): $out"; FAILED=1
+    else
+      echo "ok    claude login: a failed read of redact-token.sh fails the login step and hands out no token"
+    fi
+    out="$(PATH="$T/login-bin:$PATH" TOKEN="$tok" REPO=o/r DEFAULT_BRANCH=main RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
     cmd="$(sed -n 's/^CLAUDE_LOGIN_COMMAND=//p' "$T/github-env")"
     if (( rc != 0 )); then
       echo "FAIL  claude login: the login step failed: $out"; FAILED=1
@@ -1303,23 +1389,24 @@ GH
     fi
 
     printf '[{"type":"user","text":"x %s y"},{"type":"result","result":"%s"}]\n' "$tok" "$tok" > "$T/exec.json"
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" bash -e "$T/redact.sh" 2>&1)"; rc=$?
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" RT_FOR_REDACT="$rt" redact 2>&1)"; rc=$?
     if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json" || ! grep -q '"x \*\*\* y"' "$T/exec.json" || ! grep -q '::error' <<<"$out"; then
       echo "FAIL  claude login: a transcript holding the token is not redacted with an error (exit $rc): $out"; FAILED=1
     else
       echo "ok    claude login: a transcript holding the token has it replaced with *** and the job says so"
     fi
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" bash -e "$T/redact.sh" 2>&1)"; rc=$?
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" RT_FOR_REDACT="$rt" redact 2>&1)"; rc=$?
     if (( rc != 0 )) || [[ "$out" != "Claude token: not in the transcript" ]]; then
       echo "FAIL  claude login: a clean transcript: exit $rc, printed: $out"; FAILED=1
     else
       echo "ok    claude login: a clean transcript is left as it is"
     fi
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$T/no-login" bash -e "$T/redact.sh" 2>&1)"; rc=$?
+    mkdir -p "$T/no-token/claude-login"; cp "$rt/claude-login/redact-token.sh" "$T/no-token/claude-login/"
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$T/no-token" RT_FOR_REDACT="$T/no-token" redact 2>&1)"; rc=$?
     if (( rc != 0 )) || [[ -n "$out" ]]; then
-      echo "FAIL  claude login: with the login off at run time the redact step should do nothing: exit $rc, printed: $out"; FAILED=1
+      echo "FAIL  claude login: with no token handed out the redact script should do nothing: exit $rc, printed: $out"; FAILED=1
     else
-      echo "ok    claude login: off at run time, the redact step does nothing"
+      echo "ok    claude login: with no token handed out, the redact script does nothing"
     fi
   fi
 fi

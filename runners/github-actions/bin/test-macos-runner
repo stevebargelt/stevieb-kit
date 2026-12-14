@@ -90,6 +90,9 @@ case "$*" in
   "api repos/o/r/issues/7 --jq \"\\(.state)"*) echo "open ,ready-for-agent," ;;
   "api repos/o/r/issues/7 --jq [.title"*) printf 'Fix the song list\nThe list drops a song.\n' ;;
   "pr diff"*) echo README.md ;;
+  # The login step's read of redact-token.sh from the default branch.
+  "api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/agent-runner/redact-token.sh?ref=refs/heads/main")
+    cat "$AGENT_RUNNER_TEMPLATES/redact-token.sh" ;;
 esac
 exit 0
 GH
@@ -160,16 +163,19 @@ agent-verify-doctor.yml: macos-26"
   step_body() { awk -v n="- name: $1" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
        body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$T/on.txt"; }
   step_body "Claude login for the app" > "$T/login.sh"
-  step_body "Keep the Claude token out of the transcript" > "$T/redact.sh"
+  # The redact step runs redact-token.sh, which the login step read from the default branch.
+  grep -A5 -- '- name: Keep the Claude token out of the transcript$' "$T/on.txt" | sed -n 's/^ *run: //p' | head -1 > "$T/redact.sh"
+  cp "$RUNNER_DIR/templates/agent-runner/redact-token.sh" "$T/redact-token.sh"
   rt="$T/runner temp"; mkdir -p "$rt"; : > "$T/github-env"
   tok="sk-ant-oat01-test-$RANDOM$RANDOM"
-  TOKEN="$tok" RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" > /dev/null 2>&1
+  TOKEN="$tok" RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" REPO=o/r DEFAULT_BRANCH=main GH_LOG="$T/gh.log" \
+    AGENT_RUNNER_TEMPLATES="$RUNNER_DIR/templates/agent-runner" PATH="$T/step-bin:$PATH" bash -e "$T/login.sh" > /dev/null 2>&1
   cmd="$(sed -n 's/^CLAUDE_LOGIN_COMMAND=//p' "$T/github-env")"
   printf '[{"type":"result","result":"done"}]\n' > "$T/exec.json"
   out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" bash -e "$T/redact.sh" 2>&1)"
   case="on: the login hands the token over from a RUNNER_TEMP with a space, and a clean transcript logs so"
   if [[ "$("$cmd" sh -c 'printf %s "$CLAUDE_CODE_OAUTH_TOKEN"' 2>/dev/null)" == "$tok" && "$out" == "Claude token: not in the transcript" ]] \
-     && ! grep -qE 'sed -i|stat -c|readlink -f|\btimeout ' "$T/login.sh" "$T/redact.sh"; then
+     && ! grep -qE 'sed -i|stat -c|readlink -f|\btimeout ' "$T/login.sh" "$T/redact-token.sh"; then
     pass "$case"
   else
     fail "$case" "wrapper: ${cmd:-none}; redact printed: $out"
