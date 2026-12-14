@@ -632,7 +632,8 @@ for c in 'gh pr merge 961 --auto --squash' 'gh pr merge --squash 961' 'cd x && G
          'gh api repos/o/r/merges -f base=main -f head=feat' \
          'gh api graphql -f query="mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }"' \
          'gh api graphql -f query="mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"' \
-         'gh api graphql -f query="mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"'; do
+         'gh api graphql -f query="mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"' \
+         'gh api graphql -f query="mutation { mergeBranch(input: {repositoryId: \"x\", base: \"main\", head: \"feat\"}) { mergeCommit { oid } } }"'; do
   [[ "$(guard "$c")" == 2 ]] || let_through+=" [$c]"
 done
 [[ -z "$let_through" ]] && ok || no "let through:$let_through"
@@ -685,7 +686,7 @@ enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
 merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
 [[ $(wc -l <<<"$auto") == 1 && "$auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
    && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at && ${auto%%:*} -gt merge_at ]] \
-  && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
+  && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}" "$REVIEW" && ok || no "auto-merge lines: $auto"
 
 # A pull request in memory: gh stub over $M (state, draft, reviews, what was posted).
 # Its contents API is the stand-in above with no origin: every base file is a 404 (the old rule).
