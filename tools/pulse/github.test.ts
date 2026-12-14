@@ -106,6 +106,25 @@ describe('GitHubSource', () => {
     expect(calls.find((c) => c.url.includes('/owner/acorn/actions/workflows/agent-verify-doctor.yml/runs'))!.url).toContain('branch=main&status=success');
   });
 
+  it('reads the holds line from the pull requests opened in 14 days, paged until one reaches back past them, and the comments since (#182)', async () => {
+    const r = routes() as Record<string, Reply>;
+    const pr = (number: number, daysAgo: number) => ({ number, created_at: new Date(now.getTime() - daysAgo * 24 * 3600_000).toISOString(), merged_at: null });
+    // A full first page, all inside the 14 days: the second is read, and it reaches back past them, so no third.
+    r['/repos/owner/acorn/pulls?state=all&sort=created&direction=desc&per_page=100&page=1'] = { status: 200, body: Array.from({ length: 100 }, (_, i) => pr(200 - i, 1)) };
+    r['/repos/owner/acorn/pulls?state=all&sort=created&direction=desc&per_page=100&page=2'] = { status: 200, body: Array.from({ length: 100 }, (_, i) => pr(100 - i, i < 50 ? 2 : 20)) };
+    r['/repos/owner/acorn/issues/comments'] = { status: 200, body: [
+      { issue_url: 'https://api.github.com/repos/owner/acorn/issues/200', created_at: now.toISOString(), body: '## 🙋 Needs the owner before merging\n\nWhy: it changes a.yml.' },
+      { issue_url: 'https://api.github.com/repos/owner/acorn/issues/199', created_at: now.toISOString(), body: null },
+    ] };
+    const { fetchFn, calls } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.listRepos(now);
+    await src.readHolds(now);
+    expect(src.repoRules[0]).toEqual({ repo: 'owner/acorn', rule: 'old', holds: { days: 14, opened: 150, held: 1, reasons: [{ kind: 'held-path', reason: 'a held path', held: 1, merged: 0, medianWaitHours: null }] } });
+    expect(calls.filter((c) => c.url.includes('/pulls?')).map((c) => new URL(c.url).searchParams.get('page'))).toEqual(['1', '2']);
+    expect(calls.find((c) => c.url.includes('/issues/comments?'))!.url).toContain('since=2026-02-19T12:00:00.000Z&per_page=100&page=1');
+  });
+
   it('reads the last promoted commit of each repository with agent-promote.yml: the newest of main’s commits whose prod-promoted is success (#109)', async () => {
     const r = routes() as Record<string, Reply>;
     r['/user/repos'] = { status: 200, body: [

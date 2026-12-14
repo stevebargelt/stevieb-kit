@@ -73,6 +73,7 @@ describe('Pulse', () => {
       if (p.endsWith('/actions/runs')) return json({ workflow_runs: [{ id: 1, name: 'Agent', display_title: 'x', status: 'in_progress', conclusion: null, created_at: now.toISOString(), html_url: '' }] });
       if (p.endsWith('/jobs')) return json({ jobs: [] });
       if (p.endsWith('/interaction-limits')) return json({ limit: 'collaborators_only', origin: 'repository', expires_at: '2026-06-01T00:00:00Z' });
+      if (p.endsWith('/pulls') || p.endsWith('/issues/comments')) return json([]);
       return new Response(null, { status: 502 });
     }, 't');
     const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
@@ -134,6 +135,44 @@ describe('Pulse', () => {
     ]);
   });
 
+  it('reads each repository’s holds line at most once an hour, never with the 30 s and 60 s reads, and keeps it when a read fails (#182)', async () => {
+    const urls: string[] = [];
+    let down = false;
+    const client = new GitHubClient(async (url) => {
+      urls.push(url);
+      const p = new URL(url).pathname;
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (p === '/user/repos') return json([{ full_name: 'o/acorn', archived: false, private: true, pushed_at: now.toISOString() }]);
+      if (p.endsWith('/agent.yml')) return json({});
+      if (p.endsWith('/actions/runs')) return json({ workflow_runs: [] });
+      if (p === '/repos/o/acorn/pulls' && url.includes('sort=created')) return down ? new Response(null, { status: 502 }) : json([
+        { number: 1, created_at: '2026-01-01T00:00:00Z', merged_at: '2026-01-02T00:00:00Z' },
+        { number: 2, created_at: '2026-01-01T00:00:00Z', merged_at: null },
+      ]);
+      if (p === '/repos/o/acorn/issues/comments') return json([
+        { issue_url: 'https://api.github.com/repos/o/acorn/issues/1', created_at: '2026-01-01T12:00:00Z', body: '## 🙋 Needs the owner before merging\n\nWhy: its Merge Danger says one-way door.' },
+      ]);
+      return json([]);
+    }, 't');
+    const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
+    const holdReads = () => urls.filter((u) => u.includes('/pulls?state=all&sort=created') || u.includes('/issues/comments?since'));
+    await p.tick(now);
+    const line = { days: 14, opened: 2, held: 1, reasons: [{ kind: 'one-way', reason: 'a one-way door', held: 1, merged: 1, medianWaitHours: 12 }] };
+    expect(p.state(now)).toMatchObject({ errors: [], repos: [{ repo: 'o/acorn', holds: line }] });
+    expect(holdReads()).toHaveLength(2);
+    // The 30 s runs and 60 s pipeline reads of the next hour read no holds.
+    for (let s = 30; s < 3600; s += 30) await p.tick(new Date(now.getTime() + s * 1000));
+    expect(holdReads()).toHaveLength(2);
+    down = true;
+    const hour = new Date(now.getTime() + 3600_000);
+    await p.tick(hour);
+    expect(p.state(hour).errors).toEqual(['holds: GitHub 502 for /repos/o/acorn/pulls']);
+    expect(p.state(hour).repos[0].holds).toEqual(line);
+    // A failed read waits its hour too.
+    await p.tick(new Date(hour.getTime() + 60_000));
+    expect(holdReads()).toHaveLength(3);
+  });
+
   it('warns in one line when a public repository’s interaction limit lapses within 30 days, with the command that renews it', async () => {
     const client = new GitHubClient(async (url) => {
       const p = new URL(url).pathname;
@@ -181,6 +220,7 @@ describe('Pulse with the history store', () => {
       readPipeline: async () => (asked.pipeline++, await pipeGate, [item]),
       readLimits: async () => [],
       readProd: async () => {},
+      readHolds: async () => {},
       job: (id: string) => (id === 'live-done' ? job(7) : undefined),
       steps: () => [],
       checkRuns: () => [],
