@@ -1024,6 +1024,7 @@ done
 answer() { printf '%s' "$2"; [[ -n "$write" ]] && printf '\n%s' "$1"; [[ -n "$write" ]] || [[ "$1" == 2* ]]; exit 0; }
 [[ -n "${VERCEL_FAIL:-}" ]] && answer "$VERCEL_FAIL" '{"error":{"code":"forbidden","message":"You don'"'"'t have permission"}}'
 [[ "$auth" == *"Authorization: Bearer $VERCEL_TOKEN_WANT"* ]] || answer 403 '{"error":{"code":"forbidden","message":"Not authorized"}}'
+[[ -n "${VERCEL_BODY:-}" ]] && answer 200 "$VERCEL_BODY"
 bypasses() { jq -Rn '[inputs | split(" ") | {key: .[0], value: {scope: .[1], createdAt: 1, createdBy: "u"}}] | from_entries | {protectionBypass: .}' < <(cat "$ENVDIR/bypasses" 2>/dev/null); }
 case "$method $url" in
   "GET https://api.vercel.com/v9/projects/prj_1?teamId=team_1") answer 200 "$(bypasses)" ;;
@@ -1112,6 +1113,11 @@ CURL
     run_step bypass "${bypass_env[@]}" VERCEL_FAIL=403; rc=$?
     fill_case "bypass: a refused Vercel call fails, naming its status" \
       bash -c '(( $1 != 0 )) && grep -q "HTTP 403" "$3" && grep -q "permission" "$3" && ! grep -q "secret set" "$2/calls"' _ "$rc" "$T/fill-envs" "$T/step.out"
+    # Vercel answers 2xx with a body that is not JSON (a proxy's page): the step fails, saying so.
+    rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
+    run_step bypass "${bypass_env[@]}" VERCEL_BODY='<html>gateway</html>'; rc=$?
+    fill_case "bypass: an answer that is not JSON fails, saying so" \
+      bash -c '(( $1 != 0 )) && grep -q "::error::Vercel GET /v9/projects/prj_1: the answer is not" "$3" && ! grep -q "secret set" "$2/calls"' _ "$rc" "$T/fill-envs" "$T/step.out"
     # A WORKFLOW_INSTALL_TOKEN that cannot set repository secrets fails, naming the scope.
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
     printf '%s\n' "ExistingBypassSecret000000000000 automation-bypass" > "$T/fill-envs/bypasses"
