@@ -1,0 +1,42 @@
+{
+  "visibility": "PUBLIC",
+  "toolchain": {
+    "xcode": null,
+    "node": {
+      "version": {
+        "file": ".nvmrc"
+      },
+      "package_manager": "pnpm",
+      "package_manager_version": "packageManager",
+      "install": "pnpm install --frozen-lockfile",
+      "cache": "pnpm"
+    },
+    "go": null
+  },
+  "runner": {
+    "default": "macos-26",
+    "macos": "macos-26",
+    "macos_paths": "",
+    "macos_always": true,
+    "doctor": "macos-26"
+  },
+  "verify_skills": [],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": null,
+  "dev_deploy_workflow": null,
+  "promotion": false,
+  "opt_ins": {
+    "macos": true,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [
+    "macos-all-work"
+  ],
+  "notes": []
+}
