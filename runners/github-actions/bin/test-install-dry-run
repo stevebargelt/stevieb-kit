@@ -1992,11 +1992,6 @@ if (( ! UPDATE )); then
   fi
 fi
 
-# zizmor, pinned, offline and at its default persona, as an app's workflow lint runs it, over every
-# rendered workflow of each fixture. Not the --callers dry run: its caller is pinned to the Kit's main
-# and inherits secrets by design (the Kit's ADR 0008), which zizmor flags. Its config is an app's .github/zizmor.yml
-# holding the exceptions an app has reviewed for the agent workflows, edited by the installer as the
-# real install edits it: any finding fails, such as a condition that reduces to a constant.
 ZIZMOR_VERSION=1.33.1
 if (( ! UPDATE )); then
   case "$(uname -s)-$(uname -m)" in
@@ -2013,8 +2008,10 @@ if (( ! UPDATE )); then
   elif ! download_pinned zizmor "$ZIZMOR_VERSION" \
          "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-${zz_os}.tar.gz" "$zz_sha" "$T/zizmor"; then
     FAILED=1
+  elif ! awk '/python3 - "\$WT\/.github\/zizmor.yml"/ {on = 1; next} /^PY$/ {on = 0} on' "$RUNNER_DIR/bin/install-agent-action" > "$T/zizmor-app-edit.py" \
+       || [[ ! -s "$T/zizmor-app-edit.py" ]]; then
+    echo "FAIL  zizmor: could not read the installer's zizmor.yml edit out of install-agent-action"; FAILED=1
   else
-    awk '/python3 - "\$WT\/.github\/zizmor.yml"/ {on = 1; next} /^PY$/ {on = 0} on' "$RUNNER_DIR/bin/install-agent-action" > "$T/zizmor-app-edit.py"
     zizmor_workflows_in() {
       printf '%s\n' 'rules:' \
         '  dangerous-triggers:' '    ignore:' '      - agent-mention.yml' '' \

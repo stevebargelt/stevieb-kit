@@ -1206,7 +1206,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-
       - id: scripts
         name: Read the review's scripts from the base branch
         run: |

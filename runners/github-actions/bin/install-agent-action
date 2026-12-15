@@ -737,9 +737,6 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 # that the repository has no verify skill. "@@VERIFY_SKILLS@@" names the skills. Driving dev as a
 # user is the "Agent verify identity" step above; the hold for an unverified iOS change is in
 # agent-review.yml's hold rules.
-# A block "@@TF{@@ … [@@TF|@@ …] @@TF}@@" works the same way on TF_ROOTS: its first part for an app
-# with a Terraform root (agent-review.yml's plan job and what the merge job reads from it), its
-# second part for any other, so no rendered condition compares a filled-in value to ''.
 VERIFY_SKILLS=""
 for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || true); do
   n="${s#.claude/skills/}"; n="${n%/SKILL.md}"
