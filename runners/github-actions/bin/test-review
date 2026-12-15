@@ -573,7 +573,7 @@ printf '#!/bin/sh\necho "PLANTED-GH $*" >> "%s/planted.log"\nexit 1\n' "$T" > "$
 rm -f "$MH/home/.local/bin/gh"
 grep -q '^PLANTED-GH api' "$T/planted.log" && ok || no "the planted gh did not run: $(cat "$T/planted.log")"
 
-CASE="when the merge job cannot read the review's scripts (or check out, or set up Terraform), it turns auto-merge off, adds needs-owner, comments why and fails"
+CASE="when the merge job cannot read the review's scripts (or check out), it turns auto-merge off, adds needs-owner, comments why and fails"
 ready_if=$(jq -r '.merge.steps[] | select(.name == "Hold when the merge job could not get ready") | .if' <<<"$jobs")
 : > "$T/gh.log"; : > "$T/merge.out"
 mstep "Hold when the merge job could not get ready" && rc=0 || rc=$?
@@ -582,7 +582,7 @@ mstep "Hold when the merge job could not get ready" && rc=0 || rc=$?
   && grep -q '^gh pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
   && grep -q '^gh pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs the owner before merging" "$T/gh.log" \
-  && grep -q "could not check out the pull request, set up Terraform or read the review's scripts from main" "$T/gh.log" \
+  && grep -q "could not check out the pull request or read the review's scripts from main" "$T/gh.log" \
   && ! grep -q -- '--auto --squash' "$T/gh.log" \
   && ok || no "if: $ready_if; rc: $rc; $(cat "$T/gh.log")"
 
