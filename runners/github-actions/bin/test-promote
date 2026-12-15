@@ -320,35 +320,51 @@ pcheck "promote.sh record: lists the [dev] items and records dev-proven with the
 pcheck "agent-promote.yml's steps call promote.sh, and the installer copies it with promote.py" \
   '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in dev suite record approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
 pcheck "agent-promote.yml: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" <(sed "/Read promote.sh from the default branch/,+5d" "$WF")'
-# Every job that runs promote.sh from \$RUNNER_TEMP reads it from the default branch first.
-if python3 - "$WF" <<'PY'
+# Every job that runs promote.sh from \$RUNNER_TEMP reads it first, in a step of its own whose
+# BRANCH is the default branch, by its full ref; the prove job reads it before the suite runs it,
+# as the commit dev runs may predate promote.sh.
+reads_from_default() {
+  python3 - "$1" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
 jobs = re.split(r"\n  (?=[a-z-]+:\n)", text.split("\njobs:\n", 1)[1])
+pinned = re.compile(r"\n +BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}\n")
 for job in jobs:
+    job = job.lstrip()
     use = job.find('run: bash "$RUNNER_TEMP/promote.sh"')
     if use < 0:
         continue
-    read = job.find('contents/.github/agent-runner/promote.sh?ref=$BRANCH')
-    if not (0 <= read < use and "BRANCH: ${{ github.event.repository.default_branch }}" in job[:use]
-            and "contents: read" in job):
+    read = job.find('contents/.github/agent-runner/promote.sh?ref=refs/heads/$BRANCH"')
+    step = job[job.rfind("\n      - ", 0, read):read] if read >= 0 else ""
+    if not (0 <= read < use and pinned.search(step) and "contents: read" in job
+            and "-H 'Accept: application/vnd.github.raw' > \"$RUNNER_TEMP/promote.sh\"" in job[read:use]):
         sys.exit(job.split(":", 1)[0])
+    if job.startswith("prove:") and not read < job.find('run: bash "$RUNNER_TEMP/promote.sh" suite'):
+        sys.exit("prove")
 PY
-then echo "ok    agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"
-else echo "FAIL  agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"; fails=$((fails + 1)); fi
-# The commit dev runs may predate promote.sh (a deploy that finished after the reinstall that
-# brought it in), so the prove job reads it from the default branch, before the suite runs it.
-if python3 - "$WF" <<'PY'
+}
+if reads_from_default "$WF"
+then echo "ok    agent-promote.yml: every job reads promote.sh from refs/heads/ of the default branch, with contents: read, before it runs it"
+else echo "FAIL  agent-promote.yml: every job reads promote.sh from refs/heads/ of the default branch, with contents: read, before it runs it"; fails=$((fails + 1)); fi
+# The prove job's read pinned to the branch the deploy ran on, or to an unqualified ref, is refused.
+python3 - "$WF" "$T/head-branch.yml" "$T/bare-ref.yml" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
-prove = re.search(r"\n  prove:\n(.*?)\n  approve:\n", text, re.S).group(1)
-read = prove.find('contents/.github/agent-runner/promote.sh?ref=$BRANCH')
-suite = prove.find('run: bash "$RUNNER_TEMP/promote.sh" suite')
-sys.exit(0 if 0 <= read < suite and "BRANCH: ${{ github.event.repository.default_branch }}" in prove[:suite]
-         and "-H 'Accept: application/vnd.github.raw' > \"$RUNNER_TEMP/promote.sh\"" in prove else 1)
+head, prove, rest = re.split(r"(\n  prove:\n.*?\n  approve:\n)", text, maxsplit=1, flags=re.S)
+read = prove.index("contents/.github/agent-runner/promote.sh")
+step_end = prove.index('> "$RUNNER_TEMP/promote.sh"', read)
+step_start = prove.rfind("\n      - ", 0, read)
+step = prove[step_start:step_end]
+moved = step.replace("BRANCH: ${{ github.event.repository.default_branch }}", "BRANCH: ${{ github.event.workflow_run.head_branch }}")
+assert moved != step
+open(sys.argv[2], "w").write(head + prove[:step_start] + moved + prove[step_end:] + rest)
+open(sys.argv[3], "w").write(head + prove.replace("promote.sh?ref=refs/heads/$BRANCH", "promote.sh?ref=$BRANCH") + rest)
 PY
-then echo "ok    agent-promote.yml: the prove job's suite runs promote.sh read from the default branch, not the dev commit's"
-else echo "FAIL  agent-promote.yml: the prove job's suite runs promote.sh read from the default branch, not the dev commit's"; fails=$((fails + 1)); fi
+for bad in head-branch bare-ref; do
+  if [[ "$(reads_from_default "$T/$bad.yml" 2>&1)" == prove ]]
+  then echo "ok    agent-promote.yml: a prove job reading promote.sh by $bad is refused"
+  else echo "FAIL  agent-promote.yml: a prove job reading promote.sh by $bad is refused"; fails=$((fails + 1)); fi
+done
 
 # tell revert against a local origin: main is base, then the offending commit, then a later one.
 # The revert branch must hold exactly the revert of the offending commit on main, pushed to

@@ -60,7 +60,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=refs/heads/$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/promote.sh"
       # The commit dev runs: the newest successful deploy whose acceptance (or verify, smoke, test)
       # job ran, the test agent-checks.yml uses, as a deploy also ends "success" when it skips. A
@@ -115,7 +115,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=refs/heads/$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/promote.sh"
       - name: Record the owner's approval
         env:
@@ -192,7 +192,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=refs/heads/$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/promote.sh"
       # A job sees its environment's secrets only as mapped here: PROMOTE_SECRET, a secret of the
       # prod environment, is the one the command gets (several can go in it as JSON or dotenv).

@@ -60,7 +60,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-bootstrap.sh?ref=$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-bootstrap.sh?ref=refs/heads/$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/vercel-bootstrap.sh"
       - name: Read the vercel-preview environment
         id: read
@@ -87,7 +87,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-bootstrap.sh?ref=$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-bootstrap.sh?ref=refs/heads/$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/vercel-bootstrap.sh"
       - name: Fill vercel-preview from @@VERCEL_SOURCE_ENV@@
         env:

@@ -921,8 +921,9 @@ for path, name, script in [(sys.argv[1], "agent-vercel-preview.yml", "vercel-pre
         use = job.find('run: bash "$RUNNER_TEMP/' + script + '"')
         if use < 0:
             continue
-        read = job.find("contents/.github/agent-runner/" + script + "?ref=$BRANCH")
-        if not (0 <= read < use and "BRANCH: ${{ github.event.repository.default_branch }}" in job[:use]
+        read = job.find("contents/.github/agent-runner/" + script + "?ref=refs/heads/$BRANCH")
+        step = job[job.rfind("\n      - ", 0, read):read] if read >= 0 else ""
+        if not (0 <= read < use and re.search(r"\n +BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}\n", step)
                 and "contents: read" in job):
             print(f"{name} {jname}: runs {script} without reading it from the default branch first")
     for step in re.findall(r"\n      - (?:name: ([^\n]*)\n)?(.*?)(?=\n      - |\n\n|\Z)", wf, re.S):

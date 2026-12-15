@@ -15,7 +15,7 @@ no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fa
 fresh() { : > "$T/out"; : > "$T/summary"; }
 run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T"; "$@" ) 2>&1; }
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh)
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh has-work.sh)
 
 CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
 mkdir -p "$T/kit/runners/github-actions"
@@ -60,6 +60,32 @@ b="$(EXECUTION_FILE="$RUNNER_DIR/test/usage/result.json" KEY="" run "$TEMPLATES/
 CASE="run-start.sh writes the time the run started"
 fresh; run "$TEMPLATES/run-start.sh" > /dev/null
 grep -qE '^at=[0-9]{2}:[0-9]{2} UTC$' "$T/out" && ok || no "$(cat "$T/out")"
+
+CASE="has-work.sh: an app with neither Vercel nor a dev deploy has no work for any of the three, and says why"
+got=""
+for what in vercel-preview vercel-bootstrap promote; do
+  fresh; said="$( cd "$FIXTURES/neither" && run "$TEMPLATES/has-work.sh" "$what" )"; rc=$?
+  got+="$what:$rc:[$(tr '\n' ' ' < "$T/out")]:$(grep -c '^Nothing to do: ' "$T/summary"):$([[ "$said" == no* ]] && echo said);"
+done
+[[ "$got" == "vercel-preview:0:[work=false ]:1:said;vercel-bootstrap:0:[work=false ]:1:said;promote:0:[work=false ]:1:said;" ]] && ok || no "$got"
+
+CASE="has-work.sh: a Vercel app has preview and bootstrap work in its web app's folder, and no promotion"
+got=""
+for what in vercel-preview vercel-bootstrap promote; do
+  fresh; ( cd "$FIXTURES/vercel" && run "$TEMPLATES/has-work.sh" "$what" > /dev/null )
+  got+="$what:[$(tr '\n' ' ' < "$T/out")];"
+done
+want="vercel-preview:[work=true dir=web node_version_file=web/.nvmrc ];vercel-bootstrap:[work=true dir=web node_version_file=web/.nvmrc ];promote:[work=false ];"
+[[ "$got" == "$want" ]] && ok || no "got:  $got"$'\n'"want: $want"
+
+CASE="has-work.sh: an app with a dev deploy has promotion work, naming the deploy workflow"
+fresh; ( cd "$FIXTURES/vercel-dev" && run "$TEMPLATES/has-work.sh" promote > /dev/null )
+got="$(tr '\n' ' ' < "$T/out")"
+[[ "$got" == "work=true deploy_workflow=Deploy to dev " && ! -s "$T/summary" ]] && ok || no "$got"
+
+CASE="has-work.sh refuses a workflow it does not know"
+fresh; out="$( cd "$FIXTURES/neither" && run "$TEMPLATES/has-work.sh" agent-docs )"; rc=$?
+[[ $rc == 2 && "$out" == usage:* && ! -s "$T/out" ]] && ok || no "$rc $out"
 
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "$RUNNER_DIR/called" "${TESTED[@]}" <<'PY'

@@ -74,7 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-preview.sh?ref=$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-preview.sh?ref=refs/heads/$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/vercel-preview.sh"
 
       # No checkout: vercel pull reads the project from Vercel by its IDs. It refuses without the
@@ -172,7 +172,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-preview.sh?ref=$BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/vercel-preview.sh?ref=refs/heads/$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/vercel-preview.sh"
 
       - name: Deploy the preview
