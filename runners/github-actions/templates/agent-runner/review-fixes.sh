@@ -15,10 +15,8 @@
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
 # read again from GitHub's API into a new folder, so the reviewer cannot change it either.
-# The new head and the fixes it counts come from GitHub's API (the branch's ref, then holds.py
-# fix-lines), never the checkout's git, which the first reviewer could change. Only the checkout
-# the second reviewer works in is still fetched through that git: the reset to the API's head
-# fails when the fetch did not bring that commit, and then no second review starts.
+# The new head and the fixes it counts come from GitHub's API; the tree the second reviewer
+# works in is still reset through the checkout's git, which the first reviewer could change.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-review.

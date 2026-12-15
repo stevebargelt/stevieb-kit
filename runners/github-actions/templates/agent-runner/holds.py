@@ -48,7 +48,8 @@ must wait for the owner, or nothing when none applies:
       review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
       review run on the new head before anything merges. Read from GitHub's API (compare,
       then each commit), never the checkout's git, which a reviewer can rewrite; a read that
-      fails, or a compare GitHub cuts short, exits non-zero.
+      fails, a compare GitHub cuts short, or a commit with more files than GitHub lists (3000),
+      exits non-zero.
 
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.
@@ -587,6 +588,9 @@ def staged_workflow(args):
 NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\.(md|snap)$")
 
 
+GITHUB_COMMIT_FILES_LIMIT = 3000
+
+
 def gh_lines(*args):
     return subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=True).stdout.splitlines()
 
@@ -606,8 +610,11 @@ def fix_lines(args):
     n, sha = 0, to
     while sha in parents:
         if len(parents[sha]) == 1:
-            for line in gh_lines(f"repos/{args.repo}/commits/{sha}", "--paginate", "--jq",
-                                 '.files[]? | "\\(.additions)\\t\\(.deletions)\\t\\(.filename)"'):
+            files = gh_lines(f"repos/{args.repo}/commits/{sha}", "--paginate", "--jq",
+                             '.files[]? | "\\(.additions)\\t\\(.deletions)\\t\\(.filename)"')
+            if len(files) >= GITHUB_COMMIT_FILES_LIMIT:
+                sys.exit(f"fix-lines: GitHub lists at most {GITHUB_COMMIT_FILES_LIMIT} files of a commit, and {sha} has {len(files)}")
+            for line in files:
                 parts = line.split("\t", 2)
                 if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and not NOT_CODE.search(parts[2]):
                     n += int(parts[0]) + int(parts[1])

@@ -308,6 +308,14 @@ fooled=$(cd "$R" && git diff --numstat "$start" "$head" | wc -l | tr -d ' ')
 n=$(cd "$R" && PATH="$T/api:$PATH" GH_ORIGIN="$T/fix-origin.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$head")
 [[ "$fooled" == 1 && "$n" == 60 ]] && ok || no "the checkout's git saw $fooled changed files; fix-lines: '$n'"
 
+CASE="fix-lines fails, printing no count, when a commit has more files than GitHub lists (3000), however few the code lines it can see"
+P="$T/padded"; git init -q "$P"; (cd "$P" && printf 'a\n' > a.ts && git add . && git commit -qm base)
+pstart=$(git -C "$P" rev-parse HEAD)
+(cd "$P" && mkdir pad && (cd pad && seq 1 3000 | xargs touch) && seq 1 60 > src.ts && git add . && git commit -qm padded)
+git clone -q --bare "$P" "$T/padded.git"
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$T/padded.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)" 2>"$T/padded.err"); rc=$?
+[[ $rc != 0 && -z "$n" ]] && grep -q "at most 3000 files" "$T/padded.err" && ok || no "exit $rc, printed '$n', $(cat "$T/padded.err")"
+
 CASE="fix-lines fails, printing no count, when GitHub cannot serve the commits"
 n=$(cd "$R" && PATH="$T/api:$PATH" GH_ORIGIN="$T/fix-origin.git" COMMITS_FAIL=1 python3 "$HOLDS" fix-lines --repo o/r "$start" "$head" 2>/dev/null); rc=$?
 [[ $rc != 0 && -z "$n" ]] && ok || no "exit $rc, printed '$n'"
