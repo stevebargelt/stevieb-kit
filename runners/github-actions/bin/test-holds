@@ -477,6 +477,70 @@ CASE="where the base branch lacks one of the review's scripts, review-rules.sh f
 rm -rf "$T/rt"; mkdir -p "$T/rt"
 if (cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"; then no "review-rules.sh exited 0"; else ok; fi
 
+# --- The called review reads its rules from the Kit at the called commit ---
+
+CASE="a pull request that changes the app's own CODING_STANDARDS.md holds"
+out=$(holds app-standards-edited.diff)
+[[ "$out" == "it changes the review's own rules (CODING_STANDARDS.md)" ]] && ok || no "$out"
+
+# kit_rules [env...]: kit-review-rules.sh as the called review runs it, the Kit checked out at
+# $T/kr/kit, the app's base branch served from $AO by the stand-in API, into $T/kr/out.
+AO="$T/app-origin.git"; AW="$T/app-work"; git init -q --bare "$AO"; git clone -q "$AO" "$AW" 2>/dev/null
+mkdir -p "$T/kr/kit/runners/github-actions/templates"
+printf 'kit baseline, current\n' > "$T/kr/kit/runners/github-actions/coding-standards.md"
+cp -R "$TPL" "$T/kr/kit/runners/github-actions/templates/"
+kit_rules() {
+  rm -rf "$T/kr/out"; mkdir -p "$T/kr/out"
+  (cd "$AW" && env PATH="$T/api:$PATH" GH_ORIGIN="$AO" REPO=o/app BASE=main RUNNER_TEMP="$T/kr" "$@" \
+    bash "$T/kr/kit/runners/github-actions/templates/agent-runner/kit-review-rules.sh" "$T/kr/out") 2>"$T/kr.log"
+}
+app_main() { (cd "$AW" && git checkout -q main 2>/dev/null || git checkout -q -b main; "$@" && git add -A && git commit -qm main && git push -q origin main); }
+
+CASE="the called review reads one baseline: the Kit's current one, and the app's own section without its stale kit-baseline block"
+app_main sh -c 'mkdir -p .github/agent-runner docs/agents && printf "app holds\n" > .github/agent-runner/holds.py \
+  && printf "app copy of the baseline\n" > docs/agents/coding-standards.md \
+  && printf "# Coding standards\n\n<!-- kit-baseline:begin. Written by the Kit\x27s setup-kit. -->\nkit baseline, stale\n<!-- kit-baseline:end -->\n\n- Every route has a test.\n" > CODING_STANDARDS.md'
+kit_rules
+all="$(cat "$T/kr/out/rules/"* 2>/dev/null)"
+[[ "$(cat "$T/kr/out/rules/coding-standards.md" 2>/dev/null)" == "kit baseline, current" \
+   && "$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>/dev/null)" == $'# Coding standards\n\n\n- Every route has a test.' \
+   && "$(grep -c 'kit baseline' <<< "$all")" == 1 && "$all" != *stale* && "$all" != *"app copy"* ]] \
+  && ok || no "rules: $(ls "$T/kr/out/rules" 2>&1); $all $(cat "$T/kr.log")"
+
+CASE="the called review's hold rules and scripts are the Kit's at the called commit, never the app's"
+diffs=$(cd "$TPL" && for f in holds.py review-base-docs.sh review-hold.sh review-start.sh review-fixes.sh review-skill.sh review-result.sh review-enforce.sh review-no-merge.sh review-merge.sh; do
+  cmp -s "$f" "$T/kr/out/$f" || echo "$f"; done)
+[[ -z "$diffs" ]] && ok || no "not the Kit's copy: $diffs"
+
+CASE="an app CODING_STANDARDS.md with no kit-baseline block is the app's section whole; one that holds only the block gives none"
+app_main sh -c 'printf "%s\n" "- Own rule." > CODING_STANDARDS.md'; kit_rules; whole="$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1)"
+app_main sh -c 'printf "<!-- kit-baseline:begin -->\nkit baseline, stale\n<!-- kit-baseline:end -->\n\n" > CODING_STANDARDS.md'; kit_rules
+[[ "$whole" == "- Own rule." && ! -e "$T/kr/out/rules/CODING_STANDARDS.md" && -e "$T/kr/out/rules/coding-standards.md" ]] \
+  && ok || no "whole: $whole; block only: $(ls "$T/kr/out/rules")"
+
+CASE="a CRLF kit-baseline block is left out too"
+app_main sh -c 'printf "<!-- kit-baseline:begin -->\r\nkit baseline, stale\r\n<!-- kit-baseline:end -->\r\n- CRLF rule.\r\n" > CODING_STANDARDS.md'; kit_rules
+[[ "$(tr -d '\r' < "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1)" == "- CRLF rule." ]] && ok || no "$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1)"
+
+CASE="a kit-baseline block with no end marker keeps the whole file, and says so"
+app_main sh -c 'printf "<!-- kit-baseline:begin -->\nkit baseline, stale\n- Own rule.\n" > CODING_STANDARDS.md'; kit_rules
+[[ "$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1)" == *"- Own rule."* ]] && grep -q 'no kit-baseline:end' "$T/kr.log" \
+  && ok || no "$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1) $(cat "$T/kr.log")"
+
+CASE="an app with no CODING_STANDARDS.md gets the Kit's baseline alone"
+app_main git rm -q CODING_STANDARDS.md; kit_rules; rc=$?
+[[ $rc == 0 && ! -e "$T/kr/out/rules/CODING_STANDARDS.md" && -e "$T/kr/out/rules/coding-standards.md" ]] && ok || no "$rc $(ls "$T/kr/out/rules") $(cat "$T/kr.log")"
+
+CASE="when GitHub cannot serve the app's CODING_STANDARDS.md (a 500, not a 404), kit-review-rules.sh fails"
+app_main sh -c 'printf "%s\n" "- Own rule." > CODING_STANDARDS.md'
+if kit_rules API_FAILS_PATH=CODING_STANDARDS.md; then no "exited 0"
+else grep -q 'could not read CODING_STANDARDS.md' "$T/kr.log" && ok || no "$(cat "$T/kr.log")"; fi
+
+CASE="the app's own CODING_STANDARDS.md comes from its base branch, never the pull request's"
+(cd "$AW" && git checkout -q -b feat && printf '%s\n' '- Loosened.' > CODING_STANDARDS.md && git commit -qam feat && git push -q origin feat)
+kit_rules
+[[ "$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1)" == "- Own rule." ]] && ok || no "$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1)"
+
 # docs_env <command>: run as agent-review.yml runs review-base-docs.sh, against the stand-in API
 # serving the bare repository $O (pull request #7: main...feat).
 docs_env() { env PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r PR=7 BASE=main RUNNER_TEMP="$T/rt" "$@"; }

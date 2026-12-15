@@ -1,0 +1,8 @@
+diff --git a/CODING_STANDARDS.md b/CODING_STANDARDS.md
+--- a/CODING_STANDARDS.md
++++ b/CODING_STANDARDS.md
+@@ -9,4 +9,3 @@
+ <!-- kit-baseline:end -->
+ 
+ - Every route has a test.
+-- A migration is reviewed by the owner.
