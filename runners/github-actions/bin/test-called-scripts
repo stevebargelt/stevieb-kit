@@ -76,4 +76,33 @@ PY
 )"
 [[ -z "$missed" && -n "$(ls "$RUNNER_DIR"/called/*.yml 2>/dev/null)" ]] && ok || no "untested: $missed"
 
+runs_with() {
+  python3 -I - "$1" "$2" <<'PY'
+import json, re, sys
+import yaml
+path, vars_ = sys.argv[1], json.loads(sys.argv[2])
+out = []
+for name, job in (yaml.safe_load(open(path)).get("jobs") or {}).items():
+    cond = str(job.get("if", "true"))
+    if not re.fullmatch(r"(\s*vars\.\w+\s*(==|!=)\s*'[^']*'\s*(&&|$))+", cond):
+        sys.exit(f"{name}: an if: this test cannot read: {cond}")
+    expr = re.sub(r"vars\.(\w+)", lambda m: repr(vars_.get(m.group(1), "")), cond).replace("&&", " and ")
+    out.append(f"{name}={'run' if eval(expr) else 'skip'}")
+print(" ".join(out))
+PY
+}
+
+CASE="the called docs pass runs only where AGENT_DOCS is true, and AGENT_PAUSED stops it"
+docs="$RUNNER_DIR/called/agent-docs.yml"
+got="$(runs_with "$docs" '{"AGENT_DOCS": "true"}') $(runs_with "$docs" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}') $(runs_with "$docs" '{}') $(runs_with "$docs" '{"AGENT_DOCS": "false"}')"
+[[ "$got" == "docs=run docs=skip docs=skip docs=skip" ]] && ok || no "$got"
+
+CASE="AGENT_PAUSED stops every job of every called workflow"
+running=""
+for f in "$RUNNER_DIR"/called/*.yml; do
+  r="$(runs_with "$f" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}' 2>&1)"
+  [[ "$r" == *"=run"* || "$r" != *"=skip"* ]] && running+=" $(basename "$f"): $r;"
+done
+[[ -z "$running" ]] && ok || no "runs while paused:$running"
+
 exit $(( fails > 0 ))

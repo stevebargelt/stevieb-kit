@@ -207,6 +207,8 @@ REFUSED = [
     ("claude-args", "--system-prompt beside the allowed --append-system-prompt", claude(claude_args="--system-prompt x")),
     ("with-path", "upload-artifact from the Kit under runner.temp",
      with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/kit/x"}})),
+    ("with-path", "upload-artifact of a runner.temp file other than the encrypted transcript",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/claude-login/token"}})),
     ("with-path", "upload-artifact climbing out of runner.temp",
      with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/../x"}})),
     ("with-path", "a runner.temp path on cache/restore, not upload-artifact",
