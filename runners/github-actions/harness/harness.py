@@ -139,7 +139,12 @@ def journey_build(timeout):
     issue = int(sh("gh", "issue", "create", "-R", repo(), "--title", f"harness {run_id()}: append ok",
                    "--body", "Append one line `ok` to the end of file.txt.").rsplit("/", 1)[1])
     sh("gh", "issue", "edit", str(issue), "-R", repo(), "--add-label", "ready-for-agent")
-    pr = wait_for(lambda: agent_pr_for(paged(f"repos/{repo()}/pulls?state=all&per_page=100"), issue), timeout)
+    def probe():
+        labels = [l["name"] for l in api(f"repos/{repo()}/issues/{issue}")["labels"]]
+        assert "ready-for-human" not in labels, f"build: issue #{issue} went to ready-for-human"
+        return agent_pr_for(paged(f"repos/{repo()}/pulls?state=all&per_page=100"), issue)
+
+    pr = wait_for(probe, timeout)
     print(f"build: issue #{issue} -> PR #{pr['number']}")
     return issue, pr["number"]
 
