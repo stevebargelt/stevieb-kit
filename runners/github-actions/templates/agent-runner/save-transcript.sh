@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+[[ "${SCRUB:-}" != failure ]] || { echo "::error::The Claude token could not be taken out of the transcript, so the transcript is not saved"; exit 1; }
 [[ -f "${EXECUTION_FILE:-}" ]] || { echo "no transcript"; exit 0; }
 [[ -n "${KEY:-}" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
 case "$RUNNER_OS-$RUNNER_ARCH" in

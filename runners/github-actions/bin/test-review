@@ -269,6 +269,17 @@ for how in tag url replace; do
   undo
 done
 
+CASE="a base whose review scripts are older than this workflow fails the merge job's read, naming the script it lacks, and the read after the reviews is the same check"
+(cd "$W2" && git checkout -q -b old "$main2" && git rm -q .github/agent-runner/review-merge.sh \
+  && sed -i.bak 's/ review-merge\.sh;/;/' .github/agent-runner/review-rules.sh && rm .github/agent-runner/review-rules.sh.bak \
+  && git commit -qam old && git push -q origin old && git checkout -q feat)
+fresh; rc=0; (cd "$W2" && jobenv GH_ORIGIN="$O2" BASE=old bash "$T/read-again.sh") >"$T/stdout" 2>&1 || rc=$?
+(( rc != 0 )) && grep -qx 'missing=review-merge.sh' "$T/out" && ! grep -q '^dir=' "$T/out" \
+  && grep -qF "::error::the review's scripts on old are older than this workflow (they have no review-merge.sh): install the runner again" "$T/stdout" \
+  && grep -qF 'MISSING: ${{ steps.scripts-after.outputs.missing }}' <(awk '/^      - id: held$/ {on=1; next} on && /^      - / {exit} on' "$Y") \
+  && [[ "$(block scripts | grep -E '^ *(for s in|\[\[ -f|done$)')" == "$(block scripts-after | grep -E '^ *(for s in|\[\[ -f|done$)')" ]] \
+  && ok || no "rc=$rc; $(cat "$T/out" "$T/stdout")"
+
 # review-base-docs.sh (the base's instruction files) still reads through git; its header says so,
 # and #203 tracks it. A diff GitHub cannot serve holds (bin/test-holds).
 CASE="no review script but review-base-docs.sh reads a base file through the checkout's git (git show or cat-file of the base branch)"
@@ -381,6 +392,13 @@ rc=0; env_run hold-out "$PATH_BEFORE" "$T/env-hold.py" PATH_BEFORE="$PATH_BEFORE
   && grep -qF "Why: the review's scripts could not be read again from main after the reviews, so its holds could not run." "$T/calls" \
   && grep -qx 'commented=true' "$T/hold-out" && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" "$T/hold-out" 2>/dev/null)"
 
+CASE="when the base's review scripts are older than this workflow, the hold says so on the pull request: install the runner again"
+rm -f "$T/calls"
+rc=0; env_run hold-out "$PATH_BEFORE" "$T/env-hold.py" PATH_BEFORE="$PATH_BEFORE" RUN_URL=https://run SCRIPTS_AFTER=failure MISSING=review-merge.sh FIRST=same SECOND=same > "$T/hold.log" 2>&1 || rc=$?
+(( rc == 1 )) && grep -q 'system gh pr edit 7 --add-label needs-owner' "$T/calls" && grep -q 'system gh pr merge 7 --disable-auto' "$T/calls" \
+  && grep -qF "Why: the review's scripts on main are older than this workflow (they have no review-merge.sh): install the runner again." "$T/calls" \
+  && grep -qx 'commented=true' "$T/hold-out" && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" "$T/hold-out" 2>/dev/null)"
+
 CASE="when the hold cannot post its comment, or does not run, a step after it fails the run saying so"
 mkdir -p "$T/ghfail"; printf '#!/bin/sh\nexit 1\n' > "$T/ghfail/gh"; chmod +x "$T/ghfail/gh"
 rc=0; env_run hold-out "$T/ghfail:/usr/bin:/bin" "$T/env-hold.py" PATH_BEFORE="$T/ghfail:/usr/bin:/bin" RUN_URL=https://run SCRIPTS_AFTER=failure FIRST=same SECOND=same > "$T/hold.log" 2>&1 || rc=$?
@@ -467,7 +485,7 @@ for name, expr in outs.items():
         bad.append(f"{name}: {expr} names no step of the review job"); continue
     if m.group(3):
         step = json.dumps(steps[m.group(1)])
-        scripts = "".join((tpl / s).read_text() for s in set(re.findall(r"(review-[a-z-]+\.sh)", step)) if (tpl / s).exists())
+        scripts = "".join((tpl / s).read_text() for s in set(re.findall(r"((?:review-[a-z-]+|agent-ran)\.sh)", step)) if (tpl / s).exists())
         if not re.search(rf"(^|[^\w-]){re.escape(m.group(3))}=", step.replace("\\n", "\n") + scripts, re.M):
             bad.append(f"{name}: step {m.group(1)} never writes {m.group(3)}")
 print("\n".join(bad))
@@ -554,6 +572,14 @@ mstep "Hold when the merge job could not get ready" && rc=0 || rc=$?
   && grep -q "could not check out the pull request, set up Terraform or read the review's scripts from main" "$T/gh.log" \
   && ! grep -q -- '--auto --squash' "$T/gh.log" \
   && ok || no "if: $ready_if; rc: $rc; $(cat "$T/gh.log")"
+
+CASE="when the base's review scripts are older than this workflow, the merge job's hold says so on the pull request: install the runner again"
+: > "$T/gh.log"; : > "$T/merge.out"
+: > "$T/merge.log"; mstep "Hold when the merge job could not get ready" MISSING=review-merge.sh && rc=0 || rc=$?
+(( rc != 0 )) && grep -q '^gh pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+  && grep -qF "::error title=Held::the review's scripts on main are older than this workflow (they have no review-merge.sh): install the runner again" "$T/merge.log" \
+  && grep -qF 'MISSING: ${{ steps.scripts.outputs.missing }}' <(jq -r '.merge.steps[] | select(.name == "Hold when the merge job could not get ready") | .env | to_entries[] | "\(.key): \(.value)"' <<<"$jobs") \
+  && ok || no "rc: $rc; $(cat "$T/gh.log")"
 
 REVIEWS_LATER=${REVIEWS_OK//2026-12-10T10:20:00Z/2099-01-01T00:00:00Z}
 cat > "$T/payload" <<'PAYLOAD'
