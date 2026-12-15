@@ -98,7 +98,7 @@ else echo "FAIL  the Kit's .github/agent-runner/automerge-rule.sh is missing or 
 # (review-hold.sh) run the base branch's copy of that path, never the pull request's own.
 HOLD="$RUNNER_DIR/templates/agent-runner/review-hold.sh"
 if grep -q 'install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"' "$RUNNER_DIR/bin/install-agent-action" \
-  && grep -qF 'git show "refs/remotes/origin/$BASE:.github/agent-runner/automerge-rule.sh" > "$rule"' "$HOLD" \
+  && grep -qF 'gh_file "$BASE" .github/agent-runner/automerge-rule.sh "$rule"' "$HOLD" \
   && grep -qF 'decided=$(bash "$rule")' "$HOLD" \
   && ! grep -q 'bash .github/agent-runner/automerge-rule.sh' "$HOLD" "$RUNNER_DIR/templates/agent-runner/agent-review.yml"; then
   echo "ok    the installer copies the rule, and agent-review's hold rules run the base branch's copy"
