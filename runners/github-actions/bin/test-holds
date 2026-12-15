@@ -477,14 +477,10 @@ CASE="where the base branch lacks one of the review's scripts, review-rules.sh f
 rm -rf "$T/rt"; mkdir -p "$T/rt"
 if (cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"; then no "review-rules.sh exited 0"; else ok; fi
 
-# --- The called review reads its rules from the Kit at the called commit ---
-
 CASE="a pull request that changes the app's own CODING_STANDARDS.md holds"
 out=$(holds app-standards-edited.diff)
 [[ "$out" == "it changes the review's own rules (CODING_STANDARDS.md)" ]] && ok || no "$out"
 
-# kit_rules [env...]: kit-review-rules.sh as the called review runs it, the Kit checked out at
-# $T/kr/kit, the app's base branch served from $AO by the stand-in API, into $T/kr/out.
 AO="$T/app-origin.git"; AW="$T/app-work"; git init -q --bare "$AO"; git clone -q "$AO" "$AW" 2>/dev/null
 mkdir -p "$T/kr/kit/runners/github-actions/templates"
 printf 'kit baseline, current\n' > "$T/kr/kit/runners/github-actions/coding-standards.md"
@@ -508,9 +504,10 @@ all="$(cat "$T/kr/out/rules/"* 2>/dev/null)"
   && ok || no "rules: $(ls "$T/kr/out/rules" 2>&1); $all $(cat "$T/kr.log")"
 
 CASE="the called review's hold rules and scripts are the Kit's at the called commit, never the app's"
-diffs=$(cd "$TPL" && for f in holds.py review-base-docs.sh review-hold.sh review-start.sh review-fixes.sh review-skill.sh review-result.sh review-enforce.sh review-no-merge.sh review-merge.sh; do
+copied_review=$(sed -nE 's/^for s in (review-[^;]*); do$/\1/p' "$TPL/review-rules.sh")
+diffs=$(cd "$TPL" && for f in holds.py $copied_review $(ls review-*.sh | grep -vx review-rules.sh); do
   cmp -s "$f" "$T/kr/out/$f" || echo "$f"; done)
-[[ -z "$diffs" ]] && ok || no "not the Kit's copy: $diffs"
+[[ -n "$copied_review" && -z "$diffs" && ! -e "$T/kr/out/review-rules.sh" ]] && ok || no "not the Kit's copy: $diffs"
 
 CASE="an app CODING_STANDARDS.md with no kit-baseline block is the app's section whole; one that holds only the block gives none"
 app_main sh -c 'printf "%s\n" "- Own rule." > CODING_STANDARDS.md'; kit_rules; whole="$(cat "$T/kr/out/rules/CODING_STANDARDS.md" 2>&1)"
