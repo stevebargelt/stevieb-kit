@@ -11,6 +11,7 @@ set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 HOLDS="$RUNNER_DIR/templates/agent-runner/holds.py"
 REVIEW="$RUNNER_DIR/templates/agent-runner/agent-review.yml"
 # The review's scripts, each run directly as agent-review.yml runs the base branch's copy.
@@ -69,7 +70,7 @@ holds() {
   local diff="$1"; shift
   rm -rf "$T/plans"; mkdir -p "$T/plans"
   for p in "$@"; do cp "$FIX/$p" "$T/plans/infra.json"; done
-  python3 "$HOLDS" check --diff "$FIX/$diff" --plans "$T/plans" 2>&1
+  python3 "$HOLDS" check --diff "$FIX/$diff" --plans "$T/plans" --base main 2>&1
 }
 
 # --- Staged workflows: a policy check stands in for the owner's read (the Kit's issue #139) ---
@@ -131,27 +132,30 @@ CASE="a change to the publishing of called workflows, or to the checks on their 
 missed=""
 for p in runners/github-actions/bin/publish-called runners/github-actions/bin/check-called \
          runners/github-actions/bin/test-publish-called runners/github-actions/bin/test-check-called \
+         runners/github-actions/bin/test-called-grammar runners/github-actions/bin/test-install-workflows \
          .github/workflows/kit-publish-called.yml .github/staged-workflows/kit-publish-called.yml \
          runners/github-actions/templates/agent-runner/holds.py runners/github-actions/test/called/good/called/agent-docs.yml \
          runners/github-actions/called/.gitkeep runners/github-actions/callers/agent-docs.yml \
          runners/github-actions/bin/test-install-dry-run; do
   printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+b\n' "$p" "$p" "$p" "$p" > "$T/rule.diff"
-  got=$(python3 "$HOLDS" check --diff "$T/rule.diff" --plans "$T" 2>&1)
+  got=$(python3 "$HOLDS" check --diff "$T/rule.diff" --plans "$T" --base main 2>&1)
   [[ "$got" == "it changes the review's own rules ($p)" ]] || missed+=" [$p: $got]"
 done
 [[ -z "$missed" ]] && ok || no "not held:$missed"
 
 # called <name of a case> <edit to the source, run in its folder (perl, not sed: BSD sed reads no \n)> [no-published]: holds.py check
-# on a diff that changes the Kit's runners/github-actions/called/agent-docs.yml, in a checkout
-# at $T/<name> whose published copy is the good fixture's, as the review runs it.
+# on a diff that changes the Kit's runners/github-actions/called/agent-docs.yml, in a git checkout
+# at $T/<name> whose branch `base` (the default branch) publishes the good fixture's copy, as the
+# review runs it.
 called() {
   local r="$T/$1" src=runners/github-actions/called/agent-docs.yml
-  mkdir -p "$r/runners/github-actions/called" "$r/.github/workflows"
+  rm -rf "$r"; mkdir -p "$r/runners/github-actions/called" "$r/.github/workflows"
   cp "$RUNNER_DIR/test/called/good/called/agent-docs.yml" "$r/$src"
   [[ "${3:-}" == no-published ]] || cp "$r/$src" "$r/.github/workflows/called-agent-docs.yml"
+  git -C "$r" init -q && git -C "$r" add -A && git -C "$r" commit -qm base && git -C "$r" branch -q base
   ( cd "$r/runners/github-actions/called" && eval "$2" )
   printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+b\n' "$src" "$src" "$src" "$src" > "$T/$1.diff"
-  python3 "$HOLDS" check --diff "$T/$1.diff" --plans "$T" --root "$r" 2>&1
+  python3 "$HOLDS" check --diff "$T/$1.diff" --plans "$T" --root "$r" --base "${BASE_REF:-base}" 2>&1
 }
 SRC_RULE="it changes the review's own rules (runners/github-actions/called/agent-docs.yml)"
 
@@ -159,17 +163,26 @@ CASE="a called workflow's source the same as its published copy holds only as a 
 out=$(called same ":")
 [[ "$out" == "$SRC_RULE" ]] && ok || no "$out"
 
-CASE="a called workflow's source is judged like a staged workflow against its published copy, naming the rule"
+CASE="a called workflow's source is judged against the default branch's published copy, naming the rule"
 missed=""
 while IFS='|' read -r edit want; do
   out=$(called judged "$edit"); [[ "$out" == "$want"$'\n'"$SRC_RULE" ]] || missed+=" [$want: $out]"
 done <<'CASES'
 perl -pi -e 's#ISSUE: .*#ISSUE: \$\{\{ secrets.WORKFLOW_INSTALL_TOKEN }}#' agent-docs.yml|it references a new secret (called/agent-docs.yml: WORKFLOW_INSTALL_TOKEN)
-perl -pi -e 's#^permissions: \{\}#permissions: write-all#' agent-docs.yml|it widens the workflow's permissions (called/agent-docs.yml: actions: write, attestations: write, checks: write, contents: write, deployments: write, discussions: write, id-token: write, issues: write, models: write, packages: write, pages: write, pull-requests: write, repository-projects: write, security-events: write, statuses: write)
-perl -pi -e 's#^  workflow_call:#  workflow_call:\n  push:#' agent-docs.yml|it adds a trigger to a called workflow (called/agent-docs.yml: push)
-perl -pi -e 's#^  workflow_call:#  workflow_call:\n  pull_request_target:#' agent-docs.yml|it adds a trigger that runs with secrets on others' input (called/agent-docs.yml: pull_request_target)
+perl -pi -e 's#^  pull-requests: read#  pull-requests: write#' agent-docs.yml|it widens the workflow's permissions (called/agent-docs.yml: pull-requests: write)
+perl -pi -e 's#^on:#on:\n  push:#' agent-docs.yml|it adds a trigger to a called workflow (called/agent-docs.yml: push)
+perl -pi -e 's#^on:#on:\n  pull_request_target:#' agent-docs.yml|it adds a trigger that runs with secrets on others' input (called/agent-docs.yml: pull_request_target)
+printf '  extra:\n    runs-on: ubuntu-latest\n    steps: []\n' >> agent-docs.yml|it adds a job to a called workflow (called/agent-docs.yml: extra)
 CASES
 [[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="the published copy is read from the default branch, not the checkout: a checkout's copy edited to match still holds"
+out=$(called checkout "perl -pi -e 's#^  pull-requests: read#  pull-requests: write#' agent-docs.yml && cp agent-docs.yml ../../../.github/workflows/called-agent-docs.yml")
+[[ "$out" == "it widens the workflow's permissions (called/agent-docs.yml: pull-requests: write)"$'\n'"$SRC_RULE" ]] && ok || no "$out"
+
+CASE="a default branch git cannot read holds: the policy could not decide"
+out=$(BASE_REF=nope called nobase ":")
+[[ "$out" == "the default branch (nope) could not be read, so the called workflows' policy could not decide"$'\n'"$SRC_RULE" ]] && ok || no "$out"
 
 CASE="a new called workflow's source with no published copy holds"
 out=$(called new ":" no-published)
@@ -178,6 +191,22 @@ out=$(called new ":" no-published)
 CASE="a called workflow's source that is a symlink holds"
 out=$(called link "mv agent-docs.yml ../x.yml && ln -s ../x.yml agent-docs.yml")
 [[ "$out" == "its called workflow's source is a symlink (called/agent-docs.yml)"$'\n'"$SRC_RULE" ]] && ok || no "$out"
+
+CASE="holds.py called (Kit CI's check) prints the hold for what the checkout changes against the default branch, and no hold otherwise"
+r="$T/judged-ci"; called judged-ci ":" >/dev/null
+same=$(python3 "$HOLDS" called --base base --root "$r" 2>&1); rc1=$?
+perl -pi -e 's#ISSUE: .*#ISSUE: \$\{\{ secrets.WORKFLOW_INSTALL_TOKEN }}#' "$r/runners/github-actions/called/agent-docs.yml"
+git -C "$r" commit -qam "a pull request's change"
+held=$(python3 "$HOLDS" called --base base --root "$r" 2>&1); rc2=$?
+if (( rc1 == 0 && rc2 == 0 )) && [[ "$same" == "no hold: 0 called workflow sources changed against base" \
+   && "$held" == "it references a new secret (called/agent-docs.yml: WORKFLOW_INSTALL_TOKEN)" ]]; then ok
+else no "exit $rc1: $same / exit $rc2: $held"; fi
+
+CASE="the review passes the default branch to holds.py check, and Kit CI runs holds.py called against it"
+hold_call=$(grep -c 'holds.py" check --diff "$RUNNER_TEMP/pr.diff" --plans "$RUNNER_TEMP/plans" --base "refs/remotes/origin/$BASE"' "$RUNNER_DIR/templates/agent-runner/review-hold.sh")
+ci=$(cat "$KIT_DIR/.github/staged-workflows/ci.yml" 2>/dev/null || cat "$KIT_DIR/.github/workflows/ci.yml")
+if [[ "$hold_call" == 1 && "$ci" == *'holds.py called --base HEAD^1'* ]]; then ok
+else no "review-hold.sh calls with --base: $hold_call; ci.yml runs holds.py called: $(grep -c 'holds.py called' <<<"$ci")"; fi
 
 CASE="the policy fails any agent workflow, however harmless the change"
 out=$(policy workflow-installed.yml agent-review.yml)
@@ -320,7 +349,7 @@ out=$(holds code-change.diff plan-replace-bucket.json)
 
 CASE="a Terraform root whose plan could not run holds"
 rm -rf "$T/plans"; mkdir -p "$T/plans"; : > "$T/plans/infra.failed"
-out=$(python3 "$HOLDS" check --diff "$FIX/code-change.diff" --plans "$T/plans" 2>&1)
+out=$(python3 "$HOLDS" check --diff "$FIX/code-change.diff" --plans "$T/plans" --base main 2>&1)
 [[ "$out" == "its Terraform plan for infra could not run, so nothing showed what it changes" ]] && ok || no "$out"
 
 # --- Migrations: held only when destructive ---
