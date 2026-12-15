@@ -11,7 +11,8 @@
 # sha on the default branch (main) and on the run's ref (WF_HERE), the pull request's files
 # (PR_FILES), its mergeability (MERGEABLE), its comments (COMMENTS), its head branch (HEAD_REF, from
 # a fork when HEAD_FORK=true), that branch's activity (ACTIVITY, or one PUSHED_AT of type PUSH_TYPE), and whether a dispatch works
-# (DISPATCH_EXIT). It logs every call, and the body of every comment, to $T/gh.log.
+# (DISPATCH_EXIT), a request read by its API URL (REQUEST_JSON) and its author's permission
+# (PERMISSION). It logs every call, and the body of every comment, to $T/gh.log.
 # Run by test-install-dry-run, which CI runs, after the golden files are checked.
 
 set -uo pipefail
@@ -29,6 +30,8 @@ echo "gh $*" >> "$GH_LOG"
 case "$1 $2" in
   "api repos/"*"/contents/"*)
     case "$2" in *"?ref=main") echo "${WF_MAIN:-aaa}" ;; *) echo "${WF_HERE:-aaa}" ;; esac ;;
+  "api repos/"*"/collaborators/"*) [[ -n "${PERMISSION:-}" ]] || exit 1; jq -n --arg p "$PERMISSION" '{permission: $p}' | jq -r "${*: -1}" ;;
+  "api repos/"*"/issues/comments/"*|"api repos/"*"/pulls/comments/"*|"api repos/"*"/reviews/"*) printf '%s\n' "${REQUEST_JSON:-}" ;;
   "api repos/"*"/comments") printf '%s\n' "${COMMENTS:-}" ;;
   "api repos/"*"/activity"*)
     filter=${*: -1}
@@ -40,7 +43,7 @@ case "$1 $2" in
       *headRefName*)
         [[ -n "${HEAD_REF:-}" ]] || exit 1
         jq -n --arg h "$HEAD_REF" --argjson f "${HEAD_FORK:-false}" '{headRefName: $h, isCrossRepository: $f}' | jq -r "${*: -1}" ;; *files*) printf '%s\n' "${PR_FILES:-}" ;; *mergeable*) echo "${MERGEABLE:-MERGEABLE}" ;; esac ;;
-  "workflow run") exit "${DISPATCH_EXIT:-0}" ;;
+  "workflow run") echo "$*" >> "$GH_LOG.dispatch"; exit "${DISPATCH_EXIT:-0}" ;;
   "pr comment"|"issue comment")
     for ((i = 1; i <= $#; i++)); do
       [[ "${!i}" == --body-file ]] && { j=$((i + 1)); cat "${!j}" >> "$GH_LOG"; }
@@ -86,7 +89,9 @@ reset() {
   # The result checks run the default branch's scripts, read here after the agent runs.
   rm -rf "$T/after-agent"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/after-agent"
   export REPO=o/r DEFAULT_BRANCH=main GITHUB_WORKFLOW_SHA=f00 EXECUTION_FILE=""
-  unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY HEAD_REF HEAD_FORK PUSHED_AT PUSH_TYPE ACTIVITY
+  unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY HEAD_REF HEAD_FORK PUSHED_AT PUSH_TYPE ACTIVITY \
+    REQUEST_API ATTEMPT PERMISSION REQUEST_JSON REQUEST
+  rm -f "$GH_LOG.dispatch"
 }
 out() { sed -n "s/^$1=//p" "$T/output" | tail -1; }
 
@@ -265,6 +270,121 @@ runstep agent-mention.yml respond "Fail when Claude did not run"
 case="mention: a push time that is not a timestamp is not called moved"
 [[ $code -eq 1 ]] && ! grep -q 'after this request' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
+# A request dropped because the branch moved is run again on the new head, up to 3 attempts (Kit #138).
+api=https://api.github.com/repos/o/r/issues/comments/42
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: a request whose branch is pushed a second later is started again on the new head, once, and the job is green"
+[[ $code -eq 0 && $(wc -l < "$GH_LOG.dispatch") -eq 1 ]] &&
+  grep -qE "^workflow run agent-mention.yml --repo o/r --ref main -f number=9 -f request=$api -f attempt=2 -f since=[0-9T:-]+Z$" "$GH_LOG.dispatch" &&
+  ! grep -q '^gh issue comment' "$GH_LOG" && grep -q 'attempt 2 of 3' "$T/summary" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$GH_LOG.dispatch" "$T/out.log" 2>&1)"
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api ATTEMPT=2
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: the second attempt, moved again, starts the third"
+[[ $code -eq 0 ]] && grep -q -- '-f attempt=3 ' "$GH_LOG.dispatch" && ! grep -q '^gh issue comment' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api ATTEMPT=3
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: the third attempt, moved again, says on the pull request that the request was not run, links it, and is red"
+[[ $code -eq 1 && ! -e "$GH_LOG.dispatch" ]] && grep -q '^gh issue comment 9 ' "$GH_LOG" &&
+  grep -qF 'Claude did not answer this request (https://example.invalid/o/r/pull/9#issuecomment-42)' "$GH_LOG" &&
+  grep -qF 'It was tried 3 times, and each time the branch moved first, so it was not run.' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api ATTEMPT=junk
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: an attempt that is not a number is taken as the last"
+[[ $code -eq 1 && ! -e "$GH_LOG.dispatch" ]] && grep -qF 'so it was not run' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api DISPATCH_EXIT=1
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: a retry that cannot be started says ask again, and is red"
+[[ $code -eq 1 ]] && grep -qF 'Ask again: the next run sees the new head.' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:20:00Z REQUEST_API=$api
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: a push after the run started is not retried"
+[[ $code -eq 1 && ! -e "$GH_LOG.dispatch" ]] && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+case="mention: the failure step is given the request's API URL and the attempt, for a comment, a review or a retry"
+p=$(step agent-mention.yml respond "Fail when Claude did not run" env)
+[[ "$p" == *"github.event.comment.url || (github.event.review && format('{0}/repos/{1}/pulls/{2}/reviews/{3}', github.api_url, github.repository, github.event.pull_request.number, github.event.review.id)) || inputs.request }}"* &&
+   "$p" == *"inputs.attempt || '1' }}"* && "$p" == *"|| inputs.since }}"* && "$p" == *"|| steps.retry.outputs.url }}"* &&
+   "$p" == *"github.event.pull_request.number || inputs.number }}"* ]] \
+  && pass "$case" || fail "$case" "$p"
+
+# mention-retry.sh: the retry reads the request again and asks who made it.
+retry() {
+  export GH_TOKEN=x REPO=o/r NUMBER=9 ATTEMPT=2 GITHUB_API_URL=https://api.github.com
+  bash "$RUNNER_DIR/templates/agent-runner/mention-retry.sh" > "$T/retry.out" 2> "$T/retry.err"; code=$?
+}
+issue_req() { jq -n --arg b "$1" --arg u "$2" '{body: $b, user: {login: $u}, html_url: "https://example.invalid/o/r/pull/9#issuecomment-42", issue_url: "https://api.github.com/repos/o/r/issues/9"}'; }
+
+reset; REQUEST_JSON="$(issue_req '@claude fix the typo' owner)"; export REQUEST=$api REQUEST_JSON PERMISSION=admin; retry
+case="retry: a request read again from a writer becomes an agent-mode prompt on the new head, with its link"
+[[ $code -eq 0 ]] && grep -qx 'url=https://example.invalid/o/r/pull/9#issuecomment-42' "$T/retry.out" &&
+  grep -q '^prompt<<EOF_' "$T/retry.out" && grep -qF '`gh pr checkout 9`' "$T/retry.out" && grep -qx '@claude fix the typo' "$T/retry.out" &&
+  grep -qF 'attempt 2 of 3' "$T/retry.out" && grep -qF "gh api repos/o/r/issues/comments/42" "$GH_LOG" &&
+  grep -qF 'gh api repos/o/r/collaborators/owner/permission' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$T/retry.out" "$T/retry.err" "$GH_LOG")"
+
+reset; REQUEST_JSON="$(issue_req '@claude fix the typo' stranger)"; export REQUEST=$api REQUEST_JSON PERMISSION=read; retry
+case="retry: a request from someone without write access is not run"
+[[ $code -ne 0 && ! -s "$T/retry.out" ]] && grep -q 'may not ask' "$T/retry.err" && pass "$case" || fail "$case" "$(cat "$T/retry.out" "$T/retry.err")"
+
+reset; REQUEST_JSON="$(issue_req '@claude fix the typo' owner)"; export REQUEST=$api REQUEST_JSON; retry
+case="retry: an author whose permission cannot be read is not run"
+[[ $code -ne 0 && ! -s "$T/retry.out" ]] && pass "$case" || fail "$case" "$(cat "$T/retry.out" "$T/retry.err")"
+
+reset; REQUEST_JSON="$(issue_req 'never mind' owner)"; export REQUEST=$api REQUEST_JSON PERMISSION=write; retry
+case="retry: a request edited since so it no longer asks @claude is not run"
+[[ $code -ne 0 && ! -s "$T/retry.out" ]] && pass "$case" || fail "$case" "$(cat "$T/retry.out" "$T/retry.err")"
+
+reset; REQUEST_JSON="$(issue_req '@claude x' owner)"; export REQUEST=https://api.github.com/repos/other/r/issues/comments/42 REQUEST_JSON PERMISSION=write; retry
+case="retry: a request on another repository is not read"
+[[ $code -ne 0 ]] && ! grep -q 'gh api' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$T/retry.err" "$GH_LOG")"
+
+reset; REQUEST_JSON="$(issue_req '@claude x' owner | jq '.issue_url = "https://api.github.com/repos/o/r/issues/10"')"; export REQUEST=$api REQUEST_JSON PERMISSION=write; retry
+case="retry: a comment on another pull request is not run as this one's"
+[[ $code -ne 0 && ! -s "$T/retry.out" ]] && pass "$case" || fail "$case" "$(cat "$T/retry.out" "$T/retry.err")"
+
+reset; export REQUEST=https://api.github.com/repos/o/r/pulls/9/reviews/7 PERMISSION=maintain \
+  REQUEST_JSON='{"body":"@claude address these","user":{"login":"owner"},"html_url":"https://example.invalid/o/r/pull/9#pullrequestreview-7"}'; retry
+case="retry: a review is read again by its API URL"
+[[ $code -eq 0 ]] && grep -qx 'url=https://example.invalid/o/r/pull/9#pullrequestreview-7' "$T/retry.out" && pass "$case" || fail "$case" "$(cat "$T/retry.out" "$T/retry.err")"
+
+# The stale check's request (staged-copies.sh) is an @claude comment made with the owner's token.
+stale=$(grep -m1 '^@claude Merge' "$RUNNER_DIR/templates/agent-runner/staged-copies.sh")
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api
+runstep agent-mention.yml respond "Fail when Claude did not run"; first=$code
+REQUEST_JSON="$(issue_req "$stale" owner)"; export REQUEST=$api REQUEST_JSON PERMISSION=admin; retry
+case="mention: the stale check's own request survives the race: it is started again, and the retry runs its text"
+[[ -n "$stale" && $first -eq 0 && $code -eq 0 ]] && grep -q -- '-f attempt=2 ' "$GH_LOG.dispatch" &&
+  grep -qxF -- "$stale" "$T/retry.out" \
+  && pass "$case" || fail "$case" "stale: $stale"$'\n'"$(cat "$T/retry.out" "$T/retry.err" "$GH_LOG")"
+
+case="mention: a dispatch runs only from the default branch, under the pull request's lock, and the retry's prompt reaches the action"
+i=$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-mention.yml"
+    elif on and not line.startswith("note: "): text.append(line)
+w = yaml.safe_load("".join(text))
+j = w["jobs"]["respond"]; steps = j["steps"]; ids = [s.get("id") or s.get("name") for s in steps]
+r = steps[ids.index("retry")] if "retry" in ids else {}
+print(sorted(w[True]["workflow_dispatch"]["inputs"]) == ["attempt", "number", "request", "since"],
+      "(github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))" in j["if"],
+      j["concurrency"]["group"] == "agent-pr-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}",
+      r.get("if") == "github.event_name == 'workflow_dispatch'" and r.get("run", "").strip() == 'bash .github/agent-runner/mention-retry.sh >> "$GITHUB_OUTPUT"',
+      bool(r) and ids.index("retry") < ids.index("claude") and steps[ids.index("claude")]["with"].get("prompt") == "${{ steps.retry.outputs.prompt }}")
+PY
+)
+[[ "$i" == "True True True True True" ]] && pass "$case" || fail "$case" "$i"
+
 reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:35Z
 runstep agent-mention.yml respond "Fail when Claude did not run"
 case="mention: a push in the request's own second is moved"
@@ -333,8 +453,8 @@ p=$(step agent-mention.yml respond "Fail when Claude did not run" env); r=$(step
 
 case="mention: the failure step is given the request's link and time, for a comment or a review"
 p=$(step agent-mention.yml respond "Fail when Claude did not run" env)
-[[ "$p" == *"'REQUEST_URL': '\${{ github.event.comment.html_url || github.event.review.html_url }}'"* &&
-   "$p" == *"'TRIGGER_AT': '\${{ github.event.comment.created_at || github.event.review.submitted_at }}'"* ]] \
+[[ "$p" == *"'REQUEST_URL': '\${{ github.event.comment.html_url || github.event.review.html_url || steps.retry.outputs.url }}'"* &&
+   "$p" == *"'TRIGGER_AT': '\${{ github.event.comment.created_at || github.event.review.submitted_at || inputs.since }}'"* ]] \
   && pass "$case" || fail "$case" "$p"
 
 # An @claude in a pull request's conversation is an issue_comment, which runs the default
