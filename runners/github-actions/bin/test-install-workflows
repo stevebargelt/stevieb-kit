@@ -62,6 +62,8 @@ GH
 chmod +x "$T/bin/gh"
 
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+# Run inside an agent review, the job's own review variables would make review-hold.sh measure fixes.
+unset REVIEW_START REVIEW_SINCE SECOND_START SECOND_SINCE SECOND_OUTCOME
 git config --global user.name test
 git config --global user.email test@example.invalid
 git config --global init.defaultBranch main
@@ -447,7 +449,8 @@ reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comme
 CASE="agent-review holds a staged workflow the policy cannot read, rather than let it merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
   PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
-[[ "$reason" == "its staged workflows could not be read, so the policy could not decide" ]] && ok || no "reason: '$reason'"
+# The stand-in `gh` serves every file empty: no workflow the policy can read.
+[[ "$reason" == "its staged workflow ci.yml could not be read as a workflow, so the policy could not decide" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
@@ -630,7 +633,7 @@ skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"},
 CASE="agent-review's fixes step sets SECOND_SINCE, and the second reviewer must post Standards and Spec, and never merges"
 awk '/You are the second reviewer/ {on=1} on && /@@TRANSCRIPT@second/ {exit} on' "$HOME_REPO/templates/agent-runner/agent-review.yml" \
   | tr -s ' \n' ' ' > "$T/second.txt"
-grep -qF 'echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/review-fixes.sh" \
+grep -qF 'since=$(date -u +%Y-%m-%dT%H:%M:%SZ)' "$T/review-fixes.sh" && grep -qF "printf 'SECOND_START=%s\nSECOND_SINCE=%s\n' \"\$start\" \"\$since\" >> \"\$GITHUB_ENV\"" "$T/review-fixes.sh" \
   && ! grep -q 'Post nothing' "$T/second.txt" && grep -qF 'Post the review, always' "$T/second.txt" \
   && grep -qF 'under the headings `### Standards` and `### Spec`' "$T/second.txt" \
   && grep -qF 'Never merge it and never turn on auto-merge' "$T/second.txt" && ! grep -qF -- '--auto --squash' "$T/second.txt" \
@@ -652,20 +655,22 @@ grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
 # on a pull request whose body says it merges itself, after a first review that finished and wrote
 # its clean file, with fresh logs. AUTOMERGE=true; nothing else held unless the changed file (default src/app.ts) holds it.
 enforce() {
-  : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped" "$T/body.md"
+  : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -rf "$T/skill-skipped" "$T"/hold.*
   [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
   echo clean > "$T/first-review-clean"
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \
     bash "$T/review-enforce.sh" >/dev/null 2>>"$T/step.log")
+  # review-enforce.sh writes its files into a new folder of its own (mktemp -d).
+  held_dir=$(echo "$T"/hold.*)
 }
 
 CASE="agent-review's Enforce step, on a review that skipped the skill: auto-merge off, body says held, no second comment"
 enforce "no Standards/Spec sections" '{"autoMergeRequest": {}, "isDraft": false}'
 grep -q -- '--disable-auto' "$T/gh.log" && grep -q -- '--add-label needs-owner' "$T/gh.log" \
-  && grep -qF 'Held for the owner: the review skipped the code-review skill (no Standards/Spec sections).' "$T/body.md" \
-  && ! grep -q 'merges itself' "$T/body.md" && ! grep -q 'pr comment' "$T/gh.log" \
+  && grep -qF 'Held for the owner: the review skipped the code-review skill (no Standards/Spec sections).' "$held_dir/body.md" \
+  && ! grep -q 'merges itself' "$held_dir/body.md" && ! grep -q 'pr comment' "$T/gh.log" \
   && grep -q '^Auto-merge after review: the review skipped the code-review skill' "$T/summary" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/step.log" 2>/dev/null | tail -20)"
 
@@ -677,7 +682,7 @@ enforce "" '{"autoMergeRequest": {}, "isDraft": false}'
 CASE="agent-review's Enforce step, on a review that skipped the skill and another hold: both reasons, and the hold comment"
 enforce "no Standards/Spec sections" '{"autoMergeRequest": null, "isDraft": false}' "$WF/ci.yml"
 grep -q '^Auto-merge after review: the review skipped the code-review skill (no Standards/Spec sections); it changes ' "$T/summary" \
-  && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$T/hold.md" \
+  && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$held_dir/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
 # --- pick's condition: which pull request events start a review ---
