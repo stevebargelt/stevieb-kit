@@ -901,7 +901,7 @@ install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
 # What the agent workflows' steps run, each read from the default branch. not-reviewed.sh is not a
 # review-*.sh script: review-rules.sh, which reads those, can be what failed.
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh \
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh mention-retry.sh update-wait-mention.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh agent-ran.sh \
          redact-token.sh agent-usage.py save-transcript.sh; do
   install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
