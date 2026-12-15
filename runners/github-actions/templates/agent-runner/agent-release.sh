@@ -32,12 +32,14 @@ try_again_or_fail() {
 comma_list() { sed 's/^ //; s/ /, /g' <<<"$1"; }
 deps() { "$(dirname "$0")/dependencies.sh" "$@"; }
 blocked=$(deps blocking "$CLOSED") || try_again_or_fail "the issues it blocks could not be read: none were started"
+closed_at=$(deps read "#$CLOSED" api "repos/$REPO/issues/$CLOSED" --jq '.closed_at // ""') \
+  || try_again_or_fail "it could not be read: none were started"
 said=$(deps read "#$CLOSED's comments" api "repos/$REPO/issues/$CLOSED/comments" --paginate --jq '.[].body') \
   || try_again_or_fail "its comments (which say which issues were already started) could not be read: none were started"
 
 started="" failed=""
 for n in $blocked; do
-  if [[ "$said" == *"<!-- agent-release: started #$n -->"* ]]; then
+  if [[ "$said" == *"<!-- agent-release: started #$n, closed at $closed_at -->"* ]]; then
     echo "#$CLOSED closed: #$n was already started"
     continue
   fi
@@ -51,7 +53,7 @@ done
 
 if [[ -n "$started" ]]; then
   markers=""
-  for n in $started; do markers+=$'\n'"<!-- agent-release: started $n -->"; done
+  for n in $started; do markers+=$'\n'"<!-- agent-release: started $n, closed at $closed_at -->"; done
   gh issue comment "$CLOSED" --repo "$REPO" --body "Closing this started the agent on $(comma_list "$started")."$'\n'"$markers" >/dev/null \
     || echo "::warning::could not comment on #$CLOSED which issues were started:$started"
 fi

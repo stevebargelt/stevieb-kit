@@ -98,17 +98,14 @@ case "$mode" in
   open-blockers)
     blockers=$(blockers_of_issue_without_itself) || exit 1
     for b in $blockers; do
-      if [[ "$b" == *#* ]]; then repo=${b%#*} n=${b##*#} name=$b; else repo=$REPO n=$b name="#$b"; fi
-      if ! a_name_github_accepts "$repo"; then echo "$name(not a repository)"; continue; fi
+      if [[ "$b" == *#* ]]; then
+        repo=${b%#*} n=${b##*#} name=$b
+        if ! a_name_github_accepts "$repo"; then echo "$name(not a repository)"; continue; fi
+      else
+        repo=$REPO n=$b name="#$b"
+      fi
       rc=0
       state=$(gh_read_3_tries --403-404-ok "$name's state" api "repos/$repo/issues/$n" --jq '"\(.state) \(.state_reason // "none")"') || rc=$?
-      if (( rc == 4 )) && [[ "$repo" != "$REPO" ]]; then
-        rc=0
-        gh_read_3_tries --404-ok "the repository $repo" api "repos/$repo" --jq .full_name >/dev/null || rc=$?
-        if (( rc == 4 )); then echo "$name(not a repository)"; continue; fi
-        (( rc == 0 )) || exit 1
-        echo "$name(unreadable)"; continue
-      fi
       if (( rc == 4 )); then echo "$name(unreadable)"; continue; fi
       (( rc == 0 )) || exit 1
       read -r bs reason <<<"$state"

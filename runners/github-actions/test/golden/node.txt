@@ -28,8 +28,6 @@ on:
     types: [labeled, closed]
   pull_request:
     types: [closed]
-  schedule:
-    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       issue:
@@ -56,7 +54,7 @@ permissions:
 
 # One run per issue; a second start while one is going waits, then re-checks.
 concurrency:
-  group: agent-issue-${{ github.event.inputs.issue || (github.event.inputs.release && format('release-{0}', github.event.inputs.release)) || github.event.issue.number || (github.event_name == 'schedule' && 'sweep') || format('pr-{0}', github.event.pull_request.number) }}
+  group: agent-issue-${{ github.event.inputs.issue || (github.event.inputs.release && format('release-{0}', github.event.inputs.release)) || github.event.issue.number || format('pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: false
 
 jobs:
@@ -83,22 +81,6 @@ jobs:
           sparse-checkout: .github/agent-runner
           persist-credentials: false
       - run: .github/agent-runner/agent-release.sh
-
-  sweep:
-    if: vars.AGENT_PAUSED != 'true' && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ github.event.repository.default_branch || github.ref_name }}
-          sparse-checkout: .github/agent-runner
-          persist-credentials: false
-      - run: .github/agent-runner/agent-sweep.sh
 
   # A partial pull request merged: start the agent on the rest of its issue.
   restart:

@@ -78,11 +78,11 @@ open=$(fail_within_deadline deps open-blockers "$ISSUE") || could_not_read "this
 not_repos=$(awk '/\(not a repository\)$/ { sub(/\(not a repository\)$/, ""); print }' <<<"$open" | paste -sd ' ' -)
 open=$(awk '!/\(not a repository\)$/' <<<"$open")
 if [[ -n "$not_repos" ]]; then
-  comment_once "not a repository: $not_repos" "A Blocked by line names $not_repos, but no repository of that name can be read, so it does not block this issue. When it was meant as a blocker, write it as owner/repository#n or as the issue's link. A private repository this repository's token cannot see reads as no repository too: then take ready-for-agent off until that blocker closes."
+  comment_once "not a repository: $not_repos" "A Blocked by line names $not_repos, which is not a name GitHub gives a repository, so it does not block this issue. When it was meant as a blocker, write it as owner/repository#n or as the issue's link."
 fi
 unreadable=$(awk '/\(unreadable\)$/ { sub(/\(unreadable\)$/, ""); print }' <<<"$open" | paste -sd ' ' -)
 if [[ -n "$unreadable" ]]; then
-  comment_once "unreadable: $unreadable" "The agent did not start: $unreadable blocks this issue, and this repository's token cannot read it (no access, or not found). Close the blocker as completed, or remove it from the Blocked by line, then add ready-for-agent again."
+  comment_once "unreadable: $unreadable" "The agent did not start: $unreadable blocks this issue, and this repository's token cannot read it (no access, or not found). Close the blocker as completed, or remove it from the Blocked by line when it is not an issue, then add ready-for-agent again."
 fi
 [[ -z "$open" ]] || skip "blocked by $(paste -sd ' ' - <<<"$open")"
 
