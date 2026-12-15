@@ -107,7 +107,6 @@ describe('toAgentRuns', () => {
     expect(toAgentRuns('example/acorn', r, [job({ name: 'find', status: 'completed', conclusion: 'success', steps: [{ name: 'Find' }] }), queued('resolve (123)')])).toEqual([
       expect.objectContaining({ state: 'waiting' }),
     ]);
-    // a called workflow's job: GitHub names it `<caller's job> / <called job>`
     expect(toAgentRuns('example/acorn', r, [job({ name: 'find', status: 'completed', conclusion: 'success', steps: [{ name: 'Find' }] }), queued('architecture / review')])).toEqual([
       expect.objectContaining({ state: 'waiting' }),
     ]);
