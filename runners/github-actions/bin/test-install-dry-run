@@ -78,7 +78,7 @@ if (( ! UPDATE )); then
       w=".github/workflows/$(basename "$c")"
       [[ "$(section "$T/callers.txt" "$w")" == "$(cat "$c")" ]] || missed+=" [$w is not the Kit's caller]"
     done
-    for w in .github/workflows/agent.yml .github/workflows/agent-review.yml; do
+    for w in .github/workflows/agent-review.yml .github/workflows/agent-mention.yml; do
       [[ "$(section "$T/callers.txt" "$w")" == "$(section "$T/go.txt" "$w")" ]] || missed+=" [$w is not the copy]"
     done
     [[ -n "$(ls "$RUNNER_DIR"/callers/*.yml 2>/dev/null)" ]] || missed+=" [the Kit has no caller]"

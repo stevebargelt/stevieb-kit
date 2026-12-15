@@ -22,7 +22,8 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     claude-code-action's claude_args only CLAUDE_ARGS_FLAGS, its plugin_marketplaces only
     PLUGIN_MARKETPLACES and its plugins only <name>@ one of theirs, its settings only
     CLAUDE_SETTINGS_KEYS with effortLevel one of EFFORT_LEVELS; upload-artifact's path may also be
-    ${{ runner.temp }}/transcript.json.age, the encrypted transcript), or a run: step of one line,
+    ${{ runner.temp }}/transcript.json.age, the encrypted transcript, or ${{ runner.temp }}/agent-evidence/,
+    the verify skill's evidence), or a run: step of one line,
     "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
@@ -99,7 +100,7 @@ KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{
                      "path": "kit", "persist-credentials": False}
 KIT_MOVE = 'mv kit "$RUNNER_TEMP/kit"'
 GH_TOKEN_VALUE = "${{ github.token }}"
-RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/transcript\.json\.age")
+RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/)")
 CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
                      "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose",
                      "--append-system-prompt")

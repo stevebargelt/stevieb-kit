@@ -270,11 +270,14 @@ function isAgentWorkflowRun(run) {
 function jobLabel(workflowName) {
   return JOB_LABELS[workflowName] ?? (workflowName.replace(/^Agent\s*/, "").toLowerCase() || "agent");
 }
+function calledJobName(name) {
+  return name.replace(/^[^/]* \/ /, "").replace(/ \(.*\)$/, "");
+}
 function isAgentJob(job) {
   if (job.conclusion === "skipped") return false;
   const steps = job.steps ?? [];
   if (steps.some((s) => s.name.includes(CLAUDE_STEP))) return true;
-  return job.status !== "in_progress" && job.status !== "completed" && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name.replace(/ \(.*\)$/, ""));
+  return job.status !== "in_progress" && job.status !== "completed" && steps.length === 0 && AGENT_JOB_NAMES.includes(calledJobName(job.name));
 }
 function toAgentRuns(repo, run, jobs) {
   const project = repo.split("/").pop() ?? repo;

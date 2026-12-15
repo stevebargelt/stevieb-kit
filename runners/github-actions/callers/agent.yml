@@ -1,0 +1,33 @@
+name: Agent
+
+on:
+  issues:
+    types: [labeled, closed]
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number
+        required: false
+      release:
+        description: Start the agent on the issues this closed issue blocks (a retried release)
+        required: false
+      attempt:
+        description: Which try this is, when a failed read of blockers started it again
+        required: false
+        default: '1'
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  checks: read
+  statuses: read
+
+jobs:
+  agent:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@main
+    secrets: inherit

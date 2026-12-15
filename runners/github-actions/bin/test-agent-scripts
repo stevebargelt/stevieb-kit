@@ -197,6 +197,24 @@ run agent-gate.sh
 [[ $code -eq 0 && "$(out runner)" == macos-26 ]] && grep -q 'Runner: macos-26' "$T/summary"
 check "gate: the runner comes from pick-runner.sh, beside it"
 
+# --- called-gate.sh ----------------------------------------------------------------------
+mkdir -p "$T/app" && : > "$T/app/README.md"
+called_gate() { # visibility vars-json
+  gate_reset; export VISIBILITY="$1" VARS="$2"; run called-gate.sh "$T/app"; unset VISIBILITY VARS
+}
+called_gate public '{"AGENT_RUNNER":"macos"}'
+[[ $code -eq 0 && "$(out ready)" == true && "$(out runner)" == macos-26 ]] && grep -q 'Runner: macos-26' "$T/summary"
+check "called gate: a public app with AGENT_RUNNER=macos runs on macOS, read from the app facts"
+called_gate private '{"AGENT_RUNNER":"macos"}'
+[[ $code -eq 0 && "$(out ready)" == true && "$(out runner)" == ubuntu-latest ]]
+check "called gate: a private app stays on Linux, whatever AGENT_RUNNER says"
+called_gate public '{}'
+[[ $code -eq 0 && "$(out runner)" == ubuntu-latest ]]
+check "called gate: an app without an Xcode project or the opt-in runs on Linux"
+called_gate "" '{}'
+[[ $code -ne 0 ]] && ! grep -q '^issue ' "$GH_LOG" && [[ -z "$(out ready)" ]]
+check "called gate: without the repository's visibility it starts nothing and fails"
+
 # --- pick-runner.sh ----------------------------------------------------------------------
 pick() { # body comment -> prints the runner
   issue 33 open ready-for-agent "$1"; fix comments-33.json "[{\"body\":$(jq -Rn --arg c "$2" '$c')}]"

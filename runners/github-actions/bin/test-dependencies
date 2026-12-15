@@ -569,10 +569,11 @@ if grep -q 'install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runne
 KIT="$RUNNER_DIR/../.."
 KIT_WORKFLOW="$KIT/.github/staged-workflows/agent.yml"
 [[ -f "$KIT_WORKFLOW" ]] || KIT_WORKFLOW="$KIT/.github/workflows/agent.yml"
+! grep -q 'uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@main' "$KIT_WORKFLOW" || KIT_WORKFLOW="$RUNNER_DIR/called/agent.yml"
 case="the Kit's own agent.yml reads no dependency itself (no read a failure turns into nothing blocks it): its gate and release call the scripts"
 bad=$(grep -nE 'dependencies/(blocked_by|blocking)|blocked by.*\|\| *true' "$KIT_WORKFLOW")
-if [[ -z "$bad" ]] && grep -q 'run: .github/agent-runner/agent-gate.sh' "$KIT_WORKFLOW" \
-   && grep -q 'run: .github/agent-runner/agent-release.sh' "$KIT_WORKFLOW"; then pass "$case"
+if [[ -z "$bad" ]] && grep -qE 'run: (\.github/agent-runner/agent-gate\.sh$|.*/templates/agent-runner/called-gate\.sh"'"'"'$)' "$KIT_WORKFLOW" \
+   && grep -qE 'run: (\.github/agent-runner/agent-release\.sh$|.*/templates/agent-runner/agent-release\.sh"'"'"'$)' "$KIT_WORKFLOW"; then pass "$case"
 else fail "$case" "${KIT_WORKFLOW#"$KIT/"}: ${bad:-a gate or release step does not call its script}"; fi
 
 case="the Kit's own agent.yml passes the gate and release what the template's do (ATTEMPT, DEFAULT_BRANCH, the release input)"

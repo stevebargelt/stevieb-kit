@@ -112,6 +112,15 @@ describe('toAgentRuns', () => {
     expect(whole[0]).toMatchObject({ id: 'example/acorn#run7', state: 'waiting', url: r.html_url });
   });
 
+  it('a queued job of a called workflow, named `<caller job> / <called job>`, counts by its called job', () => {
+    const r = run({ status: 'queued' });
+    const queued = (name: string) => job({ name, status: 'queued', started_at: null, steps: [] });
+    const [called] = toAgentRuns('example/acorn', r, [job({ name: 'agent / gate', status: 'completed', conclusion: 'success', steps: [{ name: 'Gate' }] }), queued('agent / implement')]);
+    expect(called).toMatchObject({ state: 'waiting', start: r.created_at, url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
+    expect(toAgentRuns('example/acorn', r, [queued('agent / resolve (123)')])[0]).toMatchObject({ state: 'waiting', url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
+    expect(toAgentRuns('example/acorn', r, [queued('agent / gate')])[0]).toMatchObject({ id: 'example/acorn#run7', url: r.html_url });
+  });
+
   it('a run not completed with no job started or completed is one waiting item, timed from its creation', () => {
     const r = run({ status: 'pending', created_at: '2026-01-02T05:00:00Z' });
     expect(toAgentRuns('example/acorn', r, [])).toEqual([
