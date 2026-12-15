@@ -294,12 +294,12 @@ for job, script, sid in (("release", "agent-release.sh", None), ("restart", "age
     if sid and runs and runs[0].get("id") != sid: bad.append(f"{job}: the step's id is not {sid}")
 steps = jobs["implement"]["steps"]
 ids = [s.get("id") or s.get("name") or s.get("run") for s in steps]
-cp = "The runner's scripts after the agent"
+cp = "after-agent"
 if cp not in ids or not ids.index("claude") < ids.index(cp) < ids.index("Check the result") or steps[ids.index(cp)].get("if") != "always()":
     bad.append("implement: does not read the result check's script from the default branch after the agent runs, whatever happened")
 if "The runner's scripts" in ids: bad.append("implement: copies scripts before the agent runs, which the agent could change")
 r = steps[ids.index("Check the result")]
-if r.get("run") != 'bash "$RUNNER_TEMP/after-agent/agent-result.sh"' or r.get("if") != "always()": bad.append(f"implement: Check the result runs {r.get('run')!r}")
+if r.get("run") != 'bash "${AFTER_AGENT:?}/agent-result.sh"' or r.get("if") != "always()": bad.append(f"implement: Check the result runs {r.get('run')!r}")
 for k in ("REPO", "ISSUE", "RUN_URL", "EXECUTION_FILE", "CAUSE", "WHY", "DEFAULT_BRANCH"):
     if k not in r.get("env", {}): bad.append(f"implement: Check the result has no {k}")
 for k in ("MACOS_RUNNER", "MACOS_PATHS", "MACOS_ALWAYS", "ISSUE", "RUN_URL"):
@@ -350,14 +350,31 @@ for wjs in "agent.yml implement agent-result.sh" "agent-mention.yml respond ment
            "agent-review.yml review not-reviewed.sh"; do
   read -r wf job script <<<"$wjs"
   reset; step_of "$wf" "$job" "$after"
-  mkdir -p "$T/after-agent"; echo 'echo planted by the agent' > "$T/after-agent/$script"; echo x > "$T/after-agent/other.sh"
-  runstep
-  [[ $code -eq 0 ]] && cmp -s "$T/after-agent/$script" "$TEMPLATES/$script" && [[ ! -e "$T/after-agent/other.sh" ]] \
+  chmod -R u+w "$T"/after-agent* 2>/dev/null; rm -rf "$T"/after-agent*
+  mkdir -p "$T/after-agent"; echo 'echo planted by the agent' > "$T/after-agent/$script"; chmod -R a-w "$T/after-agent"
+  runstep; dir=$(sed -n 's/^dir=//p' "$T/output")
+  [[ $code -eq 0 && -n "$dir" && "$dir" != "$T/after-agent" ]] && cmp -s "$dir/$script" "$TEMPLATES/$script" \
+    && grep -qx 'echo planted by the agent' "$T/after-agent/$script" \
     && grep -qF "repos/o/r/contents/.github/agent-runner/$script?ref=refs/heads/main" "$GH_LOG"
-  check "after the agent: $wf $job reads $script from the default branch's head on GitHub into an emptied folder"
+  check "after the agent: $wf $job reads $script from the default branch's head on GitHub into a new folder, never one the agent made first"
   reset; step_of "$wf" "$job" "$after"; export CONTENTS_EXIT=1; runstep
-  [[ $code -ne 0 ]]
-  check "after the agent: $wf $job fails at the read when GitHub does not give $script"
+  [[ $code -ne 0 ]] && ! grep -q '^dir=' "$T/output"
+  check "after the agent: $wf $job fails at the read when GitHub does not give $script, and names no folder to run"
+  python3 - "$GOLDEN" "$wf" "$job" > "$T/step.sh" <<'PY2'
+import sys, yaml
+golden, wf, job = sys.argv[1:]
+text, on = [], False
+for line in open(golden):
+    if line.startswith("===== "): on = line.split()[1] == f".github/workflows/{wf}"
+    elif on and not line.startswith("note: "): text.append(line)
+steps = yaml.safe_load("".join(text))["jobs"][job]["steps"]
+r = next(s for s in steps if "${{ steps.after-agent.outputs.dir }}" == s.get("env", {}).get("AFTER_AGENT"))
+print(r["run"])
+PY2
+  AFTER_AGENT="" runstep
+  [[ $code -ne 0 ]] && ! grep -q 'planted by the agent' "$T/out.log"
+  check "after the agent: $wf $job's next step, with no folder read, fails and runs nothing planted"
+  chmod -R u+w "$T/after-agent"
 done
 
 # refresh has no agent: it copies the scripts from the local clone's remote branch, before the hook.
@@ -378,8 +395,8 @@ rm -rf "$T/agent-runner"; export DEFAULT_BRANCH=nope; cd "$g" || exit 1; PATH="$
 check "refresh: a failed git archive fails the copy step, whatever tar makes of an empty archive"
 
 missing=""
-# Every script a rendered step calls, and pick-runner.sh, which agent-gate.sh calls beside it.
-for f in $({ grep -ohE 'agent-runner/[a-z-]+\.sh' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; } | sort -u); do
+# Every script a rendered step calls, and the scripts those call; redact-token.sh only with the login on.
+for f in $({ grep -ohE 'agent-runner/[a-z-]+\.(sh|py)' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; echo redact-token.sh; } | sort -u); do
   { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
     || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" \
     || { [[ "$f" == review-*.sh ]] && grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install' "$RUNNER_DIR/bin/install-agent-action"; }; } \
