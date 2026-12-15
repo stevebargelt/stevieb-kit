@@ -166,8 +166,6 @@ jobs:
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
-      # The not-run script, read from the default branch on GitHub once the agent has run, into a
-      # folder of its own: the branch checked out may predate it, and the agent can change the checkout.
       - id: after-agent
         name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
@@ -181,8 +179,6 @@ jobs:
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/mention-not-run.sh?ref=refs/heads/$DEFAULT_BRANCH" \
             > "$dir/mention-not-run.sh"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
-      # Claude did not answer: mention-not-run.sh starts it again when the branch moved under the
-      # request, or says so where it was asked and fails.
       - name: Fail when Claude did not run
         if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
