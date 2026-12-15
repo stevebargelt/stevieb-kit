@@ -15,7 +15,7 @@ no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fa
 fresh() { : > "$T/out"; : > "$T/summary"; }
 run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T"; "$@" ) 2>&1; }
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh)
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh mention-not-run.sh)
 
 CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
 mkdir -p "$T/kit/runners/github-actions"
@@ -77,16 +77,23 @@ PY
 [[ -z "$missed" && -n "$(ls "$RUNNER_DIR"/called/*.yml 2>/dev/null)" ]] && ok || no "untested: $missed"
 
 runs_with() {
-  python3 -I - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" "${3:-}" <<'PY'
 import json, re, sys
 import yaml
 path, vars_ = sys.argv[1], json.loads(sys.argv[2])
+event = json.loads(sys.argv[3]) if sys.argv[3] else {"event_name": "issue_comment", "comment": {"body": "@claude"}}
+VAR = r"\s*vars\.\w+\s*(==|!=)\s*'[^']*'\s*"
+EVENT = (r"\s*\(\s*github\.event_name\s*==\s*'\w+'\s*&&\s*contains\(github\.event\.\w+\.body,\s*'@claude'\)\s*\)\s*")
+def on_event(m):
+    name, part = re.search(r"'(\w+)'", m.group(0)).group(1), re.search(r"github\.event\.(\w+)\.body", m.group(0)).group(1)
+    return repr(event.get("event_name") == name and "@claude" in (event.get(part) or {}).get("body", ""))
 out = []
 for name, job in (yaml.safe_load(open(path)).get("jobs") or {}).items():
-    cond = str(job.get("if", "true"))
-    if not re.fullmatch(r"(\s*vars\.\w+\s*(==|!=)\s*'[^']*'\s*(&&|$))+", cond):
+    cond = str(job.get("if", "true")).strip()
+    if not re.fullmatch(rf"({VAR}(&&|$))*({VAR}|\s*\({EVENT}(\|\|{EVENT})*\)\s*)", cond):
         sys.exit(f"{name}: an if: this test cannot read: {cond}")
-    expr = re.sub(r"vars\.(\w+)", lambda m: repr(vars_.get(m.group(1), "")), cond).replace("&&", " and ")
+    expr = re.sub(r"vars\.(\w+)", lambda m: repr(vars_.get(m.group(1), "")), re.sub(EVENT, on_event, cond))
+    expr = expr.replace("&&", " and ").replace("||", " or ").replace("\n", " ")
     out.append(f"{name}={'run' if eval(expr) else 'skip'}")
 print(" ".join(out))
 PY
@@ -96,6 +103,32 @@ CASE="the called docs pass runs only where AGENT_DOCS is true, and AGENT_PAUSED 
 docs="$RUNNER_DIR/called/agent-docs.yml"
 got="$(runs_with "$docs" '{"AGENT_DOCS": "true"}') $(runs_with "$docs" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}') $(runs_with "$docs" '{}') $(runs_with "$docs" '{"AGENT_DOCS": "false"}')"
 [[ "$got" == "docs=run docs=skip docs=skip docs=skip" ]] && ok || no "$got"
+
+CASE="the called mention answers only an @claude in a comment or review, and AGENT_PAUSED stops it"
+m="$RUNNER_DIR/called/agent-mention.yml"
+got=""
+for ev in '{"event_name": "issue_comment", "comment": {"body": "hi @claude"}}' \
+          '{"event_name": "pull_request_review_comment", "comment": {"body": "@claude fix"}}' \
+          '{"event_name": "pull_request_review", "review": {"body": "@claude"}}' \
+          '{"event_name": "issue_comment", "comment": {"body": "hi"}}' \
+          '{"event_name": "pull_request_review", "comment": {"body": "@claude"}}'; do
+  got+="$(runs_with "$m" '{}' "$ev" 2>&1) "
+done
+got+="$(runs_with "$m" '{"AGENT_PAUSED": "true"}' 2>&1)"
+[[ "$got" == "respond=run respond=run respond=run respond=skip respond=skip respond=skip" ]] && ok || no "$got"
+
+CASE="mention-not-run.sh, with no URLs given, links the run, starts the branch update for a pull request that is behind, comments, and fails"
+mkdir -p "$T/ghrec"
+printf '#!/bin/sh\necho "$*" >> "%s/ghrec/calls"\n' "$T" > "$T/ghrec/gh"; chmod +x "$T/ghrec/gh"
+out="$( export PATH="$T/ghrec:$PATH" GITHUB_SERVER_URL=https://github.example GITHUB_RUN_ID=42 RUNNER_TEMP="$T"
+  export REPO=owner/app NUMBER=7 PR=7 CAUSE=behind WHY="the copy is older." DEFAULT_BRANCH=main
+  bash "$TEMPLATES/mention-not-run.sh" 2>&1 )"; rc=$?
+calls="$(cat "$T/ghrec/calls")"; body="$(cat "$T/not-run.md")"
+[[ $rc == 1 && "$out" == *"::error title=Claude did not run::the copy is older."* \
+   && "$calls" == *"workflow run agent-update-branch.yml --repo owner/app --ref main -f pr=7"* \
+   && "$calls" == *"issue comment 7 --repo owner/app --body-file"* \
+   && "$body" == *"(https://github.example/owner/app/actions/runs/42)"* \
+   && "$body" == *"(https://github.example/owner/app/actions/workflows/agent-update-branch.yml)"* ]] && ok || no "rc=$rc $out | $calls | $body"
 
 CASE="AGENT_PAUSED stops every job of every called workflow"
 running=""

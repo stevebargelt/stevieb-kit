@@ -82,7 +82,7 @@ ACTIONS = {
     "actions/download-artifact": ("name", "path", "pattern", "merge-multiple"),
     "anthropics/claude-code-action": ("prompt", "claude_args", "settings", "anthropic_api_key",
                                       "claude_code_oauth_token", "github_token", "use_bedrock",
-                                      "allowed_bots", "track_progress", "additional_permissions",
+                                      "allowed_bots", "restrict_untrusted_prs", "track_progress", "additional_permissions",
                                       "use_sticky_comment", "trigger_phrase", "label_trigger",
                                       "base_branch", "branch_prefix", "show_full_output",
                                       "display_report", "bot_id", "bot_name", "plugin_marketplaces", "plugins"),

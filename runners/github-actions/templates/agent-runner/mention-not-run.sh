@@ -10,11 +10,13 @@
 #   bash "$RUNNER_TEMP/agent-runner/mention-not-run.sh"
 #
 # Environment: REPO, NUMBER (the issue or pull request asked on), PR (empty for an issue_comment), CAUSE, WHY,
-# DEFAULT_BRANCH, RUN_URL, UPDATE_URL, RUNNER_TEMP, REQUEST_URL, TRIGGER_AT, STARTED_AT. Always exits 1.
+# DEFAULT_BRANCH, RUN_URL and UPDATE_URL (each read from GITHUB_SERVER_URL and GITHUB_RUN_ID when unset), RUNNER_TEMP, REQUEST_URL, TRIGGER_AT, STARTED_AT. Always exits 1.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 
+RUN_URL=${RUN_URL:-$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID}
+UPDATE_URL=${UPDATE_URL:-$GITHUB_SERVER_URL/$REPO/actions/workflows/agent-update-branch.yml}
 why=${WHY:-The check that Claude ran did not finish, so Claude may not have run.}
 stamp='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 cause=${CAUSE:-}

@@ -192,6 +192,17 @@ agent-verify-doctor.yml: macos-26"
 fi
 
 # --- refused -----------------------------------------------------------------------------
+render mac PUBLIC macos || fail "the dry run with AGENT_RUNNER=macos failed" "$(cat "$T/mac.err")"
+case="--callers: an app on macOS keeps its mention copy, on its macOS runner, and the installer says why"
+if PATH="$T/mac-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" app --dry-run --callers > "$T/mac-callers.txt" 2> "$T/mac-callers.err" \
+   && cmp -s "$T/mac-callers.txt" "$T/mac.txt" \
+   && [[ "$(wf "$T/mac-callers.txt" agent-mention.yml jobs respond runs-on)" == *macos-26* ]] \
+   && grep -q '^agent-mention.yml: the copy, not the caller: ' "$T/mac-callers.err"; then
+  pass "$case"
+else
+  fail "$case" "$(cat "$T/mac-callers.err")"
+fi
+
 render off PRIVATE "" || fail "the dry run without AGENT_RUNNER failed" "$(cat "$T/off.err")"
 for c in "private PRIVATE macos" "unknown PUBLIC linux"; do
   set -- $c
