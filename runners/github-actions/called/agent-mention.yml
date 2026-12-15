@@ -93,6 +93,7 @@ jobs:
       - name: Check that Claude ran
         id: ran
         if: always()
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

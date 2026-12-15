@@ -224,6 +224,10 @@ REFUSED = [
     ("env-values", "two expressions in one value",with_step(run_step(SCRIPT, {"A": "${{ inputs.a }}${{ inputs.b }}"}))),
 ]
 
+case("claude-code-action's listed input restrict_untrusted_prs is let through",
+     not rules_of(claude(restrict_untrusted_prs="false")))
+case("an input claude-code-action's list lacks is refused", "with-listed" in rules_of(claude(allow_fork_prs="true")))
+
 missed = [f"{name} (want {rule}, got {sorted(rules_of(text))})" for rule, name, text in REFUSED if rule not in rules_of(text)]
 case(f"each of {len(REFUSED)} sources outside the grammar is refused by the rule named for it", not missed)
 for m in missed:

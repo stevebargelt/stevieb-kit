@@ -158,7 +158,7 @@ CASE="claude-action-failed.sh says claude-code-action failed after Claude ran, a
 out="$(run "$TEMPLATES/claude-action-failed.sh")"; rc=$?
 [[ $rc == 1 && "$out" == *"::error title=claude-code-action failed::"* ]] && ok || no "rc=$rc $out"
 
-CASE="every called job that runs Claude checks, always, that it ran; the mention then fails and comments when it did not"
+CASE="every called job that runs Claude checks, always, that it ran; the mention then fails and comments when it did not, but for a retry started on the new head"
 missed="$(python3 -I - "$RUNNER_DIR/called" <<'PY'
 import glob, os, re, sys
 import yaml
@@ -176,6 +176,8 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.yml"))):
         ran = next((s for s in after if s.get("id") == "ran"), None)
         if not ran or not re.match(r"always\(\)(\s*&&|$)", str(ran.get("if", ""))) or ran.get("run") != SCRIPT.format("claude-ran.sh"):
             print(f"{name} {jname}: no always() claude-ran.sh step with id ran after Claude")
+        if ran and (ran.get("continue-on-error") is True) != (name == "agent-mention.yml"):
+            print(f"{name} {jname}: claude-ran.sh's continue-on-error is {ran.get('continue-on-error')!r}; only the mention's not-run step decides how its job ends")
         if name == "agent-mention.yml":
             fail = after[after.index(ran) + 1:] if ran else []
             nr = next((s for s in fail if s.get("run") == SCRIPT.format("mention-not-run.sh")), None)
