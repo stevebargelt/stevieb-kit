@@ -48,8 +48,8 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
 
 - Repositories: your own (`/user/repos?affiliation=owner`), not archived, pushed in the last 60 days, with
   `.github/workflows/agent.yml`. Rechecked every 15 minutes, with each one's auto-merge rule: whether
-  `agent-verify-doctor.yml` has a successful run on its default branch
-  (`/repos/{repo}/actions/workflows/agent-verify-doctor.yml/runs?branch=…&status=success&per_page=1`), and
+  `agent-verify-doctor.yml` has a successful dispatched run on its default branch (a push only starts one)
+  (`/repos/{repo}/actions/workflows/agent-verify-doctor.yml/runs?branch=…&status=success&event=workflow_dispatch&per_page=1`), and
   whether it has **promotion** (`.github/workflows/agent-promote.yml`).
 - Each promoting repository's **last promoted commit**, every 60 s with the pipeline: its default branch's newest
   50 commits (`/repos/{repo}/commits?sha=…&per_page=50`, as many as the runner's `promote.py` reads), newest
