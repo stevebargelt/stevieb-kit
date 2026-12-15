@@ -26,6 +26,10 @@ mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "gh $*" >> "$GH_LOG"
+if [[ "$*" == *"application/vnd.github.raw"*"/contents/.github/agent-runner/"*"?ref=refs/heads/main" ]]; then
+  [[ "${RAW_EXIT:-0}" == 0 ]] || exit "$RAW_EXIT"
+  a="$*"; f="${a##*/contents/.github/agent-runner/}"; cat "$AGENT_RUNNER_TEMPLATES/${f%%\?*}"; exit
+fi
 case "$1 $2" in
   "api repos/"*"/contents/"*)
     case "$2" in *"?ref=main") echo "${WF_MAIN:-aaa}" ;; *) echo "${WF_HERE:-aaa}" ;; esac ;;
@@ -52,7 +56,7 @@ esac
 exit 0
 GH
 chmod +x "$T/bin/gh"
-export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log"
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" AGENT_RUNNER_TEMPLATES="$RUNNER_DIR/templates/agent-runner"
 
 fails=0
 pass() { echo "ok    $1"; }
@@ -86,9 +90,9 @@ reset() {
   : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"; rm -f "$T"/*.md "$T/ran.txt"
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
   # The result checks run the default branch's scripts, read here after the agent runs.
-  rm -rf "$T/after-agent"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/after-agent"
+  rm -rf "$T/after-agent"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/after-agent"; export AFTER_AGENT="$T/after-agent"
   export REPO=o/r DEFAULT_BRANCH=main GITHUB_WORKFLOW_SHA=f00 EXECUTION_FILE=""
-  unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY HEAD_REF HEAD_FORK PUSHED_AT PUSH_TYPE ACTIVITY \
+  unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY RAW_EXIT HEAD_REF HEAD_FORK PUSHED_AT PUSH_TYPE ACTIVITY \
     REQUEST_API ATTEMPT PERMISSION REQUEST_JSON REQUEST
   rm -f "$GH_LOG.dispatch"
 }
@@ -508,11 +512,11 @@ for line in open(sys.argv[1]):
     elif on: text.append(line)
 steps = yaml.safe_load("".join(text))["jobs"]["respond"]["steps"]
 ids = [s.get("id") or s.get("name") for s in steps]
-a, f = "The runner's scripts after the agent", "Fail when Claude did not run"
+a, f = "after-agent", "Fail when Claude did not run"
 cp = steps[ids.index(a)] if a in ids else {}
 print(bool(cp) and ids.index("claude") < ids.index(a) < ids.index(f) and cp.get("if") == steps[ids.index(f)].get("if"),
       "The runner's scripts" not in ids and "contents/.github/agent-runner/mention-not-run.sh" in cp.get("run", ""),
-      steps[ids.index(f)]["run"] == 'bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"')
+      steps[ids.index(f)]["run"] == 'bash "${AFTER_AGENT:?}/mention-not-run.sh"')
 PY
 )
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
@@ -526,11 +530,11 @@ for line in open(sys.argv[1]):
     elif on: text.append(line)
 steps = yaml.safe_load("".join(text))["jobs"]["review"]["steps"]
 ids = [s.get("id") or s.get("name") for s in steps]
-a, f = "The runner's scripts after the agent", "Fail when Claude did not review"
+a, f = "after-agent", "Fail when Claude did not review"
 cp = steps[ids.index(a)] if a in ids else {}
 print(bool(cp) and ids.index("claude") < ids.index(a) < ids.index(f) and cp.get("if") == steps[ids.index(f)].get("if"),
       "contents/.github/agent-runner/not-reviewed.sh" in cp.get("run", ""),
-      steps[ids.index(f)]["run"] == 'bash "$RUNNER_TEMP/after-agent/not-reviewed.sh"')
+      steps[ids.index(f)]["run"] == 'bash "${AFTER_AGENT:?}/not-reviewed.sh"')
 PY
 )
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
@@ -549,7 +553,7 @@ def parts(w):
     j = w["jobs"]["respond"]; s = {x.get("id") or x.get("name"): x for x in j["steps"]}
     return [w["run-name"], w[True]["workflow_dispatch"], j["if"], j["concurrency"], s.get("retry"),
             s["claude"]["with"].get("prompt"), s.get("Fail when Claude did not run"),
-            s.get("The runner's scripts after the agent"), s["start"]["run"],
+            s.get("after-agent"), s["start"]["run"],
             s["claude"].get("continue-on-error"), s.get("Fail when claude-code-action failed after Claude ran")]
 a, b = parts(t), parts(k)
 print(" ".join(str(x == y) for x, y in zip(a, b)))
@@ -580,6 +584,45 @@ PY
 )
 [[ "$same" == "True True True True" ]] && pass "$case" || fail "$case" "parts the same: $same"
 
+case="ran: every ran step reads agent-ran.sh from the default branch on GitHub, and inlines none of it"
+bad=$(python3 - "$GOLDEN" <<'PY'
+import sys, yaml
+docs, cur = {}, None
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): cur = line.split()[1]; docs[cur] = []
+    elif cur and not line.startswith("note: "): docs[cur].append(line)
+found = 0
+for wf, text in docs.items():
+    if not wf.endswith(".yml"): continue
+    for job, j in (yaml.safe_load("".join(text)).get("jobs") or {}).items():
+        for s in j.get("steps", []):
+            if s.get("id") != "ran": continue
+            found += 1
+            r = s.get("run", "")
+            if ("contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" not in r
+                    or 'bash "$dir/agent-ran.sh"' not in r or "workflow validation" in r
+                    or "DEFAULT_BRANCH" not in s.get("env", {})):
+                print(wf, job)
+print("" if found >= 3 else f"only {found} ran steps")
+PY
+)
+[[ -z "${bad//[$'\n']/}" ]] && pass "$case" || fail "$case" "$bad"
+
+reset; review_env; export RAW_EXIT=1 EXECUTION_FILE="$T/result.json"
+runstep agent-review.yml review ran; ran_code=$code
+case="ran: a read of agent-ran.sh that fails fails the step, says it could not be read, and sets no cause, so nothing reads as reviewed"
+[[ $ran_code -ne 0 && -z "$(out cause)" ]] && grep -q '^::error::agent-ran.sh cannot be read from main' "$T/out.log" && pass "$case" || fail "$case" "exit $ran_code, cause $(out cause)"$'\n'"$(cat "$T/out.log")"
+CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY; unset RAW_EXIT
+runstep agent-review.yml review "Fail when Claude did not review"
+case="review: with no cause from the ran step, the review still ends red and says so"
+[[ $code -eq 1 ]] && grep -q 'did not finish' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; review_env; export EXECUTION_FILE="$T/result.json"
+runstep agent-review.yml review ran
+case="ran: a transcript with a result reads as ran, from the script read off the default branch"
+[[ $code -eq 0 && "$(out cause)" == ran ]] && grep -q 'agent-runner/agent-ran.sh?ref=refs/heads/main' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code, cause $(out cause)"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
 # agent.yml: the issue's run. Its Check the result reads the cause.
 agent_env() { export GH_TOKEN=x ISSUE=5 RUN_URL=https://example.invalid/run GITHUB_RUN_ID=1; }
 reset; agent_env; export CAUSE=behind WHY="w."
@@ -588,6 +631,23 @@ case="agent: a run whose copy was behind ends red, comments, and starts again fr
 [[ $code -eq 1 ]] && grep -q '^gh workflow run agent.yml --repo o/r --ref main -f issue=5' "$GH_LOG" &&
   grep -q 'The agent did not run: w.' "$GH_LOG" && ! grep -q 'ready-for-human' "$GH_LOG" \
   && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; agent_env; export RAW_EXIT=1 EXECUTION_FILE="$T/result.json"
+runstep agent.yml implement ran; ran_code=$code
+CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY; unset RAW_EXIT
+runstep agent.yml implement "Check the result"
+case="agent: with no cause from the ran step, the run ends red and starts nothing again"
+[[ $ran_code -ne 0 && -z "$CAUSE" && $code -ne 0 ]] && grep -q 'did not finish' "$T/out.log" && ! grep -q 'workflow run' "$GH_LOG" \
+  && pass "$case" || fail "$case" "ran exit $ran_code, cause $CAUSE, result exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export RAW_EXIT=1 EXECUTION_FILE="$T/result.json"
+runstep agent-mention.yml respond ran; ran_code=$code
+CAUSE="$(out cause)"; WHY="$(out why)"; export CAUSE WHY; unset RAW_EXIT
+runstep agent-mention.yml respond "The runner's scripts after the agent"
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: with no cause from the ran step, it ends red, says the check did not finish, and dispatches nothing"
+[[ $ran_code -ne 0 && -z "$CAUSE" && $code -eq 1 ]] && grep -q 'did not finish' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" \
+  && pass "$case" || fail "$case" "ran exit $ran_code, cause $CAUSE, fail exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
 
 case="agent: the ran step comes before Check the result, for no pull request"
 names=$(python3 - "$GOLDEN" <<'PY'

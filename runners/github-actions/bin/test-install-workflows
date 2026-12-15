@@ -708,11 +708,11 @@ picks() {
     expr = File.read(ARGV[0]).gsub(/\b(github|vars)((?:\.[A-Za-z_]\w*)+)/) { "ctx.dig(#{([$1] + $2.split(".").drop(1)).map(&:inspect).join(", ")})" }
     print(eval(expr) ? "true" : "false")' "$T/pick-if.txt" "$1"
 }
-# event <action> <draft> <author> [label] [paused]: a pull_request event on a branch of o/r.
+# event <action> <draft> <author> [label] [paused] [state=open] [head repo=o/r]: a pull_request event.
 event() {
   printf '{"vars": {"AGENT_PAUSED": "%s"}, "github": {"repository": "o/r", "event": {"action": "%s", "label": {"name": "%s"},
-    "pull_request": {"state": "open", "draft": %s, "user": {"login": "%s"}, "head": {"repo": {"full_name": "o/r"}}}}}}' \
-    "${5:-}" "$1" "${4:-}" "$2" "$3"
+    "pull_request": {"state": "%s", "draft": %s, "user": {"login": "%s"}, "head": {"repo": {"full_name": "%s"}}}}}}' \
+    "${5:-}" "$1" "${4:-}" "${6:-open}" "$2" "$3" "${7:-o/r}"
 }
 : > "$T/step.log"; : > "$T/gh.log"
 [[ -s "$T/pick-if.txt" ]] || no "could not find pick's if: in agent-review.yml"
@@ -734,6 +734,12 @@ CASE="agent-review reviews any pull request given the agent-review label"
 
 CASE="agent-review reviews nothing while AGENT_PAUSED is true"
 [[ "$(picks "$(event opened false 'claude[bot]' '' true)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
+
+CASE="agent-review does not review a pull request from a fork, even given the agent-review label"
+[[ "$(picks "$(event labeled false someone agent-review '' open fork/r)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
+
+CASE="agent-review does not review a closed pull request given the agent-review label"
+[[ "$(picks "$(event labeled false someone agent-review '' closed)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
 
 # The Kit's publish job (bin/publish-called, ADR 0008) writes .github/workflows/ too, from the
 # called workflows' source: its own test, against a scratch repository.

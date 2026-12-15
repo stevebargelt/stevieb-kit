@@ -168,7 +168,8 @@ jobs:
 
       # The not-run script, read from the default branch on GitHub once the agent has run, into a
       # folder of its own: the branch checked out may predate it, and the agent can change the checkout.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -176,14 +177,16 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/mention-not-run.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+            > "$dir/mention-not-run.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Claude did not answer: mention-not-run.sh starts it again when the branch moved under the
       # request, or says so where it was asked and fails.
       - name: Fail when Claude did not run
         if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
@@ -198,7 +201,7 @@ jobs:
           TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at || inputs.since }}
           ATTEMPT: ${{ inputs.attempt || '1' }}
           STARTED_AT: ${{ steps.start.outputs.stamp }}
-        run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+        run: bash "${AFTER_AGENT:?}/mention-not-run.sh"
 
       - name: Fail when claude-code-action failed after Claude ran
         if: always() && steps.claude.outcome == 'failure' && steps.ran.outputs.cause == 'ran'

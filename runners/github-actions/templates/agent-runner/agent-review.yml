@@ -90,8 +90,17 @@ jobs:
           sparse-checkout: .github/agent-runner
           persist-credentials: false
       - id: pick
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          if [[ ! -f .github/agent-runner/pick-runner.sh ]]; then
+            why="the review's scripts on $DEFAULT_BRANCH are older than this workflow (they have no pick-runner.sh): install the runner again"
+            gh pr merge "$PR" --disable-auto --repo "$REPO" || true
+            gh pr edit "$PR" --add-label needs-owner --repo "$REPO" || true
+            gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why. Nothing was reviewed."
+            echo "::error title=Not reviewed::$why"; exit 1
+          fi
           runner=$(.github/agent-runner/pick-runner.sh pr "$PR")
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "Runner for #$PR: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -404,15 +413,17 @@ jobs:
               sys.exit(1)
 
 @@AGENT_RAN ${{ github.event.pull_request.number }}@@
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/not-reviewed.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/not-reviewed.sh"
+            > "$dir/not-reviewed.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Nothing was reviewed: the run fails, so the pull request never looks reviewed, and says on
       # it why and what happens next (not-reviewed.sh). A branch made before a runner update
       # changed this workflow on the default branch runs the older copy, which the action refuses
@@ -421,13 +432,14 @@ jobs:
       - name: Fail when Claude did not review
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
-        run: bash "$RUNNER_TEMP/after-agent/not-reviewed.sh"
+        run: bash "${AFTER_AGENT:?}/not-reviewed.sh"
 
 @@REDACT@@
 @@TRANSCRIPT ${{ github.event.pull_request.number }}-review@@
@@ -443,6 +455,9 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       # The review's own fixes get a second review on the new head when they change more than
@@ -571,6 +586,9 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       # When a reviewer changed the job's environment, or the scripts could not be read again,
@@ -594,6 +612,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PATH_BEFORE: ${{ steps.env-before.outputs.path }}
           SCRIPTS_AFTER: ${{ steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome || 'success' }}
+          MISSING: ${{ steps.scripts-after.outputs.missing }}
           FIRST: ${{ steps.claude.outcome != 'skipped' && (steps.env-first.outputs.same == 'true' && 'same' || steps.env-first.outputs.changed && format('changed:{0}', steps.env-first.outputs.changed) || 'unchecked') || 'same' }}
           SECOND: ${{ steps.second.outcome != 'skipped' && (steps.env-second.outputs.same == 'true' && 'same' || steps.env-second.outputs.changed && format('changed:{0}', steps.env-second.outputs.changed) || 'unchecked') || 'same' }}
         run: |
@@ -606,7 +625,8 @@ jobs:
               elif got != "same":
                   why.append(f"the {who} reviewer's environment could not be checked (a variable that loads code into any program, such as LD_PRELOAD, or DEVELOPER_DIR, which picks macOS's python3, was set, or the check failed)")
           if e["SCRIPTS_AFTER"] != "success":
-              why.append(f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
+              why.append(f"the review's scripts on {e['BASE']} are older than this workflow (they have no {e['MISSING']}): install the runner again" if e.get("MISSING")
+                         else f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
           drop = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"}
           env = {k: v for k, v in e.items() if k not in drop and not k.startswith(("LD_", "DYLD_", "BASH_FUNC_", "GIT_"))}
           env["PATH"] = e["PATH_BEFORE"] or "/usr/bin:/bin"
@@ -729,17 +749,23 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       - name: Hold when the merge job could not get ready
         if: always() && steps.scripts.outcome != 'success'
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MISSING: ${{ steps.scripts.outputs.missing }}
         run: |
+          why="the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run"
+          [[ -z "$MISSING" ]] || why="the review's scripts on $BASE are older than this workflow (they have no $MISSING): install the runner again"
           gh pr merge "$PR" --repo "$REPO" --disable-auto || true
           gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
-          echo "::error title=Held::The merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so its holds could not run"
+          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
+          echo "::error title=Held::$why"
           exit 1
 
       # The same hold rules, from the code, on the body as the review left it. When one

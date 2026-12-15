@@ -2,8 +2,8 @@
 # Did claude-code-action run Claude? It ends its step green without running it when this run's
 # copy of the workflow differs from the default branch's ("workflow validation"): a pull request
 # whose branch was made before a runner update runs the older copy from its merge ref (Kit #103).
-# Inlined by install-agent-action into every workflow that must not pass without Claude, as the
-# step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
+# Run by the step with id `ran` in every workflow that must not pass without Claude; the steps
+# after it read what it prints, as lines for $GITHUB_OUTPUT:
 #
 #   cause=ran               the transcript holds a result: Claude ran
 #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
