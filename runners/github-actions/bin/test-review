@@ -15,7 +15,7 @@
 # changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
 # `workflow run` when $DISPATCH_FAILS is set. It answers the contents API (a file on a branch)
 # from the bare repository $GH_ORIGIN, read directly as GitHub would serve it: never through a
-# checkout's .git, which a stand-in reviewer rewrites. It does not run `--jq`: each answer is the value the
+# checkout's .git, which a stand-in reviewer rewrites Bar refs and commits (test/gh-commits-api.sh, which runs the filter), it does not run `--jq`: each answer is the value the
 # real call's filter would print (the body, `true`/`false`, one file name per line); the one
 # call with no filter, `--json autoMergeRequest,isDraft`, gets the JSON itself.
 
@@ -56,6 +56,7 @@ case "$*" in
     dec() { printf '%b' "${1//%/\\x}"; }
     git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
       || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
+  "api repos/"*"/git/ref/heads/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*) source "$COMMITS_API" ;;
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
@@ -65,7 +66,7 @@ case "$*" in
 esac
 GH
 chmod +x "$T/bin/gh"
-export PATH="$T/bin:$PATH" T
+export PATH="$T/bin:$PATH" T COMMITS_API="$RUNNER_DIR/test/gh-commits-api.sh"
 
 # A pull request's branch "feat" on a local origin; main has no automerge-rule.sh (the old rule).
 O="$T/origin.git"; W="$T/work"; git init -q --bare "$O"; git clone -q "$O" "$W" 2>/dev/null
@@ -84,7 +85,7 @@ jobenv() {
   env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME -u REVIEW_SCRIPTS \
     RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
     PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
-    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 "$@"
+    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 GH_ORIGIN="$O" "$@"
 }
 # step <script> [VAR=value...]: runs it as its step does, in the checkout, with the job's env.
 step() {
@@ -142,6 +143,23 @@ grep -qx 'fixed=60' "$T/out" && grep -qx 'second=true' "$T/out" && grep -qx "SEC
   && grep -q 'pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
   && [[ "$(grep '^base-docs' "$T/gh.log" | paste -sd, -)" == "base-docs restore,base-docs use" ]] \
   && ok || no "$(cat "$T/out" "$T/env" "$T/gh.log" "$T/stderr")"
+
+CASE="review-fixes counts the fixes from GitHub when the reviewer pointed the checkout's origin at a rewritten repository, and reviews the real head"
+(cd "$W" && git reset -q --hard "$start")
+git clone -q --bare "$O" "$T/rewritten.git"
+(cd "$W" && seq 1 3 > tiny.ts && git add . && git commit -qm tiny && git push -q -f "$T/rewritten.git" HEAD:feat \
+  && git reset -q --hard "$start" && git remote set-url origin "$T/rewritten.git")
+fresh; printf 'echo "base-docs $1" >> "$T/gh.log"\n' > "$T/rt/review-base-docs.sh"
+step review-fixes.sh REVIEW_START="$start" AUTO=true
+git -C "$W" remote set-url origin "$O"
+grep -qx 'fixed=60' "$T/out" && grep -qx "start=$new" "$T/out" && grep -qx "SECOND_START=$new" "$T/env" \
+  && [[ "$(git -C "$W" rev-parse HEAD)" == "$new" ]] && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
+
+CASE="review-fixes starts no second review when GitHub cannot serve the fixes' commits"
+(cd "$W" && git reset -q --hard "$start")
+fresh; step review-fixes.sh REVIEW_START="$start" COMMITS_FAIL=1; code=$?
+(( code != 0 )) && ! grep -q '^second=' "$T/out" && [[ ! -s "$T/env" && "$(git -C "$W" rev-parse HEAD)" == "$start" ]] \
+  && ok || no "exit $code; $(cat "$T/out" "$T/env")"
 
 CASE="review-fixes starts no second review of a pull request the reviewer already merged"
 (cd "$W" && git reset -q --hard "$start")
@@ -518,7 +536,7 @@ CURL
 chmod +x "$T/sysbin/curl"
 jq -r '.review.steps[] | select(.id == "words") | .run' <<<"$jobs" > "$T/words.sh"
 : > "$T/words.out"
-git init -q "$RH/work" && git -C "$RH/work" -c user.name=t -c user.email=t@t commit -q --allow-empty -m fix
+git clone -q -b feat "$O2" "$RH/work" 2>/dev/null
 (cd "$RH/work" && HOME="$RH/home" PATH="$RH/home/.local/bin:$T/sysbin:/usr/bin:/bin" RUNNER_TEMP="$RH/temp" GITHUB_OUTPUT="$T/words.out" bash -eo pipefail "$T/words.sh")
 first_clean=$(sed -n 's/^first=//p' "$T/words.out"); reviewed_head=$(sed -n 's/^head=//p' "$T/words.out")
 declare -A outputs=([claude]=success [second]=skipped [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head")
@@ -533,7 +551,7 @@ done
 : > "$T/gh.log"; : > "$T/merge.out"; : > "$T/summary"
 mstep() {  # mstep <id or name>: one merge-job step, as the runner runs it on the merge runner.
   jq -r --arg s "$1" '.merge.steps[] | select(.id == $s or .name == $s) | .run' <<<"$jobs" > "$T/mstep.sh"; shift
-  (cd "$MH" && env -i HOME="$MH/home" PATH="$MH/home/.local/bin:$T/sysbin:/usr/bin:/bin" T="$T" RUNNER_TEMP="$MH/temp" \
+  (cd "$MH" && env -i HOME="$MH/home" PATH="$MH/home/.local/bin:$T/sysbin:/usr/bin:/bin" T="$T" COMMITS_API="$COMMITS_API" RUNNER_TEMP="$MH/temp" \
     GITHUB_OUTPUT="$T/merge.out" GITHUB_STEP_SUMMARY="$T/summary" "${menv[@]}" AUTOMERGE=true GH_TOKEN=tok REPO=o/r PR=7 BASE=main HEAD_REF=feat \
     GH_ORIGIN="$O2" REVIEWS="$REVIEWS_OK" DRAFT=false BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** two-way' \
     RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req "$@" bash -eo pipefail "$T/mstep.sh") >>"$T/merge.log" 2>&1
@@ -597,7 +615,7 @@ chmod +x "$T/payload"
 putback=$(jq -r '.review.steps[] | select(.name == "Put back the branch'"'"'s instruction files") | .run' <<<"$jobs")
 rrun() { local s=$1; shift; : >> "$R/temp/_runner_file_commands/set_output_$s"
   (cd "$R/work" && env -i HOME="$R/home" GIT_CONFIG_GLOBAL="$R/home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    PATH="$R/home/.local/bin:$T/sysbin:/usr/bin:/bin" T="$T" R="$R" RUNNER_TEMP="$R/temp" \
+    PATH="$R/home/.local/bin:$T/sysbin:/usr/bin:/bin" T="$T" R="$R" COMMITS_API="$COMMITS_API" GH_ORIGIN="$R/origin.git" RUNNER_TEMP="$R/temp" \
     GITHUB_OUTPUT="$R/temp/_runner_file_commands/set_output_$s" GITHUB_ENV="$R/temp/_runner_file_commands/set_env" \
     GITHUB_STEP_SUMMARY=/dev/null GH_TOKEN=review-token REPO=o/r PR=7 BASE=main HEAD_REF=feat REVIEW_FIX_LINES=40 \
     REVIEW_START="$rstart" REVIEW_SCRIPTS="$R/scripts" STATE=OPEN AUTO=false "$@") >>"$R/review.log" 2>&1 || true
@@ -633,9 +651,9 @@ attack() {
   done
   for door in one-way two-way; do
     : > "$T/gh.log"; : > "$T/merge.out"; : > "$T/summary"; : > "$T/merge.log"; rm -rf "$MH/temp"; mkdir -p "$MH/temp"
-    mstep scripts; local dir; dir=$(sed -n 's/^dir=//p' "$T/merge.out")
-    mstep "Enforce the holds" REVIEW_SCRIPTS="$dir" HEAD_OID="$h" REVIEWS="$REVIEWS_LATER" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** '"$door"
-    grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA="$(sed -n 's/^head=//p' "$T/merge.out")" HEAD_OID="$h"
+    mstep scripts GH_ORIGIN="$R/origin.git"; local dir; dir=$(sed -n 's/^dir=//p' "$T/merge.out")
+    mstep "Enforce the holds" GH_ORIGIN="$R/origin.git" REVIEW_SCRIPTS="$dir" HEAD_OID="$h" REVIEWS="$REVIEWS_LATER" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** '"$door"
+    grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" GH_ORIGIN="$R/origin.git" REVIEW_SCRIPTS="$dir" HEAD_SHA="$(sed -n 's/^head=//p' "$T/merge.out")" HEAD_OID="$h"
     grep -E '^gh pr (merge|edit|comment)' "$T/gh.log" | sed -E "s/$h/<head>/g; s#/hold\.[[:alnum:]]{6}/#/hold.XXXXXX/#g" > "$T/decision-$door"
     find "$MH" -type l >> "$T/decision-$door"
   done
