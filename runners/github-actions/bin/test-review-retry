@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TPL="$RUNNER_DIR/templates/agent-runner"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin" "$T/scripts" "$T/s"
+cp "$TPL/review-stall.py" "$TPL/stall-retry.sh" "$T/scripts/"
+cat > "$T/scripts/request-review.sh" <<'RR'
+#!/usr/bin/env bash
+echo "request-review $1 token=$GH_TOKEN" >> "$T/requested"
+RR
+chmod +x "$T/scripts/request-review.sh"
+
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+S="$T/s"
+case "$*" in
+  "pr view "*"--json headRefName,headRefOid,closingIssuesReferences"*) cat "$S/pr-$3.json" ;;
+  "pr view "*"--json mergeable"*) cat "$S/mergeable-$3" 2>/dev/null || echo MERGEABLE ;;
+  "pr checks "*) cat "$S/checks-$3" 2>/dev/null || echo '[]'; exit "$(cat "$S/checks-$3.code" 2>/dev/null || echo 0)" ;;
+  "api --paginate repos/o/r/issues/"*"/comments "*) n=${3#repos/o/r/issues/}; n=${n%/comments}; cat "$S/markers-$n" 2>/dev/null || true ;;
+  "api --paginate repos/o/r/pulls?"*) cat "$S/pulls" 2>/dev/null || true ;;
+  "api repos/o/r/issues/"*) n=${2#repos/o/r/issues/}; [[ -f "$S/issue-$n" ]] || { echo "HTTP 404" >&2; exit 1; }; cat "$S/issue-$n" ;;
+  "api repos/o/r/actions/workflows/agent-review.yml/runs?branch="*) b=${2#*branch=}; b=${b%%&*}; cat "$S/runs-${b//\//_}" 2>/dev/null || true ;;
+  *) echo "gh stub: $*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" T REPO=o/r STALL_NOW=2026-12-15T12:00:00Z
+
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+reset() { rm -rf "$T/s" "$T/requested"; mkdir -p "$T/s"; }
+said() { printf '%s\n' "$1" > "$T/said"; }
+record() { PR=7 python3 -I "$T/scripts/review-stall.py" record --said "$T/said" 2>"$T/err"; }
+due() { python3 -I "$T/scripts/review-stall.py" due "$@" 2>"$T/err"; }
+marker() { printf '%s\n' "$(jq -cn --arg at "$2" --arg m "<!-- agent-stall $1 -->" '[$at, ("The review run ended...\n\n" + $m)] | @json' | jq -r .)" >> "$T/s/markers-$3"; }
+pull() { printf '%s\n' "$(jq -cn --argjson n "$1" --argjson d "$2" --arg u "$3" --arg b "$4" --arg l "$5" '[$n, $d, $u, $b, "head\($n)", $l]')" >> "$T/s/pulls"; }
+pr7() { printf '{"headRefName":"agent/42-thing","headRefOid":"abc","closingIssuesReferences":[{"number":42}]}' > "$T/s/pr-7.json"; }
+
+CASE="record: an open issue the reviewer names is the blocker, not the pull request, its own issue, a closed issue or another pull request"
+reset; pr7
+echo "open false" > "$T/s/issue-980"; echo "open false" > "$T/s/issue-42"; echo "closed false" > "$T/s/issue-5"; echo "open true" > "$T/s/issue-6"
+said "No simulator run proved it: blocked by #980 (see #42, #5, #6 and #7, and meatgeekv2#12)."
+out=$(record)
+[[ "$(jq -c '.marker | capture("agent-stall (?<j>\\{.*\\}) -->").j | fromjson' <<<"$out")" == '{"reason":"issue","issues":[980],"sha":"abc","try":1}' ]] \
+  && [[ "$(jq -r .hold <<<"$out")" == false ]] && [[ "$(jq -r .why <<<"$out")" == "blocked by #980 (stall 1 of 3 for this reason)" ]] \
+  && ok || no "$out $(cat "$T/err")"
+
+CASE="record: with no open issue named, the pending checks are the blocker"
+reset; pr7
+printf '[{"name":"ios-live-proof","bucket":"pending"},{"name":"check","bucket":"pass"}]' > "$T/s/checks-7"; echo 8 > "$T/s/checks-7.code"
+said "The iOS check on a real simulator never finished."
+out=$(record)
+jq -e '.marker | contains("{\"reason\":\"check\",\"checks\":[\"ios-live-proof\"],\"sha\":\"abc\",\"try\":1}")' <<<"$out" >/dev/null && ok || no "$out $(cat "$T/err")"
+
+CASE="record: a reviewer whose GitHub access ran out is a token stall"
+reset; pr7
+said "The branch's iOS live proof was still running close to when my GitHub access ran out."
+out=$(record)
+jq -e '.marker | contains("\"reason\":\"token\"")' <<<"$out" >/dev/null && ok || no "$out $(cat "$T/err")"
+
+CASE="record: the third stall in a row for the same reason holds; a different reason between starts the count again"
+reset; pr7; echo "open false" > "$T/s/issue-980"
+marker '{"reason":"issue","issues":[980],"sha":"a","try":1}' 2026-12-15T09:00:00Z 7
+marker '{"reason":"issue","issues":[980],"sha":"a","try":2}' 2026-12-15T10:00:00Z 7
+said "Still blocked by #980."
+third=$(record)
+reset; pr7; echo "open false" > "$T/s/issue-980"
+marker '{"reason":"issue","issues":[980],"sha":"a","try":1}' 2026-12-15T09:00:00Z 7
+marker '{"reason":"token","sha":"a","try":1}' 2026-12-15T10:00:00Z 7
+said "Still blocked by #980."
+reset_count=$(record)
+[[ "$(jq -r .hold <<<"$third")" == true ]] && jq -e '.why | endswith("(stall 3 of 3 for this reason)")' <<<"$third" >/dev/null \
+  && [[ "$(jq -r .hold <<<"$reset_count")" == false ]] && jq -e '.marker | contains("\"try\":1")' <<<"$reset_count" >/dev/null \
+  && ok || no "third: $third / after another reason: $reset_count $(cat "$T/err")"
+
+# A draft of claude[bot]'s, #7 on agent/42-thing, stalled at 11:00 on #980.
+issue_stall() { reset; pull 7 true 'claude[bot]' agent/42-thing ''; marker '{"reason":"issue","issues":[980],"sha":"head7","try":1}' 2026-12-15T11:00:00Z 7; echo "2026-12-15T10:00:00Z" > "$T/s/runs-agent_42-thing"; }
+
+CASE="due --issue: the draft whose review named the closed issue is due"
+issue_stall; echo "closed false" > "$T/s/issue-980"
+out=$(due --issue 980)
+[[ "$out" == 7 ]] && grep -q '^#7: every issue its review named is closed: #980' "$T/err" && ok || no "$out $(cat "$T/err")"
+
+CASE="due --issue: not due while another issue it named is open, after a newer review run, with needs-owner, or for another issue"
+issue_stall; echo "closed false" > "$T/s/issue-980"; echo "open false" > "$T/s/issue-981"
+: > "$T/s/markers-7"; marker '{"reason":"issue","issues":[980,981],"sha":"head7","try":1}' 2026-12-15T11:00:00Z 7
+a=$(due --issue 980)
+issue_stall; echo "closed false" > "$T/s/issue-980"; printf '2026-12-15T10:00:00Z\n2026-12-15T11:30:00Z\n' > "$T/s/runs-agent_42-thing"
+b=$(due --issue 980)
+issue_stall; echo "closed false" > "$T/s/issue-980"; : > "$T/s/pulls"; pull 7 true 'claude[bot]' agent/42-thing 'needs-owner'
+c=$(due --issue 980)
+issue_stall; echo "closed false" > "$T/s/issue-980"
+d=$(due --issue 979)
+[[ -z "$a$b$c$d" ]] && ok || no "another open: $a / newer run: $b / needs-owner: $c / other issue: $d"
+
+CASE="due --sha: a draft that waited on a check is due once nothing on that head is pending, not before, nor for another head"
+reset; pull 7 true 'claude[bot]' agent/42-thing ''; marker '{"reason":"check","checks":["ios"],"sha":"head7","try":1}' 2026-12-15T11:00:00Z 7
+printf '[{"name":"ios","bucket":"pass"}]' > "$T/s/checks-7"
+a=$(due --sha head7); b=$(due --sha other)
+printf '[{"name":"ios","bucket":"pending"}]' > "$T/s/checks-7"
+c=$(due --sha head7)
+[[ "$a" == 7 && -z "$b$c" ]] && ok || no "done: $a / other head: $b / pending: $c"
+
+CASE="due --sweep: a token stall is due once, 10 minutes after it, and a sweep also catches a cleared issue"
+reset; pull 7 true 'claude[bot]' agent/7-a ''; marker '{"reason":"token","sha":"head7","try":1}' 2026-12-15T11:45:00Z 7
+pull 8 true 'claude[bot]' agent/8-b ''; marker '{"reason":"token","sha":"head8","try":1}' 2026-12-15T11:55:00Z 8
+pull 9 true 'claude[bot]' agent/9-c ''; marker '{"reason":"issue","issues":[980],"sha":"head9","try":1}' 2026-12-15T11:00:00Z 9; echo "closed false" > "$T/s/issue-980"
+echo "2026-12-15T11:40:00Z" > "$T/s/runs-agent_7-a"; echo "2026-12-15T11:50:00Z" > "$T/s/runs-agent_8-b"; echo "2026-12-15T10:00:00Z" > "$T/s/runs-agent_9-c"
+for n in 7 8 9; do echo '[{"name":"check","bucket":"fail"}]' > "$T/s/checks-$n"; done
+out=$(due --sweep | paste -sd, -)
+[[ "$out" == "7,9" ]] && ok || no "$out $(cat "$T/err")"
+
+CASE="due --sweep backstop: a clean, green draft with no review for 6 hours is due; not one with needs-owner, a conflict, a red or pending check, a recent review, or not a draft of claude[bot]'s"
+reset
+backstop() { pull "$1" "$2" "$3" "agent/$1-x" "$4"; echo "$5" > "$T/s/runs-agent_$1-x"; printf '[{"name":"check","bucket":"%s"},{"name":"opt","bucket":"skipping"}]' "$6" > "$T/s/checks-$1"; echo "$7" > "$T/s/mergeable-$1"; }
+backstop 10 true 'claude[bot]' '' 2026-12-15T05:00:00Z pass MERGEABLE
+backstop 11 true 'claude[bot]' 'needs-owner' 2026-12-15T05:00:00Z pass MERGEABLE
+backstop 12 true 'claude[bot]' '' 2026-12-15T05:00:00Z pass CONFLICTING
+backstop 13 true 'claude[bot]' '' 2026-12-15T05:00:00Z fail MERGEABLE
+backstop 14 true 'claude[bot]' '' 2026-12-15T05:00:00Z pending MERGEABLE
+backstop 15 true 'claude[bot]' '' 2026-12-15T10:00:00Z pass MERGEABLE
+backstop 16 false 'claude[bot]' '' 2026-12-15T05:00:00Z pass MERGEABLE
+backstop 17 true 'someone' '' 2026-12-15T05:00:00Z pass MERGEABLE
+pull 18 true 'claude[bot]' agent/18-x ''; printf '[{"name":"check","bucket":"pass"}]' > "$T/s/checks-18"
+out=$(due --sweep | paste -sd, -)
+[[ "$out" == "10,18" ]] && grep -q '^#10: a clean, green draft with no review for 6 hours' "$T/err" && ok || no "$out $(cat "$T/err")"
+
+CASE="stall-retry.sh asks for the review of each due draft with the owner's token, and fails, naming them, without it"
+issue_stall; echo "closed false" > "$T/s/issue-980"
+EVENT=issues ISSUE=980 REVIEW_TOKEN=pat "$T/scripts/stall-retry.sh" >"$T/out" 2>&1; a=$?
+got=$(cat "$T/requested" 2>/dev/null); rm -f "$T/requested"
+EVENT=issues ISSUE=980 REVIEW_TOKEN='' "$T/scripts/stall-retry.sh" >"$T/out2" 2>&1; b=$?
+(( a == 0 && b == 1 )) && [[ "$got" == "request-review 7 token=pat" && ! -e "$T/requested" ]] && grep -q '::error title=No review token::' "$T/out2" \
+  && ok || no "exit $a: $got $(cat "$T/out") / exit $b: $(cat "$T/out2")"
+
+CASE="agent-review-retry.yml runs stall-retry.sh on a closed issue, a completed check suite, a 15-minute schedule and by hand, with WORKFLOW_INSTALL_TOKEN as the review token"
+Y="$TPL/agent-review-retry.yml"
+grep -A1 '^  issues:' "$Y" | grep -qF 'types: [closed]' && grep -A1 '^  check_suite:' "$Y" | grep -qF 'types: [completed]' \
+  && grep -qF "cron: '7,22,37,52 * * * *'" "$Y" && grep -q '^  workflow_dispatch:' "$Y" \
+  && grep -qF 'REVIEW_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}' "$Y" && grep -qF 'run: .github/agent-runner/stall-retry.sh' "$Y" \
+  && grep -qF 'sparse-checkout: .github/agent-runner' "$Y" && ok || no "$(cat "$Y")"
+
+CASE="the installer installs agent-review-retry.yml, review-stall.py and stall-retry.sh, and review-rules.sh reads review-stall.py from the base branch"
+I="$RUNNER_DIR/bin/install-agent-action"
+grep -qE '^AGENT_WORKFLOWS=\(.* agent-review-retry\.yml\)' "$I" && grep -qF 'install -m 755 "$TEMPLATES/review-stall.py" "$WT/.github/agent-runner/review-stall.py"' "$I" \
+  && grep -qF 'install -m 755 "$TEMPLATES/stall-retry.sh" "$WT/.github/agent-runner/stall-retry.sh"' "$I" \
+  && grep -qF 'optional .github/agent-runner/review-stall.py "$here/review-stall.py"' "$TPL/review-rules.sh" && ok || no "missing wiring"
+
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }

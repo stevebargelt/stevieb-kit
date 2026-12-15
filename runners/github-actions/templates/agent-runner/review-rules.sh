@@ -42,6 +42,7 @@ optional() {
 }
 mkdir -p "$here/rules"
 optional .github/agent-runner/holds.py "$here/holds.py"
+optional .github/agent-runner/review-stall.py "$here/review-stall.py"
 for f in docs/agents/coding-standards.md CODING_STANDARDS.md; do
   optional "$f" "$here/rules/${f##*/}"
 done

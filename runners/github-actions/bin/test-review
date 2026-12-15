@@ -57,6 +57,10 @@ case "$*" in
     git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
       || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api repos/"*"/git/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*|"api repos/"*"/pulls/"*) source "$COMMITS_API" ;;
+  "pr view"*"--json headRefName,headRefOid,closingIssuesReferences"*) echo '{"headRefName":"feat","headRefOid":"feedc0de","closingIssuesReferences":[]}' ;;
+  "pr checks"*) echo "${CHECKS:-[]}" ;;
+  "api --paginate repos/o/r/issues/7/comments"*) printf '%s' "${STALLS:-}" ;;
+  "api repos/o/r/issues/980 "*) echo "open false" ;;
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
@@ -197,6 +201,25 @@ CASE="review-result still comments when starting agent-update-branch fails"
 result DRAFT=true MERGEABLE=CONFLICTING DISPATCH_FAILS=1
 grep -qF 'starting agent-update-branch failed: run it (Actions → Agent update branch → **Run workflow**, pr 7)' "$T/comment" \
   && grep -q '::warning title=No update dispatched::' "$T/stdout" && ok || no "$(cat "$T/stdout" "$T/comment" 2>/dev/null)"
+
+CASE="review-result, on a draft that does not conflict, records what the review stalled on and says it will be reviewed again by itself"
+printf '[{"type": "result", "result": "Blocked by #980: no simulator run proved it."}]\n' > "$T/stall.json"
+fresh; cp "$TPL/review-stall.py" "$T/rt/"
+step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z FIRST_SKILL=used REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/stall.json" DRAFT=true
+grep -qF 'It will be reviewed again by itself when that clears (blocked by #980 (stall 1 of 3 for this reason)); add the `agent-review` label to run it sooner.' "$T/comment" \
+  && grep -qxF '<!-- agent-stall {"reason":"issue","issues":[980],"sha":"feedc0de","try":1} -->' "$T/comment" \
+  && ! grep -q 'add-label needs-owner' "$T/gh.log" && ok || no "$(cat "$T/comment" "$T/stderr" "$T/stdout" 2>/dev/null)"
+
+CASE="review-result holds the third stall in a row for the same reason with needs-owner, saying why"
+stalls=""
+for at in 2026-12-10T08:00:00Z 2026-12-10T09:00:00Z; do
+  stalls+="$(jq -cn --arg at "$at" '[$at, "x <!-- agent-stall {\"reason\":\"issue\",\"issues\":[980],\"sha\":\"a\",\"try\":1} -->"] | @json' | jq -r .)"$'\n'
+done
+fresh; cp "$TPL/review-stall.py" "$T/rt/"
+step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z FIRST_SKILL=used REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/stall.json" DRAFT=true STALLS="$stalls"
+grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+  && grep -qF 'It stalled again for the same reason, blocked by #980 (stall 3 of 3 for this reason), so it waits for a person' "$T/comment" \
+  && grep -qx '#7 held: blocked by #980 (stall 3 of 3 for this reason)' "$T/summary" && ok || no "$(cat "$T/gh.log" "$T/comment" "$T/stderr" 2>/dev/null)"
 
 CASE="review-result says there is no transcript when the reviewer left none"
 result DRAFT=true EXECUTION_FILE=

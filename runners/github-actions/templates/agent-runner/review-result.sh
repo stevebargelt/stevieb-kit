@@ -44,9 +44,28 @@ if [[ "$m" == CONFLICTING ]]; then
     next="It conflicts with \`$BASE\` and starting agent-update-branch failed: run it (Actions → Agent update branch → **Run workflow**, pr $PR), then add the \`agent-review\` label."
   fi
 fi
+marker=""
+if [[ "$m" != CONFLICTING && -f "$here/review-stall.py" ]]; then
+  printf '%s\n' "$said" > "$RUNNER_TEMP/review-said.txt"
+  if stall=$(python3 -I "$here/review-stall.py" record --said "$RUNNER_TEMP/review-said.txt"); then
+    marker=$(jq -r .marker <<<"$stall")
+    why=$(jq -r .why <<<"$stall")
+    if [[ "$(jq -r .hold <<<"$stall")" == true ]]; then
+      gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
+      next="It stalled again for the same reason, $why, so it waits for a person, or a session agent with the owner's say-so: clear what holds it, then add the \`agent-review\` label."
+      echo "#$PR held: $why" | tee -a "$GITHUB_STEP_SUMMARY"
+    else
+      next="It will be reviewed again by itself when that clears ($why); add the \`agent-review\` label to run it sooner."
+      echo "#$PR stalled: $why" | tee -a "$GITHUB_STEP_SUMMARY"
+    fi
+  else
+    echo "::warning title=Stall not recorded::#$PR: review-stall.py failed, so nothing reviews it again by itself"
+  fi
+fi
 {
   echo "The review run ended with this pull request still a draft: $RUN_URL. $next"
   echo; echo "**The reviewer's last message:**"; echo
   while IFS= read -r line; do echo "> $line"; done <<<"$said"
+  [[ -z "$marker" ]] || { echo; echo "$marker"; }
 } > "$RUNNER_TEMP/review.md"
 gh pr comment "$PR" --repo "$REPO" --body-file "$RUNNER_TEMP/review.md"

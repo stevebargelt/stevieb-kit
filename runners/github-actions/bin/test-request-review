@@ -171,5 +171,7 @@ case="the script finds the review's first job by name: agent-review.yml still ha
 if grep -qE '^  pick:$' "$TEMPLATES/agent-review.yml"; then pass "$case"
 else fail "$case" "agent-review.yml has no job named pick; request-review.sh would count every run as due"; fi
 
+"$HOME_REPO/bin/test-review-retry" || fails=$((fails + 1))
+
 (( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
