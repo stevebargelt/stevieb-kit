@@ -223,6 +223,14 @@ grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.
   && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
   && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
 
+CASE="the pick job, on a base whose scripts have no pick-runner.sh, holds and asks for a person, or a session agent with the owner's say-so"
+mkdir -p "$T/pick/bin" "$T/pick/repo"; printf '#!/bin/sh\necho "gh $*" >> "%s"\n' "$T/pick/gh.log" > "$T/pick/bin/gh"; chmod +x "$T/pick/bin/gh"
+block pick | sed -n '/^        run: |$/,$p' | sed '1d; s/^          //' > "$T/pick/run.sh"
+rc=0; (cd "$T/pick/repo" && PATH="$T/pick/bin:$PATH" PR=7 REPO=o/r DEFAULT_BRANCH=main bash "$T/pick/run.sh") >/dev/null 2>&1 || rc=$?
+(( rc == 1 )) && grep -q '^gh pr edit 7 --add-label needs-owner' "$T/pick/gh.log" \
+  && grep -qF "gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/pick/gh.log" \
+  && ok || no "rc=$rc; $(cat "$T/pick/run.sh" "$T/pick/gh.log" 2>/dev/null)"
+
 CASE="no step after a reviewer starts runs a script from RUNNER_TEMP, and each read after one is the same"
 # The first reviewer's own hook and standards are RUNNER_TEMP's (read before it starts); from
 # the read after it on, nothing (the second reviewer's hook and standards included) is.
@@ -570,6 +578,7 @@ CASE="a push that lands between the review job and the merge job (by someone who
 mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?
 (( rc != 0 )) && ! grep -q 'pr merge 7' "$T/gh.log" && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -q 'head moved to feedc0de after the review ended on 0ldc0de' "$T/summary" \
+  && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/gh.log" \
   && ok || no "rc: $rc; $(cat "$T/gh.log" "$T/summary")"
 
 CASE="the same gh planted on the merge runner would run: the case above can see a planted gh"

@@ -211,7 +211,7 @@ function stuckOf(item, ctx, now2) {
   }
   if (item.stage === "owner") {
     const held = /Held for (the owner|a person, or a session agent with the owner's say-so): (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? "");
-    return { sev: "med", why: held ? `Held for ${held[1]}: ${held[2]}` : "Held for the owner", fix: `gh pr view ${pr} --repo ${repo} --web` };
+    return { sev: "med", why: held ? `Held for ${held[1]}: ${held[2]}` : "Held for a person, or a session agent with the owner's say-so", fix: `gh pr view ${pr} --repo ${repo} --web` };
   }
   if (item.stage === "session") {
     const held = /Held for a session agent: (.+?)\.(?: A session agent|\s*$)/m.exec(ctx.prBody ?? "");

@@ -191,7 +191,7 @@ describe('stuck', () => {
     const body = 'Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for the owner: changes .github/workflows/ci.yml. Read it, then merge it yourself.\n';
     const held = (b: string) => item({ pr: pull({ body: b, labels: labels('needs-owner') }) })!.stuck;
     expect(held(body)).toEqual({ sev: 'med', why: 'Held for the owner: changes .github/workflows/ci.yml', fix: 'gh pr view 52 --repo owner/acorn --web' });
-    expect(held('Closes #39')).toMatchObject({ sev: 'med', why: 'Held for the owner' });
+    expect(held('Closes #39')).toMatchObject({ sev: 'med', why: "Held for a person, or a session agent with the owner's say-so" });
   });
 
   it("owner, with the reason in agent-review.yml's wording since the Kit's issue #139", () => {

@@ -45,7 +45,8 @@ must wait for the owner, or nothing when none applies:
   holds.py owner-steps --body <file> --out <file>
       reads every "🙋 Owner: do this before merging" section in the body, each from its heading
       to the next heading at its level or above, or the end of the body (a heading inside a
-      fence or an HTML comment is no heading), writes them whole to --out (empty when the one
+      fence or an HTML comment is no heading; as on GitHub, a fence or a comment opens only at
+      the start of a line indented at most three spaces), writes them whole to --out (empty when the one
       section is the single line "Nothing, merges itself when green.") and prints what it asks:
         nothing   the nothing line, or only a staged workflow's own step;
         steps     anything else;
@@ -636,69 +637,57 @@ def fix_lines(args):
 
 OWNER_HEADING = re.compile(r"^[#* ]*(🙋 *)?(owner: do this before merging|left undone)", re.I)
 OWNER_HEADING_END = re.compile(r"merging|left undone", re.I)
-HEADING = re.compile(r"^(#{1,6})(\s|$)")
-FENCE_OPEN = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
+HEADING = re.compile(r"^ {0,3}(#{1,6})(\s|$)")
+HEADING_CLOSE = re.compile(r"(^|\s+)#+\s*$")
+BELOW_EVERY_HEADING = 7
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 FOOTER = re.compile(r"^\s*🤖 Generated with \[Claude Code\]\(https://claude\.(com|ai)/(claude-)?code\)\s*$")
 NOTHING = re.compile(r"^\s*\**Nothing, merges itself when green\.?\**\s*$")
 STAGED_STEP = re.compile(r"^\s*([0-9]+[.)]|[-*])?\s*read the staged workflow in the diff, then merge\.?\s*$", re.I)
 
 
 def fence_close(line, mark):
-    l = line.strip()
-    return len(l) >= len(mark) and set(l) == {mark[0]}
-
-
-CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
+    stripped = line.strip()
+    indent = len(line) - len(line.lstrip(" "))
+    return indent <= 3 and len(stripped) >= len(mark) and set(stripped) == {mark[0]}
 
 
 def comment_opens(line):
-    line = CODE_SPAN.sub("", line)
-    return "<!--" in line and "-->" not in line.split("<!--")[-1]
+    return bool(COMMENT_OPEN.match(line)) and "-->" not in line.split("<!--", 1)[1]
 
 
 def fence_open(line):
     m = FENCE_OPEN.match(line)
-    return m if m and not (m.group(2)[0] == "`" and "`" in m.group(3)) else None
+    return m.group(1) if m and not (m.group(1)[0] == "`" and "`" in m.group(2)) else ""
+
+
+def is_only_nothing(section):
+    return len(section) == 1 and bool(NOTHING.match(section[0]))
 
 
 def owner_sections(body):
-    sections, mark, start, comment = [], "", None, False
+    sections, level, mark, comment = [], None, "", False
     for line in body.split("\n"):
         line = line.rstrip("\r")
-        if start is not None:
-            if not mark and not comment and (m := HEADING.match(line)) and len(m.group(1)) <= start:
-                start = None
-            else:
-                if comment:
-                    comment = "-->" not in line
-                elif mark and fence_close(line, mark):
-                    mark = ""
-                elif not mark and (m := fence_open(line)):
-                    mark = m.group(2)
-                elif not mark and comment_opens(line):
-                    comment = True
-                elif not mark and FOOTER.match(line):
-                    continue
-                sections[-1].append(line)
-                continue
+        hidden = bool(mark or comment)
         if comment:
             comment = "-->" not in line
-            continue
-        if mark:
-            if fence_close(line, mark):
-                mark = ""
-            continue
-        if m := fence_open(line):
-            mark = m.group(2)
-            continue
-        if comment_opens(line):
-            comment = True
-            continue
-        if OWNER_HEADING.match(line):
+        elif mark:
+            mark = "" if fence_close(line, mark) else mark
+        else:
+            mark = fence_open(line)
+            comment = not mark and comment_opens(line)
+        if not hidden and level is not None and (m := HEADING.match(line)) and len(m.group(1)) <= level:
+            level = None
+        if not hidden and level is None and OWNER_HEADING.match(line):
             h = HEADING.match(line)
-            start = len(h.group(1)) if h else 7
+            level = len(h.group(1)) if h else BELOW_EVERY_HEADING
             rest = line[OWNER_HEADING_END.search(line).end():].lstrip("*: ")
+            rest = HEADING_CLOSE.sub("", rest) if h else rest
             sections.append([rest] if rest.strip() else [])
+        elif level is not None and (hidden or not FOOTER.match(line)):
+            sections[-1].append(line)
     for section in sections:
         while section and not section[0].strip():
             section.pop(0)
@@ -710,10 +699,10 @@ def owner_sections(body):
 def owner_kind(section):
     if section is None:
         return "missing"
-    if len(section) == 1 and NOTHING.match(section[0]):
+    if is_only_nothing(section):
         return "nothing"
-    rest = [l for l in section if not STAGED_STEP.match(l)]
-    if len(rest) < len(section) and not any(l.strip() for l in rest):
+    rest = [line for line in section if not STAGED_STEP.match(line)]
+    if len(rest) < len(section) and not any(line.strip() for line in rest):
         return "nothing"
     return "steps"
 
@@ -722,13 +711,13 @@ def owner_steps(args):
     with open(args.body, encoding="utf-8") as f:
         sections = owner_sections(f.read())
     if len(sections) > 1:
-        kind, shown = "many", [l for s in sections for l in s + [""]][:-1]
+        kind, shown = "many", [line for s in sections for line in s + [""]][:-1]
     else:
         section = sections[0] if sections else None
         kind = owner_kind(section)
-        shown = [] if section is None or (len(section) == 1 and NOTHING.match(section[0])) else section
+        shown = [] if section is None or is_only_nothing(section) else section
     with open(args.out, "w", encoding="utf-8") as f:
-        f.write("".join(l + "\n" for l in shown))
+        f.write("".join(line + "\n" for line in shown))
     print(kind)
 
 

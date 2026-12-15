@@ -861,6 +861,15 @@ kind_case "an Owner section inside a one-line HTML comment is no section" steps 
 kind_case "a <!-- in inline code opens no HTML comment" many $'Closes #1\n\nUse `<!--` here.\n\n## 🙋 Owner: do this before merging\n1. Rotate the key.\n\n## Notes -->\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n'
 kind_case "a line holding \`\`\`x\`\`\` opens no fence" steps $'Closes #1\n\n```x```\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
 kind_case "an Owner heading inside a fence is no heading" steps $'Closes #1\n\n```\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n```\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
+hidden_second() { kind_case "$1, then a second Owner section, is many" many "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary\n\n%s\n\n## 🙋 Owner: do this before merging\n1. Rotate the key.\n' "$2")"; }
+hidden_second "a fence indented four spaces" '    ```'
+hidden_second "an HTML comment indented four spaces" '    <!--'
+hidden_second "a <!-- in the middle of a line" 'We drop the <!-- marker.'
+hidden_second "a list item holding <!--" '- `a` <!-- b'
+hidden_second "an escaped <!--" '\<!-- literal'
+kind_case "a fence indented four spaces does not close the fence" steps $'Closes #1\n\n```\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n    ```\n```\n\n## 🙋 Owner: do this before merging\n1. Rotate the key.\n'
+kind_case "an Owner heading's closing hashes are no step" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging ##\nNothing, merges itself when green.\n\n## Merge Danger\n'
+kind_case "a heading indented up to three spaces ends the section" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n   ## Summary\nNot an owner step.\n'
 section_case "a heading inside an HTML comment in the Owner section does not end it" steps $'1. Set the FOO secret.\n<!--\n## Merge Danger\n-->\n2. Rotate the API key.'
 CASE="review-hold.sh, Owner section: the step after an HTML comment holding a heading is in the hold comment"
 grep -qF '2. Rotate the API key.' "$T/rt/hold/owner-steps.md" && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
