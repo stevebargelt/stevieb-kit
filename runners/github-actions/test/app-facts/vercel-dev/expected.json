@@ -1,0 +1,62 @@
+{
+  "visibility": "PRIVATE",
+  "toolchain": {
+    "xcode": null,
+    "node": null,
+    "go": null
+  },
+  "runner": {
+    "default": "ubuntu-latest",
+    "macos": null,
+    "macos_paths": "",
+    "macos_always": false,
+    "doctor": "ubuntu-latest"
+  },
+  "verify_skills": [
+    {
+      "name": "verify-web",
+      "path": ".claude/skills/verify-web/SKILL.md",
+      "skill_tool_can_load": true
+    }
+  ],
+  "hold_paths": "^\\.github/workflows/",
+  "mutation": false,
+  "terraform_roots": [],
+  "vercel": {
+    "config": "web/vercel.json",
+    "dir": "web",
+    "node": {
+      "file": "web/.nvmrc"
+    },
+    "source_env": {
+      "unknown": "read from the repository's GitHub environments, which app facts is not given"
+    },
+    "bypass": {
+      "secret": "VERCEL_AUTOMATION_BYPASS_SECRET",
+      "workflows": [
+        "agent-checks.yml",
+        "agent-mention.yml",
+        "agent-review.yml",
+        "agent-verify-doctor.yml",
+        "agent-verify-upkeep.yml",
+        "agent.yml"
+      ]
+    }
+  },
+  "dev_deploy_workflow": "Deploy to dev",
+  "promotion": true,
+  "opt_ins": {
+    "macos": false,
+    "claude_login": false
+  },
+  "azure": {
+    "reader": false,
+    "verify_identity": false
+  },
+  "rules": [
+    "vercel-preview"
+  ],
+  "notes": [
+    "No Node or Go found: the workflows set up no toolchain."
+  ]
+}
