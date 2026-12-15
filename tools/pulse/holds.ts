@@ -1,7 +1,7 @@
 // The holds line (#182): of the pull requests opened in the last 14 days, how many a hold stopped, why, and how long each
 // reason's holds waited from the hold to the merge. A hold is agent-review's "Needs … before merging" comment (its
-// Enforce the holds step), read whether or not the pull request still has `needs-owner` or `needs-session`: a second
-// review takes the label off. Pure: github.ts reads the pull requests and comments, this counts them.
+// Enforce the holds step), read whether or not the pull request still has `needs-owner`: a second review takes the
+// label off. Pure: github.ts reads the pull requests and comments, this counts them.
 
 import type { HoldKind, HoldReason, Holds } from './state.js';
 
@@ -9,9 +9,9 @@ import type { HoldKind, HoldReason, Holds } from './state.js';
 export const HOLDS_DAYS = 14;
 
 /** The first line of agent-review's hold comment. */
-export const HOLD_HEADING = "## 🙋 Needs a person or session agent with the owner's say-so before merging";
+export const HOLD_HEADING = "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging";
 
-const HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person or session agent with the owner's say-so|a session agent) before merging\s*$/;
+const HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person, or a session agent with the owner's say-so,) before merging\s*$/;
 
 export const isHoldComment = (body: string): boolean => HOLD_HEADING_LINE.test(body.split('\n', 1)[0]);
 

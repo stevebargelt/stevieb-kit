@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # review-enforce.sh — the same hold rules (review-hold.sh), on the body as the review left it.
-# When one applies: turn auto-merge off if it is on, and label a ready pull request for whom the
-# hold waits with a comment that repeats the owner's steps, so the notification has them. When
-# none applies to a ready pull request whose review counts, it hands its head to the merge step.
+# When one applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
+# with a comment that repeats the owner's steps, so the notification has them. When none applies
+# to a ready pull request whose review counts, it hands its head to the merge step.
 #
 #   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the step "Enforce the holds" (id enforce;
 #                                              REVIEW_SCRIPTS: the folder read again after the reviews)
@@ -41,13 +41,12 @@ skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
 hold=$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")
 held=$(HOLD_DIR=$hold bash "$here/review-hold.sh") || held="its hold rules failed (exit $?), so nothing checked what it changes"
 # The first review's own word that it is clean: its "clean" file, from a review step that
-# finished. Going from draft to ready is no such word, since a pull request can be ready before
-# the review starts (a re-run by label, a branch update): findings left unfixed hold.
-review_held=""
+# finished. Going from draft to ready is no such word, since a pull request can be ready
+# before the review starts (a re-run by label, a branch update): findings left unfixed hold.
 if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
-  review_held=1 held="the review did not finish (${CLAUDE_OUTCOME:-not run})${held:+; $held}"
+  held="the review did not finish (${CLAUDE_OUTCOME:-not run})${held:+; $held}"
 elif [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
-  review_held=1 held="the review did not find it clean (its review says what is left)${held:+; $held}"
+  held="the review did not find it clean (its review says what is left)${held:+; $held}"
 fi
 reason=$held
 if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
@@ -64,25 +63,18 @@ fi
 note=""
 if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi
 [[ "$draft" == false ]] || exit 0
-label=$(cat "$hold/hold-label" 2>/dev/null || echo needs-owner)
-[[ -z "$skipped" && -z "$review_held" ]] || label=needs-owner
-if [[ "$label" == needs-session ]] && gh pr edit "$PR" --repo "$REPO" --add-label needs-session; then
-  who="a session agent" next_step="A session agent applies the .claude/ steps, then merges it."
-else
-  label=needs-owner who="a person or session agent with the owner's say-so" next_step="Read it, then merge it."
-  gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-fi
+gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
 # The implementing agent wrote its Owner section before any hold, so a held pull
 # request can still say it merges itself. Say what is true instead.
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-fixed=$(WHO="$who" REASON="$reason" NEXT_STEP="$next_step" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for $ENV{WHO}: $ENV{REASON}. $ENV{NEXT_STEP}/' <<<"$body")
+fixed=$(REASON="$reason" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for a person, or a session agent with the owner\x27s say-so: $ENV{REASON}. Read it, then merge it./' <<<"$body")
 if [[ "$fixed" != "$body" ]]; then
   printf '%s\n' "$fixed" > "$hold/body.md"
   gh pr edit "$PR" --repo "$REPO" --body-file "$hold/body.md"
 fi
 [[ -z "$skipped" || -n "$held" ]] || exit 0
 {
-  echo "## 🙋 Needs $who before merging"; echo
+  echo "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"; echo
   echo "Why: $reason.$note"
   if grep -qE '[[:alnum:]_]' "$hold/owner-steps.md"; then echo; cat "$hold/owner-steps.md"; fi
 } > "$hold/hold.md"

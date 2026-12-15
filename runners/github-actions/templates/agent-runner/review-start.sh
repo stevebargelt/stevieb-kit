@@ -15,7 +15,7 @@
 set -euo pipefail
 # The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner --remove-label needs-session >/dev/null 2>&1 || true
+gh pr edit "$PR" --repo "$REPO" --remove-label agent-review --remove-label needs-owner >/dev/null 2>&1 || true
 # An earlier run's merge step may have left auto-merge on: off until this run's holds are
 # enforced, so green checks cannot merge the pull request mid-review.
 gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true

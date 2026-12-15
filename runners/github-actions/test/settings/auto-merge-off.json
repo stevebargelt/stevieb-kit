@@ -33,9 +33,6 @@
       "name": "needs-owner"
     },
     {
-      "name": "needs-session"
-    },
-    {
       "name": "owner-checks"
     },
     {

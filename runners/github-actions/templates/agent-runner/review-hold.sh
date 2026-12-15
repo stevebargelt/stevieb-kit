@@ -9,7 +9,7 @@
 # REVIEW_FIX_LINES, and after the review REVIEW_START, SECOND_START and SECOND_OUTCOME. Writes
 # into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
 # given): owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the rule
-# that decided), rule-hold.txt (that rule's hold, if any), hold-label (needs-session, if that hold is alone) and every file it reads back (the diff,
+# that decided), rule-hold.txt (that rule's hold, if any) and every file it reads back (the diff,
 # the staged and installed workflows, the plans). A reviewer can write in RUNNER_TEMP, and a file
 # there it made a symlink (pr.diff to /dev/null) would be read back as an empty diff; so every
 # file is new in that folder, and one that is already there, or is a symlink, holds.
@@ -20,8 +20,7 @@
 # files it compares (the auto-merge rule, each staged workflow and the installed copy it
 # replaces) come from GitHub's API too, never from the checkout's git, which the reviewer can
 # change; a diff GitHub cannot serve holds. What it still reads through git: the review's own
-# fixes (fix-lines), the base the owner's .claude/skills/ diffs apply to (holds.py owner-steps
-# --base, fetched again first), and the published called workflows that holds.py compares with the Kit's
+# fixes (fix-lines), and the published called workflows that holds.py compares with the Kit's
 # sources (holds.py --base, main's remote-tracking ref). What it still reads from the checkout: the
 # Terraform it plans, and those called workflow sources (a change to either holds anyway, as a
 # change to the review's rules).
@@ -57,14 +56,10 @@ tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = ".
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
 # holds.py owner-steps reads it, writes it whole for the hold comment, and says what it asks.
-# It applies each .claude/skills/ diff to the base branch, fetched again here into its
-# remote-tracking ref; a base that cannot be fetched is no base, so the steps hold.
 new "$w/body-read.md"; printf '%s\n' "$body" > "$w/body-read.md"
-owner_base="refs/remotes/origin/$BASE"
-git fetch -q origin "+refs/heads/$BASE:$owner_base" 2>/dev/null || owner_base="refs/unfetched/$BASE"
 new "$w/owner-steps.md"
-owner=$(python3 "$here/holds.py" owner-steps --body "$w/body-read.md" --base "$owner_base" \
-  --out "$w/owner-steps.md") || { : > "$w/owner-steps.md"; owner="unread"; }
+owner=$(python3 "$here/holds.py" owner-steps --body "$w/body-read.md" --out "$w/owner-steps.md") \
+  || { : > "$w/owner-steps.md"; owner="unread"; }
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
@@ -86,12 +81,8 @@ new "$w/rule.txt"; sed -n 1p <<<"$decided" > "$w/rule.txt"
 automerge_hold=$(sed -n 2p <<<"$decided")
 new "$w/rule-hold.txt"; printf '%s\n' "$automerge_hold" > "$w/rule-hold.txt"
 [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
-session=""
 case "$owner" in
   nothing) ;;
-  session) session="its owner steps are .claude/ edits, for a session agent to apply" ;;
-  claude) echo "its owner steps are .claude/ edits outside .claude/skills/, which a session agent may apply once the owner says so"; exit 0 ;;
-  power) echo "its owner steps change a skill so it gains power (allowed-tools, hooks, a !\`command\` line or an emptied file)"; exit 0 ;;
   many) echo "its body has more than one \"🙋 Owner: do this before merging\" section"; exit 0 ;;
   missing) echo "its body has no \"🙋 Owner: do this before merging\" section"; exit 0 ;;
   steps) echo "the pull request has steps for the owner"; exit 0 ;;
@@ -214,11 +205,10 @@ if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]] && ! git fetch -q origin "$HEAD
 fi
 if [[ -n "${SECOND_START:-}" ]]; then
   fixed=$(python3 "$here/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
-  (( fixed <= REVIEW_FIX_LINES )) || { echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"; exit 0; }
+  (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
 elif [[ -n "${REVIEW_START:-}" ]]; then
   # No second review started (the first review failed or timed out after pushing, or
   # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
   fixed=$(python3 "$here/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
-  (( fixed <= REVIEW_FIX_LINES )) || { echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"; exit 0; }
+  (( fixed <= REVIEW_FIX_LINES )) || echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"
 fi
-if [[ -n "$session" ]]; then new "$w/hold-label"; echo needs-session > "$w/hold-label"; echo "$session"; fi

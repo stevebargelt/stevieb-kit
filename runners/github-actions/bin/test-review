@@ -94,12 +94,12 @@ step() {
 
 # --- review-start.sh: the step with id `hold`, before the reviewer starts ---
 
-CASE="review-start names the issue a \"Part of\" pull request is for, clears an earlier hold's needs-owner and needs-session, and allows auto-merge when nothing holds"
+CASE="review-start names the issue a \"Part of\" pull request is for, clears an earlier hold's needs-owner, and allows auto-merge when nothing holds"
 fresh; step review-start.sh BODY=$'Part of #42\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n**Door:** two-way'
 grep -qx 'issue=42' "$T/out" && grep -qx 'automerge=allowed' "$T/out" && grep -qx "REVIEW_START=$start" "$T/env" \
   && grep -qE '^REVIEW_SINCE=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$T/env" \
   && grep -q '^Auto-merge before review: allowed (decided by the old rule: main has no ' "$T/summary" \
-  && grep -q 'pr edit 7 --repo o/r --remove-label agent-review --remove-label needs-owner --remove-label needs-session' "$T/gh.log" \
+  && grep -q 'pr edit 7 --repo o/r --remove-label agent-review --remove-label needs-owner' "$T/gh.log" \
   && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
 
 CASE="review-start, in a repository that has not opted in, passes the rule's hold to the reviewer, and finds no issue"

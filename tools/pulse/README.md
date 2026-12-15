@@ -316,9 +316,8 @@ How much a repository's agent-review holds, and why: the check that the hold rul
 
 - **What it counts**: the pull requests opened in the last 14 days, and how many of them were held.
 - **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs <who> before
-  merging`: "the owner" before the Kit's issue #139, then "a person or session agent with the owner's say-so" or "a
-  session agent"), whether or not it still has the `needs-owner` or `needs-session` label: a second review takes the
-  label off. A pull
+  merging`, where `<who>` was "the owner" and is now "a person, or a session agent with the owner's say-so,"),
+  whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
   request held more than once counts once, by its first hold comment.
 - **Why**: the comment's `Why:` line, grouped into a few kinds: **a staged workflow to read** (the staged-workflow
   policy's reasons, a held path under `.github/staged-workflows/`, or owner steps that are only "Read the staged

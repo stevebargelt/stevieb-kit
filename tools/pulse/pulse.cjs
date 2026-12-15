@@ -210,7 +210,7 @@ function stuckOf(item, ctx, now2) {
     return { sev: "high", why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
   if (item.stage === "owner") {
-    const held = /Held for (the owner|a person or session agent with the owner's say-so|a session agent): (.+?)\.(?: Read it| A session agent applies|\s*$)/m.exec(ctx.prBody ?? "");
+    const held = /Held for (the owner|a person, or a session agent with the owner's say-so): (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? "");
     return { sev: "med", why: held ? `Held for ${held[1]}: ${held[2]}` : "Held for the owner", fix: `gh pr view ${pr} --repo ${repo} --web` };
   }
   if (item.stage === "session") {
@@ -374,7 +374,7 @@ var HistoryFile = class {
 
 // holds.ts
 var HOLDS_DAYS = 14;
-var HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person or session agent with the owner's say-so|a session agent) before merging\s*$/;
+var HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person, or a session agent with the owner's say-so,) before merging\s*$/;
 var isHoldComment = (body) => HOLD_HEADING_LINE.test(body.split("\n", 1)[0]);
 var KIND_LABEL = {
   "staged-workflow": "a staged workflow to read",
@@ -2038,7 +2038,7 @@ function renderDrawer(id, d, nowMs) {
   if (!d) return `${close}<h3>Not in the current reading</h3><p class="dim">${esc(id)} is not in what pulse read last: it may have finished or left the window.</p>`;
   const waitsOnSession = (i) => i.stage === "session" && !!i.stuck?.why.startsWith("Held for a session agent");
   const trail = (it) => {
-    const held = it.stuck && it.stage === "owner" ? it.stuck.why.replace(/^Held for (the owner|a person or session agent with the owner's say-so|a session agent):?\s*/, "") : "";
+    const held = it.stuck && it.stage === "owner" ? it.stuck.why.replace(/^Held for (the owner|a person, or a session agent with the owner's say-so):?\s*/, "") : "";
     const labels = [
       "Labelled <code>ready-for-agent</code>",
       "Agent run builds it",

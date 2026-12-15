@@ -41,7 +41,6 @@ mkdir -p "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 printf '%s\n' "gh $*" >> "$GH_LOG"
-[[ -n "${NO_SESSION_LABEL:-}" && "$*" == *"--add-label needs-session"* ]] && exit 1
 case "$1 $2" in
   "pr comment") printf '%s\n' "$*" >> "$GH_COMMENTS" ;;
   "pr view")
@@ -655,12 +654,12 @@ grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
 
 # enforce <skill-skipped reason or ""> <view json> [changed file] [owner section]: runs the "Enforce the holds"
 # step after a first review that finished and wrote its clean file, with fresh logs. AUTOMERGE=true; nothing
-# else held unless the changed file (default src/app.ts) holds it. NOT_CLEAN=1: the review wrote no clean file.
+# else held unless the changed file (default src/app.ts) holds it.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -rf "$T/skill-skipped" "$T"/hold.*
   [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
-  rm -f "$T/first-review-clean"; [[ -n "${NOT_CLEAN:-}" ]] || echo clean > "$T/first-review-clean"
-  (cd "${ENFORCE_IN:-$T}" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
+  echo clean > "$T/first-review-clean"
+  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\n'"${4:-Nothing, merges itself when green.}"$'\n\n## Summary' VIEW="$2" \
     bash "$T/review-enforce.sh" >/dev/null 2>>"$T/step.log")
@@ -671,7 +670,7 @@ enforce() {
 CASE="agent-review's Enforce step, on a review that skipped the skill: auto-merge off, body says held, no second comment"
 enforce "no Standards/Spec sections" '{"autoMergeRequest": {}, "isDraft": false}'
 grep -q -- '--disable-auto' "$T/gh.log" && grep -q -- '--add-label needs-owner' "$T/gh.log" \
-  && grep -qF "Held for a person or session agent with the owner's say-so: the review skipped the code-review skill (no Standards/Spec sections)." "$held_dir/body.md" \
+  && grep -qF "Held for a person, or a session agent with the owner's say-so: the review skipped the code-review skill (no Standards/Spec sections)." "$held_dir/body.md" \
   && ! grep -q 'merges itself' "$held_dir/body.md" && ! grep -q 'pr comment' "$T/gh.log" \
   && grep -q '^Auto-merge after review: the review skipped the code-review skill' "$T/summary" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/step.log" 2>/dev/null | tail -20)"
@@ -687,38 +686,20 @@ grep -q '^Auto-merge after review: the review skipped the code-review skill (no 
   && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$held_dir/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
-CASE="agent-review's Enforce step asks for a person or session agent with the owner's say-so, not the owner"
+CASE="agent-review's Enforce step asks for a person, or a session agent with the owner's say-so, not the owner"
 enforce "" '{"autoMergeRequest": {}, "isDraft": false}' "$WF/ci.yml"
 grep -q -- '--add-label needs-owner' "$T/gh.log" \
-  && grep -qF "Held for a person or session agent with the owner's say-so: it changes $WF/ci.yml. Read it, then merge it." "$held_dir/body.md" \
-  && grep -qxF "## 🙋 Needs a person or session agent with the owner's say-so before merging" "$held_dir/hold.md" \
+  && grep -qF "Held for a person, or a session agent with the owner's say-so: it changes $WF/ci.yml. Read it, then merge it." "$held_dir/body.md" \
+  && grep -qxF "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$held_dir/hold.md" \
   && ! grep -qi 'held for the owner\|needs the owner' "$held_dir/body.md" "$held_dir/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$held_dir/body.md" "$held_dir/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
-SR="$T/session-repo"; git init -q -b main "$SR" && mkdir -p "$SR/.claude/skills/x" && printf 'a\nb\n' > "$SR/.claude/skills/x/SKILL.md" \
-  && git -C "$SR" add -A && git -C "$SR" commit -qm base && git -C "$SR" remote add origin "$SR"
-session_step=$'1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n```'
-
-CASE="agent-review's Enforce step labels .claude/skills/ owner steps needs-session, and says a session agent applies them"
-ENFORCE_IN="$SR" enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$session_step"
-grep -q -- '--add-label needs-session' "$T/gh.log" && ! grep -q -- '--add-label needs-owner' "$T/gh.log" \
-  && grep -q -- '--disable-auto' "$T/gh.log" \
-  && grep -qxF "## 🙋 Needs a session agent before merging" "$held_dir/hold.md" \
-  && grep -qF 'Why: its owner steps are .claude/ edits, for a session agent to apply.' "$held_dir/hold.md" \
+CASE="agent-review's Enforce step holds a .claude/ diff owner step with needs-owner, and the comment carries it whole"
+claude_step=$'1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,2 +1,2 @@\n a\n-b\n\n+B\n```'
+enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$claude_step"
+grep -q -- '--add-label needs-owner' "$T/gh.log" && ! grep -q -- 'needs-session' "$T/gh.log" && grep -q -- '--disable-auto' "$T/gh.log" \
+  && grep -qF 'Why: the pull request has steps for the owner.' "$held_dir/hold.md" \
   && grep -qF '1. Apply this diff to `.claude/skills/x/SKILL.md`:' "$held_dir/hold.md" && grep -qxF '+B' "$held_dir/hold.md" \
-  && ok || no "$(cat "$T/gh.log" "$held_dir/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
-
-CASE="agent-review's Enforce step, where the needs-session label does not exist: needs-owner, and the hold comment"
-NO_SESSION_LABEL=1 ENFORCE_IN="$SR" enforce "" '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$session_step"
-grep -q -- '--add-label needs-owner' "$T/gh.log" && grep -q -- '--disable-auto' "$T/gh.log" \
-  && grep -qxF "## 🙋 Needs a person or session agent with the owner's say-so before merging" "$held_dir/hold.md" \
-  && grep -qxF '+B' "$held_dir/hold.md" && grep -q 'pr comment' "$T/gh.log" \
-  && ok || no "$(cat "$T/gh.log" "$held_dir/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
-
-CASE="agent-review's Enforce step, on .claude/skills/ owner steps and a review that did not find it clean: needs-owner"
-NOT_CLEAN=1 ENFORCE_IN="$SR" enforce "" '{"autoMergeRequest": null, "isDraft": false}' src/app.ts "$session_step"
-grep -q -- '--add-label needs-owner' "$T/gh.log" && ! grep -q -- '--add-label needs-session' "$T/gh.log" \
-  && grep -qF 'Why: the review did not find it clean' "$held_dir/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$held_dir/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
 # --- pick's condition: which pull request events start a review ---

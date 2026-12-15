@@ -357,7 +357,7 @@ export function stuckOf(item: PipelineItem, ctx: StuckContext, now: Date): Stuck
     return { sev: 'high', why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
   if (item.stage === 'owner') {
-    const held = /Held for (the owner|a person or session agent with the owner's say-so|a session agent): (.+?)\.(?: Read it| A session agent applies|\s*$)/m.exec(ctx.prBody ?? '');
+    const held = /Held for (the owner|a person, or a session agent with the owner's say-so): (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? '');
     return { sev: 'med', why: held ? `Held for ${held[1]}: ${held[2]}` : 'Held for the owner', fix: `gh pr view ${pr} --repo ${repo} --web` };
   }
   // Not the owner's: a session agent takes it. The page keeps it out of Needs you and shows it in its own column.

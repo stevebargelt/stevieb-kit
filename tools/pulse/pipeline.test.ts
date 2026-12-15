@@ -196,10 +196,8 @@ describe('stuck', () => {
 
   it("owner, with the reason in agent-review.yml's wording since the Kit's issue #139", () => {
     const held = (b: string) => item({ pr: pull({ body: b, labels: labels('needs-owner') }) })!.stuck;
-    expect(held("Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for a person or session agent with the owner's say-so: it changes .github/workflows/ci.yml. Read it, then merge it.\n"))
-      .toMatchObject({ why: "Held for a person or session agent with the owner's say-so: it changes .github/workflows/ci.yml" });
-    expect(held('Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for a session agent: its owner steps are .claude/ edits, for a session agent to apply. A session agent applies the .claude/ steps, then merges it.\n'))
-      .toMatchObject({ why: 'Held for a session agent: its owner steps are .claude/ edits, for a session agent to apply' });
+    expect(held("Closes #39\n\n## 🙋 Owner: do this before merging\nHeld for a person, or a session agent with the owner's say-so: it changes .github/workflows/ci.yml. Read it, then merge it.\n"))
+      .toMatchObject({ why: "Held for a person, or a session agent with the owner's say-so: it changes .github/workflows/ci.yml" });
   });
 
   it('session, with the reason agent-review.yml wrote, else what the label means (#206)', () => {
