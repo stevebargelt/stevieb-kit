@@ -27,6 +27,11 @@ name: CI
 #     skipped test, a lowered or deleted threshold or an edited review prompt holds; and the
 #     review reads its rules, its own scripts and the instruction files the pull request
 #     changes from main (runners/github-actions/bin/test-holds);
+#   - on a pull request, the called workflows' policy (holds.py called) prints its hold reasons
+#     for each called workflow source the pull request changes, read against main's published
+#     copy (main is the merge commit's first parent): a new secret, a wider permission, a new
+#     trigger, job or source. It prints and does not fail: the hold is the owner's to read, until
+#     the Kit's review is the called one (#171) and holds on it;
 #   - the same hold rules, and the automerge rule, pass on macOS too (the `macos` job below): an app's
 #     review runs there for iOS work, under BSD sed, grep and awk, and a hold rule those tools refuse
 #     must hold, never let the change through (the Kit's issue #195). The same job runs the
@@ -97,6 +102,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
@@ -125,6 +131,9 @@ jobs:
         run: runners/github-actions/bin/test-owner-checks
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
+      - name: Called workflows' policy against main
+        if: github.event_name == 'pull_request'
+        run: python3 runners/github-actions/templates/agent-runner/holds.py called --base HEAD^1
       - name: review step scripts test
         run: runners/github-actions/bin/test-review
       - name: request-review test
