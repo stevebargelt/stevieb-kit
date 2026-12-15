@@ -6,7 +6,8 @@
 #   bash "$RUNNER_TEMP/review-hold.sh"
 #   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: Terraform plans only, no holds
 #
-# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS, REVIEW_FIX_LINES,
+# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS (and the base branch's
+# .github/agent-runner/proof-paths), TF_ROOTS, REVIEW_FIX_LINES,
 # in the merge job TF_PLANS and PLANNED_HEAD, and after the review REVIEW_START, SECOND_START,
 # SECOND_OUTCOME and SECOND_CLEAN. Writes into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
 # given): owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the rule
@@ -182,7 +183,35 @@ if [[ -n "${MACOS_PATHS:-}" ]]; then
 fi
 if [[ -n "$ios_files" ]] \
   && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
-  echo "iOS change not verified on a simulator"; exit 0
+  # Proof paths (the Kit's issue #267): iOS files that are the app's own live proof (its
+  # XCUITest target, its run script), which a required check proves on the branch and no verify
+  # journey touches. The app names them in .github/agent-runner/proof-paths on the base branch,
+  # `check: <name>` and `paths: <ERE>`; a pull request that changes that file is held anyway (a
+  # change to the review's rules). They need no verify line once that check's latest run on the
+  # head passed; any other iOS file still does. A setting that cannot be read, or a check not
+  # passed (pending, failed or never run), holds and names the check.
+  proof=$w/proof-paths; rc=0; gh_file "$BASE" .github/agent-runner/proof-paths "$proof" || rc=$?
+  (( rc == 0 || rc == 2 )) || { echo "$BASE's .github/agent-runner/proof-paths could not be read, so nothing checked its iOS change was proven"; exit 0; }
+  proof_check=""; proof_paths=""
+  if (( rc == 0 )); then
+    proof_check=$(sed -nE 's/^check:[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p' "$proof" | sed -n 1p)
+    proof_paths=$(sed -nE 's/^paths:[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p' "$proof" | sed -n 1p)
+  fi
+  [[ -n "$proof_paths" ]] || { echo "iOS change not verified on a simulator"; exit 0; }
+  [[ -n "$proof_check" ]] || { echo "$BASE's .github/agent-runner/proof-paths names paths but no check, so nothing proved its iOS change"; exit 0; }
+  app_files=$(found -vE "$proof_paths" <<<"$ios_files") \
+    || { echo "its proof paths could not be checked, so nothing checked it was verified on a simulator"; exit 0; }
+  [[ -z "$app_files" ]] || { echo "iOS change not verified on a simulator"; exit 0; }
+  proof_head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null) && [[ "$proof_head" =~ ^[0-9a-f]{7,40}$ ]] \
+    && run=$(gh api "repos/$REPO/commits/$proof_head/check-runs?check_name=$(jq -rn --arg c "$proof_check" '$c | @uri')&filter=latest&per_page=100" \
+      --jq '[.check_runs[]] | sort_by(.started_at // "") | last // {} | "\(.status // "none") \(.conclusion // "none")"' 2>/dev/null) \
+    || { echo "the $proof_check check on its head could not be read, so nothing proved its iOS live-proof changes"; exit 0; }
+  case "$run" in
+    "completed success") ;;
+    "none none") echo "its iOS live-proof changes wait for the $proof_check check, which has not run on its head"; exit 0 ;;
+    completed*) echo "its iOS live-proof changes need the $proof_check check to pass, and it ended ${run#completed } on its head"; exit 0 ;;
+    *) echo "its iOS live-proof changes wait for the $proof_check check, which is still ${run%% *} on its head"; exit 0 ;;
+  esac
 fi
 # What the diff itself does (holds.py, from the base branch): destructive migrations,
 # Terraform plans that destroy or replace stateful resources, loosened checks.
