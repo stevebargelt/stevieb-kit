@@ -15,7 +15,7 @@ no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fa
 fresh() { : > "$T/out"; : > "$T/summary"; }
 run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T"; "$@" ) 2>&1; }
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh settings-check.sh)
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh settings-check.sh architecture-backlog.sh)
 
 CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
 mkdir -p "$T/kit/runners/github-actions"
@@ -69,6 +69,14 @@ fresh; out="$(cd "$T/settings" && PATH="$T/gh-log:$PATH" GITHUB_STEP_SUMMARY="$T
 [[ $rc == 1 && "$out" == *"drift  variable AZURE_AGENT_VERIFY_TENANT_ID is not set"* && "$(cat "$T/summary")" == *"drift  variable AZURE_AGENT_VERIFY_SCOPE is not set"* \
    && "$(cat "$T/gh-log/calls")" == *"api repos/owner/app/branches/main"* ]] && ok || no "rc $rc: $out; gh: $(cat "$T/gh-log/calls" 2>/dev/null)"
 
+CASE="architecture-backlog.sh proceeds under 10 open proposals, and not at 10"
+mkdir -p "$T/backlog"
+printf '#!/bin/sh\necho "$*" > "%s/backlog/args"\necho "$OPEN"\n' "$T" > "$T/backlog/gh"; chmod +x "$T/backlog/gh"
+fresh; under="$(PATH="$T/backlog:$PATH" OPEN=9 GITHUB_REPOSITORY=owner/app GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" "$TEMPLATES/architecture-backlog.sh" 2>&1)|$(cat "$T/out")|$(cat "$T/backlog/args")"
+fresh; full="$(PATH="$T/backlog:$PATH" OPEN=10 GITHUB_REPOSITORY=owner/app GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" "$TEMPLATES/architecture-backlog.sh" 2>&1)|$(cat "$T/out")|$(cat "$T/summary")"
+[[ "$under" == "Open architecture-review proposals: 9 (counted up to 10)|proceed=true|issue list -R owner/app --state open --label source:architecture-review --limit 10 --json number --jq length" \
+   && "$full" == "Open architecture-review proposals: 10 (counted up to 10)||Open architecture-review proposals: 10 (counted up to 10)" ]] && ok || no "under: $under; full: $full"
+
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "$RUNNER_DIR/called" "${TESTED[@]}" <<'PY'
 import glob, os, re, sys
@@ -92,9 +100,10 @@ path, vars_ = sys.argv[1], json.loads(sys.argv[2])
 out = []
 for name, job in (yaml.safe_load(open(path)).get("jobs") or {}).items():
     cond = str(job.get("if", "true"))
-    if not re.fullmatch(r"(\s*vars\.\w+\s*(==|!=)\s*'[^']*'\s*(&&|$))+", cond):
+    if not re.fullmatch(r"(\s*(vars\.\w+|needs\.\w+\.outputs\.\w+)\s*(==|!=)\s*'[^']*'\s*(&&|$))+", cond):
         sys.exit(f"{name}: an if: this test cannot read: {cond}")
-    expr = re.sub(r"vars\.(\w+)", lambda m: repr(vars_.get(m.group(1), "")), cond).replace("&&", " and ")
+    expr = re.sub(r"needs\.(\w+)\.outputs\.(\w+)", lambda m: repr(vars_.get(f"needs.{m.group(1)}.{m.group(2)}", "true")), cond)
+    expr = re.sub(r"vars\.(\w+)", lambda m: repr(vars_.get(m.group(1), "")), expr).replace("&&", " and ")
     out.append(f"{name}={'run' if eval(expr) else 'skip'}")
 print(" ".join(out))
 PY
@@ -110,10 +119,15 @@ settings="$RUNNER_DIR/called/agent-settings-check.yml"
 got="$(runs_with "$settings" '{}') $(runs_with "$settings" '{"AGENT_PAUSED": "true"}')"
 [[ "$got" == "settings=run settings=skip" ]] && ok || no "$got"
 
+CASE="the called architecture review runs only where AGENT_ARCHITECTURE_REVIEW is true and the backlog proceeds, and AGENT_PAUSED stops it"
+arch="$RUNNER_DIR/called/agent-architecture.yml"
+got="$(runs_with "$arch" '{"AGENT_ARCHITECTURE_REVIEW": "true"}')|$(runs_with "$arch" '{"AGENT_ARCHITECTURE_REVIEW": "true", "AGENT_PAUSED": "true"}')|$(runs_with "$arch" '{}')|$(runs_with "$arch" '{"AGENT_ARCHITECTURE_REVIEW": "true", "needs.backlog.proceed": ""}')"
+[[ "$got" == "backlog=run review=run|backlog=skip review=skip|backlog=skip review=run|backlog=run review=skip" ]] && ok || no "$got"
+
 CASE="AGENT_PAUSED stops every job of every called workflow"
 running=""
 for f in "$RUNNER_DIR"/called/*.yml; do
-  r="$(runs_with "$f" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}' 2>&1)"
+  r="$(runs_with "$f" '{"AGENT_DOCS": "true", "AGENT_ARCHITECTURE_REVIEW": "true", "AGENT_PAUSED": "true"}' 2>&1)"
   [[ "$r" == *"=run"* || "$r" != *"=skip"* ]] && running+=" $(basename "$f"): $r;"
 done
 [[ -z "$running" ]] && ok || no "runs while paused:$running"
