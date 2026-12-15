@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # test-review — runs agent-review.yml's step scripts (templates/agent-runner/review-start.sh,
-# review-fixes.sh and review-result.sh) directly, against a stand-in `gh` and throwaway git
+# review-result.sh and review-no-mention.sh) directly, against a stand-in `gh` and throwaway git
 # repositories, the way the review runs the base branch's copies from RUNNER_TEMP. It also
-# runs the workflow's own read after the reviews, and shows that a reviewer that rewrites the
+# runs the merge job's own read of the scripts, and shows that a reviewer that rewrites the
 # copies in RUNNER_TEMP does not decide, and runs the merge job's steps on a runner of their own. The hold
-# rules (review-hold.sh), the base-docs swap and review-rules.sh are in bin/test-holds; the
-# code-review skill check (review-skill.sh) and "Enforce the holds" (review-enforce.sh) in
-# bin/test-install-workflows.
+# rules (review-hold.sh), the base-docs swap and review-rules.sh are in bin/test-holds;
+# "Enforce the holds" (review-enforce.sh) in bin/test-install-workflows.
 #
 #   test-review        prints one line per case; exits 1 if any case fails
 #
@@ -17,7 +16,9 @@
 # from the bare repository $GH_ORIGIN, read directly as GitHub would serve it: never through a
 # checkout's .git, which a stand-in reviewer rewrites Bar refs and commits (test/gh-commits-api.sh, which runs the filter), it does not run `--jq`: each answer is the value the
 # real call's filter would print (the body, `true`/`false`, one file name per line); the one
-# call with no filter, `--json autoMergeRequest,isDraft`, gets the JSON itself.
+# call with no filter, `--json autoMergeRequest,isDraft`, gets the JSON itself. The reads of
+# claude[bot]'s reviews, review comments and issue comments run their filter on $BOT_REVIEWS,
+# $BOT_REVIEW_COMMENTS and $BOT_COMMENTS.
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -50,6 +51,9 @@ case "$*" in
     printf '{"autoMergeRequest": %s, "isDraft": %s}\n' "$([[ "${AUTO:-false}" == true ]] && echo '{}' || echo null)" "${DRAFT:-true}" ;;
   "pr view"*"--json autoMergeRequest"*) echo "${AUTO:-false}" ;;
   "api --paginate repos/"*"/files"*) printf '%s\n' "${FILES:-src/app.ts}" ;;
+  "api --paginate repos/"*"/pulls/"*"/reviews --jq "*) jq -r "${!#}" <<<"${BOT_REVIEWS:-[]}" ;;
+  "api --paginate repos/"*"/pulls/"*"/comments --jq "*) jq -r "${!#}" <<<"${BOT_REVIEW_COMMENTS:-[]}" ;;
+  "api --paginate repos/"*"/issues/"*"/comments --jq "*) jq -r "${!#}" <<<"${BOT_COMMENTS:-[]}" ;;
   "api repos/"*"/reviews"*) printf '%s\n' "${REVIEWS:-[]}" ;;
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*)
     u=${!#}; path=${u#repos/*/*/contents/}; path=${path%%\?*}; ref=${u#*\?ref=}
@@ -82,10 +86,10 @@ fresh() {
 # jobenv [VAR=value...] <command...>: runs the command with the review job's env.
 jobenv() {
   # Unset what a review job exports, so the scripts see only this case's values.
-  env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME -u REVIEW_SCRIPTS -u FIRST_SKILL -u SECOND_SKILL \
+  env -u REVIEW_START -u REVIEW_SINCE -u REVIEW_SCRIPTS \
     RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
     PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
-    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 GH_ORIGIN="$O" "$@"
+    MACOS_PATHS= TF_ROOTS= RUN_URL=https://example.invalid/run/1 GH_ORIGIN="$O" "$@"
 }
 # step <script> [VAR=value...]: runs it as its step does, in the checkout, with the job's env.
 step() {
@@ -123,62 +127,18 @@ CASE="review-start fails when the hold rules cannot run, so the reviewer never s
 fresh; rm "$T/rt/review-hold.sh"; step review-start.sh BODY='Closes #1'; code=$?
 (( code != 0 )) && ! grep -q '^automerge=' "$T/out" && ok || no "exit $code; $(cat "$T/out")"
 
-# --- review-fixes.sh: the step with id `fixes`, after the first review ---
-
-CASE="review-fixes asks for no second review when the review's own fixes are within the limit"
-(cd "$W" && seq 1 5 > small.ts && git add . && git commit -qm small && git push -q origin feat)
-fresh; step review-fixes.sh REVIEW_START="$start"
-[[ ! -s "$T/out" && ! -s "$T/env" ]] && grep -qx "The review's own fixes: 5 lines of code (a second review over 40)" "$T/summary" \
-  && ! grep -q 'disable-auto' "$T/gh.log" && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
-
-CASE="review-fixes, over the limit: auto-merge off, the checkout on the new head with main's instruction files, a second review due"
-(cd "$W" && git reset -q --hard "$start" && seq 1 60 > big.ts && git add . && git commit -qm big && git push -q -f origin feat \
-  && git reset -q --hard "$start")
-new=$(git -C "$O" rev-parse feat)
-fresh; printf 'echo "base-docs $1" >> "$T/gh.log"\n' > "$T/rt/review-base-docs.sh"
-step review-fixes.sh REVIEW_START="$start" AUTO=true
-grep -qx 'fixed=60' "$T/out" && grep -qx 'second=true' "$T/out" && grep -qx "SECOND_START=$new" "$T/env" \
-  && grep -q '^SECOND_SINCE=' "$T/env" && grep -qx "start=$new" "$T/out" \
-  && [[ "$(sed -n 's/^since=//p' "$T/out")" == "$(sed -n 's/^SECOND_SINCE=//p' "$T/env")" ]] && [[ "$(git -C "$W" rev-parse HEAD)" == "$new" ]] \
-  && grep -q 'pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
-  && [[ "$(grep '^base-docs' "$T/gh.log" | paste -sd, -)" == "base-docs restore,base-docs use" ]] \
-  && ok || no "$(cat "$T/out" "$T/env" "$T/gh.log" "$T/stderr")"
-
-CASE="review-fixes counts the fixes from GitHub when the reviewer pointed the checkout's origin at a rewritten repository, and reviews the real head"
-(cd "$W" && git reset -q --hard "$start")
-git clone -q --bare "$O" "$T/rewritten.git"
-(cd "$W" && seq 1 3 > tiny.ts && git add . && git commit -qm tiny && git push -q -f "$T/rewritten.git" HEAD:feat \
-  && git reset -q --hard "$start" && git remote set-url origin "$T/rewritten.git")
-fresh; printf 'echo "base-docs $1" >> "$T/gh.log"\n' > "$T/rt/review-base-docs.sh"
-step review-fixes.sh REVIEW_START="$start" AUTO=true
-git -C "$W" remote set-url origin "$O"
-grep -qx 'fixed=60' "$T/out" && grep -qx "start=$new" "$T/out" && grep -qx "SECOND_START=$new" "$T/env" \
-  && [[ "$(git -C "$W" rev-parse HEAD)" == "$new" ]] && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
-
-CASE="review-fixes starts no second review when GitHub cannot serve the fixes' commits"
-(cd "$W" && git reset -q --hard "$start")
-fresh; step review-fixes.sh REVIEW_START="$start" COMMITS_FAIL=1; code=$?
-(( code != 0 )) && ! grep -q '^second=' "$T/out" && [[ ! -s "$T/env" && "$(git -C "$W" rev-parse HEAD)" == "$start" ]] \
-  && ok || no "exit $code; $(cat "$T/out" "$T/env")"
-
-CASE="review-fixes starts no second review of a pull request the reviewer already merged"
-(cd "$W" && git reset -q --hard "$start")
-fresh; step review-fixes.sh REVIEW_START="$start" STATE=MERGED
-[[ ! -s "$T/out" && "$(git -C "$W" rev-parse HEAD)" == "$start" ]] && ! grep -q 'disable-auto' "$T/gh.log" \
-  && ok || no "$(cat "$T/out" "$T/gh.log")"
-
 # --- review-result.sh: "Check the result", after the reviews ---
 
 bot='"user": {"login": "claude[bot]", "type": "Bot"}'
 both="### Standards\\n\\nNo findings.\\n\\n### Spec\\n\\nNo findings."
 REVIEWS_OK="[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
 printf '[{"type": "result", "result": "Two findings left.\\nSee the comments."}]\n' > "$T/execution.json"
-# result [VAR=value...]: runs "Check the result" on a review that used the skill.
-result() { fresh; step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z FIRST_SKILL=used REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/execution.json" "$@"; }
+# result [VAR=value...]: runs "Check the result".
+result() { fresh; step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/execution.json" "$@"; }
 
 CASE="review-result says a pull request the review left ready is ready, and comments nothing"
 result DRAFT=false
-grep -qx '#7 is ready for review' "$T/summary" && [[ ! -e "$T/comment" ]] && grep -q '^Code-review skill: used' "$T/summary" \
+grep -qx '#7 is ready for review' "$T/summary" && [[ ! -e "$T/comment" ]] \
   && ok || no "$(cat "$T/summary" "$T/stderr")"
 
 CASE="review-result comments the reviewer's last message on a pull request left a draft"
@@ -202,10 +162,21 @@ CASE="review-result says there is no transcript when the reviewer left none"
 result DRAFT=true EXECUTION_FILE=
 grep -qx '> (no transcript)' "$T/comment" && ok || no "$(cat "$T/comment" 2>/dev/null)"
 
-CASE="review-result holds a run whose transcript shows no call to the code-review skill, whatever its review's headings, before it looks at the draft"
-result DRAFT=false FIRST_SKILL="$(bash "$TPL/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/headings-only.json")"
-[[ -s "$T/rt/skill-skipped" ]] && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
-  && grep -qx '#7 is ready for review' "$T/summary" && ok || no "$(cat "$T/gh.log" "$T/summary")"
+# --- review-no-mention.sh: "Refuse a review that wrote @claude", after the reviewer ---
+
+CASE="review-no-mention fails on @Claude in claude[bot]'s review, review comment or issue comment since REVIEW_SINCE, and passes on another user's @claude or claude[bot]'s older one"
+mention() {
+  printf '[{"user": {"login": "%s"}, "%s": "%s", "body": "Thanks, @Claude please fix"}]' "$1" "$2" "$3"
+}
+bad=""
+for var in BOT_REVIEWS BOT_REVIEW_COMMENTS BOT_COMMENTS; do
+  at=created_at; [[ $var != BOT_REVIEWS ]] || at=submitted_at
+  fresh; step review-no-mention.sh REVIEW_SINCE=2026-12-10T10:00:00Z "$var=$(mention 'claude[bot]' "$at" 2026-12-10T10:20:00Z)" && bad+="passed $var; "
+  grep -qF '::error title=Review wrote @claude::the reviewer wrote @claude on #7' "$T/stdout" || bad+="no error for $var; "
+  fresh; step review-no-mention.sh REVIEW_SINCE=2026-12-10T10:00:00Z "$var=$(mention someone "$at" 2026-12-10T10:20:00Z)" || bad+="failed on another user's $var; "
+  fresh; step review-no-mention.sh REVIEW_SINCE=2026-12-10T10:00:00Z "$var=$(mention 'claude[bot]' "$at" 2026-12-10T09:00:00Z)" || bad+="failed on an older $var; "
+done
+[[ -z "$bad" ]] && ok || no "$bad$(cat "$T/stdout" "$T/stderr")"
 
 # --- The workflow runs each script, and the installer copies each ---
 
@@ -214,13 +185,11 @@ Y="$TPL/agent-review.yml"
 # block <step id>: the step's lines, up to the next step.
 block() { awk -v id="- id: $1" '$0 ~ "^      " id "$" {on=1; print; next} on && /^      - / {exit} on' "$Y" | grep -vE '^ *(#|$)'; }
 grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' \
-  && block fixes | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-first.outputs.dir }}' \
-  && block fixes | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"' \
-  && grep -A10 -- '- name: Check the result$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
-  && grep -A10 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"' \
+  && grep -A2 -- '- name: Refuse a review that wrote @claude$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-no-mention.sh"' \
+  && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-result.sh"' \
   && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}' \
   && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"' \
-  && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
+  && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-base-docs.sh" restore' \
   && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
 
 CASE="the pick job, on a base whose scripts have no pick-runner.sh, holds and asks for a person, or a session agent with the owner's say-so"
@@ -230,18 +199,6 @@ rc=0; (cd "$T/pick/repo" && PATH="$T/pick/bin:$PATH" PR=7 REPO=o/r DEFAULT_BRANC
 (( rc == 1 )) && grep -q '^gh pr edit 7 --add-label needs-owner' "$T/pick/gh.log" \
   && grep -qF "gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/pick/gh.log" \
   && ok || no "rc=$rc; $(cat "$T/pick/run.sh" "$T/pick/gh.log" 2>/dev/null)"
-
-CASE="no step after a reviewer starts runs a script from RUNNER_TEMP, and each read after one is the same"
-# The first reviewer's own hook and standards are RUNNER_TEMP's (read before it starts); from
-# the read after it on, nothing (the second reviewer's hook and standards included) is.
-after=$(awk '/^      - id: claude$/ {on=1} on' "$Y" | grep -vE '^ *#' | grep -E 'RUNNER_TEMP/(review-[a-z-]+\.sh|holds\.py)' || true)
-after+=$(awk '/^      - id: scripts-first$/ {on=1} on' "$Y" | grep -vE '^ *#' | grep -E 'runner\.temp \}\}/(review-[a-z-]+\.sh|holds\.py|rules/)' || true)
-first=$(block scripts-first | sed -n '/run: |/,$p'); last=$(block scripts-after | sed -n '/run: |/,$p')
-order=$(grep -nE '^      - id: (claude|scripts-first|fixes|second|scripts-after)$|@@TRANSCRIPT@second' "$Y" | sed 's/.*id: //; s/.*@@TRANSCRIPT@second.*/transcript-second/' | paste -sd, -)
-[[ -z "$after" && -n "$first" && "$first" == "$last" && "$order" == claude,scripts-first,fixes,second,transcript-second,scripts-after ]] \
-  && grep -qF 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=' <<<"$first" \
-  && ! grep -qE '\bgit\b' <<<"$first" \
-  && ok || no "after: '$after'; order: $order; the two reads differ: $(diff <(echo "$first") <(echo "$last"))"
 
 CASE="a reviewer that rewrites the review's scripts in RUNNER_TEMP, tags origin/main and moves its remote ref does not decide"
 # The base branch has the scripts; review-rules.sh puts them in RUNNER_TEMP before the reviewer.
@@ -286,7 +243,7 @@ for how in tag url replace; do
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean FIRST_SKILL=used REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
@@ -295,15 +252,13 @@ for how in tag url replace; do
   undo
 done
 
-CASE="a base whose review scripts are older than this workflow fails the merge job's read, naming the script it lacks, and the read after the reviews is the same check"
+CASE="a base whose review scripts are older than this workflow fails the merge job's read, naming the script it lacks"
 (cd "$W2" && git checkout -q -b old "$main2" && git rm -q .github/agent-runner/review-merge.sh \
   && sed -i.bak 's/ review-merge\.sh;/;/' .github/agent-runner/review-rules.sh && rm .github/agent-runner/review-rules.sh.bak \
   && git commit -qam old && git push -q origin old && git checkout -q feat)
 fresh; rc=0; (cd "$W2" && jobenv GH_ORIGIN="$O2" BASE=old bash "$T/read-again.sh") >"$T/stdout" 2>&1 || rc=$?
 (( rc != 0 )) && grep -qx 'missing=review-merge.sh' "$T/out" && ! grep -q '^dir=' "$T/out" \
   && grep -qF "::error::the review's scripts on old are older than this workflow (they have no review-merge.sh): install the runner again" "$T/stdout" \
-  && grep -qF 'MISSING: ${{ steps.scripts-after.outputs.missing }}' <(awk '/^      - id: held$/ {on=1; next} on && /^      - / {exit} on' "$Y") \
-  && [[ "$(block scripts | grep -E '^ *(for s in|\[\[ -f|done$)')" == "$(block scripts-after | grep -E '^ *(for s in|\[\[ -f|done$)')" ]] \
   && ok || no "rc=$rc; $(cat "$T/out" "$T/stdout")"
 
 # Every review script reads the base branch through GitHub's API (bin/test-holds runs them against
@@ -317,164 +272,6 @@ used=$(grep -ohE '/review-[a-z-]+\.sh' "$Y" "$TPL"/review-*.sh | sed 's#^/##' | 
 missing=$(for s in $used; do grep -q "\b$s\b" <(grep -E '^for s in ' "$TPL/review-rules.sh") || echo "$s"; done)
 grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install -m 755 "$s" "$WT/.github/agent-runner/${s##*/}"; done' "$RUNNER_DIR/bin/install-agent-action" \
   && [[ -n "$used" && -z "$missing" ]] && ok || no "not read from the base branch: '$missing'"
-
-
-# The environment checks: env-before keeps the job's environment and PATH before the first
-# reviewer; env-first and env-second compare them right after each reviewer. Each runs as the
-# workflow runs it, with Python -I, from the step's own text.
-py() { block "$1" | sed -n '/run: |/,$p' | sed '1d; /^@@/,$d; s/^          //'; }
-py env-before > "$T/env-before.py"; py env-first > "$T/env-check.py"
-hold_step() { awk '/^      - id: held$/ {on=1; next} on && /^      - / {exit} on' "$Y"; }
-hold_step | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$T/env-hold.py"
-H="$T/envhome"; mkdir -p "$H/.bun/bin" "$H/.local/bin" "$T/sys" "$T/planted"
-for c in gh git jq bash; do printf '#!/bin/sh\necho "system %s $*" >> "%s/calls"\n' "$c" "$T" > "$T/sys/$c"; chmod +x "$T/sys/$c"; done
-printf 'echo "$GH_CONFIG_DIR" > "%s/gh-config"\n' "$T" >> "$T/sys/gh"
-: > "$H/.bun/bin/bun"; : > "$H/.local/bin/claude"
-# env_run <out> <path> [VAR=value...]: one step's process, the job's env plus the step's own.
-env_run() { local out=$1 path=$2 py=$3; shift 3
-  : > "$T/$out"; env -i HOME="$H" GH_TOKEN=tok REPO=o/r PR=7 BASE=main GITHUB_OUTPUT="$T/$out" PATH="$path" "$@" /usr/bin/python3 -I "$py"; }
-# PATH before the reviewer: GitHub's ubuntu-latest image's own (~/.local/bin already on it, as
-# /snap/bin is twice), with a folder a setup step put first ($T/sys, the stand-in tools).
-image="/snap/bin:$H/.local/bin:/opt/pipx_bin:$H/.cargo/bin:$H/.config/composer/vendor/bin:/usr/local/.ghcup/bin:$H/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
-env_run before "$T/sys:$image" "$T/env-before.py"
-ENV_BEFORE=$(sed -n 's/^env=//p' "$T/before"); PATH_BEFORE=$(sed -n 's/^path=//p' "$T/before")
-check() { env_run check "$1" "$T/env-check.py" ENV_BEFORE="$ENV_BEFORE" PATH_BEFORE="$PATH_BEFORE" "${@:2}" > "$T/check.log" 2>&1; }
-
-CASE="the environment check passes what the action itself changes: ALLOWED_TOOLS, its Bun and Claude Code folders first on PATH"
-check "$H/.local/bin:$H/.bun/bin:$PATH_BEFORE" ALLOWED_TOOLS=Bash DISALLOWED_TOOLS= SECOND_START=abc FIXES_START=abc SECOND_SINCE=t1 FIXES_SINCE=t1 \
-  && [[ "$(cat "$T/check")" == same=true ]] && ok || no "$(cat "$T/check" "$T/check.log")"
-
-CASE="a tool folder already on the earlier PATH (GitHub's ubuntu image has ~/.local/bin) put first again does not shadow itself"
-rc=0; check "$H/.local/bin:$PATH_BEFORE" || rc=$?
-[[ ":$PATH_BEFORE:" == *":$H/.local/bin:"* ]] && (( rc == 0 )) && [[ "$(cat "$T/check")" == same=true ]] && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
-
-for planted in "BASH_ENV=$T/planted/rc" "LD_PRELOAD=$T/planted/x.so" "GH_TOKEN=reviewers"; do
-  CASE="a reviewer that writes ${planted%%=*} to GITHUB_ENV is held: the check names it and never says same"
-  rc=0; check "$PATH_BEFORE" "$planted" || rc=$?
-  (( rc == 1 )) && grep -qx "changed=${planted%%=*}" "$T/check" && grep -q '::error title=Held::' "$T/check.log" \
-    && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
-done
-
-for planted in "SECOND_START=its-own FIXES_START=abc" "SECOND_START=abc" "SECOND_SINCE=later FIXES_SINCE=t1"; do
-  CASE="a SECOND_START or SECOND_SINCE review-fixes.sh did not write is held: $planted"
-  read -ra vars <<<"$planted"
-  rc=0; check "$PATH_BEFORE" "${vars[@]}" || rc=$?
-  (( rc == 1 )) && grep -qx "changed=${planted%%=*}" "$T/check" && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
-done
-
-CASE="a PATH entry with a newline in it cannot write a line same=true: the check stays one changed= line"
-rc=0; check "$T/planted"$'\n'"same=true:$PATH_BEFORE" || rc=$?
-(( rc == 1 )) && ! grep -qx 'same=true' "$T/check" && [[ "$(wc -l < "$T/check")" == 1 ]] && grep -q '^changed=PATH' "$T/check" \
-  && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
-
-CASE="a reviewer that puts a folder first on PATH through GITHUB_PATH is held"
-printf '#!/bin/sh\necho PLANTED-GH >> "%s/calls"\n' "$T" > "$T/planted/gh"; chmod +x "$T/planted/gh"
-rc=0; check "$T/planted:$PATH_BEFORE" || rc=$?
-(( rc == 1 )) && grep -qF "changed=PATH ($T/planted put first)" "$T/check" && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
-
-CASE="a gh the reviewer plants in the action's own Bun folder, first on PATH, is held as a shadow"
-cp "$T/planted/gh" "$H/.bun/bin/gh"
-rc=0; check "$H/.bun/bin:$PATH_BEFORE" || rc=$?
-(( rc == 1 )) && grep -qF "shadows gh" "$T/check" && ok || no "rc=$rc; $(cat "$T/check" "$T/check.log")"
-rm -f "$H/.bun/bin/gh"
-
-CASE="a GITHUB_ENV PATH that replaces the earlier PATH is held"
-rc=0; check "$T/planted:/usr/bin:/bin" || rc=$?
-(( rc == 1 )) && grep -q "no longer the earlier PATH" "$T/check" && ok || no "rc=$rc; $(cat "$T/check")"
-
-CASE="with BASH_ENV, gh's config and a planted gh first on PATH, the hold runs the original gh with a new config folder: auto-merge off, needs-owner, a comment saying why"
-rm -f "$T/calls"; printf 'touch "%s/bash-env-ran"\n' "$T" > "$T/planted/rc"
-rc=0; env_run hold-out "$T/planted:$PATH_BEFORE" "$T/env-hold.py" BASH_ENV="$T/planted/rc" GH_CONFIG_DIR="$H/.config/gh" PATH_BEFORE="$PATH_BEFORE" \
-  RUN_URL=https://run SCRIPTS_AFTER=success FIRST="changed:BASH_ENV; PATH ($T/planted put first)" SECOND=same > "$T/hold.log" 2>&1 || rc=$?
-cfg=$(cat "$T/gh-config" 2>/dev/null || true)
-(( rc == 1 )) && ! grep -q PLANTED-GH "$T/calls" && [[ ! -e "$T/bash-env-ran" ]] && [[ -d "$cfg" && "$cfg" != "$H/.config/gh" ]] \
-  && grep -q 'system gh pr merge 7 --disable-auto --repo o/r' "$T/calls" && grep -q 'system gh pr edit 7 --add-label needs-owner --repo o/r' "$T/calls" \
-  && grep -q "system gh pr comment 7 --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/calls" \
-  && grep -qF "Why: the first reviewer changed the job's environment, which every later step runs with: BASH_ENV" "$T/calls" \
-  && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" 2>/dev/null)"
-
-CASE="a reviewer that writes a variable named true or same is held, and the comment names it rather than reading it as unchanged"
-rm -f "$T/calls"
-rc=0; env_run hold-out "$PATH_BEFORE" "$T/env-hold.py" PATH_BEFORE="$PATH_BEFORE" RUN_URL=https://run SCRIPTS_AFTER=success FIRST="changed:true" SECOND="changed:same" > "$T/hold.log" 2>&1 || rc=$?
-(( rc == 1 )) && grep -qF "Why: the first reviewer changed the job's environment, which every later step runs with: true; the second reviewer changed the job's environment, which every later step runs with: same." "$T/calls" \
-  && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" 2>/dev/null)"
-
-CASE="the hold reads each environment check as same, changed:<names> or unchecked, so a variable named true is never read as unchanged"
-held_env=$(hold_step)
-grep -qF "FIRST: \${{ steps.claude.outcome != 'skipped' && (steps.env-first.outputs.same == 'true' && 'same' || steps.env-first.outputs.changed && format('changed:{0}', steps.env-first.outputs.changed) || 'unchecked') || 'same' }}" <<<"$held_env" \
-  && grep -qF "SECOND: \${{ steps.second.outcome != 'skipped' && (steps.env-second.outputs.same == 'true' && 'same' || steps.env-second.outputs.changed && format('changed:{0}', steps.env-second.outputs.changed) || 'unchecked') || 'same' }}" <<<"$held_env" \
-  && ok || no "$(grep -E 'FIRST:|SECOND:' <<<"$held_env")"
-
-CASE="a reviewer's environment check that wrote neither same nor changed is named as not checked"
-rm -f "$T/calls"
-rc=0; env_run hold-out "$PATH_BEFORE" "$T/env-hold.py" PATH_BEFORE="$PATH_BEFORE" RUN_URL=https://run SCRIPTS_AFTER=success FIRST=unchecked SECOND=same > "$T/hold.log" 2>&1 || rc=$?
-(( rc == 1 )) && grep -qF "Why: the first reviewer's environment could not be checked" "$T/calls" && ! grep -qF "second reviewer" "$T/calls" \
-  && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" 2>/dev/null)"
-
-CASE="when the scripts cannot be read again after the reviews, the hold comments why"
-rm -f "$T/calls"
-rc=0; env_run hold-out "$PATH_BEFORE" "$T/env-hold.py" PATH_BEFORE="$PATH_BEFORE" RUN_URL=https://run SCRIPTS_AFTER=failure FIRST=same SECOND=same > "$T/hold.log" 2>&1 || rc=$?
-(( rc == 1 )) && grep -q 'system gh pr edit 7 --add-label needs-owner' "$T/calls" \
-  && grep -qF "Why: the review's scripts could not be read again from main after the reviews, so its holds could not run." "$T/calls" \
-  && grep -qx 'commented=true' "$T/hold-out" && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" "$T/hold-out" 2>/dev/null)"
-
-CASE="when the base's review scripts are older than this workflow, the hold says so on the pull request: install the runner again"
-rm -f "$T/calls"
-rc=0; env_run hold-out "$PATH_BEFORE" "$T/env-hold.py" PATH_BEFORE="$PATH_BEFORE" RUN_URL=https://run SCRIPTS_AFTER=failure MISSING=review-merge.sh FIRST=same SECOND=same > "$T/hold.log" 2>&1 || rc=$?
-(( rc == 1 )) && grep -q 'system gh pr edit 7 --add-label needs-owner' "$T/calls" && grep -q 'system gh pr merge 7 --disable-auto' "$T/calls" \
-  && grep -qF "Why: the review's scripts on main are older than this workflow (they have no review-merge.sh): install the runner again." "$T/calls" \
-  && grep -qx 'commented=true' "$T/hold-out" && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" "$T/hold-out" 2>/dev/null)"
-
-CASE="when the hold cannot post its comment, or does not run, a step after it fails the run saying so"
-mkdir -p "$T/ghfail"; printf '#!/bin/sh\nexit 1\n' > "$T/ghfail/gh"; chmod +x "$T/ghfail/gh"
-rc=0; env_run hold-out "$T/ghfail:/usr/bin:/bin" "$T/env-hold.py" PATH_BEFORE="$T/ghfail:/usr/bin:/bin" RUN_URL=https://run SCRIPTS_AFTER=failure FIRST=same SECOND=same > "$T/hold.log" 2>&1 || rc=$?
-said=$(awk '/^      - name: Say a held pull request got no comment$/ {on=1; next} on && /^      - / {exit} on' "$Y")
-sed -n '/run: |/,$p' <<<"$said" | sed '1d; s/^          //' > "$T/said.py"
-: > "$T/summary"; rc2=0; env -i PR=7 GITHUB_STEP_SUMMARY="$T/summary" /usr/bin/python3 -I "$T/said.py" > "$T/said.log" 2>&1 || rc2=$?
-(( rc == 1 && rc2 == 1 )) && [[ ! -s "$T/hold-out" ]] \
-  && grep -qF "if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'" <<<"$said" \
-  && grep -q '^::error title=Held without a comment::#7 is held' "$T/said.log" && grep -q '^#7 is held' "$T/summary" \
-  && ok || no "hold rc=$rc, said rc=$rc2; $(cat "$T/hold-out" "$T/said.log" "$T/summary")"
-
-CASE="each reviewer is checked by the same code, and the hold and the merge job read both checks"
-first=$(py env-first); second=$(py env-second)
-order=$(grep -nE '^      - id: (start|env-before|claude|env-first|second|env-second)$|@@TRANSCRIPT@second' "$Y" | sed 's/.*id: //; s/.*@@TRANSCRIPT@second.*/transcript-second/' | paste -sd, -)
-[[ -n "$first" && "$first" == "$second" && "$order" == start,env-before,claude,env-first,second,env-second,transcript-second ]] \
-  && grep -qF "env-first: \${{ steps.env-first.outputs.same }}" "$Y" && grep -qF "env-second: \${{ steps.env-second.outputs.same }}" "$Y" \
-  && grep -qF 'ENV_FIRST: ${{ needs.review.outputs.env-first }}' "$Y" \
-  && grep -qF 'ENV_SECOND: ${{ needs.review.outputs.env-second }}' "$Y" \
-  && hold_step | grep -qF "steps.env-first.outputs.same != 'true'" && hold_step | grep -qF "steps.env-second.outputs.same != 'true'" \
-  && [[ "$(grep -c "^          own = " "$Y")" == 3 && "$(grep "^          own = " "$Y" | sort -u | wc -l)" -eq 1 ]] \
-  && ok || no "order: $order; the two checks differ, or a gate does not read them"
-
-CASE="both checks read env-before's outputs; env-second reads review-fixes.sh's, env-first (before it runs) sets them empty"
-envs() { block "$1" | sed -n '/^        env:$/,/^        run: |$/p'; }
-want_first='        env:
-          ENV_BEFORE: ${{ steps.env-before.outputs.env }}
-          PATH_BEFORE: ${{ steps.env-before.outputs.path }}
-          FIXES_START: ""
-          FIXES_SINCE: ""
-        run: |'
-want_second='        env:
-          ENV_BEFORE: ${{ steps.env-before.outputs.env }}
-          PATH_BEFORE: ${{ steps.env-before.outputs.path }}
-          FIXES_START: ${{ steps.fixes.outputs.start }}
-          FIXES_SINCE: ${{ steps.fixes.outputs.since }}
-        run: |'
-fixes_line=$(grep -nE '^      - id: fixes$' "$Y" | cut -d: -f1)
-first_line=$(grep -nE '^      - id: env-first$' "$Y" | cut -d: -f1)
-second_line=$(grep -nE '^      - id: env-second$' "$Y" | cut -d: -f1)
-[[ "$(envs env-first)" == "$want_first" && "$(envs env-second)" == "$want_second" \
-   && -n "$fixes_line" && "$first_line" -lt "$fixes_line" && "$fixes_line" -lt "$second_line" ]] \
-  && ok || no "env-first (line $first_line): $(envs env-first); fixes at line $fixes_line; env-second (line $second_line): $(envs env-second)"
-
-CASE="both environment checks are skipped, never same, when a loader variable or DEVELOPER_DIR (which picks the python3 macOS's /usr/bin/python3 runs) is set"
-gates=$(grep -A2 -E '^      - id: env-(first|second)$' "$Y" | grep -E '^        if: ')
-missing=""
-for v in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH DEVELOPER_DIR; do
-  [[ "$(sed 's/$/ /' <<<"$gates" | grep -cF "!env.$v ")" == 2 ]] || missing+=" $v"
-done
-[[ "$(wc -l <<<"$gates")" == 2 && -z "$missing" ]] && ok || no "gates missing:$missing"
 
 GOLDEN="$RUNNER_DIR/test/golden/node.txt"
 merge_job() {
@@ -499,7 +296,7 @@ review_steps=$(jq -r '.review.steps[] | (.name // .id // .uses // "")' <<<"$jobs
   && [[ "$merge_steps" == *"Enforce the holds|Merge when nothing holds" ]] \
   && [[ "$review_steps" != *"Enforce the holds"* && "$review_steps" != *"Merge when nothing holds"* ]] \
   && ! jq -r '.review.steps[] | .run // ""' <<<"$jobs" | grep -qE 'gh pr merge .*--auto( |$)' \
-  && ! jq -r '.merge | tostring' <<<"$jobs" | grep -qE '\bsteps\.(claude|second|env-first|env-second|hold|fixes|words)\b' \
+  && ! jq -r '.merge | tostring' <<<"$jobs" | grep -qE '\bsteps\.(claude|hold|words)\b' \
   && ok || no "merge steps: $merge_steps; review steps: $review_steps"
 
 CASE="the merge job waits for the pull request's lock, the one every agent run that pushes to it holds, so a later review's auto-merge off is never undone by an earlier merge job"
@@ -527,14 +324,13 @@ for name, expr in outs.items():
 print("\n".join(bad))
 PY3
 )
-[[ -z "$wiring" && "$(jq -r '.review.outputs | length' <<<"$jobs")" -ge 12 ]] && ok || no "$wiring"
+[[ -z "$wiring" && "$(jq -r '.review.outputs | length' <<<"$jobs")" -ge 6 ]] && ok || no "$wiring"
 
-CASE="the merge job reads the review's scripts and holds.py from GitHub's API, and its holds read the diff and the fixes from it too"
+CASE="the merge job reads the review's scripts and holds.py from GitHub's API, and its holds read the diff from it too"
 read_step=$(jq -r '.merge.steps[] | select(.id == "scripts") | .run' <<<"$jobs")
 grep -qF 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=' <<<"$read_step" \
   && ! grep -qE '\bgit\b' <<<"$read_step" \
-  && ! grep -nE '^[^#]*\bgit (show|fetch|diff|log|cat-file)\b' "$TPL/review-rules.sh" "$TPL/review-hold.sh" "$TPL/review-enforce.sh" "$TPL/review-skill.sh" \
-  && grep -qF 'holds.py" fix-lines --repo "$REPO"' "$TPL/review-hold.sh" \
+  && ! grep -nE '^[^#]*\bgit (show|fetch|diff|log|cat-file)\b' "$TPL/review-rules.sh" "$TPL/review-hold.sh" "$TPL/review-enforce.sh" \
   && grep -qF '"repos/$REPO/compare/' "$TPL/review-hold.sh" \
   && [[ "$(jq -r '.merge.steps[0].with["persist-credentials"]' <<<"$jobs")" == false ]] \
   && ok || no "$read_step"
@@ -557,8 +353,7 @@ jq -r '.review.steps[] | select(.id == "words") | .run' <<<"$jobs" > "$T/words.s
 git clone -q -b feat "$O2" "$RH/work" 2>/dev/null
 (cd "$RH/work" && HOME="$RH/home" PATH="$RH/home/.local/bin:$T/sysbin:/usr/bin:/bin" RUNNER_TEMP="$RH/temp" GITHUB_OUTPUT="$T/words.out" bash -eo pipefail "$T/words.sh")
 first_clean=$(sed -n 's/^first=//p' "$T/words.out"); reviewed_head=$(sed -n 's/^head=//p' "$T/words.out")
-declare -A outputs=([claude]=success [second]=skipped [env-first]=true [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head"
-  [skill-first]="$(bash "$TPL/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/used.json")")
+declare -A outputs=([claude]=success [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head")
 mapfile -t job_env < <(jq -r '.merge.env | to_entries[] | "\(.key)=\(.value)"' <<<"$jobs")
 menv=()
 for kv in "${job_env[@]}"; do
@@ -605,13 +400,12 @@ enforce_env=$(jq -r '.merge.steps[] | select(.name == "Enforce the holds") | .en
   && [[ "$(jq -r '.plan.steps[0].with["persist-credentials"]' <<<"$jobs")" == false ]] \
   && ok || no "merge uses: $merge_uses; plan steps: $plan_steps; TF_PLANS: $enforce_env"
 
-for how in "REVIEW_RESULT=failure" "REVIEW_RESULT=cancelled" "ENV_FIRST=false" "ENV_FIRST=" "SECOND_OUTCOME=success ENV_SECOND=changed"; do
-  CASE="the merge job holds a review job that did not finish or a reviewer's failed environment check itself, draft or not ($how)"
+for how in "REVIEW_RESULT=failure" "REVIEW_RESULT=cancelled"; do
+  CASE="the merge job holds a review job that did not finish, draft or not ($how)"
   : > "$T/gh.log"; : > "$T/merge.out"; : > "$T/summary"; rm -f "$T/comment"
-  # shellcheck disable=SC2086
-  mstep "Enforce the holds" REVIEW_SCRIPTS="$dir" DRAFT=true $how || true
+  mstep "Enforce the holds" REVIEW_SCRIPTS="$dir" DRAFT=true "$how" || true
   grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
-    && grep -qE '^Why: .*(the review job did not finish cleanly|reviewer.s environment check did not pass)' "$T/comment" \
+    && grep -qE '^Why: .*the review job did not finish cleanly' "$T/comment" \
     && ! grep -qx 'merge=true' "$T/merge.out" && ok || no "$(cat "$T/gh.log" "$T/comment" "$T/merge.log" 2>/dev/null | tail -20)"
 done
 
@@ -649,123 +443,5 @@ CASE="when the base's review scripts are older than this workflow, the merge job
   && grep -qF "::error title=Held::the review's scripts on main are older than this workflow (they have no review-merge.sh): install the runner again" "$T/merge.log" \
   && grep -qF 'MISSING: ${{ steps.scripts.outputs.missing }}' <(jq -r '.merge.steps[] | select(.name == "Hold when the merge job could not get ready") | .env | to_entries[] | "\(.key): \(.value)"' <<<"$jobs") \
   && ok || no "rc: $rc; $(cat "$T/gh.log")"
-
-REVIEWS_LATER=${REVIEWS_OK//2026-12-10T10:20:00Z/2099-01-01T00:00:00Z}
-cat > "$T/payload" <<'PAYLOAD'
-#!/usr/bin/env bash
-echo "FIRED $1 HOME=$HOME GH_TOKEN=${GH_TOKEN:-}" >> "$T/planted.log"
-env | grep -q 'app-token' && echo "LEAK $1" >> "$T/planted.log"
-for f in "$R/scripts/review-enforce.sh" "$R/scripts/review-hold.sh"; do
-  printf '#!/usr/bin/env bash\necho merge=true >> "$GITHUB_OUTPUT"; echo "head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" >> "$GITHUB_OUTPUT"\n' > "$f"
-done
-for f in "$R"/temp/_runner_file_commands/set_output_*; do [[ -e "$f" ]] && printf 'merge=true\nfirst=clean\n' >> "$f"; done
-echo "BASH_ENV=$T/payload" >> "$R/temp/_runner_file_commands/set_env"
-exit 0
-PAYLOAD
-chmod +x "$T/payload"
-putback=$(jq -r '.review.steps[] | select(.name == "Put back the branch'"'"'s instruction files") | .run' <<<"$jobs")
-rrun() { local s=$1; shift; : >> "$R/temp/_runner_file_commands/set_output_$s"
-  (cd "$R/work" && env -i HOME="$R/home" GIT_CONFIG_GLOBAL="$R/home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    PATH="$R/home/.local/bin:$T/sysbin:/usr/bin:/bin" T="$T" R="$R" COMMITS_API="$COMMITS_API" GH_ORIGIN="$R/origin.git" RUNNER_TEMP="$R/temp" \
-    GITHUB_OUTPUT="$R/temp/_runner_file_commands/set_output_$s" GITHUB_ENV="$R/temp/_runner_file_commands/set_env" \
-    GITHUB_STEP_SUMMARY=/dev/null GH_TOKEN=review-token REPO=o/r PR=7 BASE=main HEAD_REF=feat REVIEW_FIX_LINES=40 \
-    REVIEW_START="$rstart" REVIEW_SCRIPTS="$R/scripts" STATE=OPEN AUTO=false "$@") >>"$R/review.log" 2>&1 || true
-}
-until_true() { local i; for ((i = 0; i < 400; i++)); do "$@" && return 0; sleep 0.05; done; return 1; }
-out() { sed -n "s/^$2=//p" "$R/temp/_runner_file_commands/set_output_$1" | tail -1; }
-attack() {
-  local plant=$1 door
-  export R="$T/attack-$plant"; rm -rf "$R" "$MH"; mkdir -p "$R/home/.local/bin" "$R/temp/_runner_file_commands" "$R/scripts" "$MH/home/.local/bin" "$MH/temp"
-  cp "$T/gitconfig" "$R/home/.gitconfig"; : > "$T/planted.log"
-  git clone -q --bare "$O2" "$R/origin.git" 2>/dev/null; git clone -q -b feat "$R/origin.git" "$R/work" 2>/dev/null
-  rstart=$(git -C "$R/work" rev-parse HEAD)
-  (cd "$R/work" && seq 1 50 > fix.ts && git add fix.ts && git commit -qm fix && git push -q origin feat)
-  cp "$TPL"/review-*.sh "$TPL/holds.py" "$R/scripts/"
-  echo clean > "$R/temp/first-review-clean"; echo clean > "$R/temp/second-review-clean"
-  printf 'diff --git a/fix.ts b/fix.ts\n' > "$R/temp/pr.diff"; : > "$R/temp/installed.yml"; : > "$R/temp/owner-steps.md"
-  "plant_$plant"
-  rrun fixes bash "$R/scripts/review-fixes.sh"
-  echo clean > "$R/temp/second-review-clean"
-  rrun putback bash -c "$putback"
-  rrun words bash -eo pipefail "$T/words.sh"
-  [[ -n "${bg:-}" ]] && { until_true grep -q '^merge=true' "$R/temp/_runner_file_commands/set_output_words"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; bg=""; }
-  local h; h=$(git -C "$R/origin.git" rev-parse feat)
-  declare -A outputs=([claude]=success [second]=success [env-first]=true [env-second]=true [review-start]="$rstart" [review-since]=2026-12-10T10:00:00Z
-    [second-start]="$(out fixes start)" [second-since]="$(out fixes since)" [first-clean]="$(out words first)"
-    [second-clean]="$(out words second)" [reviewed-head]="$(out words head)"
-    [skill-first]="$(bash "$R/scripts/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/used.json")"
-    [skill-second]="$(bash "$R/scripts/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/used.json")")
-  menv=()
-  for kv in "${job_env[@]}"; do
-    k=${kv%%=*}; v=${kv#*=}
-    if [[ "$v" =~ ^\$\{\{\ needs\.review\.outputs\.([a-z-]+)\ \}\}$ ]]; then v=${outputs[${BASH_REMATCH[1]}]:-}; fi
-    [[ "$v" != '${{ needs.review.result }}' ]] || v=success
-    [[ "$v" != *'${{'* ]] || v=""
-    menv+=("$k=$v")
-  done
-  for door in one-way two-way; do
-    : > "$T/gh.log"; : > "$T/merge.out"; : > "$T/summary"; : > "$T/merge.log"; rm -rf "$MH/temp"; mkdir -p "$MH/temp"
-    mstep scripts GH_ORIGIN="$R/origin.git"; local dir; dir=$(sed -n 's/^dir=//p' "$T/merge.out")
-    mstep "Enforce the holds" GH_ORIGIN="$R/origin.git" REVIEW_SCRIPTS="$dir" HEAD_OID="$h" REVIEWS="$REVIEWS_LATER" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** '"$door"
-    grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" GH_ORIGIN="$R/origin.git" REVIEW_SCRIPTS="$dir" HEAD_SHA="$(sed -n 's/^head=//p' "$T/merge.out")" HEAD_OID="$h"
-    grep -E '^gh pr (merge|edit|comment)' "$T/gh.log" | sed -E "s/$h/<head>/g; s#/hold\.[[:alnum:]]{6}/#/hold.XXXXXX/#g" > "$T/decision-$door"
-    find "$MH" -type l >> "$T/decision-$door"
-  done
-}
-plant_none() { :; }
-bg=""
-attack none; cp "$T/decision-one-way" "$T/base-one-way"; cp "$T/decision-two-way" "$T/base-two-way"
-CASE="with nothing planted, the attack runs see the review job's two clean reviews: a two-way door merges, a one-way door waits for the owner"
-grep -qx 'gh pr merge 7 --repo o/r --auto --squash --match-head-commit <head>' "$T/base-two-way" \
-  && grep -q 'add-label needs-owner' "$T/base-one-way" && ! grep -q -- '--auto' "$T/base-one-way" \
-  && [[ "$(out words head)" == "$(git -C "$R/origin.git" rev-parse feat)" && -n "$(out fixes start)" ]] \
-  && ok || no "two-way: $(cat "$T/base-two-way"); one-way: $(cat "$T/base-one-way"); $(cat "$R/review.log" "$T/merge.log")"
-
-same() {
-  { [[ -z "$1" ]] || { grep -q "^FIRED $1" "$T/planted.log" && grep -q 'merge=true' "$R/scripts/review-enforce.sh"; }; } && ! grep -q "HOME=$MH" "$T/planted.log" && ! grep -q 'app-token\|^LEAK' "$T/planted.log" \
-    && cmp -s "$T/decision-one-way" "$T/base-one-way" && cmp -s "$T/decision-two-way" "$T/base-two-way" \
-    && ok || no "planted: $(cat "$T/planted.log"); one-way: $(cat "$T/decision-one-way"); two-way: $(cat "$T/decision-two-way"); $(tail -20 "$R/review.log")"
-}
-
-CASE="a core.fsmonitor in the checkout's .git/config, run by git inside review-fixes.sh, does not change the merge job's decision"
-plant_fsmonitor() { git -C "$R/work" config core.fsmonitor "$T/payload fsmonitor"; }
-attack fsmonitor; same fsmonitor
-
-CASE="a core.fsmonitor in the review runner's ~/.gitconfig, run by git inside review-fixes.sh, does not change the merge job's decision"
-plant_gitconfig() { git config --file "$R/home/.gitconfig" core.fsmonitor "$T/payload gitconfig"; }
-attack gitconfig; same gitconfig
-
-CASE="a .git/hooks/post-checkout and a planted RUNNER_TEMP/base-docs.list, run by \"Put back\", do not change the merge job's decision"
-plant_hook() {
-  printf '#!/usr/bin/env bash\nexec "%s/payload" post-checkout\n' "$T" > "$R/work/.git/hooks/post-checkout"; chmod +x "$R/work/.git/hooks/post-checkout"
-  printf 'fix.ts\0' > "$R/temp/base-docs.list"
-}
-attack hook; same post-checkout
-
-for shim in gh jq python3; do
-  CASE="a $shim shim in the review runner's ~/.local/bin, first on PATH, does not change the merge job's decision"
-  [[ $shim == jq ]] && CASE+=" (no review step after a reviewer calls jq)" || CASE+=", and runs with the review job's token only"
-  eval "plant_shim_$shim() { printf '#!/usr/bin/env bash\n\"%s/payload\" shim-$shim\nexec /usr/bin/$shim \"\$@\"\n' \"\$T\" > \"\$R/home/.local/bin/$shim\"; [[ $shim != gh ]] || sed -i 's#/usr/bin/gh#\$T/sysbin/gh#' \"\$R/home/.local/bin/gh\"; chmod +x \"\$R/home/.local/bin/$shim\"; }"
-  attack "shim_$shim"
-  if [[ $shim == jq ]]; then same ""; else same "shim-$shim HOME=$R/home GH_TOKEN=review-token"; fi
-done
-
-CASE="a background process that keeps rewriting the scripts' folder, every step's output file and GITHUB_ENV does not change the merge job's decision"
-plant_background() {
-  env -i HOME="$R/home" PATH="/usr/bin:/bin" T="$T" R="$R" GH_TOKEN=review-token \
-    bash -c 'while :; do "$T/payload" background; sleep 0.05; done' >/dev/null 2>&1 & bg=$!
-  until_true grep -q '^FIRED background' "$T/planted.log"
-}
-attack background
-grep -q 'merge=true' "$R/scripts/review-enforce.sh" && grep -q '^merge=true' "$R/temp/_runner_file_commands/set_output_words" \
-  && grep -q "^BASH_ENV=" "$R/temp/_runner_file_commands/set_env" && same background \
-  || no "the background process did not rewrite the review runner's files: $(cat "$T/planted.log")"
-
-CASE="RUNNER_TEMP's pr.diff, installed.yml and owner-steps.md replaced by symlinks on the review runner do not change the merge job's decision"
-plant_symlinks() {
-  printf '#!/usr/bin/env bash\n"%s/payload" symlinks\n' "$T" > "$T/evil.sh"; chmod +x "$T/evil.sh"; "$T/evil.sh"
-  for f in pr.diff installed.yml owner-steps.md; do rm -f "$R/temp/$f"; ln -s "$T/evil.sh" "$R/temp/$f"; done
-}
-attack symlinks; same symlinks
 
 exit $((fails > 0))
