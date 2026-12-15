@@ -48,8 +48,8 @@ must wait for the owner, or nothing when none applies:
       review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
       review run on the new head before anything merges. Read from GitHub's API (compare,
       then each commit), never the checkout's git, which a reviewer can rewrite; a read that
-      fails, a compare GitHub cuts short, or a commit with more files than GitHub lists (3000),
-      exits non-zero.
+      fails, a compare GitHub cuts short, a <from> not on <to>'s first-parent line, or a commit
+      with more files than GitHub lists (3000), exits non-zero.
 
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.
@@ -619,6 +619,8 @@ def fix_lines(args):
                 if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and not NOT_CODE.search(parts[2]):
                     n += int(parts[0]) + int(parts[1])
         sha = parents[sha][0] if parents[sha] else None
+    if sha != since:
+        sys.exit(f"fix-lines: {since} is not on {to}'s first-parent line")
     print(n)
 
 
