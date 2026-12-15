@@ -582,14 +582,17 @@ def parts(w):
     return [w["run-name"], w[True]["workflow_dispatch"], j["if"], j["concurrency"], s.get("retry"),
             s["claude"]["with"].get("prompt"), s.get("Fail when Claude did not run"),
             s.get("after-agent"), s["start"]["run"],
-            s["claude"].get("continue-on-error"), s.get("Fail when claude-code-action failed after Claude ran")]
+            s["claude"].get("continue-on-error"), s.get("Fail when claude-code-action failed after Claude ran"),
+            j.get("needs"), {x: v for x, v in w["jobs"]["wait"].items() if x != "steps"},
+            [{x: v for x, v in st.items() if x != "uses"} for st in w["jobs"]["wait"]["steps"]]]
 a, b = parts(t), parts(k)
 print(" ".join(str(x == y) for x, y in zip(a, b)))
 PY
 )
 k="$RUNNER_DIR/../../.github/agent-runner"
-[[ "$same" == "True True True True True True True True True True True" ]] &&
+[[ "$same" == "True True True True True True True True True True True True True True" ]] &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/mention-not-run.sh" "$k/mention-not-run.sh" &&
+  cmp -s "$RUNNER_DIR/templates/agent-runner/mention-wait.sh" "$k/mention-wait.sh" &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/mention-retry.sh" "$k/mention-retry.sh" &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/update-wait-mention.sh" "$k/update-wait-mention.sh" \
   && pass "$case" || fail "$case" "parts the same: $same (update .github/agent-runner/ from the templates)"

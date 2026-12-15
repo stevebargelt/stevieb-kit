@@ -250,7 +250,7 @@ def installer_view(text):
     return {
         "workflows": sorted(n for n in s if n.startswith(".github/workflows/")),
         "setup": setup_steps(job),
-        "runs_on": next(iter(yaml.safe_load(s[".github/workflows/agent-mention.yml"])["jobs"].values()))["runs-on"],
+        "runs_on": yaml.safe_load(s[".github/workflows/agent-mention.yml"])["jobs"]["respond"]["runs-on"],
         "macos_runner": picker["MACOS_RUNNER"],
         "macos_paths": env.get("MACOS_PATHS"),
         # The gate job's env: MACOS_ALWAYS 'true' (AGENT_RUNNER=macos), what pick-runner.sh reads.

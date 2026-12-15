@@ -1440,6 +1440,7 @@ fi
 # rendered into the golden files (bin/test-update-branch, Kit #130).
 if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
+  "$RUNNER_DIR/bin/test-mention-wait" || FAILED=1
 fi
 
 if (( ! UPDATE )); then

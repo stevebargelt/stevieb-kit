@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+GOLDEN="$RUNNER_DIR/test/golden/node.txt"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin"
+cat > "$T/bin/world" <<'WORLD'
+#!/usr/bin/env bash
+set -euo pipefail
+w="$WORLD"
+case "$1" in
+  init) jq -n --arg l "$2" '{lock: $l, pending: null, runs: [], ran: [], cancelled: []}' > "$w" ;;
+  arrive) jq --argjson n "$2" --arg pr "${3:-9}" \
+      '.runs += [{run_number: $n, status: "in_progress", display_title: "@claude on #\($pr)", html_url: "https://example.invalid/\($n)"}]' "$w" > "$w.new" ;;
+  queue) jq --argjson n "$2" '
+      def done($m): .runs |= map(if .run_number == $m then .status = "completed" else . end);
+      if .lock == null then .lock = $n
+      elif .pending != null then done(.pending) | .cancelled += [.pending] | .pending = $n
+      else .pending = $n end' "$w" > "$w.new" ;;
+  finish) jq '
+      def done($m): .runs |= map(if .run_number == $m then .status = "completed" else . end);
+      if .lock == null then .
+      else (if (.lock | type) == "number" then done(.lock) | .ran += [.lock] else . end)
+           | .lock = .pending | .pending = null end' "$w" > "$w.new" ;;
+esac
+[[ ! -f "$w.new" ]] || mv "$w.new" "$w"
+WORLD
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "gh $*" >> "$GH_LOG"
+case "$*" in
+  "api repos/"*"/actions/workflows/agent-mention.yml/runs"*)
+    [[ -z "${RUNS_EXIT:-}" ]] || { n=$(cat "$GH_LOG.fails" 2>/dev/null || echo 0); echo $((n + 1)) > "$GH_LOG.fails"
+                                   (( n >= RUNS_EXIT )) || exit 1; }
+    out=$(jq '{workflow_runs: .runs}' "$WORLD" | jq -r "${*: -1}")
+    [[ -z "$out" ]] || { echo "$out"; world finish; } ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin/world" "$T/bin/gh"
+export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" WORLD="$T/world.json"
+
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+
+mention() {
+  python3 - "$GOLDEN" "$@" <<'PY'
+import json, sys, yaml
+golden, *path = sys.argv[1:]
+text, on = [], False
+for line in open(golden):
+    if line.startswith("===== "):
+        on = line.split()[1] == ".github/workflows/agent-mention.yml"
+    elif on and not line.startswith("note: "):
+        text.append(line)
+v = yaml.safe_load("".join(text))
+for p in path:
+    if isinstance(v, list):
+        v = next((s for s in v if p in (s.get("id"), s.get("name"))), None)
+    else:
+        v = (v or {}).get(p, None)
+print(v if isinstance(v, str) else json.dumps(v) if v is not None else "")
+PY
+}
+
+reset() {
+  : > "$GH_LOG"; : > "$T/out.log"; rm -f "$GH_LOG.fails"
+  export REPO=o/r NUMBER=9 POLL_SECONDS=0 WAIT_SECONDS=60
+  unset RUNS_EXIT
+  rm -rf "$T/ws"; mkdir -p "$T/ws/.github"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/ws/.github/agent-runner"
+}
+
+waitstep() {
+  mention jobs wait steps "Wait for an earlier @claude on this pull request" run > "$T/step.sh"
+  [[ -s "$T/step.sh" ]] || { code=99; echo "no wait step in agent-mention's wait job" >> "$T/out.log"; return; }
+  (cd "$T/ws" && GITHUB_RUN_NUMBER="$1" bash --noprofile --norc -eo pipefail "$T/step.sh") >> "$T/out.log" 2>&1; code=$?
+}
+
+drain() { for _ in 1 2 3 4 5; do world finish; done; }
+state() { jq -c '{ran, cancelled}' "$WORLD"; }
+
+reset; world init review
+world arrive 11; world queue 11
+world arrive 12; world queue 12
+drain
+case="model: without the wait, a second @claude queued while the lock is held cancels the first (GitHub's one pending run per group)"
+[[ "$(state)" == '{"ran":[12],"cancelled":[11]}' ]] && pass "$case" || fail "$case" "$(state)"
+
+reset; world init review
+world arrive 11; waitstep 11; c11=$code; world queue 11
+world arrive 12; waitstep 12; c12=$code; world queue 12
+drain
+case="mention: two mentions queued on a pull request while its lock is held both run, in the order they were made"
+[[ $c11 -eq 0 && $c12 -eq 0 && "$(state)" == '{"ran":[11,12],"cancelled":[]}' ]] &&
+  grep -q 'Waiting for the earlier agent-mention on #9: https://example.invalid/11' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(state)"$'\n'"$(cat "$T/out.log")"
+
+reset; world init review
+world arrive 11; waitstep 11; world queue 11
+world arrive 12; waitstep 12; world queue 12
+world arrive 13; waitstep 13; world queue 13
+drain
+case="mention: a retry dispatched while a newer mention waits runs too, after it"
+[[ "$(state)" == '{"ran":[11,12,13],"cancelled":[]}' ]] && pass "$case" || fail "$case" "$(state)"$'\n'"$(cat "$T/out.log")"
+
+reset; world init review
+world arrive 11; world arrive 12; world arrive 3 90
+waitstep 11
+case="mention: a later mention, and one on another pull request, are not waited for"
+[[ $code -eq 0 && $(grep -c 'agent-mention.yml/runs' "$GH_LOG") -eq 1 ]] && ! grep -q Waiting "$T/out.log" &&
+  grep -q 'No earlier agent-mention run for #9' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; world init review; export RUNS_EXIT=2
+world arrive 11; world queue 11; world arrive 12
+waitstep 12
+case="mention: runs that cannot be read are read again, not taken as none, so the mention still waits its turn"
+[[ $code -eq 0 && $(grep -c "::warning::could not read agent-mention's runs" "$T/out.log") -eq 2 ]] &&
+  grep -q 'Waiting for the earlier agent-mention on #9' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(cat "$T/out.log")"
+
+reset; world init stuck; export WAIT_SECONDS=0
+world arrive 11; world arrive 12
+waitstep 12
+case="mention: the wait is bounded: an earlier mention still open after it lets this one queue, with a warning"
+[[ $code -eq 0 ]] && grep -q '::warning::an earlier agent-mention run for #9 is still queued or running' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(cat "$T/out.log")"
+
+case="wiring: the wait job runs outside the lock on the same requests as respond, which needs it, holds the lock, and runs when the wait failed"
+wj=$(mention jobs wait); wi=$(mention jobs wait if); ri=$(mention jobs respond if)
+rn=$(mention jobs respond needs); rc=$(mention jobs respond concurrency)
+python3 - "$wi" "$ri" <<'PY' && same_if=1 || same_if=0
+import sys
+w, r = (" ".join(x.split()) for x in sys.argv[1:])
+sys.exit(0 if r == f"!cancelled() && needs.wait.result != 'skipped' && ( {w})" else 1)
+PY
+[[ -n "$wj" && "$wj" != *concurrency* && "$rn" == wait && "$rc" == *'agent-pr-'* && "$rc" == *'"cancel-in-progress": false'* && $same_if -eq 1 &&
+   "$(mention jobs wait env NUMBER)" == '${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}' &&
+   "$(mention run-name)" == '@claude on #${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}' ]] &&
+  grep -qF 'title="@claude on #$NUMBER"' "$RUNNER_DIR/templates/agent-runner/mention-wait.sh" \
+  && pass "$case" || fail "$case" "wait: $wj"$'\n'"wait if: $wi"$'\n'"respond if: $ri"$'\n'"respond needs: $rn"$'\n'"concurrency: $rc"
+
+case="wiring: the wait reads agent-mention's runs and checks out only the default branch's scripts"
+perms=$(mention jobs wait permissions)
+[[ "$perms" == '{"actions": "read", "contents": "read"}' ]] &&
+  python3 - "$GOLDEN" <<'PY' && pass "$case" || fail "$case" "permissions: $perms"
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-mention.yml"
+    elif on and not line.startswith("note: "): text.append(line)
+co = yaml.safe_load("".join(text))["jobs"]["wait"]["steps"][0]["with"]
+sys.exit(0 if co == {"ref": "${{ github.event.repository.default_branch }}", "sparse-checkout": ".github/agent-runner", "persist-credentials": False} else 1)
+PY
+
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }
