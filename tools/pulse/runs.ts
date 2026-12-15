@@ -160,7 +160,7 @@ function isAgentJob(job: GhJob): boolean {
   if (job.conclusion === 'skipped') return false;
   const steps = job.steps ?? [];
   if (steps.some((s) => s.name.includes(CLAUDE_STEP))) return true;
-  return job.status !== 'in_progress' && job.status !== 'completed' && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name.replace(/ \(.*\)$/, ''));
+  return job.status !== 'in_progress' && job.status !== 'completed' && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name.replace(/ \(.*\)$/, '').replace(/^.* \/ /, ''));
 }
 
 /** One run and its jobs → its agent runs. A run that is not completed and has no job started or completed
