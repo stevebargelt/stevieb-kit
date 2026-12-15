@@ -219,7 +219,7 @@ export class GitHubSource {
     const passed = await mapLimit(kept, PARALLEL, async (r) => {
       const branch = encodeURIComponent(r.default_branch ?? 'main');
       try {
-        const res = await this.gh.get<{ total_count?: number }>(`/repos/${r.full_name}/actions/workflows/agent-verify-doctor.yml/runs?branch=${branch}&status=success&per_page=1`);
+        const res = await this.gh.get<{ total_count?: number }>(`/repos/${r.full_name}/actions/workflows/agent-verify-doctor.yml/runs?branch=${branch}&status=success&event=workflow_dispatch&per_page=1`);
         return (res.body?.total_count ?? 0) > 0;
       } catch {
         return undefined; // a failed read keeps the rule last read
