@@ -56,7 +56,7 @@ case "$*" in
     dec() { printf '%b' "${1//%/\\x}"; }
     git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
       || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
-  "api repos/"*"/git/ref/heads/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*) source "$COMMITS_API" ;;
+  "api repos/"*"/git/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*|"api repos/"*"/pulls/"*) source "$COMMITS_API" ;;
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
@@ -306,10 +306,10 @@ fresh; rc=0; (cd "$W2" && jobenv GH_ORIGIN="$O2" BASE=old bash "$T/read-again.sh
   && [[ "$(block scripts | grep -E '^ *(for s in|\[\[ -f|done$)')" == "$(block scripts-after | grep -E '^ *(for s in|\[\[ -f|done$)')" ]] \
   && ok || no "rc=$rc; $(cat "$T/out" "$T/stdout")"
 
-# review-base-docs.sh (the base's instruction files) still reads through git; its header says so,
-# and #203 tracks it. A diff GitHub cannot serve holds (bin/test-holds).
-CASE="no review script but review-base-docs.sh reads a base file through the checkout's git (git show or cat-file of the base branch)"
-reads=$(grep -nE 'git (show|cat-file)[^|]*origin/\$BASE' "$TPL"/review-{rules,hold,start,fixes,skill,result,enforce,no-merge}.sh || true)
+# Every review script reads the base branch through GitHub's API (bin/test-holds runs them against
+# a rewritten remote and a refs/replace object); none names the base in a git read or a git diff.
+CASE="no review script reads the base branch through the checkout's git (git show, cat-file, ls-tree, diff or fetch of the base)"
+reads=$(grep -nE 'git (show|cat-file|ls-tree|diff|fetch)[^|]*(origin/\$BASE|\$BASE\b|origin/\$\{?BASE)|"(show|cat-file|ls-tree|diff)", ' "$TPL"/review-*.sh || true)
 [[ -z "$reads" ]] && ok || no "$reads"
 
 CASE="review-rules.sh reads every review script the workflow runs, and the installer copies them all"
