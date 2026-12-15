@@ -15,7 +15,7 @@ no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fa
 fresh() { : > "$T/out"; : > "$T/summary"; }
 run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T"; "$@" ) 2>&1; }
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh)
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh settings-check.sh)
 
 CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
 mkdir -p "$T/kit/runners/github-actions"
@@ -61,6 +61,14 @@ CASE="run-start.sh writes the time the run started"
 fresh; run "$TEMPLATES/run-start.sh" > /dev/null
 grep -qE '^at=[0-9]{2}:[0-9]{2} UTC$' "$T/out" && ok || no "$(cat "$T/out")"
 
+CASE="settings-check.sh compares the app's settings and variables from its checkout, and writes the result to the summary"
+mkdir -p "$T/settings/.github/workflows" "$T/gh-log"
+printf 'jobs:\n  check:\n    runs-on: x\n' > "$T/settings/.github/workflows/ci.yml"
+printf '#!/bin/sh\necho "$*" >> "%s/gh-log/calls"\nexit 1\n' "$T" > "$T/gh-log/gh"; chmod +x "$T/gh-log/gh"
+fresh; out="$(cd "$T/settings" && PATH="$T/gh-log:$PATH" GITHUB_STEP_SUMMARY="$T/summary" REPO=owner/app VARS='{"AZURE_AGENT_VERIFY_CLIENT_ID": "x"}' "$TEMPLATES/settings-check.sh" 2>&1)"; rc=$?
+[[ $rc == 1 && "$out" == *"drift  variable AZURE_AGENT_VERIFY_TENANT_ID is not set"* && "$(cat "$T/summary")" == *"drift  variable AZURE_AGENT_VERIFY_SCOPE is not set"* \
+   && "$(cat "$T/gh-log/calls")" == *"api repos/owner/app/branches/main"* ]] && ok || no "rc $rc: $out; gh: $(cat "$T/gh-log/calls" 2>/dev/null)"
+
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "$RUNNER_DIR/called" "${TESTED[@]}" <<'PY'
 import glob, os, re, sys
@@ -96,6 +104,11 @@ CASE="the called docs pass runs only where AGENT_DOCS is true, and AGENT_PAUSED 
 docs="$RUNNER_DIR/called/agent-docs.yml"
 got="$(runs_with "$docs" '{"AGENT_DOCS": "true"}') $(runs_with "$docs" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}') $(runs_with "$docs" '{}') $(runs_with "$docs" '{"AGENT_DOCS": "false"}')"
 [[ "$got" == "docs=run docs=skip docs=skip docs=skip" ]] && ok || no "$got"
+
+CASE="the called settings check runs unless AGENT_PAUSED is true"
+settings="$RUNNER_DIR/called/agent-settings-check.yml"
+got="$(runs_with "$settings" '{}') $(runs_with "$settings" '{"AGENT_PAUSED": "true"}')"
+[[ "$got" == "settings=run settings=skip" ]] && ok || no "$got"
 
 CASE="AGENT_PAUSED stops every job of every called workflow"
 running=""

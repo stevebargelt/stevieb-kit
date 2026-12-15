@@ -770,13 +770,14 @@ render() { # template -> stdout
               s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.(scrub-)?claude\.#"steps.$1$s."#ge if $s; $t =~ s#id: scrub-claude#id: scrub-$s#g if $s; $t/e'
 }
 
+CALLED_WHOLE=(agent-settings-check.yml)
 CALLED_LACKS=""
 [[ -z "$SETUP" || "$SETUP" == "${GO_SETUP:-}" ]] || CALLED_LACKS+=" its toolchain setup (a package install, Xcode or Azure steps)"
 [[ -z "$EXTRA" ]] || CALLED_LACKS+=" its runner notes"
 [[ -z "$REDACT" && "$RULES" == "$BASE_RULES" ]] || CALLED_LACKS+=" its Claude login"
 workflow() {
   if (( CALLERS )) && [[ -f "$RUNNER_DIR/callers/$1" ]]; then
-    if [[ -z "$CALLED_LACKS" ]]; then cat "$RUNNER_DIR/callers/$1"; return; fi
+    if [[ -z "$CALLED_LACKS" || " ${CALLED_WHOLE[*]} " == *" $1 "* ]]; then cat "$RUNNER_DIR/callers/$1"; return; fi
     echo "$1: the copy, not the caller: the called workflow does not yet carry$CALLED_LACKS" >&2
   fi
   render "$TEMPLATES/$1"

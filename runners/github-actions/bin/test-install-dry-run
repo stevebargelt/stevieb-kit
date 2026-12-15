@@ -71,6 +71,7 @@ for dir in "$FIXTURES"/*/; do
 done
 
 section() { awk -v f="===== $2" '$0 == f {on = 1; next} /^===== / {on = 0} on' "$1"; }
+without() { awk -v f="===== $2" '$0 == f {off = 1; next} /^===== / {off = 0} !off' "$1"; }
 if (( ! UPDATE )); then
   if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" go --dry-run --callers > "$T/callers.txt" 2> "$T/callers.err"; then
     missed=""
@@ -93,10 +94,13 @@ if (( ! UPDATE )); then
     echo "FAIL  --callers: the dry run failed"; sed 's/^/        /' "$T/callers.err"; FAILED=1
   fi
   if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run --callers > "$T/callers-node.txt" 2> "$T/callers-node.err" \
-     && cmp -s "$T/callers-node.txt" "$T/node.txt" \
-     && grep -qx 'agent-docs.yml: the copy, not the caller: the called workflow does not yet carry its toolchain setup (a package install, Xcode or Azure steps)' "$T/callers-node.err"; then
-    echo "ok    --callers: an app whose copy installs its packages keeps the copy, and the installer says why"
-  else echo "FAIL  --callers: the node app got the caller, or no reason"; sed 's/^/        /' "$T/callers-node.err"; FAILED=1; fi
+     && [[ "$(section "$T/callers-node.txt" .github/workflows/agent-docs.yml)" == "$(section "$T/node.txt" .github/workflows/agent-docs.yml)" ]] \
+     && [[ "$(section "$T/callers-node.txt" .github/workflows/agent-settings-check.yml)" == "$(cat "$RUNNER_DIR/callers/agent-settings-check.yml")" ]] \
+     && [[ "$(without "$T/callers-node.txt" .github/workflows/agent-settings-check.yml)" == "$(without "$T/node.txt" .github/workflows/agent-settings-check.yml)" ]] \
+     && grep -qx 'agent-docs.yml: the copy, not the caller: the called workflow does not yet carry its toolchain setup (a package install, Xcode or Azure steps)' "$T/callers-node.err" \
+     && ! grep -q 'agent-settings-check.yml' "$T/callers-node.err"; then
+    echo "ok    --callers: an app whose copy installs its packages keeps the docs pass's copy, and the installer says why, while its settings check, which runs no toolchain, is the caller"
+  else echo "FAIL  --callers: the node app got the docs caller, no reason, or the settings check's copy"; sed 's/^/        /' "$T/callers-node.err"; FAILED=1; fi
   if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run --caller > /dev/null 2>&1; then
     echo "FAIL  an option the installer does not know is refused"; FAILED=1
   else echo "ok    an option the installer does not know is refused"; fi
