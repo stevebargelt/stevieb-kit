@@ -539,6 +539,34 @@ PY
 )
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
 
+case="mention: the action lets github-actions[bot] start a retry on workflow_dispatch, and no bot on the comment and review events"
+own="$RUNNER_DIR/../../.github/staged-workflows/agent-mention.yml"
+[[ -f "$own" ]] || own="$RUNNER_DIR/../../.github/workflows/agent-mention.yml"
+bots=$(python3 - "$GOLDEN" "$own" <<'PY'
+import re, sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-mention.yml"
+    elif on and not line.startswith("note: "): text.append(line)
+def allowed(w, event):
+    v = str({x.get("id"): x for x in w["jobs"]["respond"]["steps"]}["claude"].get("with", {}).get("allowed_bots", ""))
+    m = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", v)
+    if m:
+        e = m.group(1)
+        if re.sub(r"'[^']*'|github\.event_name|==|&&|\|\||[()\s]", "", e): return "unreadable"
+        v = eval(e.replace("github.event_name", repr(event)).replace("&&", " and ").replace("||", " or "))
+    return v
+def lets(v, bot):
+    names = {x.strip().removesuffix("[bot]") for x in v.split(",") if x.strip()}
+    return "*" in names or bot.removesuffix("[bot]") in names
+for w in (yaml.safe_load("".join(text)), yaml.safe_load(open(sys.argv[2]))):
+    print(lets(allowed(w, "workflow_dispatch"), "github-actions[bot]"),
+          *(allowed(w, e) == "" for e in ("issue_comment", "pull_request_review_comment", "pull_request_review")))
+PY
+)
+[[ "$bots" == $'True True True True\nTrue True True True' ]] && pass "$case" \
+  || fail "$case" "template, then the Kit's copy (lets github-actions[bot] on dispatch, no bot on each comment event): $bots"
+
 case="kit: its own agent-mention.yml retries as the template's does, and its scripts are the template's"
 own="$RUNNER_DIR/../../.github/staged-workflows/agent-mention.yml"
 [[ -f "$own" ]] || own="$RUNNER_DIR/../../.github/workflows/agent-mention.yml"

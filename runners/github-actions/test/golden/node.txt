@@ -1686,6 +1686,7 @@ jobs:
           # code. Only users with write access can start a run, and fork PRs stay blocked
           # (allow_fork_prs defaults to false).
           restrict_untrusted_prs: "false"
+          allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions,github-actions[bot]' || '' }}
           prompt: ${{ steps.retry.outputs.prompt }}
           plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
           plugins: mattpocock-skills@claude-plugins-official
