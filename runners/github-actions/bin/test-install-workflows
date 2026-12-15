@@ -717,7 +717,7 @@ grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -rf "$T/skill-skipped" "$T"/hold.*
   local first=used; [[ -z "$1" ]] || first=$1
-  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
+  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true \
     FIRST_CLEAN=clean REVIEW_SINCE=2026-12-14T15:00:00Z FIRST_SKILL="$first" \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \

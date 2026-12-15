@@ -667,7 +667,7 @@ cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 run_hold() {
   printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"; cp "$TPL/review-hold.sh" "$T/rt/"
   rm -rf "$T/rt/hold"; mkdir "$T/rt/hold"
-  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S:$PATH" API="$T/api/contents" COMMITS_API="$RUNNER_DIR/test/gh-commits-api.sh" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN -u TF_PLANS -u PLANNED_HEAD PATH="$S:$PATH" API="$T/api/contents" COMMITS_API="$RUNNER_DIR/test/gh-commits-api.sh" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
     RUNNER_TEMP="$T/rt" HOLD_DIR="$T/rt/hold" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
     HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/rt/review-hold.sh") 2>"$T/hold.err"
 }
@@ -689,6 +689,38 @@ out=$(run_hold infra/modules/db/main.tf TF_PLAN="$FIX/plan-replace-db.json")
 CASE="review-hold.sh holds a root whose plan fails (no read access to its state, or prevent_destroy)"
 out=$(run_hold infra/envs/dev/main.tf TF_FAIL=1)
 [[ "$out" == "its Terraform plan for infra_envs_dev could not run, so nothing showed what it changes" ]] && ok || no "$out"
+
+hold_head=$(git --git-dir="$HO" rev-parse feat); P="$T/plan-job"; rm -rf "$P"; mkdir -p "$P"
+cp "$FIX/plan-replace-db.json" "$P/infra_envs_dev.json"
+
+CASE="review-hold.sh with TF_PLANS reads the plan job's JSON and runs no Terraform: a replaced database still holds"
+out=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ "$out" == "its Terraform plan replaces azurerm_postgresql_flexible_server.db" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh with TF_PLANS holds a root the plan job left no JSON for, and runs no Terraform"
+out=$(run_hold infra/envs/prod/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ "$out" == "its Terraform plan for infra_envs_prod could not run, so nothing showed what it changes" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh with TF_PLANS holds plans made on another commit than the head it reads the holds on"
+cp "$FIX/plan-update.json" "$P/infra_envs_dev.json"
+out=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD=0ldc0de)
+[[ "$out" == "its Terraform plan for infra_envs_dev could not run, so nothing showed what it changes" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh with TF_PLANS and the plan made on the head: an update does not hold"
+out=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ -z "$out" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
+
+CASE="review-hold.sh plan (the plan job) writes each changed root's plan JSON, without the plan's values, and decides no hold"
+printf '%s\n' infra/envs/dev/main.tf > "$T/gh/files"
+jq '.prior_state = {values: {password: "s3cret-prior"}} | .resource_changes[0].change += {before: {password: "s3cret-before"}, after: {password: "s3cret-after"}}' \
+  "$FIX/plan-replace-db.json" > "$T/plan-secret.json"
+out=$(cd "$H" && env -u TF_PLANS PATH="$S:$PATH" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$T/plan-secret.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r \
+  TF_ROOTS="infra/envs/dev infra/envs/prod" bash "$T/rt/review-hold.sh" plan 2>&1)
+planned=$(cat "$T/tf.log"); rm -rf "$P"; mkdir -p "$P"; cp "$T/rt/plans/infra_envs_dev.json" "$P/" 2>/dev/null || true
+held=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ -z "$out" && "$planned" == "init infra/envs/dev" &&-f "$T/rt/plans/infra_envs_dev.json" && ! -e "$T/rt/plans/infra_envs_dev.failed" && ! -e "$T/rt/plans/infra_envs_prod.json" ]] \
+  && ! grep -q s3cret "$T/rt/plans/infra_envs_dev.json" && [[ "$held" == "its Terraform plan replaces azurerm_postgresql_flexible_server.db" ]] \
+  && ok || no "printed: '$out'; planned: $planned; plans: $(ls "$T/rt/plans"); json: $(cat "$T/rt/plans/infra_envs_dev.json"); held: '$held'"
 
 CASE="review-hold.sh holds Terraform in a folder that is no installed root (a root added since), even inside one"
 out=$(run_hold $'infra/envs/stage/main.tf\ninfra/envs/dev/stage/main.tf')
@@ -1030,7 +1062,7 @@ replay() {
     TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
     REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" REVIEW_SINCE=2026-12-14T15:00:00Z \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de FIRST_SKILL=used SECOND_SKILL= SECOND_SINCE= ${vars[@]+"${vars[@]}"} bash -c '
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de FIRST_SKILL=used SECOND_SKILL= SECOND_SINCE= ${vars[@]+"${vars[@]}"} bash -c '
       bash "$RUNNER_TEMP/../review-skill.sh" >/dev/null || exit 1
       bash "$RUNNER_TEMP/review-enforce.sh" || exit 1
       if grep -q "^merge=true$" "$GITHUB_OUTPUT"; then
@@ -1090,7 +1122,7 @@ enforce_only() {
   printf '%s\n' "$with_sections" > "$M/reviews.json"; local skill=used; [[ "$2" == yes ]] || skill="no call to it in its transcript"
   (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
     AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
-    REVIEW_SINCE=2026-12-14T15:00:00Z CLAUDE_OUTCOME=success FIRST_CLEAN=clean FIRST_SKILL="$skill" SECOND_SKILL= SECOND_SINCE= bash "$T/rt/review-enforce.sh") >"$T/replay.log" 2>&1
+    REVIEW_SINCE=2026-12-14T15:00:00Z CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean FIRST_SKILL="$skill" SECOND_SKILL= SECOND_SINCE= "${@:3}" bash "$T/rt/review-enforce.sh") >"$T/replay.log" 2>&1
   grep -o 'Auto-merge after review: [a-z]*' "$T/summary"
 }
 
@@ -1098,6 +1130,11 @@ CASE="a pull request the review left a draft is not merged, and nor is one whose
 a=$(enforce_only true yes); a_out=$(cat "$T/out"); b=$(enforce_only false no); b_out=$(cat "$T/out"); c=$(enforce_only false yes)
 [[ "$a" == "Auto-merge after review: allowed" && "$b" == "Auto-merge after review: the" && "$c" == "$a" && -z "$a_out" && -z "$b_out" \
    && "$(cat "$T/out")" == $'merge=true\nhead=feedc0de' ]] && ok || no "draft: $a [$a_out]; no skill call: $b [$b_out]; both fine: $c [$(cat "$T/out")]"
+
+CASE="review-enforce.sh holds when it is not told how the review job ended or what the environment check found"
+d=$(enforce_only false yes REVIEW_RESULT=); d_out=$(cat "$T/out"); e=$(enforce_only false yes ENV_FIRST=); e_out=$(cat "$T/out")
+[[ "$d" == "Auto-merge after review: the"* && "$e" == "Auto-merge after review: the"* && -z "$d_out" && -z "$e_out" ]] \
+  && ok || no "no REVIEW_RESULT: $d [$d_out]; no ENV_FIRST: $e [$e_out]"
 
 CASE="a merge the agent got past the guard fails the run, naming it"
 echo MERGED > "$M/state"; echo claude > "$M/by"; : > "$T/out"
