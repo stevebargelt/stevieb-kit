@@ -31,6 +31,7 @@ LABELS = [
     ("agent-working", "fbca04", "The agent is working on this now"),
     ("agent-review", "5319e7", "Run the review agent on this pull request"),
     ("needs-owner", "b60205", "Waits for the owner: a reviewed PR to merge, or an issue past the partial-PR cap"),
+    ("one-way-door", "b60205", "A revert does not undo it: the merge and its promotion wait for the owner"),
     ("owner-checks", "c5def5", "The one issue that lists every check after a merge"),
     ("grill-ready", "bfd4f2", "Discovery written down: grill it with /grill-with-docs before anyone builds it"),
     ("source:architecture-review", "5319e7", "Proposed by the weekday architecture review (agent-architecture.yml)"),

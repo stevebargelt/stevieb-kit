@@ -2,8 +2,7 @@
 # test-install-workflows — runs the steps of templates/agent-runner/agent-install-workflows.yml
 # against scratch repositories: the install on a push to main ("move") and the pull request's
 # stale check ("check"). Then it shows agent-review.yml's hold rules hold a pull request that
-# stages a workflow from auto-merge, and one that changes iOS source with no passing
-# `verify: iOS` line in its Evidence.
+# stages a workflow from auto-merge.
 #
 #   test-install-workflows        prints one line per case; exits 1 if any case fails
 #
@@ -47,7 +46,7 @@ case "$1 $2" in
       *files*) printf '%s\n' "${FILES:-}" ;;
       *"--json state"*) echo "${STATE:-OPEN}" ;;
       *autoMergeRequest*) printf '%s\n' "${VIEW:-}" ;;
-      *) printf '%s\n' "${BODY:-}" ;;
+      *labels*) printf '%s\n' "${LABELS:-}" ;;
     esac ;;
   "api "*) [[ -n "${API_FAILS:-}" ]] && exit 1
     if [[ "$*" == *"/pulls/"*"/files"* ]]; then printf '%s\n' "${FILES:-}"
@@ -438,116 +437,26 @@ dev git checkout -q -b other main; printf 'o\n' > "$DEV/other.txt"; dev git comm
 # (The policy's rules themselves: bin/test-holds.)
 
 HOLD_PATHS=$(ruby -e 'puts File.read(ARGV[0])[/^HOLD=\x27([^\x27]*)\x27/, 1]' "$HOME_REPO/bin/install-agent-action")
-NOTHING_BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.'
 CASE="agent-review holds a pull request that changes an installed workflow from auto-merge"
 : > "$T/step.log"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$WF/ci.yml" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$WF/ci.yml" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ "$reason" == "it changes $WF/ci.yml" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review holds a staged workflow the policy cannot read, rather than let it merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="$ST/ci.yml" bash "$T/review-hold.sh" 2>>"$T/step.log")
 # The stand-in `gh` serves every file empty: no workflow the policy can read.
 [[ "$reason" == "its staged workflow ci.yml could not be read as a workflow, so the policy could not decide" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review lets the same pull request without a staged file auto-merge"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-# --- The iOS hold: a change to iOS source waits for the owner until a simulator proves it ---
-
-IOS_PATHS='^ios/|^api-spec/'
-ios_hold() { # <MACOS_PATHS> <files> <body> -> the hold reason
-  (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-    PR=7 REPO=o/r BASE=main AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" MACOS_PATHS="$1" FILES="$2" BODY="$3" bash "$T/review-hold.sh" 2>>"$T/step.log")
-}
-EV="$NOTHING_BODY"$'\n\n## Evidence\n'
-CASE="the iOS hold holds an iOS source change with no verify line"
-reason=$(ios_hold "$IOS_PATHS" $'ios/App/Home.swift\nsrc/app.ts' "${EV}- tests pass")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold is not satisfied by verify: not run"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: not run, iOS needs the macOS runner")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold is not satisfied by a failed iOS journey or a passing web one"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: failed, no list"$'\n'"- verify: web Home: passed")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold lets a change with a passing iOS verify line auto-merge"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- **verify:** iOS Home: passed, list shows \"Item one\" (home.png)")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold holds, saying so, when its iOS paths cannot be read (a grep that fails is not a grep that found nothing)"
-reason=$(ios_hold '(' ios/App/Home.swift "${EV}- tests pass")
-[[ "$reason" == "its iOS paths could not be checked, so nothing checked it was verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold does not hold a change outside its iOS paths"
-reason=$(ios_hold "$IOS_PATHS" $'src/app.ts\nios/App/Info.json' "${EV}- tests pass")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold reads a passing line in a numbered list"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}1. verify: iOS Home: passed, list shows \"Item one\"")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold is not satisfied by not passed"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: not passed, sign-in passed but the list is empty")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold reads a passing line's status, not the word fail in its evidence"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Login: passed, banner shows \"2 failed attempts\" (login.png)")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold is not satisfied by a failed line that mentions passed"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- verify: iOS Home: failed, the passed-in id was empty")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold reads only the Evidence section"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "$NOTHING_BODY"$'\n\n## Summary\n- verify: iOS Home: passed, list shows "Item one"\n\n## Evidence\n- tests pass\n\n## Merge Danger')
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold reads past a # comment inside a code block in the Evidence"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass:"$'\n  ```\n# build log\nok\n  ```\n'"- verify: iOS Home: passed, list shows \"Item one\"")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold reads a passing line under a sub-heading of the Evidence"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass"$'\n\n### iOS\n'"- verify: iOS Home: passed, list shows \"Item one\""$'\n\n## Merge Danger')
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold is not satisfied by a passing line in a section after the Evidence"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass"$'\n\n## Checks after merge\n'"- verify: iOS Home: passed, list shows \"Item one\"")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold is not satisfied by the line's format quoted as an example"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- \`verify: iOS <screen>: passed, <what it showed>\` is the format")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold holds a change with a long list of iOS files"
-reason=$(ios_hold "$IOS_PATHS" "$(for i in $(seq 1 3000); do echo "ios/App/Feature$i/View$i.swift"; done)" "${EV}- tests pass")
-[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold reads every file of the pull request, paged, not gh pr view's first 100"
-: > "$T/gh.log"; ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}- tests pass" >/dev/null
-grep -qxF 'gh api --paginate repos/o/r/pulls/7/files --jq .[].filename' "$T/gh.log" && ! grep -q 'json files' "$T/gh.log" \
-  && ok || no "gh calls: $(grep -E 'files' "$T/gh.log" | paste -sd'|' -)"
-
-CASE="the iOS hold reads past a line that starts with an issue number in the Evidence"
-reason=$(ios_hold "$IOS_PATHS" ios/App/Home.swift "${EV}#85 asked for this."$'\n'"- verify: iOS Home: passed, list shows \"Item one\"")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold ignores config under the iOS paths, as pick does"
-reason=$(ios_hold "$IOS_PATHS" $'api-spec/openapi.yaml\nios/App/Info.json' "${EV}- tests pass")
-[[ -z "$reason" ]] && ok || no "reason: '$reason'"
-
-CASE="the iOS hold does nothing for an app without iOS paths"
-reason=$(ios_hold "" ios/App/Home.swift "${EV}- verify: no verify skill in this repository")
+  PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="src/app.ts" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review does not hold a pull request that stages a skill"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" BODY="$NOTHING_BODY" bash "$T/review-hold.sh" 2>>"$T/step.log")
+  PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 REVIEW_YML="$HOME_REPO/templates/agent-runner/agent-review.yml"
 
@@ -570,18 +479,16 @@ awk '/^ *5\. When the review is clean/ {on=1} on && /^ *$/ {exit} on' "$HOME_REP
 grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
   && ! grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
 
-# enforce <view json> [changed file] [owner section]: runs the "Enforce the holds"
-# step after a clean first review (FIRST_CLEAN), with fresh logs. The owner section defaults to the line saying it
-# merges itself. AUTOMERGE=true; nothing else held unless the changed file (default src/app.ts) holds it.
+# enforce <view json> [changed file] [labels]: runs the "Enforce the holds"
+# step after a clean first review (FIRST_CLEAN), with fresh logs. AUTOMERGE=true; nothing else held
+# unless the changed file (default src/app.ts) or a label holds it.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -rf "$T"/hold.*
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success REVIEW_RESULT=success \
     FIRST_CLEAN=clean \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${2:-src/app.ts}" \
-    BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\n'"${3:-Nothing, merges itself when green.}"$'\n\n## Summary' VIEW="$1" \
+    LABELS="${3:-}" VIEW="$1" \
     bash "$T/review-enforce.sh" >/dev/null 2>>"$T/step.log")
-  # review-enforce.sh writes its files into a new folder of its own (mktemp -d).
-  held_dir=$(echo "$T"/hold.*)
 }
 
 CASE="agent-review's Enforce step, on a review with nothing held: leaves it alone"
@@ -592,18 +499,16 @@ enforce '{"autoMergeRequest": {}, "isDraft": false}'
 CASE="agent-review's Enforce step asks for a person, or a session agent with the owner's say-so, not the owner"
 enforce '{"autoMergeRequest": {}, "isDraft": false}' "$WF/ci.yml"
 grep -q -- '--add-label needs-owner' "$T/gh.log" \
-  && grep -qF "Held for a person, or a session agent with the owner's say-so: it changes $WF/ci.yml. Read it, then merge it." "$held_dir/body.md" \
-  && grep -qxF "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$held_dir/hold.md" \
-  && ! grep -qi 'held for the owner\|needs the owner' "$held_dir/body.md" "$held_dir/hold.md" \
-  && ok || no "$(cat "$T/gh.log" "$held_dir/body.md" "$held_dir/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
+  && grep -qF "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/comments" \
+  && grep -qF "Why: it changes $WF/ci.yml." "$T/comments" \
+  && ! grep -qi 'held for the owner\|needs the owner' "$T/comments" \
+  && ok || no "$(cat "$T/gh.log" "$T/step.log" 2>/dev/null | tail -20)"
 
-CASE="agent-review's Enforce step holds a .claude/ diff owner step with needs-owner, and the comment carries it whole"
-claude_step=$'1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,2 +1,2 @@\n a\n-b\n\n+B\n```'
-enforce '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts "$claude_step"
-grep -q -- '--add-label needs-owner' "$T/gh.log" && ! grep -q -- 'needs-session' "$T/gh.log" && grep -q -- '--disable-auto' "$T/gh.log" \
-  && grep -qF 'Why: the pull request has steps for the owner.' "$held_dir/hold.md" \
-  && grep -qF '1. Apply this diff to `.claude/skills/x/SKILL.md`:' "$held_dir/hold.md" && grep -qxF '+B' "$held_dir/hold.md" \
-  && ok || no "$(cat "$T/gh.log" "$held_dir/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
+CASE="agent-review's Enforce step holds a pull request the builder labelled needs-owner, turning auto-merge off"
+enforce '{"autoMergeRequest": {}, "isDraft": false}' src/app.ts needs-owner
+grep -q -- '--add-label needs-owner' "$T/gh.log" && grep -q -- '--disable-auto' "$T/gh.log" \
+  && grep -qF 'Why: it carries needs-owner. (Auto-merge turned back off.)' "$T/comments" \
+  && ok || no "$(cat "$T/gh.log" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
 # --- pick's condition: which pull request events start a review ---
 # The `if:` of the pick job, read as text (the template's @@...@@ slots are not YAML), joined to one line.

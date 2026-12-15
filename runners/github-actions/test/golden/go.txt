@@ -193,8 +193,8 @@ jobs:
                Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
                names, when it names one, and review your own diff against docs/agents/coding-standards.md and,
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
-               or `supabase`, and never deploy: a step that needs the owner's account or device is left undone
-               and listed in the pull request.
+               or `supabase`, and never deploy: a step that needs the owner's account or device is left undone,
+               with `needs-owner` on the pull request (step 4).
                This repository has no verify skill (.claude/skills/verify-*/SKILL.md), so the pull request's
                Evidence says so in one line, `verify: no verify skill in this repository`, and proves each
                behaviour as above.
@@ -213,24 +213,21 @@ jobs:
 
                Closes #${{ needs.gate.outputs.issue }}
 
-               ## 🙋 Owner: do this before merging
-               Only what merging needs first: a missing step, a secret, a workflow edit you may not push, a fix
-               that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
-               and the change, or the command) and how the owner can tell it worked. If there is none, this
-               section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. An owner step never goes outside this section: the hold reads the section only
-               up to the next heading at its level or above, so a step under any other heading is never read. Write the section once. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
-
                ## Summary
                ## Evidence
-               ## Merge Danger
-               These three sections follow the `pr` skill (load it): the summary is the smallest picture that makes
+               These two sections follow the `pr` skill (load it): the summary is the smallest picture that makes
                the change clear (a call tree, a diff sketch, a file tree, a Mermaid diagram) beside a line or two of
                why; the evidence is before and after (the test that failed and now passes, the command and its
-               output), plus one line per behaviour the owner would notice, naming its proof; Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
-               rewritten data, a destructive infrastructure change, anything a revert does not undo) and
-               **Blast Radius:** what could break and for whom. A one-way door holds the merge for a person, or a
-               session agent with the owner's say-so.
+               output), plus one line per behaviour the owner would notice, naming its proof. The body is for
+               people: nothing reads it to decide a merge. What the merge needs goes on labels instead:
+               - `needs-owner` when merging needs the owner first: a missing step, a secret, a workflow edit you
+                 may not push, a fix that needs the owner's account. Add it with
+                 `gh pr edit <n> --add-label needs-owner`, and comment on the pull request in one line saying
+                 exactly what the owner must do. Never for waiting on checks, starting CI, re-running a job or
+                 merging; the runner does those. Not for a step only your tools could not do (a read, a query, a
+                 dry run): do it, or say in Evidence why it could not be done.
+               - `one-way-door` when a revert does not undo the change: a migration, deleted or rewritten data, a
+                 destructive infrastructure change. It holds the merge for the owner, and promotion waits on it.
 
                ## Checks after merge
                Proofs that can only happen after merging. One `- ` item each, starting with where it happens:
@@ -247,8 +244,8 @@ jobs:
                steps, passes if), with every command and value written in; never just the check's name. "Nothing" if none.
                After the merge they join the repository's Owner checks issue by themselves.
 
-            Once the draft exists, it stays open: if the checks are not green by minute 50, list what is left
-            under "🙋 Owner" and comment on the issue. With no pull request at all (you stopped before any work
+            Once the draft exists, it stays open: if the checks are not green by minute 50, add `needs-owner` with a
+            one-line comment on the pull request saying what is left, and comment on the issue. With no pull request at all (you stopped before any work
             worth pushing), comment on the issue with what you tried and where it stuck, and run
             `gh issue edit ${{ needs.gate.outputs.issue }} --remove-label ready-for-agent --add-label ready-for-human`.
 
@@ -431,8 +428,6 @@ jobs:
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
       # Changes under these paths always wait for a person, or a session agent with the owner's say-so.
       HOLD_PATHS: '^\.github/workflows/'
-      # A change to iOS source here (by pick's filter) waits, with needs-owner, until a simulator proves it.
-      MACOS_PATHS: ''
       # The app's Terraform roots: the review plans each one the pull request changes.
       TF_ROOTS: 'infra'
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
@@ -500,7 +495,8 @@ jobs:
           prompt: |
             You are reviewing pull request #${{ github.event.pull_request.number }} in ${{ github.repository }},
             written by another agent for issue #${{ steps.hold.outputs.issue }}. You did not write it: review it
-            as a stranger would. Anything still unfinished at minute 50 goes in the body's "🙋 Owner" section.
+            as a stranger would. Anything still unfinished at minute 50: add `needs-owner` and comment on the pull
+            request in one line saying what is left.
 
             1. Review it with the `mattpocock-skills:code-review` skill (not Claude Code's built-in `code-review`): the diff against `origin/${{ github.event.pull_request.base.ref }}`,
                with the issue as the spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and every rule in
@@ -519,7 +515,7 @@ jobs:
                loosening its checks too.
                Read every migration and SQL change under `migrations/` or `supabase/`: one that drops, renames or
                deletes data, or changes a column's type to a narrower one, is a destructive change: a finding unless
-               the Merge Danger already says `**Door:** one-way`. The workflow checks the SQL mechanically too.
+               the pull request carries `one-way-door`. The workflow checks the SQL mechanically too.
                Check claims in the pull request body against the code, not just the code against the issue.
                Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
                would notice, including the issue's Verification section when it has one, and find each one's proof
@@ -544,42 +540,36 @@ jobs:
                for an optional workflow such as an iOS build, and never after the pull request merged. When you pushed
                nothing, the author's checks stand; don't run the repository's full pre-push check again. Reply to each inline comment with what you
                changed, or why it needs no change. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.
-            4. Sort the pull request body's sections, and fix them if the author misfiled anything:
-               - "## Summary", "## Evidence", "## Merge Danger", after the owner section, written as the `pr` skill
-                 says (load it). Check them against the diff: the picture matches the change, the evidence is real
-                 output, and the door is right. A change a revert does not undo (a migration, deleted or rewritten
-                 data, a destructive infrastructure change) is `**Door:** one-way`, whatever the author wrote.
-               - "## 🙋 Owner: do this before merging", right after the Closes line at the top: only what merging
-                 needs first, such as a missing step, a secret, or a fix that needs the owner's account. A workflow
-                 change is staged as the whole file under `.github/staged-workflows/`, never as a file the owner
-                 copies, and its step is exactly "Read the staged workflow in the diff, then merge."
-                 The merge installs it on main. If the author asked the owner to move or paste a workflow by hand,
-                 stage it that way instead. Docs describe the workflow as it will be once installed; the "Checks
-                 after merge" say the change first runs on main once the merge installs it, never on the pull request. Numbered steps, each saying exactly what to edit
-                 or run and how to tell it worked; rewrite any step that is vague. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only the author could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it now, or say in Evidence why it could not be done. Delete such steps.
-                 Challenge every step that is left: automate it on this branch, or keep it with a `Why not automated:` line
-                 naming the owner's real account, hardware or taste it needs. A step with none of these is a finding.
-                 The staged workflow step needs no such line. Steps that remain hold the merge. Keep the steps one list with
-                 no blank lines inside it, and a `##` heading after the section. If there are none, the section
-                 is the single line "Nothing, merges itself when green." (An older body's "Left undone" section
-                 becomes this one.)
-               - "## Checks after merge": proofs that can only happen after merging. These do not hold the merge.
-                 (An older body's "Check by hand later" becomes this.) Each item is one `- ` line starting with
-                 where it happens: `[dev]`, `[phone]`, `[browser]`, `[device]`, `[account]` or `[judgement]`. Retag as
-                 `[dev]` any item an agent could show from dev's logs, metrics, API, web app or CI. A non-`[dev]`
-                 item is only for what no machine can do, and carries a `**Why not automated:**` line saying what
-                 (after the merge, an owner item without it is refused). Rewrite every
-                 other item to the owner-check format in `python3 .github/agent-runner/owner-checks.py --help`,
-                 looking up in the code and docs each command, value and click path it needs; never a bare name
-                 or a pointer to a doc. Drop an item that only repeats what CI already proves. File nothing yourself: after
-                 the merge, these items join the repository's Owner checks issue by themselves.
+            4. Check the pull request body's "## Summary" and "## Evidence" against the diff, as the `pr` skill
+               says (load it): the picture matches the change and the evidence is real output. The body is for
+               people: nothing reads it to decide a merge. A workflow change is staged as the whole file under
+               `.github/staged-workflows/`, never as a file the owner copies; the merge installs it on main. If the
+               author asked the owner to move or paste a workflow by hand, stage it that way instead. Docs describe
+               the workflow as it will be once installed; the "Checks after merge" say the change first runs on main
+               once the merge installs it, never on the pull request. Sort the body's "## Checks after merge": proofs that can only happen after merging. These do not hold the merge.
+               (An older body's "Check by hand later" becomes this.) Each item is one `- ` line starting with
+               where it happens: `[dev]`, `[phone]`, `[browser]`, `[device]`, `[account]` or `[judgement]`. Retag as
+               `[dev]` any item an agent could show from dev's logs, metrics, API, web app or CI. A non-`[dev]`
+               item is only for what no machine can do, and carries a `**Why not automated:**` line saying what
+               (after the merge, an owner item without it is refused). Rewrite every
+               other item to the owner-check format in `python3 .github/agent-runner/owner-checks.py --help`,
+               looking up in the code and docs each command, value and click path it needs; never a bare name
+               or a pointer to a doc. Drop an item that only repeats what CI already proves. File nothing yourself: after
+               the merge, these items join the repository's Owner checks issue by themselves.
+               Then the labels, which you may add and never remove:
+               - `needs-owner` when merging needs the owner first: a missing step, a secret, a fix that needs the
+                 owner's account, hardware or taste. Automate what you can on this branch first. Add the label with a
+                 one-line comment on the pull request saying exactly what the owner must do. Never for waiting on
+                 checks, starting CI, re-running a job or merging; the runner does those.
+               - `one-way-door` when a revert does not undo the change (a migration, deleted or rewritten data, a
+                 destructive infrastructure change), whatever the author did.
             5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`,
                then `echo clean > ${{ runner.temp }}/first-review-clean`: without that file the workflow never merges it,
                and holds a ready pull request (`needs-owner`). When real findings are left, write no such file, even when
                the pull request was ready before you started. Never merge it and never turn on auto-merge: merging is the workflow's. After you finish, it enforces the
-               holds (an owner step, a held path, a one-way door, loosened checks, the
+               holds (`needs-owner`, `one-way-door`, a held path, loosened checks, the
                auto-merge rule, which says `${{ steps.hold.outputs.automerge }}`) and turns auto-merge on only when none
-               applies; otherwise it adds `needs-owner` and comments the steps.
+               applies; otherwise it adds `needs-owner` and comments why.
 
             Never open an issue: a finding outside this pull request goes in your review. Never write `@claude` in
             anything you post: it starts another agent run, and the workflow fails a review that does.
@@ -767,7 +757,6 @@ jobs:
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
       HOLD_PATHS: '^\.github/workflows/'
-      MACOS_PATHS: ''
       TF_ROOTS: 'infra'
       CLAUDE_OUTCOME: ${{ needs.review.outputs.claude }}
       REVIEW_START: ${{ needs.review.outputs.review-start }}
@@ -813,13 +802,13 @@ jobs:
           [[ -z "$MISSING" ]] || why="the review's scripts on $BASE are older than this workflow (they have no $MISSING): install the runner again"
           gh pr merge "$PR" --repo "$REPO" --disable-auto || true
           gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $why. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it."
+          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $why. Auto-merge is off ($RUN_URL). Remove \`needs-owner\` and add \`agent-review\` to review it again, or merge it."
           echo "::error title=Held::$why"
           exit 1
 
-      # The same hold rules, from the code, on the body as the review left it. When one
+      # The same hold rules, from the code, on the pull request as the review left it. When one
       # applies: turn auto-merge off if it is on, and label a ready pull request (or any, when the review job did not finish) needs-owner
-      # with a comment that repeats the owner's steps, so the notification has them. When none
+      # with a one-line comment saying why. When none
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds
         id: enforce
@@ -2064,9 +2053,8 @@ jobs:
             - When the outcome is **changed**: commit on a new branch `docs/maintain-<date>` following AGENTS.md's
               conventions (`docs: <what drifted>`), push, and run
               `gh pr create --draft --base ${{ github.event.repository.default_branch }} --title "<the commit subject>" --body-file <file>`.
-              The body starts with "## 🙋 Owner: do this before merging" and the line "Nothing, merges itself when
-              green.", then "## Summary" (each fix with the source line that proves it), "## Evidence" (the
-              enforcers' output), "## Merge Danger" (`**Door:** two-way` for docs), and any product gaps found.
+              The body has "## Summary" (each fix with the source line that proves it), "## Evidence" (the
+              enforcers' output), and any product gaps found.
             - When the outcome is **clean**: open nothing; the run summary is the record.
             - When **blocked**: open nothing; say what blocked it.
 
@@ -2421,10 +2409,8 @@ jobs:
             - When you proved corrections: commit on a new branch `verify/upkeep-<date>` following AGENTS.md's
               conventions (`test(verify): <what drifted>`), push, and open at most one pull request:
               `gh pr create --draft --base ${{ github.event.repository.default_branch }} --title "<the commit subject>" --body-file <file>`.
-              The body starts with "## 🙋 Owner: do this before merging" and the line "Nothing, merges itself when
-              green.", then "## Summary" (what drifted, feature by feature), "## Evidence" (for each feature, what
-              you drove and what you saw, proving the correction), "## Merge Danger" (`**Door:** two-way`), and the
-              bug issues you filed.
+              The body has "## Summary" (what drifted, feature by feature), "## Evidence" (for each feature, what
+              you drove and what you saw, proving the correction), and the bug issues you filed.
             - When nothing drifted: open nothing; the run summary is the record.
 
             Write the outcome and one line per feature to "$GITHUB_STEP_SUMMARY" (a file path in the
@@ -2694,6 +2680,7 @@ jobs:
     "agent-working",
     "agent-review",
     "needs-owner",
+    "one-way-door",
     "owner-checks",
     "grill-ready",
     "source:architecture-review",

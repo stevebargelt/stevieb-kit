@@ -398,11 +398,12 @@ function kindOf(why, steps) {
   if (/^the review skipped the code-review skill|^the review never started|Standards\/Spec sections|reviews could not be read|review's own fixes|own fixes changed .* lines/i.test(why)) return "review";
   if (/^it changes (?!the review's own rules|an agent workflow)/i.test(why)) return /staged-workflows\//.test(why) ? "staged-workflow" : "held-path";
   if (/staged workflow|staged-workflow|^it stages |an agent workflow|references a new secret|widens the workflow's permissions|permissions beyond the workflow's|adds a trigger that runs with secrets|uses an action not pinned/i.test(why)) return "staged-workflow";
+  if (/^it carries needs-owner/i.test(why)) return "owner-steps";
   if (/^the pull request has steps for the owner/i.test(why)) {
     const other = steps.split("\n").filter((l) => /\w/.test(l) && !STAGED_STEP.test(l));
     return other.length ? "owner-steps" : "staged-workflow";
   }
-  if (/one-way door|rewrites a migration|^its migration |^its Terraform plan (destroys|replaces) /i.test(why)) return "one-way";
+  if (/one-way[- ]door|rewrites a migration|^its migration |^its Terraform plan (destroys|replaces) /i.test(why)) return "one-way";
   if (/threshold|test file|removes \d+ tests?\b|skips a test|assert less|the review's own rules/i.test(why)) return "loosened";
   if (/^it changes /i.test(why)) return "held-path";
   return "other";

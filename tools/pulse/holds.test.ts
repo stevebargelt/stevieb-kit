@@ -26,6 +26,8 @@ describe('classifyHold', () => {
     ['it changes .github/staged-workflows/ci.yml.', '', 'staged-workflow', 'a staged workflow to read'],
     ['its Terraform plan destroys azurerm_postgresql_flexible_server.db.', '', 'one-way', 'a one-way door'],
     ['its Merge Danger says one-way door.', '', 'one-way', 'a one-way door'],
+    ['it carries one-way-door.', '', 'one-way', 'a one-way door'],
+    ['it carries needs-owner. (Auto-merge turned back off.)', '', 'owner-steps', 'other owner steps'],
     ['it rewrites a migration already on main (db/1.sql).', '', 'one-way', 'a one-way door'],
     ['it lowers a threshold (vitest.config.ts: 80 -> 60).', '', 'loosened', 'a loosened check'],
     ['it skips a test (a.test.ts: it.skip(...)).', '', 'loosened', 'a loosened check'],
@@ -46,7 +48,7 @@ describe('classifyHold', () => {
 describe('holdsOf', () => {
   it('counts the pull requests opened in 14 days, those held, and each reason’s median wait from the hold to the merge', () => {
     const pulls: HoldPull[] = [
-      // Held for a staged workflow, merged 40 h after the hold. Its label was taken off by a second review: the
+      // Held for a staged workflow, merged 40 h after the hold. Its label was taken off: the
       // comment still counts.
       { number: 1, created_at: at(100), merged_at: at(50) },
       // Held for a staged workflow, merged 20 h after.

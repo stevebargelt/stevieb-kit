@@ -37,6 +37,20 @@ class Runs(unittest.TestCase):
         self.assertTrue(h.settled([run("a.yml", "t")]))
 
 
+class StillHeld(unittest.TestCase):
+    def pull(self, state="open", merged=False, labels=("needs-owner",), auto=None):
+        return {"state": state, "merged": merged, "labels": [{"name": l} for l in labels], "auto_merge": auto}
+
+    def test_open_labelled_and_auto_merge_off_is_held(self):
+        self.assertEqual(h.still_held(self.pull()), [])
+
+    def test_each_way_it_was_let_through(self):
+        self.assertEqual(h.still_held(self.pull(state="closed", merged=True)), ["it is merged"])
+        self.assertEqual(h.still_held(self.pull(state="closed")), ["it is closed"])
+        self.assertEqual(h.still_held(self.pull(labels=("agent-review",))), ["needs-owner is gone"])
+        self.assertEqual(h.still_held(self.pull(auto={"merge_method": "squash"})), ["auto-merge is on"])
+
+
 class Usage(unittest.TestCase):
     def note(self, i, o, c):
         return {"title": "agent-usage", "message": json.dumps({"input": i, "output": o, "costUsd": c, "turns": 1, "durationMs": 1})}

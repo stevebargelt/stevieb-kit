@@ -553,7 +553,7 @@ S="$T/stub"; mkdir -p "$S"
 cat > "$S/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
-  "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
+  "pr view"*"--json labels"*) [[ -z "${LABELS_FAIL:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }; cat "$GH_DIR/labels" ;;
   "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "pr diff"*) [[ -z "${DIFF_FAILS:-}" ]] || { echo "gh: diff too large (HTTP 406)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
   "api -H Accept: application/vnd.github.diff repos/"*"/compare/"*) [[ -z "${COMPARE_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
@@ -578,7 +578,7 @@ H="$T/hold"; HO="$T/hold-origin.git"; git init -q --bare "$HO"; git clone -q "$H
   && printf 'kept\n' > infra/envs/dev/.terraform.lock.hcl && printf 'a\n' > a.ts \
   && git add . && git commit -qm base && git push -q origin HEAD:feat)
 hold_base=$(git -C "$H" rev-parse HEAD)
-mkdir -p "$T/gh" "$T/rt"; printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+mkdir -p "$T/gh" "$T/rt"; : > "$T/gh/labels"
 cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 # run_hold <changed files, one per line> [VAR=value...]: what review-hold.sh prints for them (its
 # stderr in $T/hold.err). The runner's own review variables are cleared first. It runs from
@@ -700,7 +700,7 @@ out=$(here="$T/enforce" bash -e -c "$enforce"$'\necho "held: $held"' 2>&1); rc=$
 
 CASE="review-hold.sh holds when the base branch has no holds.py"
 mv "$T/rt/holds.py" "$T/holds.py.away"; out=$(run_hold a.ts); mv "$T/holds.py.away" "$T/rt/holds.py"
-[[ "$out" == "its owner steps could not be read" ]] && ok || no "$out"
+[[ "$out" == "its hold rules could not run" ]] && ok || no "$out"
 
 CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
 out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
@@ -720,9 +720,8 @@ grep -q 'Read the standards from `${{ runner.temp }}/rules/`' "$REVIEW" && ok ||
   && git checkout -q -b staged-bad main && mkdir -p .github/staged-workflows \
   && cp "$FIX/workflow-staged-secret.yml" .github/staged-workflows/ci.yml && git add . && git commit -qm bad && git push -q origin staged-bad \
   && git checkout -q feat)
-printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Read the staged workflow in the diff, then merge.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
 
-CASE="review-hold.sh lets a staged workflow that passes the policy merge itself, its staged step no owner step"
+CASE="review-hold.sh lets a staged workflow that passes the policy merge itself"
 out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
 [[ -z "$out" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
 
@@ -730,120 +729,17 @@ CASE="review-hold.sh holds a staged workflow that fails the policy, naming the r
 out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged-bad)
 [[ "$out" == "it references a new secret (ci.yml: FOO)" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
 
-CASE="review-hold.sh still holds any other owner step beside the staged one"
-printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Read the staged workflow in the diff, then merge.\n2. Set the FOO secret.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
-out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
-[[ "$out" == "the pull request has steps for the owner" ]] && ok || no "$out"
-
-CASE="review-hold.sh holds an owner step that only contains the staged step's words beside its own"
-printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Set the FOO secret, then read the staged workflow in the diff, then merge.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
-out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
-[[ "$out" == "the pull request has steps for the owner" ]] && ok || no "$out"
-
-kind_case() {
-  CASE="review-hold.sh, Owner section: $1"
-  printf '%s' "$3" > "$T/gh/body"
-  local want
-  case "$2" in
-    steps) want="the pull request has steps for the owner" ;;
-    many) want='its body has more than one "🙋 Owner: do this before merging" section' ;;
-    missing) want='its body has no "🙋 Owner: do this before merging" section' ;;
-    nothing) want="" ;;
-  esac
-  out=$(run_hold a.ts)
-  [[ "$out" == "$want" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err"); steps: $(cat "$T/rt/hold/owner-steps.md")"
+label_case() {
+  CASE="review-hold.sh, labels: $1"
+  printf '%s' "$2" > "$T/gh/labels"
+  out=$(run_hold a.ts "${@:4}")
+  : > "$T/gh/labels"
+  [[ "$out" == "$3" ]] && ok || no "printed: '$out'; stderr: $(cat "$T/hold.err")"
 }
-section_case() { kind_case "$1" "$2" "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n%s\n\n## Merge Danger\n\n**Door:** two-way\n' "$3")"; }
-why=$'   Why not automated: the runner may not write `.claude/`.'
-skill=$'1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n```\n'"$why"
-settings=$'1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"hooks": {}}\n```'
-
-section_case "a .claude/skills/ diff step is the owner's" steps "$skill"
-CASE="review-hold.sh, Owner section: the hold comment's steps are the whole section"
-[[ "$(cat "$T/rt/hold/owner-steps.md")" == "$skill" ]] && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
-section_case "a .claude/settings.json diff step is the owner's" steps "$settings"
-section_case "a blank context line and none/nothing lines inside a diff stay in it" steps $'1. Apply this diff to `.claude/skills/z/SKILL.md`:\n```diff\n--- a/.claude/skills/z/SKILL.md\n+++ b/.claude/skills/z/SKILL.md\n@@ -1,4 +1,4 @@\n {\n-  "none": 1,\n+  "nothing": 2,\n\n }\n```'
-CASE="review-hold.sh, Owner section: the steps keep the diff's blank line and its none/nothing lines"
-grep -qxF -- '-  "none": 1,' "$T/rt/hold/owner-steps.md" && grep -qxF -- '+  "nothing": 2,' "$T/rt/hold/owner-steps.md" \
-  && [[ "$(grep -c '^$' "$T/rt/hold/owner-steps.md")" == 1 && "$(tail -1 "$T/rt/hold/owner-steps.md")" == '```' ]] && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
-section_case "a staged workflow's own step beside a .claude/ diff step is the owner's" steps $'1. Read the staged workflow in the diff, then merge.\n'"${skill/1. /2. }"
-section_case "the nothing line holds nothing" nothing 'Nothing, merges itself when green.'
-CASE="review-hold.sh, Owner section: the nothing line puts no steps in the hold comment"
-[[ ! -s "$T/rt/hold/owner-steps.md" ]] && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
-
-kind_case "no Owner section holds" missing $'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n'
-kind_case "an Owner heading it does not know holds" missing $'Closes #1\n\n## Owner steps\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way\n'
-section_case "a lone \"None, but rotate the key\"" steps 'None, but rotate the key.'
-section_case "an empty Owner section" steps ''
-section_case "the nothing line and more" steps $'Nothing, merges itself when green.\nAlso rotate the key.'
-section_case "a lone step after a --- line" steps $'---\n1. Rotate the API key in the dashboard.'
-
-after_step() {
-  section_case "a step, then $1, then another step" steps $'1. Set the FOO secret.\n'"$2"$'\n2. Rotate the API key in the dashboard.'
-  CASE="review-hold.sh, Owner section: the step after $1 is in the hold comment"
-  grep -qF '2. Rotate the API key in the dashboard.' "$T/rt/hold/owner-steps.md" && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
-}
-after_step "a blank line" ''
-after_step "a --- line" '---'
-after_step "a Closes line" 'Closes #12'
-after_step "a line naming checks after merge" 'See the checks after merge.'
-after_step "a line saying Generated with" 'Generated with care.'
-after_step "a line naming claude.ai/code" 'Ask at claude.ai/code.'
-after_step "a line starting #198" '#198 asked for this.'
-after_step "a ### sub-heading" '### Also'
-after_step "a line starting None" 'None of that is enough: also'
-kind_case "a step on the heading line, after a second \"merging\"" steps $'Closes #1\n\n## 🙋 Owner: do this before merging — rotate the API key before merging\n\n## Merge Danger\n\n**Door:** two-way\n'
-CASE="review-hold.sh, Owner section: the step on the heading line is in the hold comment"
-grep -qF 'rotate the API key before merging' "$T/rt/hold/owner-steps.md" && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
-kind_case "an Owner section last in the body, before the generated-by footer" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'
-kind_case "the section ends at the next heading at its level, not at a deeper one" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary\n### Also\n1. Not an owner step.\n'
-CASE="the build agent's prompt says an owner step never goes outside the Owner section, which the hold does not read"
-tr -s ' \n' ' ' < "$TPL/agent.yml" | grep -qF 'An owner step never goes outside this section: the hold reads the section only up to the next heading at its level or above, so a step under any other heading is never read. Write the section once.' \
-  && ok || no "agent.yml's prompt has no such line"
-
-second() { kind_case "$1" many "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n%s\n\n%s\n2. Rotate the API key.\n\n## Merge Danger\n\n**Door:** two-way\n' "$2" "$3")"
-  CASE="review-hold.sh, Owner section: $1, both sections in the hold comment"
-  grep -qF '2. Rotate the API key.' "$T/rt/hold/owner-steps.md" && grep -qF "$(head -1 <<<"$2")" "$T/rt/hold/owner-steps.md" && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"; }
-second "the nothing line, then a second Owner section" 'Nothing, merges itself when green.' '## 🙋 Owner: do this before merging'
-second "the nothing line, then a Left undone section" 'Nothing, merges itself when green.' '## Left undone'
-second "a .claude/ diff step, then a second Owner section" "$skill" '## 🙋 Owner: do this before merging'
-kind_case "an Owner section inside an HTML comment is no section" steps $'Closes #1\n\n<!--\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n-->\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n\n## Merge Danger\n'
-kind_case "an Owner section inside a one-line HTML comment is no section" steps $'Closes #1\n\n<!-- ## 🙋 Owner: do this before merging -->\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
-kind_case "a <!-- in inline code opens no HTML comment" many $'Closes #1\n\nUse `<!--` here.\n\n## 🙋 Owner: do this before merging\n1. Rotate the key.\n\n## Notes -->\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n'
-kind_case "a line holding \`\`\`x\`\`\` opens no fence" steps $'Closes #1\n\n```x```\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
-kind_case "an Owner heading inside a fence is no heading" steps $'Closes #1\n\n```\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n```\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
-hidden_second() { kind_case "$1, then a second Owner section, is many" many "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary\n\n%s\n\n## 🙋 Owner: do this before merging\n1. Rotate the key.\n' "$2")"; }
-hidden_second "a fence indented four spaces" '    ```'
-hidden_second "an HTML comment indented four spaces" '    <!--'
-hidden_second "a <!-- in the middle of a line" 'We drop the <!-- marker.'
-hidden_second "a list item holding <!--" '- `a` <!-- b'
-hidden_second "an escaped <!--" '\<!-- literal'
-kind_case "a nothing line in a list item's fence, then a second Owner section, is many" many $'Closes #1\n\n- ```\n  ## 🙋 Owner: do this before merging\n  Nothing, merges itself when green.\n  ## x\n  ```\n\n## 🙋 Owner: do this before merging\n\n1. Rotate the key.\n'
-kind_case "a nothing line in a fence a tab-indented line does not close, then a second Owner section, is many" many $'Closes #1\n\n```\ncode\n\t```\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n## x\n```\n\n## 🙋 Owner: do this before merging\n\n1. Rotate the key.\n'
-variant_second() { kind_case "the nothing line, then a second Owner heading with $1, is many" many "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n%s\n1. Run the prod migration by hand.\n' "$2")"; }
-variant_second "a tab after the hashes" $'##\t🙋 Owner: do this before merging'
-variant_second "two spaces in the heading" '## 🙋 Owner:  do this before merging'
-variant_second "a bold heading" '## 🙋 **Owner: do this before merging**'
-variant_second "an italic heading" '## 🙋 _Owner: do this before merging_'
-variant_second "a :raising_hand: shortcode" '## :raising_hand: Owner: do this before merging'
-variant_second "an emoji with a joiner and a variation selector" $'## 🙋‍♂️ Owner: do this before merging'
-empty_heading() { kind_case "$1 does not end the section" steps "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n%s\n1. Run the prod migration by hand.\n' "$2")"; }
-empty_heading "an empty ## heading" '## '
-kind_case "an empty ###### heading does not end a bold Owner section" steps $'Closes #1\n\n**🙋 Owner: do this before merging**\nNothing, merges itself when green.\n######\n1. Run the prod migration by hand.\n'
-empty_heading "a heading of only &nbsp;" '## &nbsp;'
-empty_heading "a heading of only an HTML comment" '## <!-- -->'
-kind_case "an italic Owner heading's closing underscore is no step" nothing $'Closes #1\n\n## 🙋 _Owner: do this before merging_\nNothing, merges itself when green.\n\n## Merge Danger\n'
-kind_case "a # line with a no-break space is no heading, so it does not end the section" steps $'Closes #1\n\n## 🙋 Owner: do this before merging\n\nNothing, merges itself when green.\n##\xc2\xa0Also rotate the key.\n'
-kind_case "a fence indented four spaces does not close the fence" steps $'Closes #1\n\n```\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n    ```\n```\n\n## 🙋 Owner: do this before merging\n1. Rotate the key.\n'
-kind_case "an Owner heading's closing hashes are no step" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging ##\nNothing, merges itself when green.\n\n## Merge Danger\n'
-kind_case "a heading indented up to three spaces ends the section" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n   ## Summary\nNot an owner step.\n'
-section_case "a heading inside an HTML comment in the Owner section does not end it" steps $'1. Set the FOO secret.\n<!--\n## Merge Danger\n-->\n2. Rotate the API key.'
-CASE="review-hold.sh, Owner section: the step after an HTML comment holding a heading is in the hold comment"
-grep -qF '2. Rotate the API key.' "$T/rt/hold/owner-steps.md" && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
-section_case "a heading inside a fence in the Owner section does not end it" steps $'1. Set the FOO secret.\n```\n## Merge Danger\n```\n2. Rotate the API key.'
-CASE="review-hold.sh, Owner section: the step after a fence holding a heading is in the hold comment"
-grep -qF '2. Rotate the API key.' "$T/rt/hold/owner-steps.md" && ok || no "steps: $(cat "$T/rt/hold/owner-steps.md")"
-printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
+label_case "needs-owner holds" $'agent-review\nneeds-owner\n' "it carries needs-owner"
+label_case "one-way-door holds" $'one-way-door\n' "it carries one-way-door"
+label_case "a label that only starts like one does not hold" $'needs-owner-later\none-way-door-ish\n' ""
+label_case "labels GitHub cannot serve hold" "" "its labels could not be read" LABELS_FAIL=1
 
 CASE="review-hold.sh reads the staged workflow and main's installed copy from GitHub, not a checkout a reviewer rewrote"
 # The stand-in reviewer points the checkout's origin at a repository where staged-bad stages the
@@ -873,7 +769,7 @@ a=$(run_hold db/migrations/2.sql DIFF_FAILS=1 COMPARE_FAILS=1); b=$(run_hold db/
 git -C "$H" remote set-url origin "$HO"
 [[ "$a" == "its diff could not be read from GitHub, so nothing checked it" && -n "$b" && "$b" != "$a" && "$c" == "$b" ]] && ok || no "failed read: '$a'; read: '$b'; compare API's: '$c'; stderr: $(cat "$T/hold.err")"
 
-printf 'Closes #1\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"; cp "$FIX/code-change.diff" "$T/gh/diff"
+cp "$FIX/code-change.diff" "$T/gh/diff"
 
 # --- Installed workflow changes stay held by path; staged ones, Terraform and migrations do not ---
 
@@ -917,15 +813,14 @@ case "$*" in
   "pr merge"*) echo MERGED > "$M/state" ;;
   "pr view"*"--json state"*) cat "$M/state" ;;
   "pr view"*"--json headRefOid"*) echo "$HEAD_OID" ;;
-  "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
+  "pr view"*"--json labels"*) cat "$GH_DIR/labels" ;;
   "pr view"*"--json autoMergeRequest,isDraft"*) printf '{"autoMergeRequest":null,"isDraft":%s}\n' "$(cat "$M/draft")" ;;
   "api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "api repos/"*"/reviews"*) cat "$M/reviews.json" ;;
   "pr diff"*) cat "$GH_DIR/diff" ;;
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) GH_ORIGIN=/nonexistent; source "$API" ;;
-  "pr edit"*"--body-file"*) cp "${@: -1}" "$M/body.md" ;;
-  "pr comment"*"--body-file"*) cp "${@: -1}" "$M/comment.md" ;;
-  "pr edit"*|"pr comment"*|"pr ready"*) ;;
+  "pr comment"*) printf '%s\n' "${@: -1}" > "$M/comment.md" ;;
+  "pr edit"*|"pr ready"*) ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
 GH
@@ -961,13 +856,11 @@ replay() {
         HEAD_SHA=$(sed -n "s/^head=//p" "$GITHUB_OUTPUT") bash "$RUNNER_TEMP/../merge.sh" || exit 1
       fi') >"$T/replay.log" 2>&1
 }
-printf 'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way\n' > "$T/gh/body"
-
 CASE="replay of meatgeekv2 #961: a Terraform plan that could not run; it ends open, needs-owner, the hold comment"
 replay apps/infrastructure/modules/monitoring/main.tf "$with_sections" -- 'gh pr ready 961' 'echo clean > "$T/rt/first-review-clean"'
 [[ "$(cat "$M/state")" == OPEN ]] && grep -q -- '--add-label needs-owner' "$M/log" \
   && grep -q "Why: its Terraform plan for apps_infrastructure_modules_monitoring could not run, so nothing showed what it changes" "$M/comment.md" \
-  && grep -q "Held for a person, or a session agent with the owner's say-so: its Terraform plan" "$M/body.md" && ! grep -q '^merge=true$' "$T/out" \
+  && ! grep -q '^merge=true$' "$T/out" \
   && ! grep -q -- '--auto --squash' "$M/log" && ok || no "state: $(cat "$M/state"); gh: $(cat "$M/log"); $(cat "$T/replay.log")"
 
 CASE="a pull request with no hold is merged by the workflow's step, with the App's token, on the head the holds read"
@@ -977,6 +870,13 @@ replay a.ts "$with_sections" -- 'gh pr ready 1' 'echo clean > "$T/rt/first-revie
   && grep -q 'X DELETE.*Bearer app-token.*/installation/token' "$M/curl.log" \
   && grep -q 'Merge: auto-merge on for #1 at feedc0de, by the workflow' "$T/summary" \
   && ok || no "state: $(cat "$M/state"); gh: $(cat "$M/log"); curl: $(cat "$M/curl.log" 2>/dev/null); $(cat "$T/replay.log")"
+
+CASE="a clean review does not merge a pull request the builder labelled needs-owner: it ends open, the hold comment says why"
+printf 'needs-owner\n' > "$T/gh/labels"
+replay a.ts "$with_sections" -- 'gh pr ready 1' 'echo clean > "$T/rt/first-review-clean"'
+: > "$T/gh/labels"
+[[ "$(cat "$M/state")" == OPEN ]] && ! grep -q '^merge=true$' "$T/out" && grep -q "Why: it carries needs-owner." "$M/comment.md" \
+  && ! grep -q -- '--auto --squash' "$M/log" && ok || no "state: $(cat "$M/state"); gh: $(cat "$M/log"); $(cat "$T/replay.log")"
 
 with_findings='[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot]"},"body":"### Standards\n1. A finding left unfixed.\n### Spec\nNo findings."}]'
 CASE="a pull request already ready when the review starts, with findings left unfixed, ends open, needs-owner, the hold comment"

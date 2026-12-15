@@ -21,7 +21,7 @@ deploy; agent-promote.yml runs it. Change the template in the Kit, not the copy 
 The state is main's commits, newest first, each:
   {"sha": "...", "proven": "success" | "failure" | null, "proven_at": ISO or null,
    "promoted": true when prod runs it (status prod-promoted), "one_way": true when its pull
-   request says Door: one-way or carries the one-way-door label, "approved": true when the owner
+   request carries the one-way-door label, "approved": true when the owner
    approved its promotion (status promotion-approved), "pr": its pull request number or null}
 
 The decision is one JSON object with an "action":
@@ -127,7 +127,7 @@ def tell_plan(d, issues, prs):
             return None
         pr = f"#{d['pr']}" if d.get("pr") else sha[:7]
         return ("issue", f"Promotion waits for the owner: {pr} is a one-way door",
-                f"{marker}\nProd is held before {sha} ({pr}): its pull request says `Door: one-way`, so promotion "
+                f"{marker}\nProd is held before {sha} ({pr}): its pull request carries `one-way-door`, so promotion "
                 f"waits for you. Read the pull request, then comment `approve` here to promote it and the green "
                 f"commits after it. Until then prod stays on its last promoted commit.",
                 ["promotion-hold", "ready-for-human"])
@@ -160,8 +160,7 @@ def tell_plan(d, issues, prs):
         part = f"#{frozen}" if frozen else "the frozen promotion"
         return ("revert", f"revert: {pr}, red on dev for 4 hours",
                 f"Part of {part}. Dev has failed its proof since {d.get('red_since')}, starting at "
-                f"{sha} ({pr}), so this reverts it; it goes through review and CI like any other pull request.\n\n"
-                f"## Merge Danger\n\n**Door:** two-way\n\n**Blast Radius:** what {pr} added leaves dev, then prod.\n",
+                f"{sha} ({pr}), so this reverts it; it goes through review and CI like any other pull request.\n",
                 ["agent-review"])
     return None
 
@@ -263,7 +262,6 @@ def state(repo, branch):
         proven = proven if proven and proven["state"] in ("success", "failure") else None
         prs = [p for p in gh(f"repos/{repo}/commits/{sha}/pulls") if p.get("merged_at")]
         pr = prs[0] if prs else None
-        body = (pr or {}).get("body") or ""
         labels = {l["name"] for l in (pr or {}).get("labels", [])}
         commits.append({
             "sha": sha,
@@ -272,7 +270,7 @@ def state(repo, branch):
             "url": proven.get("target_url") if proven else None,
             "description": proven.get("description") if proven else None,
             "promoted": statuses.get(STATUS_PROMOTED, {}).get("state") == "success",
-            "one_way": bool(re.search(r"Door:\**\s*`?one-way", body)) or "one-way-door" in labels,
+            "one_way": "one-way-door" in labels,
             "approved": statuses.get(STATUS_APPROVED, {}).get("state") == "success",
             "pr": pr["number"] if pr else None,
         })

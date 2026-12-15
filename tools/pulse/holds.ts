@@ -1,7 +1,7 @@
 // The holds line (#182): of the pull requests opened in the last 14 days, how many a hold stopped, why, and how long each
 // reason's holds waited from the hold to the merge. A hold is agent-review's "Needs … before merging" comment (its
-// Enforce the holds step), read whether or not the pull request still has `needs-owner`: a second review takes the
-// label off. Pure: github.ts reads the pull requests and comments, this counts them.
+// Enforce the holds step), read whether or not the pull request still has `needs-owner`. Pure: github.ts reads the
+// pull requests and comments, this counts them.
 
 import type { HoldKind, HoldReason, Holds } from './state.js';
 
@@ -65,11 +65,12 @@ function kindOf(why: string, steps: string): HoldKind {
   if (/staged workflow|staged-workflow|^it stages |an agent workflow|references a new secret|widens the workflow's permissions|permissions beyond the workflow's|adds a trigger that runs with secrets|uses an action not pinned/i.test(why)) return 'staged-workflow';
   // Since #139 hold.sh holds for owner steps only when a step other than the staged workflow's own is left, but the
   // comment lists every step: any other step makes it other owner steps.
+  if (/^it carries needs-owner/i.test(why)) return 'owner-steps';
   if (/^the pull request has steps for the owner/i.test(why)) {
     const other = steps.split('\n').filter((l) => /\w/.test(l) && !STAGED_STEP.test(l));
     return other.length ? 'owner-steps' : 'staged-workflow';
   }
-  if (/one-way door|rewrites a migration|^its migration |^its Terraform plan (destroys|replaces) /i.test(why)) return 'one-way';
+  if (/one-way[- ]door|rewrites a migration|^its migration |^its Terraform plan (destroys|replaces) /i.test(why)) return 'one-way';
   if (/threshold|test file|removes \d+ tests?\b|skips a test|assert less|the review's own rules/i.test(why)) return 'loosened';
   if (/^it changes /i.test(why)) return 'held-path';
   return 'other';

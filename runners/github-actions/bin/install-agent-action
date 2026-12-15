@@ -35,8 +35,7 @@
 #      An app with a verify skill on main (.claude/skills/verify-*/SKILL.md) gets the verify
 #      step in agent.yml and agent-review.yml: the agent proves its change by driving the real
 #      app with that skill, and uploads the evidence. An app without one gets neither, only one
-#      Evidence line saying it has no verify skill. Either way, a pull request that changes iOS
-#      source (MACOS_PATHS) waits for the owner until its Evidence has a passing `verify: iOS` line.
+#      Evidence line saying it has no verify skill.
 #      An app with a dev deploy (a workflow whose name says deploy and dev) also gets
 #      agent-promote.yml and .github/agent-runner/promote.py: prod receives only commits proven
 #      on dev (the Kit's docs/adr/0006), and the promotion-hold and promotion-frozen labels.
@@ -735,8 +734,7 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 # "@@VERIFY{@@ … [@@VERIFY|@@ …] @@VERIFY}@@" keeps its first part for such an app and its
 # second part, when it has one, for any other: that one's prompts only say, in one Evidence line,
 # that the repository has no verify skill. "@@VERIFY_SKILLS@@" names the skills. Driving dev as a
-# user is the "Agent verify identity" step above; the hold for an unverified iOS change is in
-# agent-review.yml's hold rules.
+# user is the "Agent verify identity" step above.
 VERIFY_SKILLS=""
 for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || true); do
   n="${s#.claude/skills/}"; n="${n%/SKILL.md}"

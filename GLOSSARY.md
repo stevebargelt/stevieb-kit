@@ -65,7 +65,7 @@ Moving a commit into prod after every one of its proofs has passed on dev. Prod 
 _Avoid_: release, deploy to prod, ship
 
 **Hold**:
-A rule that stops a pull request merging until a person, or a session agent with the owner's say-so, reads it. A hold stays only where no machine can stand in for the owner: their real accounts or hardware, a one-way door, judgement of taste, or a change to what checks the pull request (a runner's workflows, a loosened check). Anything a machine can prove is a proof the pull request needs, not a hold.
+A rule that stops a pull request merging until a person, or a session agent with the owner's say-so, reads it. A hold stays only where no machine can stand in for the owner: their real accounts or hardware, a one-way door, judgement of taste, or a change to what checks the pull request (a runner's workflows, a loosened check). Anything a machine can prove is a proof the pull request needs, not a hold. An agent asks for one with the `needs-owner` or `one-way-door` label, never in the pull request's body.
 _Avoid_: block, gate, approval
 
 **Finding**:

@@ -87,9 +87,8 @@ jobs:
             - When the outcome is **changed**: commit on a new branch `docs/maintain-<date>` following AGENTS.md's
               conventions (`docs: <what drifted>`), push, and run
               `gh pr create --draft --base ${{ github.event.repository.default_branch }} --title "<the commit subject>" --body-file <file>`.
-              The body starts with "## 🙋 Owner: do this before merging" and the line "Nothing, merges itself when
-              green.", then "## Summary" (each fix with the source line that proves it), "## Evidence" (the
-              enforcers' output), "## Merge Danger" (`**Door:** two-way` for docs), and any product gaps found.
+              The body has "## Summary" (each fix with the source line that proves it), "## Evidence" (the
+              enforcers' output), and any product gaps found.
             - When the outcome is **clean**: open nothing; the run summary is the record.
             - When **blocked**: open nothing; say what blocked it.
 

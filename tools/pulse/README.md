@@ -317,12 +317,13 @@ How much a repository's agent-review holds, and why: the check that the hold rul
 - **What it counts**: the pull requests opened in the last 14 days, and how many of them were held.
 - **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs a person, or a
   session agent with the owner's say-so, before merging`, or `## 🙋 Needs the owner before merging`),
-  whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
+  whether or not it still has the `needs-owner` label: the owner takes the label off. A pull
   request held more than once counts once, by its first hold comment.
 - **Why**: the comment's `Why:` line, grouped into a few kinds: **a staged workflow to read** (the staged-workflow
   policy's reasons, a held path under `.github/staged-workflows/`, or owner steps that are only "Read the staged
   workflow in the diff, then merge."), **a held path** (`it changes <paths>`), **other owner steps** (any other
-  step, even listed with the staged workflow's), **a one-way door** (the Merge Danger, a migration rewritten or
+  step, even listed with the staged workflow's, or `it carries needs-owner`), **a one-way door** (the `one-way-door`
+  label, the Merge Danger of an older pull request, a migration rewritten or
   destroying data, or a Terraform plan that destroys or replaces a stateful resource), **a loosened check** (a lowered threshold, a removed or skipped test, journeys
   that assert less, the review's own rules), **a review that did not finish or whose fixes were too large**
   (including one that skipped the code-review skill), and anything else, shown as the `Why:` line itself (a

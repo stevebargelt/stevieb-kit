@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# review-enforce.sh — the same hold rules (review-hold.sh), on the body as the review left it.
+# review-enforce.sh — the same hold rules (review-hold.sh), on the pull request as the review left it.
 # When one applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
-# with a comment that repeats the owner's steps, so the notification has them. When none applies
-# to a ready pull request whose review counts, it hands its head to the merge step.
+# with needs-owner and a one-line comment saying why. When none applies to a ready pull request
+# whose review counts, it hands its head to the merge step.
 #
 #   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the merge job's step "Enforce the holds" (id enforce)
 #
@@ -55,17 +55,4 @@ note=""
 if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi
 [[ "$draft" == false || -n "$job" ]] || exit 0
 gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-# The implementing agent wrote its Owner section before any hold, so a held pull
-# request can still say it merges itself. Say what is true instead.
-body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-fixed=$(REASON="$reason" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for a person, or a session agent with the owner\x27s say-so: $ENV{REASON}. Read it, then merge it./' <<<"$body")
-if [[ "$fixed" != "$body" ]]; then
-  printf '%s\n' "$fixed" > "$hold/body.md"
-  gh pr edit "$PR" --repo "$REPO" --body-file "$hold/body.md"
-fi
-{
-  echo "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"; echo
-  echo "Why: $reason.$note"
-  if grep -qE '[[:alnum:]_]' "$hold/owner-steps.md"; then echo; cat "$hold/owner-steps.md"; fi
-} > "$hold/hold.md"
-gh pr comment "$PR" --repo "$REPO" --body-file "$hold/hold.md"
+gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $reason.$note"
