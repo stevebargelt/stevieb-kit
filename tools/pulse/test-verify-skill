@@ -3,7 +3,9 @@
 # Kit's runner is wired to it. Reads the skill and workflows where a merge leaves them (.claude/skills,
 # .github/workflows), or where an agent staged them (.github/staged-skills, .github/staged-workflows).
 #   1. the Kit's agent.yml and agent-review.yml name verify-pulse, load it with the Skill tool and upload
-#      ${{ runner.temp }}/agent-evidence/ as agent-evidence-<issue>-<run>-<attempt>;
+#      ${{ runner.temp }}/agent-evidence/ as agent-evidence-<issue>-<run>-<attempt>; when one is the caller of
+#      called-<name>.yml, its called source (runners/github-actions/called/) and, for agent.yml, the prompt
+#      agent-prompt.py renders for the Kit;
 #   2. agent-install-workflows.yml installs staged skills (what moves verify-pulse into .claude/skills);
 #   3. the skill's frontmatter names it verify-pulse and lets the Skill tool load it, and drive.mjs
 #      type-checks (tsc --checkJs, its lint);
@@ -28,8 +30,22 @@ skill="$(pick .github/staged-skills/verify-pulse .claude/skills/verify-pulse)"
 
 for wf in agent.yml agent-review.yml; do
   f="$(pick ".github/staged-workflows/$wf" ".github/workflows/$wf")"
-  grep -qF '`verify-pulse` (.claude/skills/verify-pulse/SKILL.md)' "$f" && pass "$f names verify-pulse" || fail "$f does not name verify-pulse"
-  grep -qF 'load it with the Skill tool' "$f" || grep -qF 'Load it with the Skill tool' "$f" \
+  prompt="$f"
+  if grep -qF "uses: stevebargelt/stevieb-kit/.github/workflows/called-$wf@main" "$f"; then
+    pass "$f is the caller of called-$wf"
+    f="runners/github-actions/called/$wf"
+    prompt="$(mktemp)"
+    if [[ "$wf" == agent.yml ]]; then
+      ISSUE=1 DEFAULT_BRANCH=main GITHUB_REPOSITORY=stevebargelt/stevieb-kit GITHUB_SERVER_URL=https://github.com \
+        GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 RUNNER_TEMP=/tmp RUNNER_OS=Linux \
+        python3 -I runners/github-actions/templates/agent-runner/agent-prompt.py . > "$prompt" \
+        && pass "$f renders the Kit's prompt (agent-prompt.py)" || fail "agent-prompt.py cannot render the Kit's prompt"
+    else
+      cp "$f" "$prompt"
+    fi
+  fi
+  grep -qF '`verify-pulse` (.claude/skills/verify-pulse/SKILL.md)' "$prompt" && pass "$f names verify-pulse" || fail "$f does not name verify-pulse"
+  grep -qF 'load it with the Skill tool' "$prompt" || grep -qF 'Load it with the Skill tool' "$prompt" \
     && pass "$f loads it with the Skill tool" || fail "$f does not load it with the Skill tool"
   grep -qE '^ +path: \$\{\{ runner\.temp \}\}/agent-evidence/$' "$f" && grep -qE '^ +name: agent-evidence-\$\{\{ [a-z.]+\.issue \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$' "$f" \
     && pass "$f uploads agent-evidence-<issue>-<run>-<attempt>" || fail "$f does not upload the evidence folder"
