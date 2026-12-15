@@ -200,12 +200,23 @@ runstep agent-review.yml review "Fail when Claude did not review"
 case="review: a check that never set a cause still fails the run"
 [[ $code -eq 1 ]] && grep -q '^## Not reviewed' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
-case="review: the result and hold steps run only when Claude ran; the failure step only when not"
-r=$(step agent-review.yml review "Check the result" if); h=$(step agent-review.yml review "Enforce the holds" if)
+case="review: the result step and the merge job run only when Claude ran; the failure step only when not"
+r=$(step agent-review.yml review "Check the result" if)
 f=$(step agent-review.yml review "Fail when Claude did not review" if); a=$(step agent-review.yml review ran if)
-# Enforce also waits for each reviewer's environment check (env-first, env-second).
+# The holds run in the merge job, which also waits for each reviewer's environment check (env-first, env-second).
+h=$(python3 - "$GOLDEN" <<'PY2'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "):
+        on = line.split()[1] == ".github/workflows/agent-review.yml"
+    elif on and not line.startswith("note: "):
+        text.append(line)
+print(" ".join(yaml.safe_load("".join(text))["jobs"]["merge"]["if"].split()))
+PY2
+)
 if [[ "$r" == "always() && steps.ran.outputs.cause == 'ran'" &&
-      "$h" == "$r && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true')" &&
+      "$h" == "!cancelled() && needs.review.outputs.cause == 'ran' && needs.review.outputs.env-first == 'true' && (needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')" &&
       "$f" == "always() && steps.ran.outputs.cause != 'ran'" && "$a" == "always()" ]]; then pass "$case"
 else fail "$case" "check: $r"$'\n'"holds: $h"$'\n'"fail: $f"$'\n'"ran: $a"; fi
 
