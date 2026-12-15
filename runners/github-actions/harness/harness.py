@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+BOT = "claude[bot]"
+HERE = Path(__file__).resolve().parent
+KIT = HERE.parent.parent.parent
+FIXTURE = HERE / "fixture"
+
+
+def repo():
+    return os.environ.get("HARNESS_REPO", "stevebargelt/kit-harness")
+
+
+def run_id():
+    return os.environ.get("GITHUB_RUN_ID") or datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+
+
+def sh(*args, cwd=None, env=None, check=True):
+    return subprocess.run(args, cwd=cwd, env=env, check=check, capture_output=True, text=True).stdout
+
+
+def api(path, *flags):
+    out = sh("gh", "api", path, *flags)
+    return json.loads(out) if out.strip() else None
+
+
+def paged(path):
+    return [item for page in json.loads(sh("gh", "api", "--paginate", "--slurp", path)) for item in page]
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def wait_for(probe, timeout, interval=15, clock=time.monotonic, sleep=time.sleep):
+    end = clock() + timeout
+    while True:
+        got = probe()
+        if got:
+            return got
+        if clock() >= end:
+            raise TimeoutError
+        sleep(interval)
+
+
+def agent_pr_for(prs, issue):
+    closes = re.compile(rf"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#{issue}\b")
+    for pr in prs:
+        if pr["user"]["login"] == BOT and closes.search(pr.get("body") or ""):
+            return pr
+    return None
+
+
+def runs_of(runs, workflow, since):
+    return [r for r in runs if r["path"].endswith(f"/{workflow}") and r["created_at"] >= since]
+
+
+def settled(runs):
+    return bool(runs) and all(r["status"] == "completed" for r in runs)
+
+
+def usage_totals(annotations):
+    total = {"input": 0, "output": 0, "costUsd": 0.0, "runs": 0}
+    for a in annotations:
+        if a.get("title") != "agent-usage":
+            continue
+        u = json.loads(a["message"])
+        total["input"] += u["input"]
+        total["output"] += u["output"]
+        total["costUsd"] += u["costUsd"]
+        total["runs"] += 1
+    return total
+
+
+def over_ceiling(total, ceiling):
+    return bool(ceiling) and total["input"] + total["output"] > int(ceiling)
+
+
+def stray(issues, comments, since, known):
+    made = [i["number"] for i in issues
+            if i["user"]["login"] == BOT and i["created_at"] >= since and i["number"] not in known]
+    mentions = [c["html_url"] for c in comments
+                if c["user"]["login"] == BOT and c["created_at"] >= since and "@claude" in c["body"].lower()]
+    return made, mentions
+
+
+GIT_AUTH = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+
+
+def clone(into):
+    sh("git", *GIT_AUTH, "clone", "-q", f"https://github.com/{repo()}.git", str(into))
+    sh("git", "-C", str(into), "config", "--add", "credential.helper", "")
+    sh("git", "-C", str(into), "config", "--add", "credential.helper", "!gh auth git-credential")
+    sh("git", "-C", str(into), "config", "user.name", "kit-harness")
+    sh("git", "-C", str(into), "config", "user.email", "kit-harness@users.noreply.github.com")
+    return into
+
+
+def push(work, message):
+    sh("git", "-C", str(work), "add", "-A")
+    if sh("git", "-C", str(work), "status", "--porcelain").strip():
+        sh("git", "-C", str(work), "commit", "-q", "-m", message)
+        sh("git", "-C", str(work), "push", "-q", "origin", "HEAD")
+
+
+def seed(tmp):
+    for kind in ("issue", "pr"):
+        for n in json.loads(sh("gh", kind, "list", "-R", repo(), "--state", "open", "--json", "number", "--limit", "200")):
+            sh("gh", kind, "close", str(n["number"]), "-R", repo(), check=False)
+    work = clone(tmp / "seed")
+    shutil.copytree(FIXTURE, work, dirs_exist_ok=True)
+    push(work, "harness: reset the fixture")
+    sh("gh", "variable", "set", "AGENT_MODEL", "-R", repo(), "--body", "haiku")
+
+
+def install(tmp):
+    root = tmp / "clones"
+    root.mkdir()
+    clone(root / repo().split("/")[1])
+    env = {**os.environ, "AGENT_CLONE_ROOT": str(root)}
+    out = subprocess.run([str(KIT / "runners/github-actions/bin/install-agent-action"), repo().split("/")[1]],
+                         env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    print(out.stdout + out.stderr)
+    found = re.search(rf"https://github.com/{re.escape(repo())}/pull/(\d+)", out.stdout)
+    if found:
+        sh("gh", "pr", "merge", found.group(1), "-R", repo(), "--admin", "--squash", "--delete-branch")
+
+
+def journey_build(timeout):
+    issue = int(sh("gh", "issue", "create", "-R", repo(), "--title", f"harness {run_id()}: append ok",
+                   "--body", "Append one line `ok` to the end of file.txt.").rsplit("/", 1)[1])
+    sh("gh", "issue", "edit", str(issue), "-R", repo(), "--add-label", "ready-for-agent")
+    pr = wait_for(lambda: agent_pr_for(paged(f"repos/{repo()}/pulls?state=all&per_page=100"), issue), timeout)
+    print(f"build: issue #{issue} -> PR #{pr['number']}")
+    return issue, pr["number"]
+
+
+def journey_review_merge(pr, timeout):
+    merged = wait_for(lambda: api(f"repos/{repo()}/pulls/{pr}")["merged"], timeout)
+    reviews = api(f"repos/{repo()}/pulls/{pr}/reviews")
+    assert merged and reviews, f"PR #{pr}: merged={merged} reviews={len(reviews or [])}"
+    print(f"review -> merge: PR #{pr} merged after {len(reviews)} review(s)")
+
+
+def journey_mention(tmp, timeout):
+    work = clone(tmp / "mention")
+    branch = f"harness/mention-{run_id()}"
+    sh("git", "-C", str(work), "checkout", "-q", "-b", branch)
+    (work / "mention.txt").write_text("mention\n")
+    push(work, "harness: a branch to mention on")
+    pr = int(sh("gh", "pr", "create", "-R", repo(), "--head", branch, "--title", f"harness {run_id()}: mention",
+                "--body", "Mention fixture.").rsplit("/", 1)[1])
+    head = api(f"repos/{repo()}/pulls/{pr}")["head"]["sha"]
+    since = now_iso()
+    sh("gh", "pr", "comment", str(pr), "-R", repo(), "--body", "@claude append one line `mentioned` to mention.txt on this branch.")
+
+    def done():
+        runs = runs_of(api(f"repos/{repo()}/actions/runs?event=issue_comment&per_page=50")["workflow_runs"],
+                       "agent-mention.yml", since)
+        return runs if settled(runs) else None
+
+    runs = wait_for(done, timeout)
+    moved = api(f"repos/{repo()}/pulls/{pr}")["head"]["sha"] != head
+    sh("gh", "pr", "close", str(pr), "-R", repo(), "--delete-branch", check=False)
+    assert len(runs) == 1, f"mention: {len(runs)} runs, want 1"
+    assert runs[0]["conclusion"] == "success", f"mention: run {runs[0]['html_url']} {runs[0]['conclusion']}"
+    assert moved, f"mention: PR #{pr} head did not move"
+    print(f"mention: PR #{pr}, one run, branch moved")
+
+
+def side_effects(since, known):
+    issues = [i for i in paged(f"repos/{repo()}/issues?state=all&since={since}&per_page=100") if "pull_request" not in i]
+    comments = paged(f"repos/{repo()}/issues/comments?since={since}&per_page=100")
+    made, mentions = stray(issues, comments, since, known)
+    print(f"side effects: issues by {BOT}: {made or 'none'}; comments with @claude: {mentions or 'none'}")
+    return made, mentions
+
+
+def tokens(since):
+    runs = api(f"repos/{repo()}/actions/runs?created=>={since}&per_page=100")["workflow_runs"]
+    annotations = []
+    for r in runs:
+        for job in api(f"repos/{repo()}/actions/runs/{r['id']}/jobs")["jobs"]:
+            annotations += api(f"repos/{repo()}/check-runs/{job['id']}/annotations") or []
+    total = usage_totals(annotations)
+    print(f"tokens: {total['input']} in, {total['output']} out over {total['runs']} agent runs (${total['costUsd']:.2f} list)")
+    return total
+
+
+def main():
+    step = int(os.environ.get("HARNESS_STEP_TIMEOUT", "1200"))
+    since = now_iso()
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        seed(tmp)
+        install(tmp)
+        issue, pr = journey_build(step)
+        journey_review_merge(pr, step)
+        journey_mention(tmp, step)
+    side_effects(since, {issue})
+    total = tokens(since)
+    if over_ceiling(total, os.environ.get("HARNESS_TOKEN_CEILING")):
+        sys.exit(f"tokens over the ceiling {os.environ['HARNESS_TOKEN_CEILING']}")
+
+
+if __name__ == "__main__":
+    main()

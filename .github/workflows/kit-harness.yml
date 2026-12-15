@@ -1,0 +1,30 @@
+name: Kit harness
+
+on:
+  pull_request:
+    paths:
+      - runners/**
+      - .github/workflows/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kit-harness
+  cancel-in-progress: false
+
+jobs:
+  harness:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Drive kit-harness through build, review and merge, and mention
+        run: runners/github-actions/harness/harness.py
+        env:
+          GH_TOKEN: ${{ secrets.HARNESS_TOKEN }}
+          HARNESS_TOKEN_CEILING: ${{ vars.HARNESS_TOKEN_CEILING }}
