@@ -46,12 +46,20 @@ case "$1 $2" in
       *comments*) cat "$GH_COMMENTS" ;;
       *files*) printf '%s\n' "${FILES:-}" ;;
       *"--json state"*) echo "${STATE:-OPEN}" ;;
+      *headRefOid*) echo "${HEAD_OID:-c0ffee1}" ;;
       *autoMergeRequest*) printf '%s\n' "${VIEW:-}" ;;
       *) printf '%s\n' "${BODY:-}" ;;
     esac ;;
   "api "*) [[ -n "${API_FAILS:-}" ]] && exit 1
     if [[ "$*" == *"/pulls/"*"/files"* ]]; then printf '%s\n' "${FILES:-}"
     elif [[ "$*" == *"/pulls/"*"/reviews"* && -n "${REVIEWS:-}" ]]; then printf '%s\n' "$REVIEWS"
+    elif [[ "$*" == *"/contents/.github/agent-runner/proof-paths"* ]]; then
+      [[ -z "${PROOF_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
+      [[ -n "${PROOF:-}" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+      printf '%s\n' "$PROOF"
+    elif [[ "$*" == *"/check-runs"* ]]; then
+      [[ "$*" == *"/commits/${HEAD_OID:-c0ffee1}/check-runs?check_name=${CHECK_NAME:-ios}&"* && -n "${CHECK_RUNS:-}" ]] || exit 1
+      while (( $# )); do [[ "$1" == --jq ]] && { jq -r "$2" <<<"$CHECK_RUNS"; exit; }; shift; done; echo "$CHECK_RUNS"
     elif [[ "$*" == *"/contents/"* ]]; then :; else [[ -n "${PULLS:-}" ]] && echo "$PULLS"; fi ;;
   "issue list")
     [[ -n "${OPEN_ISSUE:-}" ]] || exit 0
@@ -544,6 +552,69 @@ reason=$(ios_hold "$IOS_PATHS" $'api-spec/openapi.yaml\nios/App/Info.json' "${EV
 CASE="the iOS hold does nothing for an app without iOS paths"
 reason=$(ios_hold "" ios/App/Home.swift "${EV}- verify: no verify skill in this repository")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+PROOF_SET=$'check: ios\npaths: ^ios/AppLiveUITests/|^ios/scripts/run-live-proof\\.sh$'
+LIVE=$'ios/AppLiveUITests/LiveTests.swift\nios/scripts/run-live-proof.sh'
+runs() {
+  printf '{"total_count": 2, "check_runs": [{"id": 20, "name": "ios", "status": "%s", "conclusion": %s, "started_at": "2026-12-15T10:00:00Z"}, {"id": 10, "name": "ios", "status": "completed", "conclusion": "failure", "started_at": "2026-12-15T09:00:00Z"}]}' \
+    "$1" "$([[ "$2" == null ]] && echo null || echo "\"$2\"")"
+}
+CASE="proof paths: a queued re-run with no start time yet is the latest run, not the older success: a hold naming the check"
+reason=$(PROOF="$PROOF_SET" CHECK_RUNS='{"total_count": 2, "check_runs": [{"id": 30, "name": "ios", "status": "queued", "conclusion": null, "started_at": null}, {"id": 20, "name": "ios", "status": "completed", "conclusion": "success", "started_at": "2026-12-15T10:00:00Z"}]}' \
+  ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "its iOS live-proof changes wait for the ios check, which is still queued on its head" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: only proof-path files, the check's latest run on the head passed: no hold"
+reason=$(PROOF="$PROOF_SET" CHECK_RUNS="$(runs completed success)" ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ -z "$reason" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: only proof-path files, the check still running: a hold naming the check"
+reason=$(PROOF="$PROOF_SET" CHECK_RUNS="$(runs in_progress null)" ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "its iOS live-proof changes wait for the ios check, which is still in_progress on its head" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: only proof-path files, the check's latest run failed: a hold naming the check"
+reason=$(PROOF="$PROOF_SET" CHECK_RUNS="$(runs completed failure)" ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "its iOS live-proof changes need the ios check to pass, and it ended failure on its head" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: only proof-path files, the check never ran on the head: a hold naming the check"
+reason=$(PROOF="$PROOF_SET" CHECK_RUNS='{"total_count": 0, "check_runs": []}' ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "its iOS live-proof changes wait for the ios check, which has not run on its head" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: a check that cannot be read holds, naming the check"
+reason=$(PROOF="$PROOF_SET" ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "the ios check on its head could not be read, so nothing proved its iOS live-proof changes" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: the check is asked for by its name, URL-encoded, on the head the holds read"
+: > "$T/gh.log"
+reason=$(PROOF=$'check: ios / live proof\npaths: ^ios/AppLiveUITests/' CHECK_NAME='ios%20%2F%20live%20proof' HEAD_OID=0123abc \
+  CHECK_RUNS="$(runs completed success)" ios_hold "$IOS_PATHS" ios/AppLiveUITests/LiveTests.swift "${EV}- tests pass")
+[[ -z "$reason" ]] && grep -q 'commits/0123abc/check-runs?check_name=ios%20%2F%20live%20proof&filter=latest' "$T/gh.log" \
+  && ok || no "reason: '$reason'; calls: $(grep check-runs "$T/gh.log")"
+
+CASE="proof paths plus app source, no verify line: held, even with the check passed"
+reason=$(PROOF="$PROOF_SET" CHECK_RUNS="$(runs completed success)" ios_hold "$IOS_PATHS" "$LIVE"$'\nios/App/Home.swift' "${EV}- tests pass")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths plus app source with a passing verify line: no hold, and the check is not read"
+: > "$T/gh.log"
+reason=$(PROOF="$PROOF_SET" ios_hold "$IOS_PATHS" "$LIVE"$'\nios/App/Home.swift' "${EV}- verify: iOS Home: passed, list shows \"Item one\"")
+[[ -z "$reason" ]] && ! grep -q 'check-runs\|proof-paths' "$T/gh.log" && ok || no "reason: '$reason'; calls: $(grep -E 'check-runs|proof-paths' "$T/gh.log")"
+
+CASE="proof paths unset (no proof-paths on the base branch): proof-path files hold as any iOS change"
+reason=$(CHECK_RUNS="$(runs completed success)" ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "iOS change not verified on a simulator" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: a proof-paths file the base branch cannot serve holds, saying so"
+reason=$(PROOF_FAILS=1 ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "main's .github/agent-runner/proof-paths could not be read, so nothing checked its iOS change was proven" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: paths with no check hold, saying so"
+reason=$(PROOF=$'paths: ^ios/AppLiveUITests/' CHECK_RUNS="$(runs completed success)" ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "main's .github/agent-runner/proof-paths names paths but no check, so nothing proved its iOS change" ]] && ok || no "reason: '$reason'"
+
+CASE="proof paths: a pattern that cannot be read holds (a grep that fails is not a grep that found nothing)"
+reason=$(PROOF=$'check: ios\npaths: (' CHECK_RUNS="$(runs completed success)" ios_hold "$IOS_PATHS" "$LIVE" "${EV}- tests pass")
+[[ "$reason" == "its proof paths could not be checked, so nothing checked it was verified on a simulator" ]] && ok || no "reason: '$reason'"
 
 CASE="agent-review does not hold a pull request that stages a skill"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \

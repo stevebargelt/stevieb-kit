@@ -130,6 +130,12 @@ for p in runners/github-actions/bin/publish-called runners/github-actions/bin/ch
 done
 [[ -z "$missed" ]] && ok || no "not held:$missed"
 
+CASE="a pull request that adds or changes the app's proof paths changes the review's rules, so it cannot loosen its own iOS hold"
+p=.github/agent-runner/proof-paths
+printf 'diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,2 @@\n+check: ios\n+paths: ^ios/\n' "$p" "$p" "$p" > "$T/rule.diff"
+got=$(python3 "$HOLDS" check --diff "$T/rule.diff" --plans "$T" --base main 2>&1)
+[[ "$got" == "it changes the review's own rules ($p)" ]] && ok || no "printed: '$got'"
+
 # called <name of a case> <edit to the source, run in its folder (perl, not sed: BSD sed reads no \n)> [no-published]: holds.py check
 # on a diff that changes the Kit's runners/github-actions/called/agent-docs.yml, in a git checkout
 # at $T/<name> whose branch `base` (the default branch) publishes the good fixture's copy, as the
