@@ -4,16 +4,15 @@
 # with a comment that repeats the owner's steps, so the notification has them. When none applies
 # to a ready pull request whose review counts, it hands its head to the merge step.
 #
-#   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the step "Enforce the holds" (id enforce;
-#                                              REVIEW_SCRIPTS: the folder read again after the reviews)
+#   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the merge job's step "Enforce the holds" (id enforce)
 #
-# Reads PR, REPO, CLAUDE_OUTCOME and SECOND_OUTCOME, and what review-hold.sh reads. Outputs
+# Reads CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN, SECOND_CLEAN, REVIEW_START, REVIEW_SINCE,
+# SECOND_START, SECOND_SINCE, PR and REPO, and what review-hold.sh reads. Outputs
 # (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
 # holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #
-# agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again from GitHub's API into a new folder, so the reviewer cannot change it either.
+# agent-review.yml runs the base branch's copy, which review-rules.sh reads from GitHub's API, so
+# a pull request cannot change the script that reviews it.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-install-workflows.
@@ -35,17 +34,21 @@ fi
 head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
 # A review that skipped the code-review skill holds it, and has its own comment already;
 # the other holds still count, and still get theirs.
+rm -f "$RUNNER_TEMP/skill-skipped" "$RUNNER_TEMP/skill-used"
+skill_failed=""
+bash "$here/review-skill.sh" quiet >/dev/null || skill_failed="the code-review skill check failed (exit $?)"
 skipped=$(cat "$RUNNER_TEMP/skill-skipped" 2>/dev/null || true)
 # review-hold.sh failing is no answer: it holds, and auto-merge goes off. (Before the review,
 # its failure fails the job, so no review runs and nothing merges.)
 hold=$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")
 held=$(HOLD_DIR=$hold bash "$here/review-hold.sh") || held="its hold rules failed (exit $?), so nothing checked what it changes"
+held="${skill_failed}${skill_failed:+${held:+; }}${held}"
 # The first review's own word that it is clean: its "clean" file, from a review step that
 # finished. Going from draft to ready is no such word, since a pull request can be ready
 # before the review starts (a re-run by label, a branch update): findings left unfixed hold.
 if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
   held="the review did not finish (${CLAUDE_OUTCOME:-not run})${held:+; $held}"
-elif [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
+elif [[ "${FIRST_CLEAN:-}" != clean ]]; then
   held="the review did not find it clean (its review says what is left)${held:+; $held}"
 fi
 reason=$held
