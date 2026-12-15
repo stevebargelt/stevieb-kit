@@ -97,15 +97,19 @@ runs_with() {
 import json, re, sys
 import yaml
 path, vars_ = sys.argv[1], json.loads(sys.argv[2])
-out = []
+ran = {}
 for name, job in (yaml.safe_load(open(path)).get("jobs") or {}).items():
     cond = str(job.get("if", "true"))
     if not re.fullmatch(r"(\s*(vars\.\w+|needs\.\w+\.outputs\.\w+)\s*(==|!=)\s*'[^']*'\s*(&&|$))+", cond):
         sys.exit(f"{name}: an if: this test cannot read: {cond}")
+    needs = job.get("needs") or []
+    needs = [needs] if isinstance(needs, str) else needs
+    if any(n not in ran for n in needs):
+        sys.exit(f"{name}: needs a job this test has not read before it: {needs}")
     expr = re.sub(r"needs\.(\w+)\.outputs\.(\w+)", lambda m: repr(vars_.get(f"needs.{m.group(1)}.{m.group(2)}", "true")), cond)
     expr = re.sub(r"vars\.(\w+)", lambda m: repr(vars_.get(m.group(1), "")), expr).replace("&&", " and ")
-    out.append(f"{name}={'run' if eval(expr) else 'skip'}")
-print(" ".join(out))
+    ran[name] = all(ran[n] for n in needs) and eval(expr)
+print(" ".join(f"{name}={'run' if r else 'skip'}" for name, r in ran.items()))
 PY
 }
 
@@ -122,7 +126,7 @@ got="$(runs_with "$settings" '{}') $(runs_with "$settings" '{"AGENT_PAUSED": "tr
 CASE="the called architecture review runs only where AGENT_ARCHITECTURE_REVIEW is true and the backlog proceeds, and AGENT_PAUSED stops it"
 arch="$RUNNER_DIR/called/agent-architecture.yml"
 got="$(runs_with "$arch" '{"AGENT_ARCHITECTURE_REVIEW": "true"}')|$(runs_with "$arch" '{"AGENT_ARCHITECTURE_REVIEW": "true", "AGENT_PAUSED": "true"}')|$(runs_with "$arch" '{}')|$(runs_with "$arch" '{"AGENT_ARCHITECTURE_REVIEW": "true", "needs.backlog.proceed": ""}')"
-[[ "$got" == "backlog=run review=run|backlog=skip review=skip|backlog=skip review=run|backlog=run review=skip" ]] && ok || no "$got"
+[[ "$got" == "backlog=run review=run|backlog=skip review=skip|backlog=skip review=skip|backlog=run review=skip" ]] && ok || no "$got"
 
 CASE="AGENT_PAUSED stops every job of every called workflow"
 running=""
