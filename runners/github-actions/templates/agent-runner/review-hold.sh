@@ -6,8 +6,8 @@
 #   bash "$RUNNER_TEMP/review-hold.sh"
 #
 # Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS and
-# REVIEW_FIX_LINES, and after the review REVIEW_START, SECOND_START and SECOND_OUTCOME. Writes
-# into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
+# REVIEW_FIX_LINES, and after the review REVIEW_START, SECOND_START, SECOND_OUTCOME and
+# SECOND_CLEAN. Writes into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
 # given): owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the rule
 # that decided), rule-hold.txt (that rule's hold, if any) and every file it reads back (the diff,
 # the staged and installed workflows, the plans). A reviewer can write in RUNNER_TEMP, and a file
@@ -15,15 +15,13 @@
 # file is new in that folder, and one that is already there, or is a symlink, holds.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again from GitHub's API into a new folder, so the reviewer cannot change it either. The
-# files it compares (the auto-merge rule, each staged workflow and the installed copy it
-# replaces) come from GitHub's API too, never from the checkout's git, which the reviewer can
-# change; a diff GitHub cannot serve holds. What it still reads through git: the review's own
-# fixes (fix-lines), and the published called workflows that holds.py compares with the Kit's
-# sources (holds.py --base, main's remote-tracking ref). What it still reads from the checkout: the
-# Terraform it plans, and those called workflow sources (a change to either holds anyway, as a
-# change to the review's rules).
+# pull request cannot change the script that reviews it. After the reviews it runs in the merge
+# job, on a runner no reviewer ran on. The files it compares, the diff and the review's own fixes
+# come from GitHub's API, never from the checkout's git. What it still reads through git: the
+# published called workflows that holds.py compares with the Kit's sources (holds.py --base,
+# main's remote-tracking ref). What it still reads from the checkout: the Terraform it plans,
+# and those called workflow sources (a change to either holds anyway, as a change to the
+# review's rules).
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
@@ -146,10 +144,14 @@ if [[ -n "$ios_files" ]] \
 fi
 # What the diff itself does (holds.py, from the base branch): destructive migrations,
 # Terraform plans that destroy or replace stateful resources, loosened checks.
-# Only GitHub's diff: the checkout's git is the reviewer's to rewrite, so a diff GitHub cannot
-# serve (one too large for the API among them) holds.
+# GitHub's diff only, never the checkout's git, which is the reviewer's to rewrite: a pull
+# request too large for `gh pr diff` gets the compare API's, and a diff GitHub cannot serve holds.
 new "$w/pr.diff"
-gh pr diff "$PR" --repo "$REPO" > "$w/pr.diff" 2>/dev/null || { echo "its diff could not be read from GitHub, so nothing checked it"; exit 0; }
+if ! gh pr diff "$PR" --repo "$REPO" > "$w/pr.diff" 2>/dev/null; then
+  gh api -H "Accept: application/vnd.github.diff" \
+    "repos/$REPO/compare/$(jq -rn --arg b "$BASE" --arg h "$HEAD_REF" '"\($b | @uri)...\($h | @uri)"')" > "$w/pr.diff" 2>/dev/null \
+    || { echo "its diff could not be read from GitHub, so nothing checked it"; exit 0; }
+fi
 # Terraform: plan each root the pull request changes and read the plan JSON, not the
 # author's description of it. A root that cannot plan holds. The providers and the plan
 # file stay in the hold folder, out of the checkout the reviewer commits from (a plan file
@@ -195,20 +197,22 @@ if [[ -n "${SECOND_START:-}" && "${SECOND_OUTCOME:-success}" != success ]]; then
 fi
 # A second review that found what it could not fix does not write its "clean" file, and
 # says why in a comment: that waits for the owner too, or the pull request would sit with neither.
-if [[ -n "${SECOND_START:-}" && "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" != clean ]]; then
+if [[ -n "${SECOND_START:-}" && "${SECOND_CLEAN:-}" != clean ]]; then
   echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
 fi
-# The review's fixes are counted on the branch as pushed. A fetch that fails is not a branch
-# with no fixes: it holds, or a large fix nobody reviewed would merge.
-if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]] && ! git fetch -q origin "$HEAD_REF" 2>/dev/null; then
-  echo "the review's own fixes could not be counted (fetching $HEAD_REF failed), so nothing checked their size"; exit 0
-fi
-if [[ -n "${SECOND_START:-}" ]]; then
-  fixed=$(python3 "$here/holds.py" fix-lines "$SECOND_START" FETCH_HEAD)
-  (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
-elif [[ -n "${REVIEW_START:-}" ]]; then
-  # No second review started (the first review failed or timed out after pushing, or
-  # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
-  fixed=$(python3 "$here/holds.py" fix-lines "$REVIEW_START" FETCH_HEAD)
-  (( fixed <= REVIEW_FIX_LINES )) || echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"
+# The fixes are measured from GitHub's copy of the branch (holds.py fix-lines --repo): a head or
+# commit GitHub cannot serve is not a branch with no fixes. It holds, or a large fix nobody
+# reviewed would merge.
+if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]]; then
+  head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null) || head=""
+  from=${SECOND_START:-$REVIEW_START}
+  if [[ -z "$head" ]] || ! fixed=$(python3 "$here/holds.py" fix-lines --repo "$REPO" "$from" "$head" 2>/dev/null); then
+    echo "the review's own fixes could not be read, so nothing measured them"; exit 0
+  elif [[ -n "${SECOND_START:-}" ]]; then
+    (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
+  else
+    # No second review started (the first review failed or timed out after pushing, or
+    # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
+    (( fixed <= REVIEW_FIX_LINES )) || echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"
+  fi
 fi

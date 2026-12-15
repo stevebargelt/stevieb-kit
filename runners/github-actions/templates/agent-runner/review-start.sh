@@ -4,8 +4,8 @@
 #
 #   bash "$RUNNER_TEMP/review-start.sh"        as the step with id `hold`
 #
-# Outputs (GITHUB_OUTPUT): issue (or none) and automerge (the auto-merge rule's hold, or
-# allowed). Sets REVIEW_START and REVIEW_SINCE in GITHUB_ENV.
+# Outputs (GITHUB_OUTPUT): issue (or none), automerge (the auto-merge rule's hold, or allowed),
+# start and since. Sets the same start and since as REVIEW_START and REVIEW_SINCE in GITHUB_ENV.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. Installed beside the other runner
@@ -30,8 +30,10 @@ echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
 # change too much.
 hold=$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")
 reason=$(HOLD_DIR=$hold bash "$here/review-hold.sh")
-echo "REVIEW_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+start=$(git rev-parse HEAD)
 # The reviews this run posts are the ones submitted after now.
-echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf 'REVIEW_START=%s\nREVIEW_SINCE=%s\n' "$start" "$since" >> "$GITHUB_ENV"
+printf 'start=%s\nsince=%s\n' "$start" "$since" >> "$GITHUB_OUTPUT"
 echo "automerge=$(head -1 "$hold/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
 echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$hold/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
