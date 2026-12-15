@@ -56,14 +56,6 @@ must wait for a person, or a session agent with the owner's say-so, or nothing w
         many      more than one such section;
         missing   no such section.
 
-  holds.py fix-lines --repo <owner/name> <from> <to>
-      prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
-      changed on the branch itself (first parent: not main's commits a merge brought in): the
-      review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
-      review run on the new head before anything merges. Read from GitHub's API (compare,
-      then each commit), never the checkout's git, which a reviewer can rewrite; a read that
-      fails, a compare GitHub cuts short, a <from> not on <to>'s first-parent line, or a commit
-      with more files than GitHub lists (3000), exits non-zero.
 
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.
@@ -597,48 +589,6 @@ def staged_workflow(args):
         print(r)
 
 
-# --- The review's own fixes ---------------------------------------------------------------
-
-# Tests (TEST_FILE, the same paths the loosened-check rules read as tests), fixtures and docs.
-NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\.(md|snap)$")
-
-
-GITHUB_COMMIT_FILES_LIMIT = 3000
-
-
-def gh_lines(*args):
-    return subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=True).stdout.splitlines()
-
-
-def fix_lines(args):
-    since, to = args.since.lower(), args.to.lower()
-    total, parents = None, {}
-    for line in gh_lines(f"repos/{args.repo}/compare/{since}...{to}?per_page=100", "--paginate", "--jq",
-                         '"T\\t\\(.total_commits)", (.commits[] | "C\\t\\(.sha)\\t\\([.parents[].sha] | join(" "))")'):
-        parts = line.split("\t")
-        if parts[0] == "T":
-            total = int(parts[1])
-        elif parts[0] == "C" and len(parts) == 3:
-            parents[parts[1]] = parts[2].split()
-    if total is None or total != len(parents):
-        sys.exit(f"fix-lines: GitHub listed {len(parents)} of {total} commits in {since}...{to}")
-    n, sha = 0, to
-    while sha in parents:
-        if len(parents[sha]) == 1:
-            files = gh_lines(f"repos/{args.repo}/commits/{sha}", "--paginate", "--jq",
-                             '.files[]? | "\\(.additions)\\t\\(.deletions)\\t\\(.filename)"')
-            if len(files) >= GITHUB_COMMIT_FILES_LIMIT:
-                sys.exit(f"fix-lines: GitHub lists at most {GITHUB_COMMIT_FILES_LIMIT} files of a commit, and {sha} has {len(files)}")
-            for line in files:
-                parts = line.split("\t", 2)
-                if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and not NOT_CODE.search(parts[2]):
-                    n += int(parts[0]) + int(parts[1])
-        sha = parents[sha][0] if parents[sha] else None
-    if sha != since:
-        sys.exit(f"fix-lines: {since} is not on {to}'s first-parent line")
-    print(n)
-
-
 OWNER_WORDS = re.compile(r"^(owner: do this before merging|left undone)")
 OWNER_HEADING_END = re.compile(r"m\W*e\W*r\W*g\W*i\W*n\W*g|l\W*e\W*f\W*t\W*u\W*n\W*d\W*o\W*n\W*e", re.I)
 SHORTCODE = re.compile(r":[a-z0-9_+-]+:", re.I)
@@ -770,11 +720,6 @@ def main():
     o.add_argument("--body", required=True, help="the pull request's body")
     o.add_argument("--out", required=True, help="where the Owner section goes, whole")
     o.set_defaults(func=owner_steps)
-    f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed, read from GitHub")
-    f.add_argument("--repo", required=True, help="owner/name on GitHub")
-    f.add_argument("since")
-    f.add_argument("to")
-    f.set_defaults(func=fix_lines)
     args = ap.parse_args()
     return args.func(args)
 

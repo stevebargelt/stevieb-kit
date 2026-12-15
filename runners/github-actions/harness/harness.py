@@ -61,7 +61,7 @@ def agent_pr_for(prs, issue):
 
 
 def runs_of(runs, workflow, since):
-    return [r for r in runs if r["path"].endswith(f"/{workflow}") and r["created_at"] >= since]
+    return [r for r in runs if r["path"].endswith(f"/{workflow}") and r["created_at"] >= since and r.get("conclusion") != "skipped"]
 
 
 def settled(runs):
@@ -120,6 +120,7 @@ def seed(tmp):
     shutil.copytree(FIXTURE, work, dirs_exist_ok=True)
     push(work, "harness: reset the fixture")
     sh("gh", "variable", "set", "AGENT_MODEL", "-R", repo(), "--body", "haiku")
+    sh("gh", "variable", "set", "AGENT_AUTOMERGE", "-R", repo(), "--body", "true")
 
 
 def install(tmp):

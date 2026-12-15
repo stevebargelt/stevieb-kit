@@ -150,7 +150,7 @@ else fail "$case" "agent.yml's prompt does not tell the builder to run request-r
 case="a review that ends a draft on a conflict starts agent-update-branch, and is allowed to"
 # The step and the script it runs (review-result.sh), read as one.
 check="$(sed -n '/name: Check the result/,/^      - name: Enforce/p' "$TEMPLATES/agent-review.yml"; cat "$TEMPLATES/review-result.sh")"
-if [[ "$check" == *'run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"'*CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] && grep -qE '^  actions: write' "$TEMPLATES/agent-review.yml"; then pass "$case"
+if [[ "$check" == *'run: bash "$RUNNER_TEMP/review-result.sh"'*CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] && grep -qE '^  actions: write' "$TEMPLATES/agent-review.yml"; then pass "$case"
 else fail "$case" "agent-review.yml's Check the result does not dispatch agent-update-branch on CONFLICTING, or lacks actions: write"; fi
 
 case="the dispatch names the pull request and the default branch, and agent-update-branch takes a pr input"
