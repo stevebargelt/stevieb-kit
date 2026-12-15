@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# mention-retry.sh — agent-mention.yml's step `retry`, on a workflow_dispatch that mention-not-run.sh
-# starts when an @claude was dropped because its pull request's branch moved (Kit #138). It reads
-# the request again from GitHub, applies the same "who may ask" rule as the first run (the request
-# names @claude, and its author has write access), and prints, for $GITHUB_OUTPUT, the prompt that
-# runs it on the branch's new head in agent mode, which does not compare the request's time with
-# the head's. It fails, and nothing runs, when the request is not one this repository's API names
-# or its author may not ask.
-#
-#   bash .github/agent-runner/mention-retry.sh >> "$GITHUB_OUTPUT"
-#
-# Environment: REPO, NUMBER (the pull request), REQUEST (the request's API URL: an issue comment, a
-# review comment or a review), ATTEMPT (this run's try, 2 or 3), GITHUB_API_URL.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

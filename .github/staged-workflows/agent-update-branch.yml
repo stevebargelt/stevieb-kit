@@ -135,8 +135,6 @@ jobs:
           done
           echo "prs=[]" >> "$GITHUB_OUTPUT"
 
-  # An @claude on the pull request that is queued or running goes first (update-wait-mention.sh),
-  # bounded, outside the lock: inside it, the wait would hold the lock the mention waits for.
   mention:
     needs: find
     if: github.event_name == 'workflow_dispatch' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''

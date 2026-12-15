@@ -10,11 +10,7 @@
 #   bash "$RUNNER_TEMP/agent-runner/mention-not-run.sh"
 #
 # Environment: REPO, NUMBER (the issue or pull request asked on), PR (empty for an issue_comment), CAUSE, WHY,
-# DEFAULT_BRANCH, RUN_URL, UPDATE_URL, RUNNER_TEMP, REQUEST_URL, TRIGGER_AT, STARTED_AT, REQUEST_API (the
-# request's API URL) and ATTEMPT (1, or the retry's). A request dropped because its branch moved
-# (Kit #138) is started again on the new head, as a dispatch of agent-mention.yml that
-# mention-retry.sh answers, up to 3 attempts in all: then this run exits 0 and comments nothing.
-# Otherwise it exits 1.
+# DEFAULT_BRANCH, RUN_URL, UPDATE_URL, RUNNER_TEMP, REQUEST_URL, TRIGGER_AT, STARTED_AT, REQUEST_API, ATTEMPT.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail

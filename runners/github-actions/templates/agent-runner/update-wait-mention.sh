@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# update-wait-mention.sh — agent-update-branch.yml's job `mention`, before the update or the
-# conflict agent takes the pull request's lock: while an agent-mention run for PR is queued or
-# running (its run name, "@claude on #PR"), it waits, so the branch is not pushed to under a
-# request (claude-code-action drops a request whose branch moved after it, Kit #138), and a
-# queued update does not take the lock's one pending place from a queued mention. The wait is
-# bounded (WAIT_SECONDS, default 1800): after it, or when the runs cannot be read, the update goes
-# ahead with a warning. Always exits 0, but for a PR that is not a number.
-#
-#   .github/agent-runner/update-wait-mention.sh
-#
-# Environment: REPO, PR, GH_TOKEN (actions: read), WAIT_SECONDS, POLL_SECONDS (default 30).
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -uo pipefail
 

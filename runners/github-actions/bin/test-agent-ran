@@ -10,9 +10,8 @@
 # Nothing leaves this machine. The stand-in `gh` answers from variables: the workflow file's blob
 # sha on the default branch (main) and on the run's ref (WF_HERE), the pull request's files
 # (PR_FILES), its mergeability (MERGEABLE), its comments (COMMENTS), its head branch (HEAD_REF, from
-# a fork when HEAD_FORK=true), that branch's activity (ACTIVITY, or one PUSHED_AT of type PUSH_TYPE), and whether a dispatch works
-# (DISPATCH_EXIT), a request read by its API URL (REQUEST_JSON) and its author's permission
-# (PERMISSION). It logs every call, and the body of every comment, to $T/gh.log.
+# a fork when HEAD_FORK=true), its activity (ACTIVITY, PUSHED_AT, PUSH_TYPE), a dispatch (DISPATCH_EXIT),
+# a request (REQUEST_JSON), its author's PERMISSION. It logs every call and comment to $T/gh.log.
 # Run by test-install-dry-run, which CI runs, after the golden files are checked.
 
 set -uo pipefail
@@ -272,7 +271,6 @@ runstep agent-mention.yml respond "Fail when Claude did not run"
 case="mention: a push time that is not a timestamp is not called moved"
 [[ $code -eq 1 ]] && ! grep -q 'after this request' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
-# A request dropped because the branch moved is run again on the new head, up to 3 attempts (Kit #138).
 api=https://api.github.com/repos/o/r/issues/comments/42
 reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api
 runstep agent-mention.yml respond "Fail when Claude did not run"
@@ -296,6 +294,23 @@ case="mention: the third attempt, moved again, says on the pull request that the
   grep -qF 'It was tried 3 times, and each time the branch moved first, so it was not run.' "$GH_LOG" \
   && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
+case="mention: the action failing as it drops a moved request does not turn the job red, so a run that starts a retry is green"
+coe=$(step agent-mention.yml respond claude continue-on-error)
+guard_if=$(step agent-mention.yml respond "Fail when claude-code-action failed after Claude ran" if)
+[[ "$coe" == True && "$guard_if" == "always() && steps.claude.outcome == 'failure' && steps.ran.outputs.cause == 'ran'" ]] \
+  && pass "$case" || fail "$case" "claude continue-on-error: '$coe', guard if: '$guard_if'"
+
+reset; runstep agent-mention.yml respond "Fail when claude-code-action failed after Claude ran"
+case="mention: the action failing after Claude ran still fails the job"
+[[ $code -eq 1 ]] && grep -q '::error title=claude-code-action failed::' "$T/out.log" \
+  && pass "$case" || fail "$case" "code $code: $(cat "$T/out.log")"
+
+case="mention: a retry that refuses the request (who asked, or what it says) neither starts another nor comments"
+want="always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'"
+a=$(step agent-mention.yml respond "The runner's scripts after the agent" if)
+b=$(step agent-mention.yml respond "Fail when Claude did not run" if)
+[[ "$a" == "$want" && "$b" == "$want" ]] && pass "$case" || fail "$case" "scripts if: '$a'; fail if: '$b'"
+
 reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api ATTEMPT=junk
 runstep agent-mention.yml respond "Fail when Claude did not run"
 case="mention: an attempt that is not a number is taken as the last"
@@ -318,7 +333,6 @@ p=$(step agent-mention.yml respond "Fail when Claude did not run" env)
    "$p" == *"github.event.pull_request.number || inputs.number }}"* ]] \
   && pass "$case" || fail "$case" "$p"
 
-# mention-retry.sh: the retry reads the request again and asks who made it.
 retry() {
   export GH_TOKEN=x REPO=o/r NUMBER=9 ATTEMPT=2 GITHUB_API_URL=https://api.github.com
   bash "$RUNNER_DIR/templates/agent-runner/mention-retry.sh" > "$T/retry.out" 2> "$T/retry.err"; code=$?
@@ -358,7 +372,6 @@ reset; export REQUEST=https://api.github.com/repos/o/r/pulls/9/reviews/7 PERMISS
 case="retry: a review is read again by its API URL"
 [[ $code -eq 0 ]] && grep -qx 'url=https://example.invalid/o/r/pull/9#pullrequestreview-7' "$T/retry.out" && pass "$case" || fail "$case" "$(cat "$T/retry.out" "$T/retry.err")"
 
-# The stale check's request (staged-copies.sh) is an @claude comment made with the owner's token.
 stale=$(grep -m1 '^@claude Merge' "$RUNNER_DIR/templates/agent-runner/staged-copies.sh")
 reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:01:36Z REQUEST_API=$api
 runstep agent-mention.yml respond "Fail when Claude did not run"; first=$code
@@ -470,7 +483,7 @@ want="'PR': \"\${{ github.event.pull_request.number || '' }}\""
 
 case="mention: the failure step runs only when Claude did not run"
 f=$(step agent-mention.yml respond "Fail when Claude did not run" if)
-[[ "$f" == "always() && steps.ran.outputs.cause != 'ran'" ]] && pass "$case" || fail "$case" "$f"
+[[ "$f" == "always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'" ]] && pass "$case" || fail "$case" "$f"
 
 # The failure step runs mention-not-run.sh, read from the default branch after Claude runs: a
 # behind pull request's branch, the case it answers, may predate the script (Kit #166), and the
@@ -511,7 +524,6 @@ PY
 )
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
 
-# The Kit's own agent-mention.yml (staged until its merge installs it) retries as the template does.
 case="kit: its own agent-mention.yml retries as the template's does, and its scripts are the template's"
 own="$RUNNER_DIR/../../.github/staged-workflows/agent-mention.yml"
 [[ -f "$own" ]] || own="$RUNNER_DIR/../../.github/workflows/agent-mention.yml"
@@ -526,13 +538,14 @@ def parts(w):
     j = w["jobs"]["respond"]; s = {x.get("id") or x.get("name"): x for x in j["steps"]}
     return [w["run-name"], w[True]["workflow_dispatch"], j["if"], j["concurrency"], s.get("retry"),
             s["claude"]["with"].get("prompt"), s.get("Fail when Claude did not run"),
-            s.get("The runner's scripts after the agent"), s["start"]["run"]]
+            s.get("The runner's scripts after the agent"), s["start"]["run"],
+            s["claude"].get("continue-on-error"), s.get("Fail when claude-code-action failed after Claude ran")]
 a, b = parts(t), parts(k)
 print(" ".join(str(x == y) for x, y in zip(a, b)))
 PY
 )
 k="$RUNNER_DIR/../../.github/agent-runner"
-[[ "$same" == "True True True True True True True True True" ]] &&
+[[ "$same" == "True True True True True True True True True True True" ]] &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/mention-not-run.sh" "$k/mention-not-run.sh" &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/mention-retry.sh" "$k/mention-retry.sh" &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/update-wait-mention.sh" "$k/update-wait-mention.sh" \

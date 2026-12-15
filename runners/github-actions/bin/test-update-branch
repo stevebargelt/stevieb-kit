@@ -15,8 +15,6 @@
 #     own words; when main moves on in between, the update merges the commit the refresh ran
 #     against; a refresh naming a commit not on main is left out; without
 #     .github/agent-runner/refresh-generated the update is plain;
-#   - mention: a dispatched update or conflict agent first waits, bounded and outside the lock, for
-#     an agent-mention run on the same pull request that is queued or running (Kit #138);
 #   - the wiring: the conflict agent never runs for an update, the update job takes the pull
 #     request's lock, the refresh job holds no secret, comments go out with the built-in token, and
 #     the Kit's generated-merge.py is the template's.
@@ -24,8 +22,7 @@
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
 # Nothing leaves this machine. The stand-in `gh` answers `pr list` with $PR_LIST and `pr view`
-# with $PR_STATE (and $PR_BRANCH for its branch), agent-mention's runs with one open for #9 for the
-# first $RUNS_OPEN_CALLS reads (one for #90 with RUNS_OTHER; fails with RUNS_EXIT), keeps the last comment's body in $T/gh.log.comment, fails `pr update-branch` when UPDATE_EXIT is set, and logs every call, with the
+# with $PR_STATE ($PR_BRANCH), agent-mention's runs (RUNS_OPEN_CALLS, RUNS_OTHER, RUNS_EXIT), keeps the last comment's body in $T/gh.log.comment, fails `pr update-branch` when UPDATE_EXIT is set, and logs every call, with the
 # token it was given, to $T/gh.log.
 # Run by test-install-dry-run, which CI runs, after the golden files are checked.
 
@@ -391,7 +388,6 @@ case="wiring: the update posts its comments with the built-in token, whose comme
 case="wiring: the update runs no agent"
 [[ "$(wf jobs update steps)" != *claude-code-action* ]] && pass "$case" || fail "$case" "$(wf jobs update steps)"
 
-# --- mention: a queued or running @claude goes first (Kit #138) ---------------------------
 waitstep() { export PR=9 WAIT_SECONDS="${WAIT_SECONDS:-60}" POLL_SECONDS=0; runstep mention "Wait for a queued or running @claude"; }
 
 reset; export RUNS_OPEN_CALLS=2; waitstep

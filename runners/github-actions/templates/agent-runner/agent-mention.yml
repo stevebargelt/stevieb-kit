@@ -1,12 +1,9 @@
 name: Agent mention
-# agent-update-branch's update-wait-mention.sh finds the runs for a pull request by this name.
 run-name: "@claude on #${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}"
 
 # A comment containing @claude on an issue or pull request, or in a pull request
 # review, starts Claude Code on it. On a pull request it pushes to that branch.
-# Only users with write access can start it. A request dropped because its pull request's branch
-# was pushed to after it is run again on the new head by a dispatch mention-not-run.sh starts
-# (number, request, attempt, since), which mention-retry.sh reads and checks again (Kit #138).
+# Only users with write access can start it.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   issue_comment:
@@ -68,7 +65,6 @@ jobs:
           echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
           echo "stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-      # A retry reads the request again from GitHub and checks who asked, as the first run did.
       - id: retry
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -83,6 +79,7 @@ jobs:
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           CHECKS_TOKEN: ${{ github.token }}
+        continue-on-error: true
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The agent's own pull requests are authored by claude[bot], which the action
@@ -90,7 +87,6 @@ jobs:
           # code. Only users with write access can start a run, and fork PRs stay blocked
           # (allow_fork_prs defaults to false).
           restrict_untrusted_prs: "false"
-          # Empty but for a retry, which runs in agent mode: tag mode would drop it again.
           prompt: ${{ steps.retry.outputs.prompt }}
           plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
           plugins: mattpocock-skills@claude-plugins-official
@@ -107,7 +103,7 @@ jobs:
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
       - name: The runner's scripts after the agent
-        if: always() && steps.ran.outputs.cause != 'ran'
+        if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -124,7 +120,7 @@ jobs:
       # issue_comment, which runs the default branch's copy, so no pull request is named for it:
       # merging its branch would not help, and asking again does.
       - name: Fail when Claude did not run
-        if: always() && steps.ran.outputs.cause != 'ran'
+        if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -141,5 +137,11 @@ jobs:
           ATTEMPT: ${{ inputs.attempt || '1' }}
           STARTED_AT: ${{ steps.start.outputs.stamp }}
         run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+
+      - name: Fail when claude-code-action failed after Claude ran
+        if: always() && steps.claude.outcome == 'failure' && steps.ran.outputs.cause == 'ran'
+        run: |
+          echo "::error title=claude-code-action failed::Claude ran, then claude-code-action failed. Read the run's log."
+          exit 1
 
 @@TRANSCRIPT ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}-mention@@
