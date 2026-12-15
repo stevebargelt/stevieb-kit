@@ -123,7 +123,7 @@ without one, is not an item, whatever labels it kept. Each **pipeline item** get
 An item is **stuck** (high: a nudge moves it; med: it needs a decision) when it is queued and not blocked
 for over 30 min with no agent run (any `Agent…` workflow, working or waiting) on the issue or one of its pull
 requests (an issue built before says `Back in the queue for 40m after a partial PR`, or `after an agent
-run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
+run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for a person, or a session agent with the owner's say-so, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
 runner's agent-promote.yml files when a dev proof fails, so prod stays on its last promoted commit) is stuck
 (med) at once, in any stage before `merged`. A `session` item carries `Held for a session agent: <reason>` (the
 reason from the pull request's body's `Held for a session agent: … A session agent …` line, else what the label
@@ -315,8 +315,9 @@ Top to bottom:
 How much a repository's agent-review holds, and why: the check that the hold rules let what is safe merge itself.
 
 - **What it counts**: the pull requests opened in the last 14 days, and how many of them were held.
-- **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs the owner before
-  merging`), whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
+- **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs a person, or a
+  session agent with the owner's say-so, before merging`, or `## 🙋 Needs the owner before merging`),
+  whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
   request held more than once counts once, by its first hold comment.
 - **Why**: the comment's `Why:` line, grouped into a few kinds: **a staged workflow to read** (the staged-workflow
   policy's reasons, a held path under `.github/staged-workflows/`, or owner steps that are only "Read the staged

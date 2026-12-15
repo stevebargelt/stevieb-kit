@@ -66,6 +66,9 @@ out=$(check --have "$T/label.json")
 if grep -q -- "- label needs-owner is missing" <<<"$out" && grep -q "gh label create needs-owner --repo o/app --color b60205" <<<"$out"; then
   ok "a missing label is drift, with the gh label create that fixes it"
 else fail "a missing label" "$out"; fi
+if grep -qF -- "--description \"Waits on a person, or a session agent with the owner's say-so:" <<<"$out"; then
+  ok "needs-owner is created asking for a person, or a session agent with the owner's say-so"
+else fail "needs-owner's description" "$out"; fi
 jq '.branch.protected = false | del(.branch.protection)' "$F/in-step.json" > "$T/unprotected.json"
 out=$(check --have "$T/unprotected.json")
 if grep -q -- "- main has no branch protection (wanted: it requires check)" <<<"$out" \

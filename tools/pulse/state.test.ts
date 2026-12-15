@@ -76,7 +76,7 @@ describe('the sample pipeline', () => {
     const s = sampleState(new Date(t(10)));
     expect(new Set(s.items.map((i) => i.stage))).toEqual(new Set(['queued', 'building', 'checks', 'ready', 'review', 'merging', 'owner', 'session', 'parked', 'merged']));
     const why = s.items.map((i) => i.stuck?.why ?? '');
-    for (const rule of [/^Queued /, /^Back in the queue for .* after a partial PR$/, /^Green for /, /^Checks red for /, /^Ready for /, /^Labelled agent-working for /, /^Held for the owner/, /^Held for a session agent: /, /^Agent parked it/]) {
+    for (const rule of [/^Queued /, /^Back in the queue for .* after a partial PR$/, /^Green for /, /^Checks red for /, /^Ready for /, /^Labelled agent-working for /, /^Held for a person, or a session agent with the owner's say-so: /,/^Held for a session agent: /, /^Agent parked it/]) {
       expect(why.some((w) => rule.test(w)), String(rule)).toBe(true);
     }
   });

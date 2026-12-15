@@ -9,7 +9,7 @@ if [[ "$HEAD_SHA" != "${REVIEWED_HEAD:-}" ]]; then
   echo "::error title=Not merged::#$PR: $why"
   echo "Merge: #$PR held, $why" >> "$GITHUB_STEP_SUMMARY"
   gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null || true
-  gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself." >/dev/null || true
+  gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $why ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it." >/dev/null || true
   exit 1
 fi
 app=""
