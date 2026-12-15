@@ -96,17 +96,10 @@ if [[ "${1:-}" == plan ]]; then
 fi
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
-# It starts at "🙋 Owner: do this before merging" (or the older "Left undone") and ends at
-# the first blank line after its steps, the next heading, a Closes line, a --- rule, the
-# generated-by footer or "Checks after merge" (older bodies: "Check by hand").
-# Its steps go, verbatim, into the hold comment.
+new "$w/body-read.md"; printf '%s\n' "$body" > "$w/body-read.md"
 new "$w/owner-steps.md"
-awk 'tolower($0) ~ /^[#* ]*(🙋 *)?(owner: do this before merging|left undone)/ {on=1; sub(/^.*([Mm]erging|[Ll]eft undone)[*: ]*/, ""); print; next}
-     on && seen && /^[[:space:]]*$/ {on=0}
-     on && /[^[:space:]]/ {seen=1}
-     on && (/^#/ || /^---/ || /Generated with/ || /claude\.ai\/code/ || tolower($0) ~ /check by hand|checks? after merge|^(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]/) {on=0} on' <<<"$body" \
-  | found -viE '^[^[:alnum:]_]*(nothing|none)([^[:alnum:]_]|$)' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > "$w/owner-steps.md" \
-  || { echo "its owner steps could not be read"; exit 0; }
+owner=$(python3 "$here/holds.py" owner-steps --body "$w/body-read.md" --out "$w/owner-steps.md") \
+  || { : > "$w/owner-steps.md"; owner="unread"; }
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
@@ -128,13 +121,13 @@ new "$w/rule.txt"; sed -n 1p <<<"$decided" > "$w/rule.txt"
 automerge_hold=$(sed -n 2p <<<"$decided")
 new "$w/rule-hold.txt"; printf '%s\n' "$automerge_hold" > "$w/rule-hold.txt"
 [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
-# A staged workflow's own step ("Read the staged workflow in the diff, then merge.") is no
-# owner step: the staged-workflow policy below reads the workflow in the owner's place. Only a
-# line that is that step alone (a list marker, the sentence) is dropped, never one that adds to it.
-new "$w/other-steps.md"
-found -viE '^[[:space:]]*([0-9]+[.)]|[-*])?[[:space:]]*read the staged workflow in the diff, then merge\.?[[:space:]]*$' "$w/owner-steps.md" > "$w/other-steps.md" \
-  || { echo "its owner steps could not be read"; exit 0; }
-! grep -qE '[[:alnum:]_]' "$w/other-steps.md" || { echo "the pull request has steps for the owner"; exit 0; }
+case "$owner" in
+  nothing) ;;
+  many) echo "its body has more than one \"🙋 Owner: do this before merging\" section"; exit 0 ;;
+  missing) echo "its body has no \"🙋 Owner: do this before merging\" section"; exit 0 ;;
+  steps) echo "the pull request has steps for the owner"; exit 0 ;;
+  *) echo "its owner steps could not be read"; exit 0 ;;
+esac
 ! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
 # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
 # a large pull request's iOS or held files past that would get through.
