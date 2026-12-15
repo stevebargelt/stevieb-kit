@@ -210,8 +210,8 @@ function stuckOf(item, ctx, now2) {
     return { sev: "high", why: `Labelled agent-working for ${dur(age)}, but no agent run is working on it`, fix: `gh issue view ${issue} --repo ${repo} --web` };
   }
   if (item.stage === "owner") {
-    const held = /Held for the owner: (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? "");
-    return { sev: "med", why: held ? `Held for the owner: ${held[1]}` : "Held for the owner", fix: `gh pr view ${pr} --repo ${repo} --web` };
+    const held = /Held for (the owner|a person, or a session agent with the owner's say-so): (.+?)\.(?: Read it|\s*$)/m.exec(ctx.prBody ?? "");
+    return { sev: "med", why: held ? `Held for ${held[1]}: ${held[2]}` : "Held for a person, or a session agent with the owner's say-so", fix: `gh pr view ${pr} --repo ${repo} --web` };
   }
   if (item.stage === "session") {
     const held = /Held for a session agent: (.+?)\.(?: A session agent|\s*$)/m.exec(ctx.prBody ?? "");
@@ -374,7 +374,8 @@ var HistoryFile = class {
 
 // holds.ts
 var HOLDS_DAYS = 14;
-var HOLD_HEADING = "## \u{1F64B} Needs the owner before merging";
+var HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person, or a session agent with the owner's say-so,) before merging\s*$/;
+var isHoldComment = (body) => HOLD_HEADING_LINE.test(body.split("\n", 1)[0]);
 var KIND_LABEL = {
   "staged-workflow": "a staged workflow to read",
   "held-path": "a held path",
@@ -417,7 +418,7 @@ function holdsOf(pulls, comments, now2) {
   const opened = pulls.filter((p) => Date.parse(p.created_at) >= since);
   const firstHold = /* @__PURE__ */ new Map();
   for (const c of comments) {
-    if (!c.body.startsWith(HOLD_HEADING)) continue;
+    if (!isHoldComment(c.body)) continue;
     const had = firstHold.get(c.number);
     if (!had || Date.parse(c.created_at) < Date.parse(had.created_at)) firstHold.set(c.number, c);
   }
@@ -1724,7 +1725,7 @@ function sampleItems(now2, runs) {
       events,
       stuck: null
     };
-    const prBody = !o.held ? null : stage === "session" ? `Held for a session agent: ${o.held}. A session agent applies the .claude/ steps, then merges it.` : `Held for the owner: ${o.held}. Read it, then merge it yourself.`;
+    const prBody = !o.held ? null : stage === "session" ? `Held for a session agent: ${o.held}. A session agent applies the .claude/ steps, then merges it.` : `Held for a person, or a session agent with the owner's say-so: ${o.held}. Read it, then merge it.`;
     const back = stage === "queued" && partOf.length ? "partial" : null;
     item.stuck = stuckOf(item, { rollupAt: checks === "red" || checks === "green" ? since : null, prBody, runs: live, back, frozen: false }, now2);
     return item;
@@ -2037,7 +2038,7 @@ function renderDrawer(id, d, nowMs) {
   if (!d) return `${close}<h3>Not in the current reading</h3><p class="dim">${esc(id)} is not in what pulse read last: it may have finished or left the window.</p>`;
   const waitsOnSession = (i) => i.stage === "session" && !!i.stuck?.why.startsWith("Held for a session agent");
   const trail = (it) => {
-    const held = it.stuck && it.stage === "owner" ? it.stuck.why.replace(/^Held for the owner:?\s*/, "") : "";
+    const held = it.stuck && it.stage === "owner" ? it.stuck.why.replace(/^Held for (the owner|a person, or a session agent with the owner's say-so):?\s*/, "") : "";
     const labels = [
       "Labelled <code>ready-for-agent</code>",
       "Agent run builds it",

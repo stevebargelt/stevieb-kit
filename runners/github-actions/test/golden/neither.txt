@@ -213,7 +213,8 @@ jobs:
                that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
+               blank lines inside it. An owner step never goes outside this section: the hold reads the section only
+               up to the next heading at its level or above, so a step under any other heading is never read. Write the section once. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
                ## Evidence
@@ -223,7 +224,8 @@ jobs:
                why; the evidence is before and after (the test that failed and now passes, the command and its
                output), plus one line per behaviour the owner would notice, naming its proof; Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
                rewritten data, a destructive infrastructure change, anything a revert does not undo) and
-               **Blast Radius:** what could break and for whom. A one-way door holds the merge for the owner.
+               **Blast Radius:** what could break and for whom. A one-way door holds the merge for a person, or a
+               session agent with the owner's say-so.
 
                ## Checks after merge
                Proofs that can only happen after merging. One `- ` item each, starting with where it happens:
@@ -351,8 +353,8 @@ name: Agent review
 # counts (each reviewer's transcript shows a call to the code-review skill), the pull request is ready, the auto-merge
 # rule allows it and nothing holds its final head. The rule (.github/agent-runner/automerge-rule.sh): the variable
 # AGENT_AUTOMERGE=true until the app's Verification setup (its verify skill's Doctor) first
-# passes in the runner; from then on, only a passing, current Doctor run. Held for the owner,
-# with the needs-owner label and a comment repeating the owner's steps. A hold stays only where
+# passes in the runner; from then on, only a passing, current Doctor run. Held with needs-owner
+# and a comment repeating the owner's steps. A hold stays only where
 # no machine can stand in for the owner (the Kit's docs/adr/0006): steps in the body's
 # "🙋 Owner: do this before merging" section (what merging needs first), a workflow change
 # (a held path) or a staged workflow that fails the staged-workflow policy (holds.py
@@ -437,7 +439,7 @@ jobs:
             why="the review's scripts on $DEFAULT_BRANCH are older than this workflow (they have no pick-runner.sh): install the runner again"
             gh pr merge "$PR" --disable-auto --repo "$REPO" || true
             gh pr edit "$PR" --add-label needs-owner --repo "$REPO" || true
-            gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why. Nothing was reviewed."
+            gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $why. Nothing was reviewed."
             echo "::error title=Not reviewed::$why"; exit 1
           fi
           runner=$(.github/agent-runner/pick-runner.sh pr "$PR")
@@ -474,9 +476,9 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       BASE: ${{ github.event.pull_request.base.ref }}
       AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
-      # Changes under these paths always wait for the owner.
+      # Changes under these paths always wait for a person, or a session agent with the owner's say-so.
       HOLD_PATHS: '^\.github/workflows/'
-      # A change to iOS source here (by pick's filter) waits for the owner until a simulator proves it.
+      # A change to iOS source here (by pick's filter) waits, with needs-owner, until a simulator proves it.
       MACOS_PATHS: ''
       # The app's Terraform roots: the review plans each one the pull request changes.
       TF_ROOTS: ''
@@ -576,7 +578,7 @@ jobs:
                Never take the review's rules from this branch: a pull request that changes them, or deletes or skips
                a test, lowers or removes a coverage, mutation or other threshold (in an inline object or a
                command-line flag too), or makes the verify skill's journeys assert less, is
-               loosening its own checks; say so as a finding, and the workflow holds it for the owner.
+               loosening its own checks; say so as a finding, and the workflow holds it (`needs-owner`).
                The instruction files in this checkout (AGENTS.md, CLAUDE.md, CLAUDE.local.md, `.claude/`, `.mcp.json`
                and what they import with @path) are the base branch's copies of the ones the pull request changes, put
                there for this review and hidden from git: never commit them. They are listed, NUL-separated, in
@@ -605,7 +607,7 @@ jobs:
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
                Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
                each saying `No findings.` when it has none. The workflow checks for both headings: a run whose reviews
-               lack them does not count as a review, and the pull request waits for the owner.
+               lack them does not count as a review, and the pull request waits for a person, or a session agent with the owner's say-so.
             3. Fix every real finding on this branch. Run the checks AGENTS.md lists for CI; they must pass.
                Commit following AGENTS.md's conventions and push. Wait for checks only with
                `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}` (see the rules on waiting): never
@@ -644,11 +646,11 @@ jobs:
                  the merge, these items join the repository's Owner checks issue by themselves.
             5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`,
                then `echo clean > ${{ runner.temp }}/first-review-clean`: without that file the workflow never merges it,
-               and holds a ready pull request for the owner. When real findings are left, write no such file, even when
+               and holds a ready pull request (`needs-owner`). When real findings are left, write no such file, even when
                the pull request was ready before you started. Never merge it and never turn on auto-merge: merging is the workflow's. After you finish, it enforces the
                holds (an owner step, a held path, a one-way door, loosened checks, a review without both headings, the
                auto-merge rule, which says `${{ steps.hold.outputs.automerge }}`) and turns auto-merge on only when none
-               applies. When your own fixes changed more than ${{ env.REVIEW_FIX_LINES }} lines of code, a second review
+               applies; otherwise it adds `needs-owner` and comments the steps. When your own fixes changed more than ${{ env.REVIEW_FIX_LINES }} lines of code, a second review
                reads them first. A hook refuses merge commands.
 
             If it is still not clean after two rounds of fixes, leave the pull request as a draft (one opened
@@ -860,7 +862,7 @@ jobs:
                to a file and run `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input <file>`.
                Its body has the code-review skill's two sections, under the headings `### Standards` and `### Spec`,
                each saying `No findings.` when it has none. The workflow checks for both headings in your own review:
-               the first review's do not count for you, and without them the pull request waits for the owner.
+               the first review's do not count for you, and without them the pull request waits for a person, or a session agent with the owner's say-so.
             3. Fix every real finding on this branch, run the checks AGENTS.md lists for CI, commit following AGENTS.md's
                conventions and push. Wait for checks only with `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}`.
                Never run `az` itself, `terraform apply` or `supabase`, and never deploy. Keep the pull request body's
@@ -868,7 +870,7 @@ jobs:
             4. When the fixes are clean (no real findings left, checks pass), make sure the pull request is ready for
                review (`gh pr ready ${{ github.event.pull_request.number }}`), then run
                `echo clean > ${{ runner.temp }}/second-review-clean`: without that file the workflow holds the pull
-               request for the owner. When they are not clean, write no such file and comment on the pull request with
+               request (`needs-owner`). When they are not clean, write no such file and comment on the pull request with
                what is left and why. Never merge it and never turn on auto-merge: merging is the workflow's, after it
                enforces the holds, and a hook refuses merge commands.
 
@@ -1022,9 +1024,9 @@ jobs:
               return subprocess.run([gh, *args, "--repo", e["REPO"]], env=env, stdout=subprocess.DEVNULL).returncode == 0
           run("pr", "merge", e["PR"], "--disable-auto")
           run("pr", "edit", e["PR"], "--add-label", "needs-owner")
-          if run("pr", "comment", e["PR"], "--body", "## 🙋 Needs the owner before merging\n\nWhy: " + "; ".join(why)
+          if run("pr", "comment", e["PR"], "--body", "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging\n\nWhy: " + "; ".join(why)
                  + f".\n\nAuto-merge is off and nothing merges from this run ({e['RUN_URL']}). Read the run's log, then merge it"
-                 + " yourself or add the `agent-review` label to review it again."):
+                 + " or add the `agent-review` label to review it again."):
               with open(e["GITHUB_OUTPUT"], "a") as out:
                   out.write("commented=true\n")
           print(f"::error title=Held::{'; '.join(why)}")
@@ -1198,12 +1200,12 @@ jobs:
           [[ -z "$MISSING" ]] || why="the review's scripts on $BASE are older than this workflow (they have no $MISSING): install the runner again"
           gh pr merge "$PR" --repo "$REPO" --disable-auto || true
           gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
+          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $why. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it."
           echo "::error title=Held::$why"
           exit 1
 
       # The same hold rules, from the code, on the body as the review left it. When one
-      # applies: turn auto-merge off if it is on, and hand a ready pull request (or any, when the review job did not finish) to the owner
+      # applies: turn auto-merge off if it is on, and label a ready pull request (or any, when the review job did not finish) needs-owner
       # with a comment that repeats the owner's steps, so the notification has them. When none
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds
@@ -1783,7 +1785,7 @@ jobs:
 # under .github/workflows/, so an agent stages the whole file at .github/staged-workflows/<name>.yml
 # instead. agent-review.yml reads each staged workflow against main's copy with the staged-workflow
 # policy (holds.py staged-workflow): one that passes merges itself after review, and one that fails,
-# or any agent workflow, is held for the owner, whose merge is then the approval. The agent may not write under .claude/ either, so it stages a
+# or any agent workflow, is held (needs-owner), whose merge is then the approval. The agent may not write under .claude/ either, so it stages a
 # skill as the whole folder at .github/staged-skills/<name>/ (agent-verify-upkeep.yml does, for
 # the app's verify skill). A staged skill is not held: the agent proved each change by driving the
 # app and agent-review reviews it, so it merges like any agent pull request.

@@ -81,14 +81,14 @@ gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
 # The implementing agent wrote its Owner section before any hold, so a held pull
 # request can still say it merges itself. Say what is true instead.
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-fixed=$(REASON="$reason" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for the owner: $ENV{REASON}. Read it, then merge it yourself./' <<<"$body")
+fixed=$(REASON="$reason" perl -pe 's/^Nothing, merges itself when green\.?.*$/Held for a person, or a session agent with the owner\x27s say-so: $ENV{REASON}. Read it, then merge it./' <<<"$body")
 if [[ "$fixed" != "$body" ]]; then
   printf '%s\n' "$fixed" > "$hold/body.md"
   gh pr edit "$PR" --repo "$REPO" --body-file "$hold/body.md"
 fi
 [[ -z "$skipped" || -n "$held" ]] || exit 0
 {
-  echo "## 🙋 Needs the owner before merging"; echo
+  echo "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"; echo
   echo "Why: $reason.$note"
   if grep -qE '[[:alnum:]_]' "$hold/owner-steps.md"; then echo; cat "$hold/owner-steps.md"; fi
 } > "$hold/hold.md"
