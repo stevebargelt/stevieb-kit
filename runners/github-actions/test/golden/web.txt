@@ -242,7 +242,7 @@ jobs:
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
                blank lines inside it. An owner step never goes outside this section: the hold reads the section only
-               up to the next heading, so a step under any other heading is never read. Write the section once. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
+               up to the next heading at its level or above, so a step under any other heading is never read. Write the section once. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
                ## Evidence
@@ -1249,9 +1249,9 @@ jobs:
               return subprocess.run([gh, *args, "--repo", e["REPO"]], env=env, stdout=subprocess.DEVNULL).returncode == 0
           run("pr", "merge", e["PR"], "--disable-auto")
           run("pr", "edit", e["PR"], "--add-label", "needs-owner")
-          if run("pr", "comment", e["PR"], "--body", "## 🙋 Needs the owner before merging\n\nWhy: " + "; ".join(why)
+          if run("pr", "comment", e["PR"], "--body", "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging\n\nWhy: " + "; ".join(why)
                  + f".\n\nAuto-merge is off and nothing merges from this run ({e['RUN_URL']}). Read the run's log, then merge it"
-                 + " yourself or add the `agent-review` label to review it again."):
+                 + " or add the `agent-review` label to review it again."):
               with open(e["GITHUB_OUTPUT"], "a") as out:
                   out.write("commented=true\n")
           print(f"::error title=Held::{'; '.join(why)}")
@@ -1367,7 +1367,7 @@ jobs:
         run: |
           gh pr merge "$PR" --repo "$REPO" --disable-auto || true
           gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
+          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it."
           echo "::error title=Held::The merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so its holds could not run"
           exit 1
 

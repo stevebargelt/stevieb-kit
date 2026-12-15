@@ -652,6 +652,14 @@ def fence_close(line, mark):
     return len(l) >= len(mark) and set(l) == {mark[0]}
 
 
+CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
+
+
+def comment_opens(line):
+    line = CODE_SPAN.sub("", line)
+    return "<!--" in line and "-->" not in line.split("<!--")[-1]
+
+
 def fence_open(line):
     m = FENCE_OPEN.match(line)
     return m if m and not (m.group(2)[0] == "`" and "`" in m.group(3)) else None
@@ -671,8 +679,8 @@ def owner_sections(body):
                     mark = ""
                 elif not mark and (m := fence_open(line)):
                     mark = m.group(2)
-                elif not mark and "<!--" in line:
-                    comment = "-->" not in line.split("<!--")[-1]
+                elif not mark and comment_opens(line):
+                    comment = True
                 elif not mark and FOOTER.match(line):
                     continue
                 sections[-1].append(line)
@@ -687,8 +695,8 @@ def owner_sections(body):
         if m := fence_open(line):
             mark = m.group(2)
             continue
-        if "<!--" in line:
-            comment = "-->" not in line.split("<!--")[-1]
+        if comment_opens(line):
+            comment = True
             continue
         if OWNER_HEADING.match(line):
             h = HEADING.match(line)

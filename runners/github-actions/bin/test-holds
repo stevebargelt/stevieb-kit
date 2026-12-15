@@ -825,7 +825,7 @@ grep -qF 'rotate the API key before merging' "$T/rt/hold/owner-steps.md" && ok |
 kind_case "an Owner section last in the body, before the generated-by footer" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'
 kind_case "the section ends at the next heading at its level, not at a deeper one" nothing $'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary\n### Also\n1. Not an owner step.\n'
 CASE="the build agent's prompt says an owner step never goes outside the Owner section, which the hold does not read"
-tr -s ' \n' ' ' < "$TPL/agent.yml" | grep -qF 'An owner step never goes outside this section: the hold reads the section only up to the next heading, so a step under any other heading is never read. Write the section once.' \
+tr -s ' \n' ' ' < "$TPL/agent.yml" | grep -qF 'An owner step never goes outside this section: the hold reads the section only up to the next heading at its level or above, so a step under any other heading is never read. Write the section once.' \
   && ok || no "agent.yml's prompt has no such line"
 
 second() { kind_case "$1" many "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n%s\n\n%s\n2. Rotate the API key.\n\n## Merge Danger\n\n**Door:** two-way\n' "$2" "$3")"
@@ -836,6 +836,7 @@ second "the nothing line, then a Left undone section" 'Nothing, merges itself wh
 second "a .claude/ diff step, then a second Owner section" "$skill" '## 🙋 Owner: do this before merging'
 kind_case "an Owner section inside an HTML comment is no section" steps $'Closes #1\n\n<!--\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n-->\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n\n## Merge Danger\n'
 kind_case "an Owner section inside a one-line HTML comment is no section" steps $'Closes #1\n\n<!-- ## 🙋 Owner: do this before merging -->\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
+kind_case "a <!-- in inline code opens no HTML comment" many $'Closes #1\n\nUse `<!--` here.\n\n## 🙋 Owner: do this before merging\n1. Rotate the key.\n\n## Notes -->\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n'
 kind_case "a line holding \`\`\`x\`\`\` opens no fence" steps $'Closes #1\n\n```x```\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
 kind_case "an Owner heading inside a fence is no heading" steps $'Closes #1\n\n```\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n```\n\n## 🙋 Owner: do this before merging\n2. Rotate the API key.\n'
 section_case "a heading inside an HTML comment in the Owner section does not end it" steps $'1. Set the FOO secret.\n<!--\n## Merge Danger\n-->\n2. Rotate the API key.'

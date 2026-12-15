@@ -53,7 +53,6 @@ found() { grep "$@" || (( $? == 1 )); }
 tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
-# holds.py owner-steps reads it, writes it whole for the hold comment, and says what it asks.
 new "$w/body-read.md"; printf '%s\n' "$body" > "$w/body-read.md"
 new "$w/owner-steps.md"
 owner=$(python3 "$here/holds.py" owner-steps --body "$w/body-read.md" --out "$w/owner-steps.md") \

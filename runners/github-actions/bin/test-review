@@ -352,7 +352,7 @@ rc=0; env_run hold-out "$T/planted:$PATH_BEFORE" "$T/env-hold.py" BASH_ENV="$T/p
 cfg=$(cat "$T/gh-config" 2>/dev/null || true)
 (( rc == 1 )) && ! grep -q PLANTED-GH "$T/calls" && [[ ! -e "$T/bash-env-ran" ]] && [[ -d "$cfg" && "$cfg" != "$H/.config/gh" ]] \
   && grep -q 'system gh pr merge 7 --disable-auto --repo o/r' "$T/calls" && grep -q 'system gh pr edit 7 --add-label needs-owner --repo o/r' "$T/calls" \
-  && grep -q "system gh pr comment 7 --body ## 🙋 Needs the owner before merging" "$T/calls" \
+  && grep -q "system gh pr comment 7 --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/calls" \
   && grep -qF "Why: the first reviewer changed the job's environment, which every later step runs with: BASH_ENV" "$T/calls" \
   && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" 2>/dev/null)"
 
@@ -550,7 +550,7 @@ mstep "Hold when the merge job could not get ready" && rc=0 || rc=$?
   && [[ "$(jq -r '[.merge.steps[] | (.id // "")] | index("enforce") - index("scripts")' <<<"$jobs")" == 2 ]] \
   && grep -q '^gh pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
   && grep -q '^gh pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
-  && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs the owner before merging" "$T/gh.log" \
+  && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/gh.log" \
   && grep -q "could not check out the pull request, set up Terraform or read the review's scripts from main" "$T/gh.log" \
   && ! grep -q -- '--auto --squash' "$T/gh.log" \
   && ok || no "if: $ready_if; rc: $rc; $(cat "$T/gh.log")"

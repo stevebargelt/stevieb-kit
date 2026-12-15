@@ -315,8 +315,8 @@ Top to bottom:
 How much a repository's agent-review holds, and why: the check that the hold rules let what is safe merge itself.
 
 - **What it counts**: the pull requests opened in the last 14 days, and how many of them were held.
-- **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs <who> before
-  merging`, where `<who>` was "the owner" and is now "a person, or a session agent with the owner's say-so,"),
+- **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs a person, or a
+  session agent with the owner's say-so, before merging`, or `## 🙋 Needs the owner before merging`),
   whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
   request held more than once counts once, by its first hold comment.
 - **Why**: the comment's `Why:` line, grouped into a few kinds: **a staged workflow to read** (the staged-workflow
