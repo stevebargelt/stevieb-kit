@@ -815,7 +815,7 @@ a=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged API_FAILS_PATH=.git
 b=$(run_hold .github/staged-workflows/gone.yml HEAD_REF=staged)
 [[ "$a" == "its staged workflows could not be read, so the policy could not decide" && -z "$b" ]] && ok || no "500: '$a'; deleted: '$b'"
 
-CASE="review-hold.sh holds when GitHub cannot serve the diff, never reading it from a checkout a reviewer rewrote"
+CASE="review-hold.sh reads a diff too large for gh pr diff from the compare API, and holds when GitHub serves neither, never reading it from a checkout a reviewer rewrote"
 # The checkout's origin points at the rewritten repository, whose feat adds nothing: a git diff would be empty.
 cp "$FIX/migration-drop-column.diff" "$T/gh/diff"
 git -C "$H" remote set-url origin "$HE"

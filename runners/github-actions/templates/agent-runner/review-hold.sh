@@ -53,7 +53,7 @@ found() { grep "$@" || (( $? == 1 )); }
 tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
 # Terraform: plan each root the pull request changes and read the plan JSON, not the
 # author's description of it. A root that cannot plan holds. The providers and the plan
-# file stay in the hold folder, out of the checkout the reviewer commits from (a plan file
+# file stay in the runner's temp folder (the plan job uploads only the JSON), out of the checkout the reviewer commits from (a plan file
 # can hold secrets), and a lock file init wrote is removed again.
 # A root is planned when the pull request changes Terraform in it; every root is planned
 # when it changes a module (under modules/), which any root may use.

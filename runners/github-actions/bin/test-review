@@ -559,7 +559,6 @@ for how in "REVIEW_RESULT=failure" "REVIEW_RESULT=cancelled" "ENV_FIRST=false" "
     && ! grep -qx 'merge=true' "$T/merge.out" && ok || no "$(cat "$T/gh.log" "$T/comment" "$T/merge.log" 2>/dev/null | tail -20)"
 done
 
-
 CASE="a push that lands between the review job and the merge job (by someone who takes no lock) is not merged: it waits for the owner"
 : > "$T/gh.log"; : > "$T/summary"
 mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?

@@ -1339,7 +1339,7 @@ jobs:
           exit 1
 
       # The same hold rules, from the code, on the body as the review left it. When one
-      # applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
+      # applies: turn auto-merge off if it is on, and hand a ready pull request (or any, when the review job did not finish) to the owner
       # with a comment that repeats the owner's steps, so the notification has them. When none
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds
