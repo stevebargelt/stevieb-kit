@@ -672,7 +672,7 @@ jobs:
       # ~/.local/bin) and has sudo, so a reviewer can still replace a program a later step runs or
       # change gh's config (~/.config/gh), and a process it leaves running can write files after
       # the check. That is why the holds and the merge run in the merge job, on another runner
-      # that never ran a reviewer; here the check only decides whether that job runs.
+      # that never ran a reviewer, which holds the pull request when either check is not true.
       - id: env-before
         name: Keep the environment before the review
         shell: /usr/bin/python3 -I {0}
@@ -1172,7 +1172,7 @@ jobs:
       # a comment says why. Python by its full path with -I, and gh by the PATH from before the
       # review, without the variables that change what a shell or gh runs; PR, REPO and the token
       # come from this step's own env. (A variable that loads code into any program can still stop
-      # the comment; the merge job, whose `if:` reads both checks, does not run either way.)
+      # the comment; the merge job, which reads both checks, holds it and comments either way.)
       - id: held
         name: Hold when a reviewer changed the environment or the scripts could not be read again
         if: >-
@@ -1222,7 +1222,7 @@ jobs:
           sys.exit(1)
 
       # The hold above did not get its comment onto the pull request (gh failed, or the step could
-      # not start): nothing merges, since the merge job's `if:` reads the same checks, and the
+      # not start): nothing merges, since the merge job reads the same checks, and the
       # run says so in its annotations and summary, where the owner looks when a run fails.
       - name: Say a held pull request got no comment
         if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'
@@ -1330,11 +1330,63 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-  merge:
+  plan:
     needs: review
+    if: ${{ !cancelled() && needs.review.outputs.cause == 'ran' && '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.head.outputs.sha }}
+      plans: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+      TF_ROOTS: ''
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          persist-credentials: false
+
+      - id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - id: plan-scripts
+        name: Read the review's scripts from the base branch
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
+          bash "$dir/review-rules.sh" "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Plan each Terraform root the pull request changes
+        env:
+          REVIEW_SCRIPTS: ${{ steps.plan-scripts.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-hold.sh" plan
+
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-plans-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plans/*.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  merge:
+    needs: [review, plan]
     if: >-
-      !cancelled() && needs.review.outputs.cause == 'ran' && needs.review.outputs.env-first == 'true' &&
-      (needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')
+      !cancelled() && needs.review.result != 'skipped' &&
+      (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == 'no-result' || needs.review.outputs.cause == '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -1360,6 +1412,10 @@ jobs:
       FIRST_CLEAN: ${{ needs.review.outputs.first-clean }}
       SECOND_CLEAN: ${{ needs.review.outputs.second-clean }}
       REVIEWED_HEAD: ${{ needs.review.outputs.reviewed-head }}
+      REVIEW_RESULT: ${{ needs.review.result }}
+      ENV_FIRST: ${{ needs.review.outputs.env-first }}
+      ENV_SECOND: ${{ needs.review.outputs.env-second }}
+      PLANNED_HEAD: ${{ needs.plan.outputs.head }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -1367,11 +1423,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Terraform for the plan
-        if: env.TF_ROOTS != ''
-        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.result == 'success' && needs.plan.outputs.plans != ''
+        continue-on-error: true
         with:
-          terraform_wrapper: false
+          artifact-ids: ${{ needs.plan.outputs.plans }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/plan-job
 
       - id: scripts
         name: Read the review's scripts from the base branch
@@ -1391,7 +1449,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MISSING: ${{ steps.scripts.outputs.missing }}
         run: |
-          why="the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run"
+          why="the merge job could not check out the pull request or read the review's scripts from $BASE, so the holds could not run"
           [[ -z "$MISSING" ]] || why="the review's scripts on $BASE are older than this workflow (they have no $MISSING): install the runner again"
           gh pr merge "$PR" --repo "$REPO" --disable-auto || true
           gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
@@ -1400,13 +1458,14 @@ jobs:
           exit 1
 
       # The same hold rules, from the code, on the body as the review left it. When one
-      # applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
+      # applies: turn auto-merge off if it is on, and hand a ready pull request (or any, when the review job did not finish) to the owner
       # with a comment that repeats the owner's steps, so the notification has them. When none
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds
         id: enforce
         env:
           REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}
+          TF_PLANS: ${{ runner.temp }}/plan-job
         run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
 
       - name: Merge when nothing holds
@@ -1517,6 +1576,27 @@ jobs:
       - id: find
         run: .github/agent-runner/update-find.sh
 
+  mention:
+    needs: find
+    if: github.event_name == 'workflow_dispatch' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.inputs.pr }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
+      - name: Wait for a queued or running @claude
+        run: .github/agent-runner/update-wait-mention.sh
+
   # A behind pull request, in a repository that regenerates files from its sources: merge the
   # default branch in on a runner that holds no secret and no write token, run the repository's
   # .github/agent-runner/refresh-generated (the pull request's code, so nothing here can be
@@ -1584,7 +1664,7 @@ jobs:
   # at once; a patch with anything beyond both sides is left out, so the pull request goes red,
   # and a comment says why.
   update:
-    needs: [find, refresh]
+    needs: [find, refresh, mention]
     if: "!cancelled() && github.event.inputs.update == 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''"
     concurrency:
       group: agent-pr-${{ github.event.inputs.pr }}
@@ -1620,8 +1700,8 @@ jobs:
         run: .github/agent-runner/update-merge.sh
 
   resolve:
-    needs: find
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    needs: [find, mention]
+    if: "!cancelled() && needs.find.result == 'success' && github.event_name == 'workflow_dispatch' && github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''"
     strategy:
       fail-fast: false
       matrix:
@@ -1748,6 +1828,7 @@ jobs:
           if-no-files-found: ignore
 ===== .github/workflows/agent-mention.yml
 name: Agent mention
+run-name: "@claude on #${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}"
 
 # A comment containing @claude on an issue or pull request, or in a pull request
 # review, starts Claude Code on it. On a pull request it pushes to that branch.
@@ -1760,6 +1841,20 @@ on:
     types: [created]
   pull_request_review:
     types: [submitted]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: The pull request the request was made on
+        required: true
+      request:
+        description: The request's API URL (an issue comment, a review comment or a review)
+        required: true
+      attempt:
+        description: This run's try at the request, 2 or 3
+        required: true
+      since:
+        description: When the run that dropped it started this one
+        required: true
 
 permissions:
   contents: write
@@ -1778,13 +1873,14 @@ jobs:
     if: |
       (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude'))
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     # One lock per pull request for every agent run that pushes to it (review, branch update,
     # @claude), at job level so a run that skips never takes a place in the queue.
     concurrency:
-      group: agent-pr-${{ github.event.issue.number || github.event.pull_request.number }}
+      group: agent-pr-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -1816,10 +1912,21 @@ jobs:
           echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
           echo "stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
+      - id: retry
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          REQUEST: ${{ inputs.request }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: bash .github/agent-runner/mention-retry.sh >> "$GITHUB_OUTPUT"
+
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           CHECKS_TOKEN: ${{ github.token }}
+        continue-on-error: true
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The agent's own pull requests are authored by claude[bot], which the action
@@ -1827,6 +1934,8 @@ jobs:
           # code. Only users with write access can start a run, and fork PRs stay blocked
           # (allow_fork_prs defaults to false).
           restrict_untrusted_prs: "false"
+          allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions,github-actions[bot]' || '' }}
+          prompt: ${{ steps.retry.outputs.prompt }}
           plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
           plugins: mattpocock-skills@claude-plugins-official
           # Same model and effort as the owner's interactive sessions; the action defaults to Sonnet.
@@ -1863,7 +1972,7 @@ jobs:
       # checkout failed too.
       - id: after-agent
         name: The runner's scripts after the agent
-        if: always() && steps.ran.outputs.cause != 'ran'
+        if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -1881,22 +1990,30 @@ jobs:
       # issue_comment, which runs the default branch's copy, so no pull request is named for it:
       # merging its branch would not help, and asking again does.
       - name: Fail when Claude did not run
-        if: always() && steps.ran.outputs.cause != 'ran'
+        if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
           AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
           PR: ${{ github.event.pull_request.number || '' }}
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
-          REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
-          TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at }}
+          REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url || steps.retry.outputs.url }}
+          REQUEST_API: ${{ github.event.comment.url || (github.event.review && format('{0}/repos/{1}/pulls/{2}/reviews/{3}', github.api_url, github.repository, github.event.pull_request.number, github.event.review.id)) || inputs.request }}
+          TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at || inputs.since }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
           STARTED_AT: ${{ steps.start.outputs.stamp }}
         run: bash "${AFTER_AGENT:?}/mention-not-run.sh"
+
+      - name: Fail when claude-code-action failed after Claude ran
+        if: always() && steps.claude.outcome == 'failure' && steps.ran.outputs.cause == 'ran'
+        run: |
+          echo "::error title=claude-code-action failed::Claude ran, then claude-code-action failed. Read the run's log."
+          exit 1
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
       # transcript before the result check reads it or it is saved (#159 in the Kit).
@@ -1947,7 +2064,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
-          name: agent-transcript-${{ github.event.issue.number || github.event.pull_request.number }}-mention-${{ github.run_id }}-${{ github.run_attempt }}
+          name: agent-transcript-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}-mention-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore
