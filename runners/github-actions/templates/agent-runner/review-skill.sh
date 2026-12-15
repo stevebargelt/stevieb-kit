@@ -3,9 +3,6 @@
 # nothing when the skill was used or nothing is left to hold.
 #
 #   bash "$REVIEW_SCRIPTS/review-skill.sh"     (review-result.sh runs it, from its own folder)
-#   bash "$here/review-skill.sh" quiet         (review-enforce.sh, in the merge job: the same
-#                                              check, from GitHub's API, with no comment, label
-#                                              or auto-merge change, which review-result.sh made)
 #
 # A review this run posted (claude[bot]'s, since REVIEW_SINCE) has both of the skill's sections,
 # a "Standards" heading and a "Spec" heading. Half the reviews skipped the skill, every one that

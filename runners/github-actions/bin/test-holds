@@ -42,8 +42,6 @@ dec() { printf '%b' "${1//%/\\x}"; }
 git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
   || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 API
-# A stand-in for GitHub's commits API (`gh api repos/o/r/commits/<sha>`), from $GH_ORIGIN the
-# same way: the commit's parents, and each file's additions and deletions against its first parent.
 cat > "$T/api/commit" <<'API'
 [[ -z "${API_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
 sha=${!#}; query=${sha#*\?}; [[ "$query" != "$sha" ]] || query=""; sha=${sha%%\?*}; sha=${sha##*/}
@@ -988,8 +986,6 @@ replay() {
   printf '%s\n' "$files" > "$T/gh/files"; rm -f "$T/rt/skill-used" "$T/rt/skill-skipped" "$T/rt/first-review-clean"
   : > "$T/out"; : > "$T/summary"
   for c in "$@"; do [[ "$(guard "$c")" == 2 ]] || (PATH="$S2:$PATH"; eval "$c") >/dev/null; done
-  # The review job's "words" step: the clean file becomes the merge job's FIRST_CLEAN, and the
-  # head the review ended on its REVIEWED_HEAD.
   local first=""; [[ "$(cat "$T/rt/first-review-clean" 2>/dev/null)" != clean ]] || first=clean
   (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S2:$S:$PATH" M="$M" GH_DIR="$T/gh" HEAD_OID=feedc0de \
     TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
@@ -1049,8 +1045,7 @@ grep -q 'echo clean > ${{ runner.temp }}/first-review-clean' "$REVIEW" \
   && ok || no "the prompt or the hold step is missing the first review's clean file"
 
 # enforce_only <draft> <reviews readable: yes|no>: "Enforce the holds" alone, on an open pull request
-# with no hold and a clean first review; prints its summary line. It checks the code-review skill
-# itself, from GitHub's API: only the draft or reviews it cannot read can stop the merge here.
+# with no hold and a clean first review; prints its summary line.
 enforce_only() {
   rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo "$1" > "$M/draft"; : > "$T/out"; : > "$T/summary"
   [[ "$2" == no ]] || printf '%s\n' "$with_sections" > "$M/reviews.json"

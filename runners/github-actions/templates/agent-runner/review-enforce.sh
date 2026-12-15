@@ -4,9 +4,7 @@
 # with a comment that repeats the owner's steps, so the notification has them. When none applies
 # to a ready pull request whose review counts, it hands its head to the merge step.
 #
-#   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the step "Enforce the holds" (id enforce) in
-#                                              agent-review.yml's merge job; REVIEW_SCRIPTS: the
-#                                              folder that job read from GitHub's API
+#   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the merge job's step "Enforce the holds" (id enforce)
 #
 # Reads CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN, SECOND_CLEAN, REVIEW_START, REVIEW_SINCE, SECOND_START,
 # SECOND_SINCE, REVIEW_RESULT, ENV_FIRST, ENV_SECOND, PR, REPO and what review-hold.sh reads. Outputs

@@ -8,8 +8,7 @@
 #
 # Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS, REVIEW_FIX_LINES,
 # in the merge job TF_PLANS and PLANNED_HEAD, and after the review REVIEW_START, SECOND_START,
-# SECOND_OUTCOME and SECOND_CLEAN (the second review's "clean" word, from the review job). Writes
-# into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
+# SECOND_OUTCOME and SECOND_CLEAN. Writes into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
 # given): owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the rule
 # that decided), rule-hold.txt (that rule's hold, if any) and every file it reads back (the diff,
 # the staged and installed workflows, the plans). A reviewer can write in RUNNER_TEMP, and a file
@@ -17,16 +16,12 @@
 # file is new in that folder, and one that is already there, or is a symlink, holds.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again from GitHub's API into a new folder, so the reviewer cannot change it either. The
-# files it compares (the auto-merge rule, each staged workflow and the installed copy it
-# replaces), the diff (a pull request too large for `gh pr diff` gets the compare API's; a diff
-# GitHub cannot serve holds) and the review's own fixes (holds.py fix-lines --repo) come from
-# GitHub's API too, never from the checkout's git, which the reviewer can change. What it still
-# reads through git: the published called workflows that holds.py compares with the Kit's sources
-# (holds.py --base, main's remote-tracking ref). What it still reads from the checkout: those
-# called workflow sources (a change to one holds anyway, as a change to the review's rules).
-# After the reviews it runs in agent-review.yml's merge job, on a runner no reviewer ran on.
+# pull request cannot change the script that reviews it. After the reviews it runs in the merge
+# job, on a runner no reviewer ran on. The files it compares, the diff and the review's own fixes
+# come from GitHub's API, never from the checkout's git. What it still reads through git: the
+# published called workflows that holds.py compares with the Kit's sources (holds.py --base,
+# main's remote-tracking ref). What it still reads from the checkout: those called workflow
+# sources (a change to one holds anyway, as a change to the review's rules).
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
