@@ -15,6 +15,8 @@
 #     own words; when main moves on in between, the update merges the commit the refresh ran
 #     against; a refresh naming a commit not on main is left out; without
 #     .github/agent-runner/refresh-generated the update is plain;
+#   - mention: a dispatched update or conflict agent first waits, bounded and outside the lock, for
+#     an agent-mention run on the same pull request that is queued or running (Kit #138);
 #   - the wiring: the conflict agent never runs for an update, the update job takes the pull
 #     request's lock, the refresh job holds no secret, comments go out with the built-in token, and
 #     the Kit's generated-merge.py is the template's.
@@ -22,7 +24,8 @@
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
 # Nothing leaves this machine. The stand-in `gh` answers `pr list` with $PR_LIST and `pr view`
-# with $PR_STATE (and $PR_BRANCH for its branch), keeps the last comment's body in $T/gh.log.comment, fails `pr update-branch` when UPDATE_EXIT is set, and logs every call, with the
+# with $PR_STATE (and $PR_BRANCH for its branch), agent-mention's runs with one open for #9 for the
+# first $RUNS_OPEN_CALLS reads (one for #90 with RUNS_OTHER; fails with RUNS_EXIT), keeps the last comment's body in $T/gh.log.comment, fails `pr update-branch` when UPDATE_EXIT is set, and logs every call, with the
 # token it was given, to $T/gh.log.
 # Run by test-install-dry-run, which CI runs, after the golden files are checked.
 
@@ -47,6 +50,13 @@ case "$1 $2" in
       *) echo "${PR_STATE:-OPEN}" ;;
     esac ;;
   "pr update-branch") exit "${UPDATE_EXIT:-0}" ;;
+  "api repos/"*"/actions/workflows/agent-mention.yml/runs"*)
+    [[ -z "${RUNS_EXIT:-}" ]] || exit "$RUNS_EXIT"
+    n=$(cat "$GH_LOG.runs" 2>/dev/null || echo 0); echo $((n + 1)) > "$GH_LOG.runs"
+    runs='[{"status":"completed","display_title":"@claude on #9","html_url":"https://example.invalid/done"}]'
+    (( n < ${RUNS_OPEN_CALLS:-0} )) && runs='[{"status":"queued","display_title":"@claude on #9","html_url":"https://example.invalid/q"}]'
+    [[ -n "${RUNS_OTHER:-}" ]] && runs='[{"status":"in_progress","display_title":"@claude on #90","html_url":"https://example.invalid/o"}]'
+    jq "{workflow_runs: $runs}" -n | jq -r "${*: -1}" ;;
   "pr comment") while [[ $# -gt 0 ]]; do [[ "$1" == --body-file ]] && cp "$2" "$GH_LOG.comment"; shift; done ;;
 esac
 exit 0
@@ -90,7 +100,8 @@ reset() {
   : > "$GH_LOG"; : > "$T/out.log"; : > "$T/output"; : > "$T/summary"
   export RUNNER_TEMP="$T" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary"
   export REPO=o/r DEFAULT_BRANCH=main GH_TOKEN=builtin COMMENT_TOKEN=builtin GITHUB_SERVER_URL=https://github.com MACOS_RUNNER="" MACOS_PATHS="" ONE="" PR="" RUN_URL=https://example.invalid/run
-  unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH BETWEEN
+  unset PR_LIST PR_STATE UPDATE_EXIT PR_BRANCH BETWEEN RUNS_EXIT RUNS_OPEN_CALLS RUNS_OTHER WAIT_SECONDS POLL_SECONDS
+  rm -f "$GH_LOG.runs"
   # The scripts the steps call: in the checkout for find and update, which check out the default
   # branch's .github/agent-runner, in $RUNNER_TEMP/agent-runner for the refresh, and in
   # $RUNNER_TEMP/after-agent for resolve's result check.
@@ -379,5 +390,48 @@ case="wiring: the update posts its comments with the built-in token, whose comme
 
 case="wiring: the update runs no agent"
 [[ "$(wf jobs update steps)" != *claude-code-action* ]] && pass "$case" || fail "$case" "$(wf jobs update steps)"
+
+# --- mention: a queued or running @claude goes first (Kit #138) ---------------------------
+waitstep() { export PR=9 WAIT_SECONDS="${WAIT_SECONDS:-60}" POLL_SECONDS=0; runstep mention "Wait for a queued or running @claude"; }
+
+reset; export RUNS_OPEN_CALLS=2; waitstep
+case="mention: a branch update for a pull request with a queued mention waits for it, then goes ahead"
+[[ $code -eq 0 && $(grep -c 'actions/workflows/agent-mention.yml/runs' "$GH_LOG") -eq 3 ]] &&
+  grep -q 'Waiting for agent-mention on #9' "$T/out.log" && grep -q 'No agent-mention run for #9' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; export RUNS_OPEN_CALLS=0; waitstep
+case="mention: with no mention queued or running, the update does not wait"
+[[ $code -eq 0 && $(grep -c 'agent-mention.yml/runs' "$GH_LOG") -eq 1 ]] && ! grep -q Waiting "$T/out.log" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; export RUNS_OPEN_CALLS=0 RUNS_OTHER=1; waitstep
+case="mention: a mention on another pull request, or one finished, is not waited for"
+[[ $code -eq 0 ]] && ! grep -q Waiting "$T/out.log" && pass "$case" || fail "$case" "$(cat "$T/out.log")"
+
+reset; export RUNS_OPEN_CALLS=1000 WAIT_SECONDS=0; waitstep
+case="mention: the wait is bounded: a mention still running after it lets the update go ahead, with a warning"
+[[ $code -eq 0 ]] && grep -q '::warning::an agent-mention run for #9 is still queued or running' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(cat "$T/out.log")"
+
+reset; export RUNS_EXIT=1; waitstep
+case="mention: runs that cannot be read let the update go ahead, with a warning"
+[[ $code -eq 0 ]] && grep -q "::warning::could not read agent-mention's runs" "$T/out.log" && pass "$case" || fail "$case" "$(cat "$T/out.log")"
+
+case="wiring: the wait runs before the update and the conflict agent, outside their lock, and agent-mention's runs carry the name it reads"
+mj=$(wf jobs mention); un=$(wf jobs update needs); rn=$(wf jobs resolve needs); ri=$(wf jobs resolve if)
+name=$(python3 - "$GOLDEN" <<'PY3'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-mention.yml"
+    elif on and not line.startswith("note: "): text.append(line)
+print(yaml.safe_load("".join(text))["run-name"])
+PY3
+)
+[[ -n "$mj" && "$mj" != *concurrency* && "$un" == *'"mention"'* && "$rn" == *'"mention"'* && "$ri" == '!cancelled() && needs.find.result == '"'success'"* &&
+   "$name" == '@claude on #${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}' ]] &&
+  grep -qF 'title="@claude on #$PR"' "$RUNNER_DIR/templates/agent-runner/update-wait-mention.sh" \
+  && pass "$case" || fail "$case" "mention: $mj"$'\n'"update needs: $un"$'\n'"resolve needs: $rn"$'\n'"resolve if: $ri"$'\n'"run-name: $name"
 
 exit $(( fails > 0 ))

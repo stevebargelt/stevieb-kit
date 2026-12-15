@@ -1232,6 +1232,29 @@ jobs:
       - id: find
         run: .github/agent-runner/update-find.sh
 
+  # An @claude on the pull request that is queued or running goes first (update-wait-mention.sh),
+  # bounded, outside the lock: inside it, the wait would hold the lock the mention waits for.
+  mention:
+    needs: find
+    if: github.event_name == 'workflow_dispatch' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.inputs.pr }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
+      - name: Wait for a queued or running @claude
+        run: .github/agent-runner/update-wait-mention.sh
+
   # A behind pull request, in a repository that regenerates files from its sources: merge the
   # default branch in on a runner that holds no secret and no write token, run the repository's
   # .github/agent-runner/refresh-generated (the pull request's code, so nothing here can be
@@ -1299,7 +1322,7 @@ jobs:
   # at once; a patch with anything beyond both sides is left out, so the pull request goes red,
   # and a comment says why.
   update:
-    needs: [find, refresh]
+    needs: [find, refresh, mention]
     if: "!cancelled() && github.event.inputs.update == 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''"
     concurrency:
       group: agent-pr-${{ github.event.inputs.pr }}
@@ -1335,8 +1358,8 @@ jobs:
         run: .github/agent-runner/update-merge.sh
 
   resolve:
-    needs: find
-    if: github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    needs: [find, mention]
+    if: "!cancelled() && needs.find.result == 'success' && github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''"
     strategy:
       fail-fast: false
       matrix:
@@ -1496,6 +1519,8 @@ jobs:
           if-no-files-found: ignore
 ===== .github/workflows/agent-mention.yml
 name: Agent mention
+# agent-update-branch's update-wait-mention.sh finds the runs for a pull request by this name.
+run-name: "@claude on #${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}"
 
 # A comment containing @claude on an issue or pull request, or in a pull request
 # review, starts Claude Code on it. On a pull request it pushes to that branch.

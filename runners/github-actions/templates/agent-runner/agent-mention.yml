@@ -1,4 +1,6 @@
 name: Agent mention
+# agent-update-branch's update-wait-mention.sh finds the runs for a pull request by this name.
+run-name: "@claude on #${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}"
 
 # A comment containing @claude on an issue or pull request, or in a pull request
 # review, starts Claude Code on it. On a pull request it pushes to that branch.
