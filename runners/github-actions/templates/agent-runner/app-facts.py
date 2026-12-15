@@ -18,7 +18,9 @@ no API and needs no token. It prints one JSON object:
   mutation             whether the app has a mutation workflow, whose findings the review acts on
   terraform_roots      the folders the review plans
   vercel               the web app on Vercel: its vercel.json, folder and Node version, or null;
-                       its source_env (where its Vercel token lives) is always unknown here
+                       its source_env (where its Vercel token lives) is always unknown here;
+                       its bypass: the repository secret agents send past Deployment
+                       Protection, and the workflows whose Claude jobs hold it
   dev_deploy_workflow  the name of the workflow that deploys dev, or null
   promotion            whether promotion applies (it does with a dev deploy)
   opt_ins              macos (AGENT_RUNNER=macos, public only) and claude_login (AGENT_CLAUDE_LOGIN)
@@ -44,6 +46,10 @@ import sys
 
 MACOS = "macos-26"
 LINUX = "ubuntu-latest"
+
+
+BYPASS_WORKFLOWS = ["agent-checks.yml", "agent-mention.yml", "agent-review.yml", "agent-verify-doctor.yml",
+                    "agent-verify-upkeep.yml", "agent.yml"]
 
 
 def unknown(why):
@@ -281,7 +287,8 @@ def facts(root, visibility=None, variables=None):
         # The environment agent-vercel-bootstrap.yml fills vercel-preview from: the installer
         # reads it from the repository's GitHub environments, which are not in the checkout.
         vercel = {"config": configs[0], "dir": vdir, "node": vnode,
-                  "source_env": unknown("read from the repository's GitHub environments, which app facts is not given")}
+                  "source_env": unknown("read from the repository's GitHub environments, which app facts is not given"),
+                  "bypass": {"secret": "VERCEL_AUTOMATION_BYPASS_SECRET", "workflows": BYPASS_WORKFLOWS}}
 
     # --- the dev deploy -----------------------------------------------------------------------
     names = [n for n in map(workflow_name, workflows.splitlines()) if n is not None]
