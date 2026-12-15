@@ -6,17 +6,15 @@
 #   bash "$RUNNER_TEMP/review-hold.sh"
 #   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: Terraform plans only, no holds
 #
-# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS and
-# REVIEW_FIX_LINES, in the merge job TF_PLANS and PLANNED_HEAD (the plan job's plans and the
-# commit it planned), and after the review REVIEW_START, SECOND_START, SECOND_OUTCOME and
-# SECOND_CLEAN (the second review's "clean" word, which the review job passes on). Writes
+# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS, REVIEW_FIX_LINES,
+# in the merge job TF_PLANS and PLANNED_HEAD, and after the review REVIEW_START, SECOND_START,
+# SECOND_OUTCOME and SECOND_CLEAN (the second review's "clean" word, from the review job). Writes
 # into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
 # given): owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the rule
 # that decided), rule-hold.txt (that rule's hold, if any) and every file it reads back (the diff,
 # the staged and installed workflows, the plans). A reviewer can write in RUNNER_TEMP, and a file
 # there it made a symlink (pr.diff to /dev/null) would be read back as an empty diff; so every
-# file is new in that folder, and one that is already there, or is a symlink, holds. The plan job
-# (`plan`) writes its plans to RUNNER_TEMP/plans, which it uploads; no reviewer ran on its runner.
+# file is new in that folder, and one that is already there, or is a symlink, holds.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
@@ -26,10 +24,9 @@
 # GitHub cannot serve holds) and the review's own fixes (holds.py fix-lines --repo) come from
 # GitHub's API too, never from the checkout's git, which the reviewer can change. What it still
 # reads through git: the published called workflows that holds.py compares with the Kit's sources
-# (holds.py --base, main's remote-tracking ref). What it still reads from the checkout: the
-# Terraform it plans, and those called workflow sources (a change to either holds anyway, as a
-# change to the review's rules). After the reviews it runs in agent-review.yml's merge job, on a
-# runner no reviewer ran on.
+# (holds.py --base, main's remote-tracking ref). What it still reads from the checkout: those
+# called workflow sources (a change to one holds anyway, as a change to the review's rules).
+# After the reviews it runs in agent-review.yml's merge job, on a runner no reviewer ran on.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
@@ -65,7 +62,6 @@ tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = ".
 # can hold secrets), and a lock file init wrote is removed again.
 # A root is planned when the pull request changes Terraform in it; every root is planned
 # when it changes a module (under modules/), which any root may use.
-# plan_roots <files> <plans folder>: the folder is new; one already there, or a symlink, holds.
 plan_roots() {
   local files=$1 p=$2 tf_dirs modules=false root name out lock kept now
   new "$p"; new "$w/tf"; mkdir "$p"
@@ -200,8 +196,8 @@ if [[ -n "$ios_files" ]] \
 fi
 # What the diff itself does (holds.py, from the base branch): destructive migrations,
 # Terraform plans that destroy or replace stateful resources, loosened checks.
-# The diff GitHub serves: `gh pr diff`, or for a pull request too large for it, the compare
-# API's. The checkout's git is the reviewer's to rewrite, so a diff GitHub cannot serve holds.
+# GitHub's diff only, never the checkout's git, which is the reviewer's to rewrite: a pull
+# request too large for `gh pr diff` gets the compare API's, and a diff GitHub cannot serve holds.
 new "$w/pr.diff"
 if ! gh pr diff "$PR" --repo "$REPO" > "$w/pr.diff" 2>/dev/null; then
   gh api -H "Accept: application/vnd.github.diff" \
@@ -234,12 +230,13 @@ if [[ -n "${SECOND_START:-}" && "${SECOND_CLEAN:-}" != clean ]]; then
   echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
 fi
 # The fixes are measured from GitHub's copy of the branch (holds.py fix-lines --repo): a head or
-# commit GitHub cannot serve holds, since the fixes' size is unknown.
+# commit GitHub cannot serve is not a branch with no fixes. It holds, or a large fix nobody
+# reviewed would merge.
 if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]]; then
   head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null) || head=""
   from=${SECOND_START:-$REVIEW_START}
   if [[ -z "$head" ]] || ! fixed=$(python3 "$here/holds.py" fix-lines --repo "$REPO" "$from" "$head" 2>/dev/null); then
-    echo "the review's own fixes could not be read, so nothing measured them"
+    echo "the review's own fixes could not be read, so nothing measured them"; exit 0
   elif [[ -n "${SECOND_START:-}" ]]; then
     (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
   else

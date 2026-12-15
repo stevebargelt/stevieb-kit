@@ -691,6 +691,14 @@ grep -q '^Auto-merge after review: the review skipped the code-review skill (no 
   && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$held_dir/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
+CASE="agent-review's Enforce step, when the code-review skill check itself fails: holds with the hold comment, and hands no head to the merge"
+mv "$T/review-skill.sh" "$T/review-skill.sh.real"; printf 'exit 3\n' > "$T/review-skill.sh"; : > "$T/enforce-out"
+enforce "" '{"autoMergeRequest": null, "isDraft": false}'
+mv "$T/review-skill.sh.real" "$T/review-skill.sh"
+grep -q -- '--add-label needs-owner' "$T/gh.log" && grep -q 'pr comment' "$T/gh.log" \
+  && grep -qF 'Why: the code-review skill check failed (exit 3).' "$held_dir/hold.md" && ! grep -q '^merge=true' "$T/enforce-out" \
+  && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/enforce-out" "$T/step.log" 2>/dev/null | tail -20)"
+
 # --- pick's condition: which pull request events start a review ---
 # The `if:` of the pick job, read as text (the template's @@...@@ slots are not YAML), joined to one line.
 awk '/^  pick:$/ {p=1; next} p && /^    if: >-$/ {on=1; next} on && !/^      / {exit} on' \

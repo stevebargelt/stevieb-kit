@@ -46,7 +46,8 @@ API
 # same way: the commit's parents, and each file's additions and deletions against its first parent.
 cat > "$T/api/commit" <<'API'
 [[ -z "${API_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
-sha=${!#}; sha=${sha##*/}
+sha=${!#}; query=${sha#*\?}; [[ "$query" != "$sha" ]] || query=""; sha=${sha%%\?*}; sha=${sha##*/}
+page=$(sed -nE 's/(^|.*&)page=([0-9]+).*/\2/p' <<<"$query"); per=$(sed -nE 's/(^|.*&)per_page=([0-9]+).*/\2/p' <<<"$query")
 g() { git --git-dir="${GH_ORIGIN:-/nonexistent}" "$@"; }
 g cat-file -e "$sha^{commit}" 2>/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 parents=$(g rev-list --parents -n1 "$sha" | cut -d' ' -f2- -s)
@@ -54,7 +55,8 @@ files='[]'
 if [[ -n "$parents" ]]; then
   files=$(g diff --numstat "${parents%% *}" "$sha" | jq -Rn '[inputs | split("\t") | {filename: .[2], additions: (.[0] | tonumber), deletions: (.[1] | tonumber)}]')
 fi
-jq -n --arg p "$parents" --argjson f "$files" '{parents: ($p | split(" ") | map(select(. != "") | {sha: .})), files: $f}'
+jq -n --arg p "$parents" --argjson f "$files" --argjson page "${page:-1}" --argjson per "${per:-300}" \
+  '{parents: ($p | split(" ") | map(select(. != "") | {sha: .})), files: $f[(($page - 1) * $per):($page * $per)]}'
 API
 cat > "$T/api/gh" <<GH
 #!/usr/bin/env bash
@@ -320,6 +322,13 @@ n=$(PATH="$T/commits-gh:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --
 PATH="$T/commits-gh:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$side_sha" "$head_sha" >/dev/null 2>&1 && rc=0 || rc=$?
 [[ "$n" == 60 && $rc != 0 ]] && ok || no "fix-lines --repo after a merge of main: '$n'; off the first-parent line: exit $rc"
 
+CASE="fix-lines --repo counts every file of a fix commit whose files GitHub's commits API pages (350 one-line files, past the 300 one page holds)"
+P="$T/paged"; git init -q "$P"; (cd "$P" && printf 'a\n' > a.ts && git add . && git commit -qm base)
+pstart=$(git -C "$P" rev-parse HEAD)
+(cd "$P" && for i in $(seq 1 350); do printf 'x\n' > "f$i.ts"; done && git add . && git commit -qm fix)
+n=$(PATH="$T/commits-gh:$PATH" GH_ORIGIN="$P/.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)")
+[[ "$n" == 350 ]] && ok || no "fix-lines --repo over pages: '$n'"
+
 CASE="agent-review runs a second review when the fixes pass the limit, and no longer holds the first review's fixes"
 wiring=$(cat "$REVIEW" "$TPL/review-fixes.sh" "$TPL/review-hold.sh")
 grep -q '(( fixed > REVIEW_FIX_LINES )) || exit 0' <<<"$wiring" \
@@ -577,6 +586,7 @@ case "$*" in
   "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
   "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "pr diff"*) [[ -z "${DIFF_FAILS:-}" ]] || { echo "gh: diff too large (HTTP 406)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
+  "api -H Accept: application/vnd.github.diff repos/"*"/compare/"*) [[ -z "${COMPARE_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
   "pr view"*"--json headRefOid"*) git --git-dir="$GH_ORIGIN" rev-parse "$HEAD_REF" ;;
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$API" ;;
   "api repos/"*"/commits/"*) source "${API%/*}/commit" ;;
@@ -811,9 +821,9 @@ CASE="review-hold.sh holds when GitHub cannot serve the diff, never reading it f
 # The checkout's origin points at the rewritten repository, whose feat adds nothing: a git diff would be empty.
 cp "$FIX/migration-drop-column.diff" "$T/gh/diff"
 git -C "$H" remote set-url origin "$HE"
-a=$(run_hold db/migrations/2.sql DIFF_FAILS=1); b=$(run_hold db/migrations/2.sql)
+a=$(run_hold db/migrations/2.sql DIFF_FAILS=1 COMPARE_FAILS=1); b=$(run_hold db/migrations/2.sql); c=$(run_hold db/migrations/2.sql DIFF_FAILS=1)
 git -C "$H" remote set-url origin "$HO"
-[[ "$a" == "its diff could not be read from GitHub, so nothing checked it" && -n "$b" && "$b" != "$a" ]] && ok || no "failed read: '$a'; read: '$b'; stderr: $(cat "$T/hold.err")"
+[[ "$a" == "its diff could not be read from GitHub, so nothing checked it" && -n "$b" && "$b" != "$a" && "$c" == "$b" ]] && ok || no "failed read: '$a'; read: '$b'; compare API's: '$c'; stderr: $(cat "$T/hold.err")"
 
 # A reviewer can write in RUNNER_TEMP: each file review-hold.sh writes and reads back, planted
 # there as a symlink that would turn the hold into a merge (pr.diff to /dev/null, installed.yml
@@ -924,7 +934,7 @@ auto=$(cat "$REVIEW" "$TPL"/review-*.sh | grep -E 'gh pr merge .*--auto( |$)' | 
 script_auto=$(grep -E 'gh pr merge .*--auto( |$)' "$TPL/review-merge.sh" | grep -v -- '--disable-auto' || true)
 enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
 merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
-merge_step=$(awk '/^      - name: Merge when nothing holds$/ {on=1; print; next} on && /^      - |^@@|^  [a-z]/ {exit} on' "$REVIEW")
+merge_step=$(awk '/^      - name: Merge when nothing holds$/ {on=1; print; next} on && /^      - |^@@/ {exit} on' "$REVIEW")
 [[ $(grep -c . <<<"$auto") == 1 && "$script_auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
    && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at ]] \
   && grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"' <<<"$merge_step" \
