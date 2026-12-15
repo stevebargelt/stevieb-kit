@@ -451,6 +451,22 @@ rmn=$(WF=agent-review.yml wf jobs mention needs)
    "$rp" == '${{ github.event.pull_request.number }}' && "$rg" == 'agent-pr-${{ github.event.pull_request.number }}' ]] \
   && pass "$case" || fail "$case" "mention: $rm"$'\n'"mention needs: $rmn"$'\n'"review needs: $rn"$'\n'"PR: $rp"$'\n'"lock: $rg"
 
+reset; export RUNS_OPEN_CALLS=2 PR=9 WAIT_SECONDS=60 POLL_SECONDS=0; WF=agent-review.yml runstep mention-after "Wait for a queued or running @claude"
+case="mention: a mention queued while the review held the lock is waited for before the merge job queues for it"
+[[ $code -eq 0 && $(grep -c 'actions/workflows/agent-mention.yml/runs' "$GH_LOG") -eq 3 ]] &&
+  grep -q 'Waiting for agent-mention on #9' "$T/out.log" && grep -q 'No agent-mention run for #9' "$T/out.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+case="wiring: the merge job takes the lock only after a wait, outside the lock, that runs whenever the merge does"
+am=$(WF=agent-review.yml wf jobs mention-after); amn=$(WF=agent-review.yml wf jobs mention-after needs)
+ami=$(WF=agent-review.yml wf jobs mention-after if); mi=$(WF=agent-review.yml wf jobs merge if)
+mn=$(WF=agent-review.yml wf jobs merge needs); mg=$(WF=agent-review.yml wf jobs merge concurrency group)
+amp=$(WF=agent-review.yml wf jobs mention-after env PR); amt=$(WF=agent-review.yml wf jobs mention-after timeout-minutes)
+[[ -n "$am" && "$am" != *concurrency* && "$amn" == review && "$ami" == "$mi" && "$mn" == *'"mention-after"'* &&
+   "$amp" == '${{ github.event.pull_request.number }}' && "$mg" == 'agent-pr-${{ github.event.pull_request.number }}' &&
+   "$amt" == "$(WF=agent-review.yml wf jobs mention timeout-minutes)" ]] \
+  && pass "$case" || fail "$case" "mention-after: $am"$'\n'"needs: $amn"$'\n'"if: $ami"$'\n'"merge if: $mi"$'\n'"merge needs: $mn"$'\n'"lock: $mg"
+
 case="mention: the wait outlasts a whole mention run, so neither the review nor the update goes ahead early and takes a pending mention's place"
 mt=$(WF=agent-mention.yml wf jobs respond timeout-minutes)
 wait_s=$(sed -n 's/^deadline=\$((SECONDS + \${WAIT_SECONDS:-\([0-9]*\)}))$/\1/p' "$RUNNER_DIR/templates/agent-runner/wait-mention.sh")

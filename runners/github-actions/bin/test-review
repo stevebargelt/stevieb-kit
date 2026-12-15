@@ -476,7 +476,7 @@ jobs=$(merge_job)
 CASE="the holds and the merge run in their own job, after the review job, which runs no reviewer and no step of the review's"
 merge_steps=$(jq -r '.merge.steps[] | (.name // .id // .uses)' <<<"$jobs" | paste -sd '|' -)
 review_steps=$(jq -r '.review.steps[] | (.name // .id // .uses // "")' <<<"$jobs" | paste -sd '|' -)
-[[ "$(jq -r '.merge.needs | join(",")' <<<"$jobs")" == review,plan && "$(jq -r '.merge["runs-on"]' <<<"$jobs")" == ubuntu-latest ]] \
+[[ "$(jq -r '.merge.needs | join(",")' <<<"$jobs")" == review,plan,mention-after && "$(jq -r '.merge["runs-on"]' <<<"$jobs")" == ubuntu-latest ]] \
   && ! jq -e '.merge.steps[] | select((.uses // "") | test("claude-code-action"))' <<<"$jobs" >/dev/null \
   && [[ "$merge_steps" == *"Enforce the holds|Merge when nothing holds" ]] \
   && [[ "$review_steps" != *"Enforce the holds"* && "$review_steps" != *"Merge when nothing holds"* ]] \

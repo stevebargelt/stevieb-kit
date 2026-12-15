@@ -751,8 +751,31 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  mention-after:
+    needs: review
+    if: >-
+      !cancelled() && needs.review.result != 'skipped' &&
+      (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == 'no-result' || needs.review.outputs.cause == '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
+      - name: Wait for a queued or running @claude
+        run: .github/agent-runner/wait-mention.sh
+
   merge:
-    needs: [review, plan]
+    needs: [review, plan, mention-after]
     if: >-
       !cancelled() && needs.review.result != 'skipped' &&
       (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == 'no-result' || needs.review.outputs.cause == '')
