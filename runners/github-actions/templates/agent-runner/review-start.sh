@@ -28,12 +28,13 @@ issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part[[:space:]]+of)[[:
 echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
 # Where the review starts: a second review runs when the review's own commits after it
 # change too much.
-reason=$(bash "$here/review-hold.sh")
+hold=$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")
+reason=$(HOLD_DIR=$hold bash "$here/review-hold.sh")
 start=$(git rev-parse HEAD)
 # The reviews this run posts are the ones submitted after now.
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf 'REVIEW_START=%s\nREVIEW_SINCE=%s\n' "$start" "$since" >> "$GITHUB_ENV"
 # The same as step outputs, written before any reviewer runs: the merge job reads these.
 printf 'start=%s\nsince=%s\n' "$start" "$since" >> "$GITHUB_OUTPUT"
-echo "automerge=$(head -1 "$RUNNER_TEMP/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
-echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
+echo "automerge=$(head -1 "$hold/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
+echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$hold/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
