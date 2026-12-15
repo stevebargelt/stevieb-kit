@@ -667,12 +667,17 @@ CASE="review-hold.sh with TF_PLANS and the plan made on the head: an update does
 out=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
 [[ -z "$out" && ! -s "$T/tf.log" ]] && ok || no "printed: '$out'; terraform ran: $(cat "$T/tf.log")"
 
-CASE="review-hold.sh plan (the plan job) writes each changed root's plan JSON and decides no hold"
+CASE="review-hold.sh plan (the plan job) writes each changed root's plan JSON, without the plan's values, and decides no hold"
 printf '%s\n' infra/envs/dev/main.tf > "$T/gh/files"
-out=$(cd "$H" && env -u TF_PLANS PATH="$S:$PATH" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-replace-db.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r \
+jq '.prior_state = {values: {password: "s3cret-prior"}} | .resource_changes[0].change += {before: {password: "s3cret-before"}, after: {password: "s3cret-after"}}' \
+  "$FIX/plan-replace-db.json" > "$T/plan-secret.json"
+out=$(cd "$H" && env -u TF_PLANS PATH="$S:$PATH" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$T/plan-secret.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r \
   TF_ROOTS="infra/envs/dev infra/envs/prod" bash "$T/rt/review-hold.sh" plan 2>&1)
-[[ -z "$out" && "$(cat "$T/tf.log")" == "init infra/envs/dev" && -f "$T/rt/plans/infra_envs_dev.json" && ! -e "$T/rt/plans/infra_envs_dev.failed" && ! -e "$T/rt/plans/infra_envs_prod.json" ]] \
-  && cmp -s "$T/rt/plans/infra_envs_dev.json" "$FIX/plan-replace-db.json" && ok || no "printed: '$out'; planned: $(cat "$T/tf.log"); plans: $(ls "$T/rt/plans")"
+planned=$(cat "$T/tf.log"); rm -rf "$P"; mkdir -p "$P"; cp "$T/rt/plans/infra_envs_dev.json" "$P/" 2>/dev/null || true
+held=$(run_hold infra/envs/dev/main.tf TF_PLANS="$P" PLANNED_HEAD="$hold_head")
+[[ -z "$out" && "$planned" == "init infra/envs/dev" &&-f "$T/rt/plans/infra_envs_dev.json" && ! -e "$T/rt/plans/infra_envs_dev.failed" && ! -e "$T/rt/plans/infra_envs_prod.json" ]] \
+  && ! grep -q s3cret "$T/rt/plans/infra_envs_dev.json" && [[ "$held" == "its Terraform plan replaces azurerm_postgresql_flexible_server.db" ]] \
+  && ok || no "printed: '$out'; planned: $planned; plans: $(ls "$T/rt/plans"); json: $(cat "$T/rt/plans/infra_envs_dev.json"); held: '$held'"
 
 CASE="review-hold.sh holds Terraform in a folder that is no installed root (a root added since), even inside one"
 out=$(run_hold $'infra/envs/stage/main.tf\ninfra/envs/dev/stage/main.tf')

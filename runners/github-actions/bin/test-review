@@ -578,7 +578,8 @@ enforce_env=$(jq -r '.merge.steps[] | select(.name == "Enforce the holds") | .en
   && [[ "$(jq -r '.plan.outputs.plans' <<<"$jobs")" == '${{ steps.upload.outputs.artifact-id }}' && "$(jq -r '.plan.steps[-1].id' <<<"$jobs")" == upload ]] \
   && [[ "$(jq -r '.merge.env.PLANNED_HEAD' <<<"$jobs")" == '${{ needs.plan.outputs.head }}' ]] \
   && [[ "$plan_steps" == actions/checkout,head,hashicorp/setup-terraform,plan-scripts,*,upload ]] \
-  && [[ "$(jq -r '.plan.outputs.head' <<<"$jobs")" == '${{ steps.head.outputs.sha }}' ]] \
+  && [[ "$(jq -r '.plan.outputs.head' <<<"$jobs")" == '${{ steps.head.outputs.sha }}' && "$(jq -r '.plan.needs' <<<"$jobs")" == review ]] \
+  && [[ "$(jq -r '.plan.if' <<<"$jobs")" == "\${{ !cancelled() && needs.review.outputs.cause == 'ran' && '"* && "$(jq -r '.plan.if' <<<"$jobs")" == *"' != '' }}" ]] \
   && [[ "$(jq -c '.plan.permissions' <<<"$jobs")" == '{"contents":"read","pull-requests":"read"}' ]] \
   && jq -r '.plan.steps[] | .run // ""' <<<"$jobs" | grep -qF 'bash "${REVIEW_SCRIPTS:?}/review-hold.sh" plan' \
   && [[ "$(jq -r '.plan.steps[-1].with.path' <<<"$jobs")" == '${{ runner.temp }}/plans/*.json' ]] \

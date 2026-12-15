@@ -54,8 +54,8 @@ found() { grep "$@" || (( $? == 1 )); }
 tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
 # Terraform: plan each root the pull request changes and read the plan JSON, not the
 # author's description of it. A root that cannot plan holds. The providers and the plan
-# file stay in the runner's temp folder (the plan job uploads only the JSON), out of the checkout the reviewer commits from (a plan file
-# can hold secrets), and a lock file init wrote is removed again.
+# file stay in the runner's temp folder, out of the checkout; the JSON keeps only each change's address, mode, type and actions
+# (a plan holds secrets in plain text, and the plan job uploads the JSON), and a lock file init wrote is removed again.
 # A root is planned when the pull request changes Terraform in it; every root is planned
 # when it changes a module (under modules/), which any root may use.
 plan_roots() {
@@ -83,7 +83,8 @@ plan_roots() {
     if command -v terraform >/dev/null \
       && tf init -input=false -lock=false >"$out.log" 2>&1 \
       && tf plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
-      && tf show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
+      && tf show -json "$out.tfplan" 2>>"$out.log" \
+        | jq -c '{resource_changes: [.resource_changes[]? | {address, mode, type, change: {actions: .change.actions}}]}' > "$out.json"; then :
     else rm -f "$out.json"; : > "$out.failed"; fi
     if [[ -e "$kept" ]]; then cp "$kept" "$lock"; else rm -f "$lock"; fi
   done
