@@ -25,9 +25,17 @@ ok() { echo "ok    $CASE"; }
 no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
 
 # valid <name>: a called workflow inside bin/check-called's grammar.
+KIT_STEPS='      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+'
 valid() {
-  printf 'name: %s\non: workflow_call\npermissions: {}\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: %s\n' \
-    "$1" "'\"\$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-checks.sh\"'"
+  printf 'name: %s\non: workflow_call\npermissions: {}\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n%s      - run: %s\n' \
+    "$1" "$KIT_STEPS" "'\"\$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-checks.sh\"'"
 }
 
 O="$T/origin.git"; W="$T/work"; J="$T/job"

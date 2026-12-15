@@ -70,6 +70,38 @@ for dir in "$FIXTURES"/*/; do
   fi
 done
 
+section() { awk -v f="===== $2" '$0 == f {on = 1; next} /^===== / {on = 0} on' "$1"; }
+if (( ! UPDATE )); then
+  if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" go --dry-run --callers > "$T/callers.txt" 2> "$T/callers.err"; then
+    missed=""
+    for c in "$RUNNER_DIR"/callers/*.yml; do
+      w=".github/workflows/$(basename "$c")"
+      [[ "$(section "$T/callers.txt" "$w")" == "$(cat "$c")" ]] || missed+=" [$w is not the Kit's caller]"
+    done
+    for w in .github/workflows/agent.yml .github/workflows/agent-review.yml; do
+      [[ "$(section "$T/callers.txt" "$w")" == "$(section "$T/go.txt" "$w")" ]] || missed+=" [$w is not the copy]"
+    done
+    [[ -n "$(ls "$RUNNER_DIR"/callers/*.yml 2>/dev/null)" ]] || missed+=" [the Kit has no caller]"
+    for c in "$RUNNER_DIR"/callers/*.yml; do
+      w=".github/workflows/$(basename "$c")"
+      [[ "$(grep -- '--append-system-prompt' "$RUNNER_DIR/called/$(basename "$c")")" == "$(section "$T/go.txt" "$w" | grep -- '--append-system-prompt')" ]] \
+        || missed+=" [called/$(basename "$c") does not give Claude the rules the copy does]"
+    done
+    if [[ -z "$missed" ]]; then echo "ok    --callers: each workflow with a caller in callers/ is that caller, byte for byte, and the rest are the copies"
+    else echo "FAIL  --callers:$missed"; FAILED=1; fi
+  else
+    echo "FAIL  --callers: the dry run failed"; sed 's/^/        /' "$T/callers.err"; FAILED=1
+  fi
+  if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run --callers > "$T/callers-node.txt" 2> "$T/callers-node.err" \
+     && cmp -s "$T/callers-node.txt" "$T/node.txt" \
+     && grep -qx 'agent-docs.yml: the copy, not the caller: the called workflow does not yet carry its toolchain setup (a package install, Xcode or Azure steps)' "$T/callers-node.err"; then
+    echo "ok    --callers: an app whose copy installs its packages keeps the copy, and the installer says why"
+  else echo "FAIL  --callers: the node app got the caller, or no reason"; sed 's/^/        /' "$T/callers-node.err"; FAILED=1; fi
+  if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run --caller > /dev/null 2>&1; then
+    echo "FAIL  an option the installer does not know is refused"; FAILED=1
+  else echo "ok    an option the installer does not know is refused"; fi
+fi
+
 # The verification skill: the node and web fixtures have .claude/skills/verify-<app>/SKILL.md,
 # the others have none. A dry run without one prints the warning and the issue it would file, and only
 # prints it: the gh stand-in fails every call but `repo view`, so a dry run that tried to file
@@ -1828,6 +1860,7 @@ if (( ! UPDATE )); then
   # check-called: no step holds a script of its own, every uses: is pinned, and every caller in
   # the Kit is the caller the installer writes; its own test, then the Kit's files.
   "$RUNNER_DIR/bin/test-check-called" || FAILED=1
+  "$RUNNER_DIR/bin/test-called-scripts" || FAILED=1
 fi
 
 exit $FAILED
