@@ -1725,7 +1725,9 @@ jobs:
 
       # The agent's GitHub token is minted when the action starts; the rules tell it this time.
       - id: start
-        run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
+          echo "stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -1853,6 +1855,7 @@ jobs:
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
           REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
           TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at }}
+          STARTED_AT: ${{ steps.start.outputs.stamp }}
         run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
