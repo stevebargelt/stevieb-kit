@@ -430,7 +430,7 @@ export function renderDrawer(id: string, d: ItemDetail | null, nowMs: number): s
   // As in renderBody: a `session` item stuck only for its hold waits on a session agent, not the owner.
   const waitsOnSession = (i: Item) => i.stage === 'session' && !!i.stuck?.why.startsWith('Held for a session agent');
   const trail = (it: Item) => {
-    const held = it.stuck && it.stage === 'owner' ? it.stuck.why.replace(/^Held for the owner:?\s*/, '') : '';
+    const held = it.stuck && it.stage === 'owner' ? it.stuck.why.replace(/^Held for (the owner|a person, or a session agent with the owner's say-so):?\s*/, '') : '';
     const labels = [
       'Labelled <code>ready-for-agent</code>',
       'Agent run builds it',

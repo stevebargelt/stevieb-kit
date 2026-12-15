@@ -213,7 +213,7 @@ jobs:
                `verify: not run, iOS needs the macOS runner` (iOS journeys run only on the macOS runner).
                On macOS (this run is on ${{ runner.os }}), run the iOS journeys for the screens the diff changes on a
                simulator, and write each as `verify: iOS <screen>: passed, <what it showed>`. The reviewer runs
-               them again on the final head; without a passing `verify: iOS` line, an iOS change waits for the owner.
+               them again on the final head; without a passing `verify: iOS` line, an iOS change waits for a person, or a session agent with the owner's say-so.
 @@VERIFY|@@
                This repository has no verify skill (.claude/skills/verify-*/SKILL.md), so the pull request's
                Evidence says so in one line, `verify: no verify skill in this repository`, and proves each
@@ -239,7 +239,8 @@ jobs:
                that needs the owner's account. Numbered steps, each saying exactly what to edit or run (the file
                and the change, or the command) and how the owner can tell it worked. If there is none, this
                section is the single line "Nothing, merges itself when green." Keep the steps one list with no
-               blank lines inside it. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
+               blank lines inside it. An owner step never goes outside this section: the hold reads the section only
+               up to the next heading at its level or above, so a step under any other heading is never read. Write the section once. Never an owner step: waiting for checks, starting CI, re-running a job, merging (but for a staged workflow's own step), or ignoring a failed check that is not required (say that in Evidence instead); the runner does all of those. A step that only you could not do because of your tools (a read, a query, a dry run) is not an owner step either: do it, or say in Evidence why it could not be done.
 
                ## Summary
                ## Evidence
@@ -249,7 +250,8 @@ jobs:
                why; the evidence is before and after (the test that failed and now passes, the command and its
                output), plus one line per behaviour the owner would notice, naming its proof; Merge Danger gives **Door:** `one-way` or `two-way` (one-way: a migration, deleted or
                rewritten data, a destructive infrastructure change, anything a revert does not undo) and
-               **Blast Radius:** what could break and for whom. A one-way door holds the merge for the owner.
+               **Blast Radius:** what could break and for whom. A one-way door holds the merge for a person, or a
+               session agent with the owner's say-so.
 
                ## Checks after merge
                Proofs that can only happen after merging. One `- ` item each, starting with where it happens:

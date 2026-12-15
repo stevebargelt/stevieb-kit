@@ -110,6 +110,17 @@ describe('holdsOf', () => {
     ]);
   });
 
+  it("counts every wording of the hold comment's heading: the owner's at first, and the one since", () => {
+    const pulls = [1, 2, 3].map((number) => ({ number, created_at: at(48), merged_at: null }));
+    const headed = (number: number, heading: string) => ({ number, created_at: at(24), body: `${heading}\n\nWhy: its Merge Danger says one-way door.` });
+    const comments = [
+      headed(1, '## 🙋 Needs the owner before merging'),
+      headed(2, "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"),
+      headed(3, 'Needs the owner before merging, quoted in another comment'),
+    ];
+    expect(holdsOf(pulls, comments, now)).toMatchObject({ opened: 3, held: 2 });
+  });
+
   it('is zero of zero with no pull requests', () => {
     expect(holdsOf([], [], now)).toEqual({ days: 14, opened: 0, held: 0, reasons: [] });
   });

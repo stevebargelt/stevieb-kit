@@ -1,6 +1,6 @@
 // The holds line (#182): of the pull requests opened in the last 14 days, how many a hold stopped, why, and how long each
-// reason's holds waited from the hold to the merge. A hold is agent-review's "Needs the owner before merging" comment
-// (its Enforce the holds step), read whether or not the pull request still has `needs-owner`: a second review takes the
+// reason's holds waited from the hold to the merge. A hold is agent-review's "Needs … before merging" comment (its
+// Enforce the holds step), read whether or not the pull request still has `needs-owner`: a second review takes the
 // label off. Pure: github.ts reads the pull requests and comments, this counts them.
 
 import type { HoldKind, HoldReason, Holds } from './state.js';
@@ -9,7 +9,11 @@ import type { HoldKind, HoldReason, Holds } from './state.js';
 export const HOLDS_DAYS = 14;
 
 /** The first line of agent-review's hold comment. */
-export const HOLD_HEADING = '## 🙋 Needs the owner before merging';
+export const HOLD_HEADING = "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging";
+
+const HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person, or a session agent with the owner's say-so,) before merging\s*$/;
+
+export const isHoldComment = (body: string): boolean => HOLD_HEADING_LINE.test(body.split('\n', 1)[0]);
 
 export interface HoldPull {
   number: number;
@@ -86,7 +90,7 @@ export function holdsOf(pulls: HoldPull[], comments: HoldComment[], now: Date): 
   const opened = pulls.filter((p) => Date.parse(p.created_at) >= since);
   const firstHold = new Map<number, HoldComment>();
   for (const c of comments) {
-    if (!c.body.startsWith(HOLD_HEADING)) continue;
+    if (!isHoldComment(c.body)) continue;
     const had = firstHold.get(c.number);
     if (!had || Date.parse(c.created_at) < Date.parse(had.created_at)) firstHold.set(c.number, c);
   }
