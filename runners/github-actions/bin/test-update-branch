@@ -17,9 +17,7 @@
 #     .github/agent-runner/refresh-generated the update is plain;
 #   - the wiring: the conflict agent never runs for an update, the update job takes the pull
 #     request's lock, the refresh job holds no secret, comments go out with the built-in token, and
-#     the Kit's generated-merge.py is the template's;
-#   - a branch update, and agent-review (Kit #234), wait outside the pull request's lock while an
-#     @claude on it is queued or running, so neither takes the lock's one pending place from it.
+#     the Kit's generated-merge.py is the template's.
 #
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
@@ -452,6 +450,14 @@ rmn=$(WF=agent-review.yml wf jobs mention needs)
 [[ -n "$rm" && "$rm" != *concurrency* && "$rmn" == pick && "$rn" == *'"pick"'* && "$rn" == *'"mention"'* &&
    "$rp" == '${{ github.event.pull_request.number }}' && "$rg" == 'agent-pr-${{ github.event.pull_request.number }}' ]] \
   && pass "$case" || fail "$case" "mention: $rm"$'\n'"mention needs: $rmn"$'\n'"review needs: $rn"$'\n'"PR: $rp"$'\n'"lock: $rg"
+
+case="mention: the wait outlasts a whole mention run, so neither the review nor the update goes ahead early and takes a pending mention's place"
+mt=$(WF=agent-mention.yml wf jobs respond timeout-minutes)
+wait_s=$(sed -n 's/^deadline=\$((SECONDS + \${WAIT_SECONDS:-\([0-9]*\)}))$/\1/p' "$RUNNER_DIR/templates/agent-runner/wait-mention.sh")
+rt=$(WF=agent-review.yml wf jobs mention timeout-minutes); ut=$(wf jobs mention timeout-minutes)
+[[ "$mt" =~ ^[0-9]+$ && "$wait_s" =~ ^[0-9]+$ && "$rt" =~ ^[0-9]+$ && "$ut" =~ ^[0-9]+$ ]] &&
+  (( wait_s > mt * 60 && rt * 60 > wait_s && ut * 60 > wait_s )) \
+  && pass "$case" || fail "$case" "mention run: ${mt}m, wait: ${wait_s}s, review's wait job: ${rt}m, update's wait job: ${ut}m"
 
 case="kit: its own agent-review.yml waits for a mention as the template's does"
 own="$RUNNER_DIR/../../.github/staged-workflows/agent-review.yml"

@@ -552,7 +552,7 @@ jobs:
   mention:
     needs: pick
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 95
     permissions:
       actions: read
       contents: read
@@ -1511,7 +1511,7 @@ jobs:
     needs: find
     if: github.event_name == 'workflow_dispatch' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 95
     permissions:
       actions: read
       contents: read

@@ -83,7 +83,7 @@ jobs:
   mention:
     needs: pick
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 95
     permissions:
       actions: read
       contents: read
