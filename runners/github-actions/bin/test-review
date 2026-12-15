@@ -95,8 +95,8 @@ step() {
 
 # --- review-start.sh: the step with id `hold`, before the reviewer starts ---
 
-CASE="review-start names the issue a \"Part of\" pull request is for, and allows auto-merge when nothing holds"
-fresh; step review-start.sh BODY=$'Part of #42\n\n## Merge Danger\n**Door:** two-way'
+CASE="review-start names the issue a \"Part of\" pull request is for, clears an earlier hold's needs-owner, and allows auto-merge when nothing holds"
+fresh; step review-start.sh BODY=$'Part of #42\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n**Door:** two-way'
 grep -qx 'issue=42' "$T/out" && grep -qx 'automerge=allowed' "$T/out" && grep -qx "REVIEW_START=$start" "$T/env" \
   && grep -qE '^REVIEW_SINCE=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$T/env" \
   && grep -q '^Auto-merge before review: allowed (decided by the old rule: main has no ' "$T/summary" \
@@ -112,10 +112,10 @@ grep -qx 'issue=none' "$T/out" && grep -qx 'automerge=this repository has not op
 CASE="review-start holds a pull request whose Merge Danger says one-way door, however the line is marked up"
 held=""
 for door in '**Door:** one-way' 'Door: `one-way`' '**Door**: one-way (drops a column)'; do
-  fresh; step review-start.sh BODY=$'Closes #1\n\n## Merge Danger\n\n'"$door"
+  fresh; step review-start.sh BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n'"$door"
   grep -q "^Auto-merge before review: its Merge Danger says one-way door " "$T/summary" || held+="not held: '$door'; "
 done
-fresh; step review-start.sh BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** two-way (a one-way door was ruled out)'
+fresh; step review-start.sh BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way (a one-way door was ruled out)'
 grep -q '^Auto-merge before review: allowed ' "$T/summary" || held+="two-way held; "
 [[ -z "$held" ]] && ok || no "$held"
 
@@ -223,6 +223,14 @@ grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.
   && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
   && ! grep -qE 'cat > "\$RUNNER_TEMP/[^"]*\.sh"' "$Y" && ok || no "a step of agent-review.yml does not call its script"
 
+CASE="the pick job, on a base whose scripts have no pick-runner.sh, holds and asks for a person, or a session agent with the owner's say-so"
+mkdir -p "$T/pick/bin" "$T/pick/repo"; printf '#!/bin/sh\necho "gh $*" >> "%s"\n' "$T/pick/gh.log" > "$T/pick/bin/gh"; chmod +x "$T/pick/bin/gh"
+block pick | sed -n '/^        run: |$/,$p' | sed '1d; s/^          //' > "$T/pick/run.sh"
+rc=0; (cd "$T/pick/repo" && PATH="$T/pick/bin:$PATH" PR=7 REPO=o/r DEFAULT_BRANCH=main bash "$T/pick/run.sh") >/dev/null 2>&1 || rc=$?
+(( rc == 1 )) && grep -q '^gh pr edit 7 --add-label needs-owner' "$T/pick/gh.log" \
+  && grep -qF "gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/pick/gh.log" \
+  && ok || no "rc=$rc; $(cat "$T/pick/run.sh" "$T/pick/gh.log" 2>/dev/null)"
+
 CASE="no step after a reviewer starts runs a script from RUNNER_TEMP, and each read after one is the same"
 # The first reviewer's own hook and standards are RUNNER_TEMP's (read before it starts); from
 # the read after it on, nothing (the second reviewer's hook and standards included) is.
@@ -278,7 +286,7 @@ for how in tag url replace; do
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean FIRST_SKILL=used REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean FIRST_SKILL=used REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
@@ -381,7 +389,7 @@ rc=0; env_run hold-out "$T/planted:$PATH_BEFORE" "$T/env-hold.py" BASH_ENV="$T/p
 cfg=$(cat "$T/gh-config" 2>/dev/null || true)
 (( rc == 1 )) && ! grep -q PLANTED-GH "$T/calls" && [[ ! -e "$T/bash-env-ran" ]] && [[ -d "$cfg" && "$cfg" != "$H/.config/gh" ]] \
   && grep -q 'system gh pr merge 7 --disable-auto --repo o/r' "$T/calls" && grep -q 'system gh pr edit 7 --add-label needs-owner --repo o/r' "$T/calls" \
-  && grep -q "system gh pr comment 7 --body ## 🙋 Needs the owner before merging" "$T/calls" \
+  && grep -q "system gh pr comment 7 --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/calls" \
   && grep -qF "Why: the first reviewer changed the job's environment, which every later step runs with: BASH_ENV" "$T/calls" \
   && ok || no "rc=$rc; $(cat "$T/calls" "$T/hold.log" 2>/dev/null)"
 
@@ -555,7 +563,7 @@ mstep() {  # mstep <id or name>: one merge-job step, as the runner runs it on th
   jq -r --arg s "$1" '.merge.steps[] | select(.id == $s or .name == $s) | .run' <<<"$jobs" > "$T/mstep.sh"; shift
   (cd "$MH" && env -i HOME="$MH/home" PATH="$MH/home/.local/bin:$T/sysbin:/usr/bin:/bin" T="$T" COMMITS_API="$COMMITS_API" RUNNER_TEMP="$MH/temp" \
     GITHUB_OUTPUT="$T/merge.out" GITHUB_STEP_SUMMARY="$T/summary" "${menv[@]}" AUTOMERGE=true GH_TOKEN=tok REPO=o/r PR=7 BASE=main HEAD_REF=feat \
-    GH_ORIGIN="$O2" REVIEWS="$REVIEWS_OK" DRAFT=false BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** two-way' \
+    GH_ORIGIN="$O2" REVIEWS="$REVIEWS_OK" DRAFT=false BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way' \
     RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req "$@" bash -eo pipefail "$T/mstep.sh") >>"$T/merge.log" 2>&1
 }
 : > "$T/merge.log"
@@ -602,6 +610,7 @@ CASE="a push that lands between the review job and the merge job (by someone who
 mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?
 (( rc != 0 )) && ! grep -q 'pr merge 7' "$T/gh.log" && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -q 'head moved to feedc0de after the review ended on 0ldc0de' "$T/summary" \
+  && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/gh.log" \
   && ok || no "rc: $rc; $(cat "$T/gh.log" "$T/summary")"
 
 CASE="the same gh planted on the merge runner would run: the case above can see a planted gh"
@@ -618,7 +627,7 @@ mstep "Hold when the merge job could not get ready" && rc=0 || rc=$?
   && [[ "$(jq -r '[.merge.steps[] | (.id // "")] | index("enforce") - index("scripts")' <<<"$jobs")" == 2 ]] \
   && grep -q '^gh pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
   && grep -q '^gh pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
-  && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs the owner before merging" "$T/gh.log" \
+  && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/gh.log" \
   && grep -q "could not check out the pull request or read the review's scripts from main" "$T/gh.log" \
   && ! grep -q -- '--auto --squash' "$T/gh.log" \
   && ok || no "if: $ready_if; rc: $rc; $(cat "$T/gh.log")"
@@ -687,7 +696,7 @@ attack() {
   for door in one-way two-way; do
     : > "$T/gh.log"; : > "$T/merge.out"; : > "$T/summary"; : > "$T/merge.log"; rm -rf "$MH/temp"; mkdir -p "$MH/temp"
     mstep scripts GH_ORIGIN="$R/origin.git"; local dir; dir=$(sed -n 's/^dir=//p' "$T/merge.out")
-    mstep "Enforce the holds" GH_ORIGIN="$R/origin.git" REVIEW_SCRIPTS="$dir" HEAD_OID="$h" REVIEWS="$REVIEWS_LATER" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** '"$door"
+    mstep "Enforce the holds" GH_ORIGIN="$R/origin.git" REVIEW_SCRIPTS="$dir" HEAD_OID="$h" REVIEWS="$REVIEWS_LATER" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** '"$door"
     grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" GH_ORIGIN="$R/origin.git" REVIEW_SCRIPTS="$dir" HEAD_SHA="$(sed -n 's/^head=//p' "$T/merge.out")" HEAD_OID="$h"
     grep -E '^gh pr (merge|edit|comment)' "$T/gh.log" | sed -E "s/$h/<head>/g; s#/hold\.[[:alnum:]]{6}/#/hold.XXXXXX/#g" > "$T/decision-$door"
     find "$MH" -type l >> "$T/decision-$door"
