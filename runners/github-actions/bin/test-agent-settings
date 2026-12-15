@@ -66,8 +66,8 @@ out=$(check --have "$T/label.json")
 if grep -q -- "- label needs-owner is missing" <<<"$out" && grep -q "gh label create needs-owner --repo o/app --color b60205" <<<"$out"; then
   ok "a missing label is drift, with the gh label create that fixes it"
 else fail "a missing label" "$out"; fi
-if grep -qF -- "--description \"Waits on a person, or a session agent with the owner's say-so:" <<<"$out"; then
-  ok "needs-owner is created asking for a person, or a session agent with the owner's say-so"
+if grep -qF -- "--description \"Waits for the owner:" <<<"$out" && python3 -c 'import re,sys; sys.exit(any(len(d) > 100 for d in re.findall(r"\"[0-9a-f]{6}\", \"([^\"]*)\"", open(sys.argv[1]).read())))' "$RUNNER_DIR/templates/agent-runner/agent-settings.py"; then
+  ok "needs-owner is created waiting for the owner, and no label description passes GitHub's 100 characters"
 else fail "needs-owner's description" "$out"; fi
 jq '.branch.protected = false | del(.branch.protection)' "$F/in-step.json" > "$T/unprotected.json"
 out=$(check --have "$T/unprotected.json")

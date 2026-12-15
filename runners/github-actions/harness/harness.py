@@ -120,6 +120,7 @@ def seed(tmp):
     shutil.copytree(FIXTURE, work, dirs_exist_ok=True)
     push(work, "harness: reset the fixture")
     sh("gh", "variable", "set", "AGENT_MODEL", "-R", repo(), "--body", "haiku")
+    sh("gh", "variable", "set", "AGENT_AUTOMERGE", "-R", repo(), "--body", "true")
 
 
 def install(tmp):
