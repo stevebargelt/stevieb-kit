@@ -389,7 +389,7 @@ name: Agent review
 # the merge run in their own job, `merge`, on a runner no reviewer ran on. After
 # "Enforce the holds" there, the workflow's own step turns on auto-merge with the Claude App's token,
 # so the pull request merges itself when the required checks pass, only when the run's review
-# counts (it has the code-review skill's sections), the pull request is ready, the auto-merge
+# counts (each reviewer's transcript shows a call to the code-review skill), the pull request is ready, the auto-merge
 # rule allows it and nothing holds its final head. The rule (.github/agent-runner/automerge-rule.sh): the variable
 # AGENT_AUTOMERGE=true until the app's Verification setup (its verify skill's Doctor) first
 # passes in the runner; from then on, only a passing, current Doctor run. Held with needs-owner
@@ -407,8 +407,8 @@ name: Agent review
 # (.github/agent-runner/review-*.sh, which hold every decision its steps make) from the base
 # branch, never from the pull request. When the review's own fixes change more than REVIEW_FIX_LINES
 # lines of code, a second review runs on the new head, and auto-merge follows only when it passes.
-# Also held, with its own comment: a run that posted no review with the code-review skill's
-# "Standards" and "Spec" sections.
+# Also held, with its own comment: a run where a reviewer's transcript shows no call to the
+# code-review skill (review-skill-call.sh reads it right after that reviewer stops).
 # "Checks after merge" items do not hold; after the merge they join the one "Owner checks"
 # issue (agent-checks.yml), where an agent proves the [dev] ones.
 #
@@ -501,6 +501,8 @@ jobs:
       second-since: ${{ steps.fixes.outputs.since }}
       first-clean: ${{ steps.words.outputs.first }}
       second-clean: ${{ steps.words.outputs.second }}
+      skill-first: ${{ steps.skill-first.outputs.skill }}
+      skill-second: ${{ steps.skill-second.outputs.skill }}
       reviewed-head: ${{ steps.words.outputs.head }}
     # One lock per pull request for every agent run that pushes to it (review, branch update,
     # @claude), at job level so a run that skips never takes a place in the queue.
@@ -616,7 +618,7 @@ jobs:
             written by another agent for issue #${{ steps.hold.outputs.issue }}. You did not write it: review it
             as a stranger would. Anything still unfinished at minute 50 goes in the body's "🙋 Owner" section.
 
-            1. Review it with the code-review skill: the diff against `origin/${{ github.event.pull_request.base.ref }}`,
+            1. Review it with the `mattpocock-skills:code-review` skill (not Claude Code's built-in `code-review`): the diff against `origin/${{ github.event.pull_request.base.ref }}`,
                with the issue as the spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and every rule in
                the coding standards applied to the diff. Read the standards from `${{ runner.temp }}/rules/`
                (coding-standards.md, and CODING_STANDARDS.md when the repository has one): the base branch's copies.
@@ -870,10 +872,18 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
-          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh review-skill-call.sh; do
             [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
           done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - id: skill-first
+        name: Read the review's transcript for the code-review skill call, before the second reviewer overwrites it
+        if: always() && steps.scripts-first.outcome == 'success'
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          REVIEW_SCRIPTS: ${{ steps.scripts-first.outputs.dir }}
+        run: echo "skill=$(bash "${REVIEW_SCRIPTS:?}/review-skill-call.sh" "$EXECUTION_FILE")" >> "$GITHUB_OUTPUT"
 
       # The review's own fixes get a second review on the new head when they change more than
       # REVIEW_FIX_LINES lines of code outside tests and docs (meatgeekv2 #739 changed retry
@@ -908,7 +918,7 @@ jobs:
             ${{ steps.fixes.outputs.fixed }} lines of code: more than ${{ env.REVIEW_FIX_LINES }}, so nothing merges until you
             have reviewed them. You did not write them: review them as a stranger would.
 
-            1. Review the fixes, `git diff ${{ env.REVIEW_START }}..HEAD`, with the code-review skill, the issue as the
+            1. Review the fixes, `git diff ${{ env.REVIEW_START }}..HEAD`, with the `mattpocock-skills:code-review` skill (not Claude Code's built-in `code-review`), the issue as the
                spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and the coding standards in `${{ steps.scripts-first.outputs.dir }}/rules/`
                (the base branch's copies; never this branch's). The instruction files in this checkout (AGENTS.md, CLAUDE.md,
                CLAUDE.local.md, `.claude/`, `.mcp.json` and what they import) are the base branch's copies of the ones the
@@ -1036,10 +1046,18 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
-          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh review-skill-call.sh; do
             [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
           done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - id: skill-second
+        name: Read the second review's own transcript, written after it started, for the code-review skill call
+        if: always() && steps.second.outcome != 'skipped' && steps.scripts-after.outcome == 'success'
+        env:
+          EXECUTION_FILE: ${{ steps.second.outputs.execution_file }}
+          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+        run: echo "skill=$(bash "${REVIEW_SCRIPTS:?}/review-skill-call.sh" "$EXECUTION_FILE" "${SECOND_SINCE:?}")" >> "$GITHUB_OUTPUT"
 
       # When a reviewer changed the job's environment, or the scripts could not be read again,
       # nothing below may let the pull request through: auto-merge goes off, the owner decides, and
@@ -1126,6 +1144,8 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+          FIRST_SKILL: ${{ steps.skill-first.outputs.skill }}
+          SECOND_SKILL: ${{ steps.skill-second.outputs.skill }}
         run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"
 
       - id: words
@@ -1227,6 +1247,8 @@ jobs:
       SECOND_SINCE: ${{ needs.review.outputs.second-since }}
       FIRST_CLEAN: ${{ needs.review.outputs.first-clean }}
       SECOND_CLEAN: ${{ needs.review.outputs.second-clean }}
+      FIRST_SKILL: ${{ needs.review.outputs.skill-first }}
+      SECOND_SKILL: ${{ needs.review.outputs.skill-second }}
       REVIEWED_HEAD: ${{ needs.review.outputs.reviewed-head }}
       REVIEW_RESULT: ${{ needs.review.result }}
       ENV_FIRST: ${{ needs.review.outputs.env-first }}
@@ -1254,7 +1276,7 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
-          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh review-skill-call.sh; do
             [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
           done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
