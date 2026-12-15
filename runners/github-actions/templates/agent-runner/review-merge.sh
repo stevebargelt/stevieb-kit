@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" != clean ]]; then
+if [[ "${FIRST_CLEAN:-}" != clean ]]; then
   echo "::error title=Not merged::#$PR has no clean file from the first review"; exit 1
+fi
+if [[ "$HEAD_SHA" != "${REVIEWED_HEAD:-}" ]]; then
+  why="its head moved to $HEAD_SHA after the review ended on ${REVIEWED_HEAD:-an unknown commit}, and nothing reviewed the change"
+  echo "::error title=Not merged::#$PR: $why"
+  echo "Merge: #$PR held, $why" >> "$GITHUB_STEP_SUMMARY"
+  gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null || true
+  gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself." >/dev/null || true
+  exit 1
 fi
 app=""
 revoke() { [[ -z "$app" ]] || curl -q -sS -X DELETE -H "Authorization: Bearer $app" -H "Accept: application/vnd.github+json" "${GITHUB_API_URL:-https://api.github.com}/installation/token" >/dev/null || true; }

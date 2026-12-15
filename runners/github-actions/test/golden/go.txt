@@ -425,8 +425,9 @@ name: Agent review
 # It posts its findings as inline review comments, pushes fixes, and marks the pull
 # request ready for review once the review is clean. Merging is the workflow's, never the
 # agent's: a hook refuses every command of the agent's that would merge or turn on auto-merge
-# (meatgeekv2 #961: the reviewer merged a held pull request before the holds ran). After
-# "Enforce the holds", the workflow's own step turns on auto-merge with the Claude App's token,
+# (meatgeekv2 #961: the reviewer merged a held pull request before the holds ran). The holds and
+# the merge run in their own job, `merge`, on a runner no reviewer ran on. After
+# "Enforce the holds" there, the workflow's own step turns on auto-merge with the Claude App's token,
 # so the pull request merges itself when the required checks pass, only when the run's review
 # counts (it has the code-review skill's sections), the pull request is ready, the auto-merge
 # rule allows it and nothing holds its final head. The rule (.github/agent-runner/automerge-rule.sh): the variable
@@ -539,6 +540,19 @@ jobs:
     needs: [pick, mention]
     runs-on: ${{ needs.pick.outputs.runner }}
     timeout-minutes: 90
+    outputs:
+      cause: ${{ steps.ran.outputs.cause }}
+      claude: ${{ steps.claude.outcome }}
+      second: ${{ steps.second.outcome }}
+      env-first: ${{ steps.env-first.outputs.same }}
+      env-second: ${{ steps.env-second.outputs.same }}
+      review-start: ${{ steps.hold.outputs.start }}
+      review-since: ${{ steps.hold.outputs.since }}
+      second-start: ${{ steps.fixes.outputs.start }}
+      second-since: ${{ steps.fixes.outputs.since }}
+      first-clean: ${{ steps.words.outputs.first }}
+      second-clean: ${{ steps.words.outputs.second }}
+      reviewed-head: ${{ steps.words.outputs.head }}
     # One lock per pull request for every agent run that pushes to it (review, branch update,
     # @claude), at job level so a run that skips never takes a place in the queue.
     concurrency:
@@ -604,15 +618,15 @@ jobs:
 
       # A reviewer runs Bash as the runner's user, so it can write GITHUB_ENV and GITHUB_PATH (a
       # BASH_ENV, an LD_PRELOAD, a GH_TOKEN, a folder of its own first on PATH), and the runner
-      # applies those to every later step, the merge step included, whatever folder the scripts are
+      # applies those to every later step in this job, whatever folder the scripts are
       # read from. The job's environment (a hash of each value) and PATH are kept here, as step
       # outputs written before any reviewer runs; "Check the reviewer left the environment as it
       # was" runs right after each reviewer, and nothing merges unless both say it did.
       # What this does not close: the runner's user can write to folders already on PATH (such as
       # ~/.local/bin) and has sudo, so a reviewer can still replace a program a later step runs or
       # change gh's config (~/.config/gh), and a process it leaves running can write files after
-      # the check. Only a job on another
-      # runner that never ran a reviewer closes those (issue #210).
+      # the check. That is why the holds and the merge run in the merge job, on another runner
+      # that never ran a reviewer; here the check only decides whether that job runs.
       - id: env-before
         name: Keep the environment before the review
         shell: /usr/bin/python3 -I {0}
@@ -1145,7 +1159,7 @@ jobs:
       # a comment says why. Python by its full path with -I, and gh by the PATH from before the
       # review, without the variables that change what a shell or gh runs; PR, REPO and the token
       # come from this step's own env. (A variable that loads code into any program can still stop
-      # the comment; the merge step's `if:` does not run it either way.)
+      # the comment; the merge job, whose `if:` reads both checks, does not run either way.)
       - id: held
         name: Hold when a reviewer changed the environment or the scripts could not be read again
         if: >-
@@ -1193,7 +1207,7 @@ jobs:
           sys.exit(1)
 
       # The hold above did not get its comment onto the pull request (gh failed, or the step could
-      # not start): nothing merges, since Enforce and the merge step read the same checks, and the
+      # not start): nothing merges, since the merge job's `if:` reads the same checks, and the
       # run says so in its annotations and summary, where the owner looks when a run fails.
       - name: Say a held pull request got no comment
         if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'
@@ -1225,28 +1239,94 @@ jobs:
           REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"
 
+      - id: words
+        name: Pass the reviews' word on to the merge job
+        if: always() && steps.ran.outputs.cause == 'ran'
+        run: |
+          [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" == clean ]] && echo "first=clean" >> "$GITHUB_OUTPUT" || true
+          [[ "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" == clean ]] && echo "second=clean" >> "$GITHUB_OUTPUT" || true
+          echo "head=$(git rev-parse HEAD 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+
+  merge:
+    needs: review
+    if: >-
+      !cancelled() && needs.review.outputs.cause == 'ran' && needs.review.outputs.env-first == 'true' &&
+      (needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: agent-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
+      HOLD_PATHS: '^\.github/workflows/'
+      MACOS_PATHS: ''
+      TF_ROOTS: 'infra'
+      REVIEW_FIX_LINES: 40
+      CLAUDE_OUTCOME: ${{ needs.review.outputs.claude }}
+      SECOND_OUTCOME: ${{ needs.review.outputs.second }}
+      REVIEW_START: ${{ needs.review.outputs.review-start }}
+      REVIEW_SINCE: ${{ needs.review.outputs.review-since }}
+      SECOND_START: ${{ needs.review.outputs.second-start }}
+      SECOND_SINCE: ${{ needs.review.outputs.second-since }}
+      FIRST_CLEAN: ${{ needs.review.outputs.first-clean }}
+      SECOND_CLEAN: ${{ needs.review.outputs.second-clean }}
+      REVIEWED_HEAD: ${{ needs.review.outputs.reviewed-head }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Terraform for the plan
+        if: env.TF_ROOTS != ''
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - id: scripts
+        name: Read the review's scripts from the base branch
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
+          bash "$dir/review-rules.sh" "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Hold when the merge job could not get ready
+        if: always() && steps.scripts.outcome != 'success'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh pr merge "$PR" --repo "$REPO" --disable-auto || true
+          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
+          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
+          echo "::error title=Held::The merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so its holds could not run"
+          exit 1
+
       # The same hold rules, from the code, on the body as the review left it. When one
       # applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
       # with a comment that repeats the owner's steps, so the notification has them. When none
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds
         id: enforce
-        if: always() && steps.ran.outputs.cause == 'ran' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true')
         env:
-          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
-          SECOND_OUTCOME: ${{ steps.second.outcome }}
-          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+          REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
 
       - name: Merge when nothing holds
-        # Each reviewer's environment check is read by the runner here, not by a shell a reviewer could have changed.
-        if: ${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}
+        if: ${{ !cancelled() && env.CLAUDE_OUTCOME == 'success' && steps.enforce.outputs.merge == 'true' }}
         env:
           HEAD_SHA: ${{ steps.enforce.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
+          REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"
-
 ===== .github/workflows/agent-update-branch.yml
 name: Agent update branch
 
