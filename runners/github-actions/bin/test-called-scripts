@@ -15,7 +15,7 @@ no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fa
 fresh() { : > "$T/out"; : > "$T/summary"; }
 run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T"; "$@" ) 2>&1; }
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh mention-not-run.sh)
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh mention-not-run.sh mention-retry.sh claude-action-failed.sh)
 
 CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
 mkdir -p "$T/kit/runners/github-actions"
@@ -84,8 +84,12 @@ import yaml
 path, vars_ = sys.argv[1], json.loads(sys.argv[2])
 event = json.loads(sys.argv[3]) if sys.argv[3] else {"event_name": "issue_comment", "comment": {"body": "@claude"}}
 VAR = r"\s*vars\.\w+\s*(==|!=)\s*'[^']*'\s*"
-EVENT = (r"\s*\(\s*github\.event_name\s*==\s*'\w+'\s*&&\s*contains\(github\.event\.\w+\.body,\s*'@claude'\)\s*\)\s*")
+EVENT = (r"\s*\(\s*github\.event_name\s*==\s*'\w+'\s*&&\s*(?:contains\(github\.event\.\w+\.body,\s*'@claude'\)"
+         r"|github\.ref\s*==\s*format\('refs/heads/\{0\}',\s*github\.event\.repository\.default_branch\))\s*\)\s*")
 def on_event(m):
+    if "github.ref" in m.group(0):
+        name = re.search(r"'(\w+)'", m.group(0)).group(1)
+        return repr(event.get("event_name") == name and event.get("ref", "refs/heads/main") == "refs/heads/" + event.get("default_branch", "main"))
     name, part = re.search(r"'(\w+)'", m.group(0)).group(1), re.search(r"github\.event\.(\w+)\.body", m.group(0)).group(1)
     return repr(event.get("event_name") == name and "@claude" in (event.get(part) or {}).get("body", ""))
 out = []
@@ -105,18 +109,20 @@ docs="$RUNNER_DIR/called/agent-docs.yml"
 got="$(runs_with "$docs" '{"AGENT_DOCS": "true"}') $(runs_with "$docs" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}') $(runs_with "$docs" '{}') $(runs_with "$docs" '{"AGENT_DOCS": "false"}')"
 [[ "$got" == "docs=run docs=skip docs=skip docs=skip" ]] && ok || no "$got"
 
-CASE="the called mention answers only an @claude in a comment or review, and AGENT_PAUSED stops it"
+CASE="the called mention answers only an @claude in a comment or review, or a retry started on the default branch, and AGENT_PAUSED stops it"
 m="$RUNNER_DIR/called/agent-mention.yml"
 got=""
 for ev in '{"event_name": "issue_comment", "comment": {"body": "hi @claude"}}' \
           '{"event_name": "pull_request_review_comment", "comment": {"body": "@claude fix"}}' \
           '{"event_name": "pull_request_review", "review": {"body": "@claude"}}' \
           '{"event_name": "issue_comment", "comment": {"body": "hi"}}' \
-          '{"event_name": "pull_request_review", "comment": {"body": "@claude"}}'; do
+          '{"event_name": "pull_request_review", "comment": {"body": "@claude"}}' \
+          '{"event_name": "workflow_dispatch", "ref": "refs/heads/main"}' \
+          '{"event_name": "workflow_dispatch", "ref": "refs/heads/feature"}'; do
   got+="$(runs_with "$m" '{}' "$ev" 2>&1) "
 done
 got+="$(runs_with "$m" '{"AGENT_PAUSED": "true"}' 2>&1)"
-[[ "$got" == "respond=run respond=run respond=run respond=skip respond=skip respond=skip" ]] && ok || no "$got"
+[[ "$got" == "respond=run respond=run respond=run respond=skip respond=skip respond=run respond=skip respond=skip" ]] && ok || no "$got"
 
 CASE="mention-not-run.sh, with no URLs given, links the run, starts the branch update for a pull request that is behind, comments, and fails"
 mkdir -p "$T/ghrec"
@@ -131,12 +137,34 @@ calls="$(cat "$T/ghrec/calls")"; body="$(cat "$T/not-run.md")"
    && "$body" == *"(https://github.example/owner/app/actions/runs/42)"* \
    && "$body" == *"(https://github.example/owner/app/actions/workflows/agent-update-branch.yml)"* ]] && ok || no "rc=$rc $out | $calls | $body"
 
+CASE="mention-retry.sh, given a file, writes the request's url and prompt to it"
+mkdir -p "$T/ghreq"
+cat > "$T/ghreq/gh" <<'SH'
+#!/bin/sh
+case "$*" in
+  *collaborators*) echo write ;;
+  *) echo '{"body": "@claude fix it", "user": {"login": "owner"}, "html_url": "https://github.example/c/1", "issue_url": "https://api.github.com/repos/owner/app/issues/7"}' ;;
+esac
+SH
+chmod +x "$T/ghreq/gh"
+: > "$T/retry-out"
+out="$( export PATH="$T/ghreq:$PATH" REPO=owner/app NUMBER=7 ATTEMPT=2 REQUEST=https://api.github.com/repos/owner/app/issues/comments/1
+  bash "$TEMPLATES/mention-retry.sh" "$T/retry-out" 2>&1 )"; rc=$?
+got="$(cat "$T/retry-out")"
+[[ $rc == 0 && -z "$out" && "$got" == *"url=https://github.example/c/1"* && "$got" == *"prompt<<EOF_"* && "$got" == *"@claude fix it"* ]] \
+  && ok || no "rc=$rc out=$out | $got"
+
+CASE="claude-action-failed.sh says claude-code-action failed after Claude ran, and fails"
+out="$(run "$TEMPLATES/claude-action-failed.sh")"; rc=$?
+[[ $rc == 1 && "$out" == *"::error title=claude-code-action failed::"* ]] && ok || no "rc=$rc $out"
+
 CASE="every called job that runs Claude checks, always, that it ran; the mention then fails and comments when it did not"
 missed="$(python3 -I - "$RUNNER_DIR/called" <<'PY'
 import glob, os, re, sys
 import yaml
 SCRIPT = '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/{}"'
-NOT_RUN_ENV = {"GH_TOKEN", "REPO", "NUMBER", "PR", "CAUSE", "WHY", "DEFAULT_BRANCH", "REQUEST_URL", "TRIGGER_AT", "STARTED_AT"}
+NOT_RUN_ENV = {"GH_TOKEN", "REPO", "NUMBER", "PR", "CAUSE", "WHY", "DEFAULT_BRANCH", "REQUEST_URL", "TRIGGER_AT", "STARTED_AT",
+               "REQUEST_API", "ATTEMPT"}
 for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.yml"))):
     name = os.path.basename(f)
     for jname, job in (yaml.safe_load(open(f)).get("jobs") or {}).items():
@@ -151,9 +179,12 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.yml"))):
         if name == "agent-mention.yml":
             fail = after[after.index(ran) + 1:] if ran else []
             nr = next((s for s in fail if s.get("run") == SCRIPT.format("mention-not-run.sh")), None)
-            if not nr or str(nr.get("if", "")).split() != "always() && steps.ran.outputs.cause != 'ran'".split():
+            if not nr or str(nr.get("if", "")).split() != "always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'".split():
                 print(f"{name} {jname}: no mention-not-run.sh step after it when cause is not ran")
-            elif NOT_RUN_ENV - set(nr.get("env") or {}):
+            failed = next((s for s in after if s.get("run") == SCRIPT.format("claude-action-failed.sh")), None)
+            if not failed or str(failed.get("if", "")).split() != "always() && steps.claude.outcome == 'failure' && steps.ran.outputs.cause == 'ran'".split():
+                print(f"{name} {jname}: no claude-action-failed.sh step when Claude ran and the action failed")
+            if nr and NOT_RUN_ENV - set(nr.get("env") or {}):
                 print(f"{name} {jname}: mention-not-run.sh lacks {sorted(NOT_RUN_ENV - set(nr.get('env') or {}))}")
 PY
 )"

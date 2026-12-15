@@ -10,7 +10,8 @@ jobs:
       vars.AGENT_PAUSED != 'true' && (
       (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')))
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
@@ -22,7 +23,7 @@ jobs:
       checks: read
       statuses: read
     concurrency:
-      group: agent-pr-${{ github.event.issue.number || github.event.pull_request.number }}
+      group: agent-pr-${{ github.event.issue.number || github.event.pull_request.number || github.event.inputs.number }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -61,13 +62,26 @@ jobs:
       - id: start
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/run-start.sh"'
 
+      - id: retry
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.inputs.number }}
+          REQUEST: ${{ github.event.inputs.request }}
+          ATTEMPT: ${{ github.event.inputs.attempt }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/mention-retry.sh" "$GITHUB_OUTPUT"'
+
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        continue-on-error: true
         env:
           CHECKS_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           restrict_untrusted_prs: "false"
+          allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions,github-actions[bot]' || '' }}
+          prompt: ${{ steps.retry.outputs.prompt }}
           plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
           plugins: mattpocock-skills@claude-plugins-official
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
@@ -88,19 +102,25 @@ jobs:
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-ran.sh"'
 
       - name: Fail when Claude did not run
-        if: always() && steps.ran.outputs.cause != 'ran'
+        if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || github.event.inputs.number }}
           PR: ${{ github.event.pull_request.number || '' }}
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
-          TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at }}
+          REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url || steps.retry.outputs.url }}
+          REQUEST_API: ${{ github.event.comment.url || (github.event.review && format('{0}/repos/{1}/pulls/{2}/reviews/{3}', github.api_url, github.repository, github.event.pull_request.number, github.event.review.id)) || github.event.inputs.request }}
+          TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at || github.event.inputs.since }}
+          ATTEMPT: ${{ github.event.inputs.attempt || '1' }}
           STARTED_AT: ${{ steps.start.outputs.stamp }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/mention-not-run.sh"'
+
+      - name: Fail when claude-code-action failed after Claude ran
+        if: always() && steps.claude.outcome == 'failure' && steps.ran.outputs.cause == 'ran'
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-action-failed.sh"'
 
       - name: Report the usage
         if: always() && steps.claude.outputs.execution_file != ''
@@ -119,7 +139,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
-          name: agent-transcript-${{ github.event.issue.number || github.event.pull_request.number }}-mention-${{ github.run_id }}-${{ github.run_attempt }}
+          name: agent-transcript-${{ github.event.issue.number || github.event.pull_request.number || github.event.inputs.number }}-mention-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore

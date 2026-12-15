@@ -10,7 +10,7 @@
 #   bash "$RUNNER_TEMP/agent-runner/mention-not-run.sh"
 #
 # Environment: REPO, NUMBER (the issue or pull request asked on), PR (empty for an issue_comment), CAUSE, WHY,
-# DEFAULT_BRANCH, RUN_URL and UPDATE_URL (each read from GITHUB_SERVER_URL and GITHUB_RUN_ID when unset), RUNNER_TEMP, REQUEST_URL, TRIGGER_AT, STARTED_AT. Always exits 1.
+# DEFAULT_BRANCH, RUN_URL and UPDATE_URL (each read from GITHUB_SERVER_URL and GITHUB_RUN_ID when unset), RUNNER_TEMP, REQUEST_URL, TRIGGER_AT, STARTED_AT, REQUEST_API, ATTEMPT.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
@@ -45,11 +45,24 @@ if [[ -n "$moved_at" ]]; then
 elif [[ -n "$pushed_since" ]]; then
   cause=pushed-during-run
 fi
+attempt=${ATTEMPT:-1}
+[[ "$attempt" =~ ^[1-9]$ ]] || attempt=3
+if [[ "$cause" == moved && "$attempt" -lt 3 && -n "${REQUEST_API:-}" ]] &&
+   gh workflow run agent-mention.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f number="$NUMBER" \
+     -f request="$REQUEST_API" -f attempt="$((attempt + 1))" -f since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; then
+  echo "Not run: $why Started again on the new head, attempt $((attempt + 1)) of 3." >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  echo "::notice title=Claude runs this request again::$why"
+  exit 0
+fi
 {
   echo "Claude did not answer this request (${REQUEST_URL:-not known}): $why ($RUN_URL)"; echo
   case "$cause" in
     moved)
-      echo "Ask again: the next run sees the new head." ;;
+      if [[ "$attempt" -ge 3 ]]; then
+        echo "It was tried $attempt times, and each time the branch moved first, so it was not run. Ask again once the branch is quiet."
+      else
+        echo "Ask again: the next run sees the new head."
+      fi ;;
     pushed-during-run)
       echo "This branch was pushed to at $pushed_since, after this run started, perhaps by Claude before it ended. Read what was pushed before asking again, so the work is not done twice." ;;
     behind)
