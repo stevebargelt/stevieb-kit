@@ -78,7 +78,7 @@
 #      stores the Vercel project's bypass secret, on main with WORKFLOW_INSTALL_TOKEN; otherwise it
 #      lists the commands that create them. Once all are set, the workflow stays (fill skips), and
 #      each run opens the project's newest preview with the bypass secret, failing on Vercel's
-#      login (#259); it is dropped only with vercel.json.
+#      login; it is dropped only with vercel.json.
 #   5. reminds the owner to install the Claude GitHub App on the repository. Its token is
 #      what lets the agent's pull requests start CI. The script cannot check it.
 # It exits 1 when the lockdown did not take (4d), after the other steps.
@@ -472,7 +472,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
     VERCEL_ENV=missing
   fi
   # Set or not, the source is looked for: the bootstrap stays once vercel-preview is set, its
-  # preview job proving on each run that the bypass secret opens a preview (#259).
+  # preview job proving on each run that the bypass secret opens a preview.
   # Names the workflow can carry as they are, in its double-quoted environment: and SOURCE:.
   # vercel-preview comes last: it holds the token only once filled, so it is the source only
   # when no other environment holds the token.
@@ -868,7 +868,7 @@ else
 fi
 mkdir -p "$WT/.github/workflows"
 for t in "${AGENT_WORKFLOWS[@]}"; do workflow "$t" > "$WT/.github/workflows/$t"; done
-# The bootstrap goes only when the app has no vercel.json (#259: once set, it proves the bypass). Not
+# The bootstrap goes only when the app has no vercel.json: once set, it proves the bypass. Not
 # merely because no source was found: a gh that cannot list environment secrets (an agent's
 # token) reads every environment as empty, and dropping the bootstrap then would undo it unrun.
 if [[ -z "$VERCEL_JSON" && -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then

@@ -20,7 +20,7 @@
 #          past it to view a deployment, never deploy, so the agent jobs hold it and send it.
 #          @@VERCEL_SOURCE_ENV@@ is vercel-preview itself when no other environment holds the token.
 #   preview on every run that read vercel-preview (after fill, unless fill failed), in
-#          vercel-preview: proves the bypass secret opens a preview (the Kit's #259). It finds the
+#          vercel-preview: proves the bypass secret opens a preview. It finds the
 #          project's newest READY preview deployment through Vercel's API and requests it with
 #          the header x-vercel-protection-bypass: 200 and HTML pass, printing
 #          `preview <host>: 200`; a 302 to Vercel's login (vercel.com/sso-api) fails the job; no

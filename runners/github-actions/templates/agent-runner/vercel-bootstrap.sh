@@ -22,7 +22,7 @@
 #                              deploy, so the agent jobs hold it. The token goes to curl in a
 #                              mode-600 header file, never on a command line; the value is masked
 #   vercel-bootstrap.sh preview opens the Vercel project's newest READY preview deployment with the
-#                              repository's VERCEL_AUTOMATION_BYPASS_SECRET (the Kit's #259): 200 and
+#                              repository's VERCEL_AUTOMATION_BYPASS_SECRET: 200 and
 #                              HTML pass, printing `preview <host>: 200`; Vercel's login (a 302 to
 #                              vercel.com/sso-api) fails, naming the secret as wrong or rotated; no
 #                              preview yet passes, saying so. It prints only the status and the host.
