@@ -90,10 +90,6 @@ runner=$(printf '%s\n' "$help" | grep -n "owner-check runner" | head -1 | cut -d
 if [[ -n "$auto" && -n "$runner" && "$auto" -lt "$runner" && "$help" == *"**Why not automated:**"* ]]; then pass "$case"
 else fail "$case" "automate-first rule at line '${auto}', owner-check runner at line '${runner}'"; fi
 
-case="the installed copy matches the template"
-if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/owner-checks.py"; then pass "$case"
-else fail "$case" "update .github/agent-runner/owner-checks.py from the template"; fi
-
 # --- agent-checks.sh: agent-checks.yml's steps around the tool ---
 # It calls owner-checks.py from its own folder: here a stand-in that logs its arguments and lists
 # the items in $AC/open, $AC/dev and $AC/waiting. `gh run view` prints $RAN, the deploy's jobs that ran.

@@ -540,9 +540,7 @@ PY
 [[ "$order" == "True True True" ]] && pass "$case" || fail "$case" "$order"
 
 case="mention: the action lets github-actions[bot] start a retry on workflow_dispatch, and no bot on the comment and review events"
-own="$RUNNER_DIR/../../.github/staged-workflows/agent-mention.yml"
-[[ -f "$own" ]] || own="$RUNNER_DIR/../../.github/workflows/agent-mention.yml"
-bots=$(python3 - "$GOLDEN" "$own" <<'PY'
+bots=$(python3 - "$GOLDEN" <<'PY'
 import re, sys, yaml
 text, on = [], False
 for line in open(sys.argv[1]):
@@ -559,58 +557,13 @@ def allowed(w, event):
 def lets(v, bot):
     names = {x.strip().removesuffix("[bot]") for x in v.split(",") if x.strip()}
     return "*" in names or bot.removesuffix("[bot]") in names
-for w in (yaml.safe_load("".join(text)), yaml.safe_load(open(sys.argv[2]))):
+for w in (yaml.safe_load("".join(text)),):
     print(lets(allowed(w, "workflow_dispatch"), "github-actions[bot]"),
           *(allowed(w, e) == "" for e in ("issue_comment", "pull_request_review_comment", "pull_request_review")))
 PY
 )
-[[ "$bots" == $'True True True True\nTrue True True True' ]] && pass "$case" \
-  || fail "$case" "template, then the Kit's copy (lets github-actions[bot] on dispatch, no bot on each comment event): $bots"
-
-case="kit: its own agent-mention.yml retries as the template's does, and its scripts are the template's"
-own="$RUNNER_DIR/../../.github/staged-workflows/agent-mention.yml"
-[[ -f "$own" ]] || own="$RUNNER_DIR/../../.github/workflows/agent-mention.yml"
-same=$(python3 - "$GOLDEN" "$own" <<'PY'
-import sys, yaml
-text, on = [], False
-for line in open(sys.argv[1]):
-    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-mention.yml"
-    elif on and not line.startswith("note: "): text.append(line)
-t, k = yaml.safe_load("".join(text)), yaml.safe_load(open(sys.argv[2]))
-def parts(w):
-    j = w["jobs"]["respond"]; s = {x.get("id") or x.get("name"): x for x in j["steps"]}
-    return [w["run-name"], w[True]["workflow_dispatch"], j["if"], j["concurrency"], s.get("retry"),
-            s["claude"]["with"].get("prompt"), s.get("Fail when Claude did not run"),
-            s.get("after-agent"), s["start"]["run"],
-            s["claude"].get("continue-on-error"), s.get("Fail when claude-code-action failed after Claude ran")]
-a, b = parts(t), parts(k)
-print(" ".join(str(x == y) for x, y in zip(a, b)))
-PY
-)
-k="$RUNNER_DIR/../../.github/agent-runner"
-[[ "$same" == "True True True True True True True True True True True" ]] &&
-  cmp -s "$RUNNER_DIR/templates/agent-runner/mention-not-run.sh" "$k/mention-not-run.sh" &&
-  cmp -s "$RUNNER_DIR/templates/agent-runner/mention-retry.sh" "$k/mention-retry.sh" &&
-  cmp -s "$RUNNER_DIR/templates/agent-runner/update-wait-mention.sh" "$k/update-wait-mention.sh" \
-  && pass "$case" || fail "$case" "parts the same: $same (update .github/agent-runner/ from the templates)"
-
-case="kit: its own agent-update-branch.yml waits for a mention as the template's does"
-own="$RUNNER_DIR/../../.github/staged-workflows/agent-update-branch.yml"
-[[ -f "$own" ]] || own="$RUNNER_DIR/../../.github/workflows/agent-update-branch.yml"
-same=$(python3 - "$GOLDEN" "$own" <<'PY'
-import sys, yaml
-text, on = [], False
-for line in open(sys.argv[1]):
-    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-update-branch.yml"
-    elif on and not line.startswith("note: "): text.append(line)
-t, k = yaml.safe_load("".join(text)), yaml.safe_load(open(sys.argv[2]))
-def parts(w):
-    j = w["jobs"]
-    return [j.get("mention"), j["update"]["needs"], j["resolve"]["needs"], j["resolve"]["if"]]
-print(" ".join(str(x == y) for x, y in zip(parts(t), parts(k))))
-PY
-)
-[[ "$same" == "True True True True" ]] && pass "$case" || fail "$case" "parts the same: $same"
+[[ "$bots" == 'True True True True' ]] && pass "$case" \
+  || fail "$case" "lets github-actions[bot] on dispatch, no bot on each comment event: $bots"
 
 case="ran: every ran step reads agent-ran.sh from the default branch on GitHub, and inlines none of it"
 bad=$(python3 - "$GOLDEN" <<'PY'

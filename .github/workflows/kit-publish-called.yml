@@ -8,7 +8,7 @@
 # It runs main's copy of the script, never a pull request's: it runs on push to main only.
 # The owner's token is given only to the step that uses it.
 #
-# WORKFLOW_INSTALL_TOKEN: the token agent-install-workflows.yml uses, a fine-grained personal
+# WORKFLOW_INSTALL_TOKEN: a fine-grained personal
 # access token of the owner's with read and write access to Contents and Workflows on this
 # repository. main's branch rules must let the owner push to it.
 #

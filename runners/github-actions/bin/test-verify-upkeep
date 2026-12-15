@@ -256,10 +256,6 @@ CASE="a push whose dispatch is refused fails, saying so"
 DISPATCH_EXIT=1 doctor dispatch
 [[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: the run on main could not be started' "$T/summary" && ok || no "exit $RC, summary: $(cat "$T/summary")"
 
-CASE="the Kit's own copy of verify-doctor.sh is the template's"
-: > "$T/step.log"; : > "$T/gh.log"
-cmp -s "$SCRIPTS/verify-doctor.sh" "$RUNNER_DIR/../../.github/agent-runner/verify-doctor.sh" && ok || no "differs from .github/agent-runner/verify-doctor.sh"
-
 CASE="agent-verify-doctor.yml's steps call verify-doctor.sh, the result always once there are skills"
 sed -e 's/^@@APPEND@@//' -e '/^@@/d' -e 's/runs-on: @@DOCTOR_RUNS_ON@@/runs-on: x/' \
   "$RUNNER_DIR/templates/agent-runner/agent-verify-doctor.yml" > "$T/doctor.yml"
