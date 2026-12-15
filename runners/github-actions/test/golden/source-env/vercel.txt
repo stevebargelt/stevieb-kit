@@ -1445,6 +1445,8 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
+          REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
+          TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at }}
         run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
 
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
