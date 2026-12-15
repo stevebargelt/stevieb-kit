@@ -325,7 +325,7 @@ jobs:
 
   resolve:
     needs: [find, mention]
-    if: "!cancelled() && needs.find.result == 'success' && github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''"
+    if: "!cancelled() && needs.find.result == 'success' && github.event_name == 'workflow_dispatch' && github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''"
     strategy:
       fail-fast: false
       matrix:

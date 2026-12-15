@@ -1,0 +1,12 @@
+uses anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
+uses anthropics/claude-code-action@v1
+event issues
+event issue_comment
+event pull_request
+event pull_request_target
+event pull_request_review
+event pull_request_review_comment
+event workflow_dispatch
+event repository_dispatch
+event schedule
+event workflow_run

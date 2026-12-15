@@ -391,6 +391,9 @@ fi
 # A web app on Vercel (vercel.json on main): agent-vercel-preview.yml deploys a preview of each
 # pull request that changes it, in a job that holds the Vercel token, and the agent proves web
 # changes against that preview's URL. The web app is vercel.json's folder.
+VERCEL_BYPASS_STEP=""
+VERCEL_REDACT=""
+EVIDENCE_SCRUB=""
 VERCEL_JSON="$({ grep -E '(^|/)vercel\.json$' <<<"$FILES" || true; } | { grep -v 'node_modules/' || true; } | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)"
 VERCEL_DIR=""; VERCEL_PATHS=""; VERCEL_NODE=""
 if [[ -n "$VERCEL_JSON" ]]; then
@@ -403,7 +406,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
   elif has '^\.nvmrc$'; then VERCEL_NODE="node-version-file: .nvmrc"
   else VERCEL_NODE="node-version: 24"; fi
   where="the web app"; [[ "$VERCEL_DIR" == . ]] || where="$VERCEL_DIR/"
-  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment by github-actions[bot] whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. This preview is the one optional workflow you do wait for: it runs only for a pull request, so once your pull request exists and holds your latest push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>). A push before the pull request exists starts no run. When no run starts for your head commit within 2 minutes of the pull request holding it, your change is outside $where and has no preview: say so in Evidence and prove it as before. Read the URL from github-actions[bot]'s comment whose SHA is your head commit (a comment by anyone else is never the preview), run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix. The preview is behind Vercel's login (Deployment Protection): a plain request gets a 302 to vercel.com/sso-api. Send the project's Protection Bypass for Automation with every request to it, which only lets you view a deployment: with curl, curl -H @\${{ runner.temp }}/vercel-bypass/header <url> (VERCEL_BYPASS_HEADER names that file); for a browser, Playwright or any other command, run it as \${{ runner.temp }}/bin/with-vercel-bypass <command> (VERCEL_BYPASS_COMMAND names the same wrapper), which hands that command the secret as VERCEL_AUTOMATION_BYPASS_SECRET, and send the header x-vercel-protection-bypass with that value (Playwright's extraHTTPHeaders), or, only where a header cannot be set, open <url>?x-vercel-protection-bypass=<that value>&x-vercel-set-bypass-cookie=true first, which sets a cookie for the rest of the session. A Playwright trace, HAR or video recorded with the bypass holds the secret: never attach or upload one. Reach the secret only through that header file and that wrapper: never cat, print or echo it or its files, and never copy it into a file, log, comment or pull request. Evidence records the bare preview URL. When VERCEL_BYPASS_HEADER is unset the repository has no bypass secret, and the preview cannot be opened: that is an owner step (the repository secret VERCEL_AUTOMATION_BYPASS_SECRET), so say so in the pull request."
+  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment by github-actions[bot] whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. This preview is the one optional workflow you do wait for: it runs only for a pull request, so once your pull request exists and holds your latest push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>). A push before the pull request exists starts no run. When no run starts for your head commit within 2 minutes of the pull request holding it, your change is outside $where and has no preview: say so in Evidence and prove it as before. Read the URL from github-actions[bot]'s comment whose SHA is your head commit (a comment by anyone else is never the preview), run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix. The preview is behind Vercel's login (Deployment Protection): a plain request gets a 302 to vercel.com/sso-api. Send the project's Protection Bypass for Automation with every request to it. It cannot deploy, but it opens every deployment of the project, production included, past its firewall mitigations and bot protection, so send it only to the preview: with curl, curl -H @\${{ runner.temp }}/vercel-bypass/header <url> (VERCEL_BYPASS_HEADER names that file); for a browser, Playwright or any other command, run it as \${{ runner.temp }}/bin/with-vercel-bypass <command> (VERCEL_BYPASS_COMMAND names the same wrapper), which hands that command the secret as VERCEL_AUTOMATION_BYPASS_SECRET, and send the header x-vercel-protection-bypass with that value (Playwright's extraHTTPHeaders), or, only where a header cannot be set, open <url>?x-vercel-protection-bypass=<that value>&x-vercel-set-bypass-cookie=true first, which sets a cookie for the rest of the session. A Playwright trace, HAR or video recorded with the bypass holds the secret: never attach or upload one. Reach the secret only through that header file and that wrapper: never cat, print or echo it or its files, and never copy it into a file, log, comment or pull request. Evidence records the bare preview URL. Before the evidence folder is uploaded, a step replaces the secret in every text file in it (raw and URL-encoded) and fails the upload if any file still holds it; a screenshot or other binary cannot be scrubbed, so never show the secret on screen: set the header wherever a header can be set, and screenshot only a page opened that way or after the bypass cookie is set, never one whose address bar holds the query. Only the jobs that open a deployment get the bypass: the architecture, docs and update-branch runs do not, and open no preview. In any other run, VERCEL_BYPASS_HEADER unset means the repository has no bypass secret, and the preview cannot be opened: that is an owner step (the repository secret VERCEL_AUTOMATION_BYPASS_SECRET), so say so in the pull request."
   # The bypass (#159): the repository secret VERCEL_AUTOMATION_BYPASS_SECRET, which
   # agent-vercel-bootstrap.yml reads from (or generates in) the Vercel project. It only lets a
   # request past Deployment Protection to view a deployment, never deploy, so agents may hold it;
@@ -411,7 +414,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
   # under RUNNER_TEMP (the secret, and a header file for curl -H @file) and to with-vercel-bypass,
   # and it is replaced with *** in each transcript before anything reads it. GitHub masks it in
   # the run log, as it does every secret.
-  SETUP+="$(cat <<'YAML'
+  VERCEL_BYPASS_STEP="$(cat <<'YAML'
       # The Protection Bypass for Automation of the Vercel preview (#159 in the Kit): it lets a
       # request past the Vercel login to view a preview, never deploy. In mode-600 files under
       # RUNNER_TEMP.
@@ -432,6 +435,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
           echo "Vercel preview bypass: curl -H @$d/header <url>, or $RUNNER_TEMP/bin/with-vercel-bypass <command>"
 YAML
 )"$'\n\n'
+  SETUP+="$VERCEL_BYPASS_STEP"
 fi
 
 # --- 4e. Vercel preview environment, read before the workflows are rendered ---------------
@@ -531,7 +535,7 @@ fi
 # The Vercel preview's bypass secret (#159) is taken out of each transcript the same way, after
 # the Claude token: the agent sends it with its requests, so a command's echo or a URL can show it.
 if [[ -n "$VERCEL_JSON" ]]; then
-  REDACT+="$(cat <<'YAML'
+  VERCEL_REDACT="$(cat <<'YAML'
       # The Vercel bypass secret must not leave the runner: it is replaced with *** in the
       # transcript before the result check reads it or it is saved (#159 in the Kit).
       - name: Keep the Vercel bypass secret out of the transcript
@@ -550,6 +554,68 @@ if [[ -n "$VERCEL_JSON" ]]; then
           fi
 YAML
 )"$'\n'
+  REDACT+="$VERCEL_REDACT"
+  heredoc EVIDENCE_SCRUB <<'YAML'
+      - name: Keep the Vercel bypass secret out of the evidence
+        if: always()
+        env:
+          SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          set -euo pipefail
+          SECRET="$(printf '%s' "${SECRET:-}" | tr -d '\r\n')"; e="$RUNNER_TEMP/agent-evidence"
+          [[ -n "$SECRET" && -d "$e" ]] || exit 0
+          SECRET="$SECRET" python3 - "$e" <<"PY" || { chmod -R u+rwX "$e" 2>/dev/null || true; rm -rf "$e"; echo "::error::Nothing is uploaded: the evidence held the Vercel bypass secret where it cannot be scrubbed, or the scrub failed."; exit 1; }
+          import gzip, io, os, re, sys, urllib.parse, zipfile
+          secret = os.environ["SECRET"]
+          forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
+          forms |= {re.sub("%[0-9A-F]{2}", lambda m: m.group().lower(), f) for f in forms}
+          forms = sorted({f.encode() for f in forms}, key=len, reverse=True)
+          def unpacked(data):
+              out = [data]
+              try:
+                  if data[:2] == b"\x1f\x8b":
+                      out.append(gzip.decompress(data))
+                  if data[:2] == b"PK":
+                      with zipfile.ZipFile(io.BytesIO(data)) as z:
+                          out += [z.read(i) for i in z.infolist()]
+              except Exception:
+                  pass
+              return out
+          top = os.path.realpath(sys.argv[1]); seen = set()
+          scrubbed, left = [], []
+          for root, dirs, files in os.walk(sys.argv[1], followlinks=True):
+              if os.path.realpath(root) in seen:
+                  dirs[:] = []; continue
+              seen.add(os.path.realpath(root))
+              for name in files:
+                  p = os.path.join(root, name)
+                  try:
+                      data = open(p, "rb").read()
+                  except OSError:
+                      left.append(p); continue
+                  inside = not os.path.islink(p) and os.path.realpath(p).startswith(top + os.sep)
+                  if inside and b"\0" not in data:
+                      try:
+                          text = data.decode()
+                      except UnicodeDecodeError:
+                          text = None
+                      if text is not None:
+                          new = text
+                          for f in forms:
+                              new = new.replace(f.decode(), "***")
+                          if new != text:
+                              open(p, "w").write(new); scrubbed.append(p); data = new.encode()
+                  if any(f in d for d in unpacked(data) for f in forms):
+                      left.append(p)
+          for p in scrubbed:
+              print("::warning::" + os.path.relpath(p, sys.argv[1]) + " held the Vercel bypass secret; it is replaced with *** before the upload.")
+          if left:
+              print("::error::The evidence still holds the Vercel bypass secret in " + ", ".join(os.path.relpath(p, sys.argv[1]) for p in left) + ", which cannot be scrubbed: nothing is uploaded.")
+              sys.exit(1)
+          print("Vercel bypass secret: not in the evidence")
+          PY
+YAML
+  EVIDENCE_SCRUB+=$'\n'
 fi
 
 APPEND="            --append-system-prompt \"$RULES$EXTRA\"
@@ -662,18 +728,22 @@ for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || tru
   fi
 done
 
+NO_BYPASS_WORKFLOWS="agent-architecture.yml agent-docs.yml agent-update-branch.yml agent-promote.yml"
 render() { # template -> stdout
   # The redact step runs once per Claude run. For the step with id `claude`: where the template puts
   # @@REDACT@@, else before its transcript steps. A @@TRANSCRIPT@<id>@@ always brings its own,
   # for that step's execution file.
-  local placed=""
+  local placed="" setup="$SETUP" redact="$REDACT" w
   if grep -q '^@@REDACT@@$' "$1"; then placed=1; fi
+  for w in $NO_BYPASS_WORKFLOWS; do
+    [[ "$(basename "$1")" != "$w" ]] || { setup="${SETUP/"$VERCEL_BYPASS_STEP"/}"; redact="${REDACT/"$VERCEL_REDACT"/}"; }
+  done
   VSKILLS_V="$VERIFY_SKILLS" perl -0pe 'if ($ENV{VSKILLS_V} ne "") { s/^\@\@VERIFY\|\@\@\n.*?(?=^\@\@VERIFY\}\@\@\n)//msg; s/^\@\@VERIFY[{}]\@\@\n//mg; s/\@\@VERIFY_SKILLS\@\@/$ENV{VSKILLS_V}/g }
                                        else { s/^\@\@VERIFY\{\@\@\n.*?^\@\@VERIFY[|}]\@\@\n//msg; s/^\@\@VERIFY\}\@\@\n//mg }' "$1" |
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$SETUP" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$REDACT" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" VSOURCE_V="$VERCEL_SOURCE" \
+  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$setup" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
+  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$redact" EVSCRUB_V="$EVIDENCE_SCRUB" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" VSOURCE_V="$VERCEL_SOURCE" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
-              s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g; s/\@\@DOCTOR_RUNS_ON\@\@/$ENV{DOCRUNS_V}/;
+              s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/^\@\@EVIDENCE_SCRUB\@\@\n/$ENV{EVSCRUB_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g; s/\@\@DOCTOR_RUNS_ON\@\@/$ENV{DOCRUNS_V}/;
               s/\@\@MACOS_ALWAYS_ON\@\@/$ENV{MACALL_V}/g;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
               s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e'

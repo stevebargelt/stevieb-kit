@@ -382,7 +382,7 @@ missing=""
 for f in $({ grep -ohE 'agent-runner/[a-z-]+\.sh' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; } | sort -u); do
   { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
     || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" \
-    || { [[ $f == review-*.sh ]] && grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install -m 755' "$RUNNER_DIR/bin/install-agent-action"; }; } \
+    || { [[ "$f" == review-*.sh ]] && grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install' "$RUNNER_DIR/bin/install-agent-action"; }; } \
     && [[ -f "$TEMPLATES/$f" ]] || missing+=" $f"
 done
 code=0; [[ -z "$missing" ]]
