@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
+
+exec python3 -I - "$RUNNER_DIR" "$KIT_DIR" <<'PY'
+import glob
+import os
+import re
+import sys
+
+import yaml
+
+runner_dir, kit_dir = sys.argv[1:]
+ACTION = "anthropics/claude-code-action"
+
+pinned, accepted = set(), set()
+for line in open(os.path.join(runner_dir, "claude-code-action.txt")):
+    kind, _, value = line.strip().partition(" ")
+    {"uses": pinned, "event": accepted}[kind].add(value)
+
+TOKEN = re.compile(r"\s*('(?:[^']|'')*'|&&|\|\||==|!=|<=|>=|<|>|!|\(|\)|,|[^\s'&|=!<>(),]+)")
+
+
+def tokens(expr):
+    expr = expr.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2]
+    out, pos = [], 0
+    while pos < len(expr.rstrip()):
+        m = TOKEN.match(expr, pos)
+        if not m:
+            raise ValueError(f"cannot read {expr!r} at {pos}")
+        out.append(m.group(1))
+        pos = m.end()
+    return out
+
+
+def k_and(a, b):
+    if a is False or b is False:
+        return False
+    return True if a is True and b is True else None
+
+
+def k_or(a, b):
+    if a is True or b is True:
+        return True
+    return False if a is False and b is False else None
+
+
+class Expr:
+    def __init__(self, expr, event):
+        self.t, self.i, self.event = tokens(expr), 0, event
+
+    def peek(self):
+        return self.t[self.i] if self.i < len(self.t) else None
+
+    def take(self):
+        self.i += 1
+        return self.t[self.i - 1]
+
+    def value(self):
+        v = self.disjunction()
+        if self.peek() is not None:
+            raise ValueError(f"unread {self.t[self.i:]}")
+        return truth(v)
+
+    def disjunction(self):
+        v = self.conjunction()
+        while self.peek() == "||":
+            self.take()
+            v = k_or(truth(v), truth(self.conjunction()))
+        return v
+
+    def conjunction(self):
+        v = self.negation()
+        while self.peek() == "&&":
+            self.take()
+            v = k_and(truth(v), truth(self.negation()))
+        return v
+
+    def negation(self):
+        if self.peek() == "!":
+            self.take()
+            v = truth(self.negation())
+            return None if v is None else not v
+        return self.comparison()
+
+    def comparison(self):
+        left = self.operand()
+        if self.peek() in ("==", "!=", "<", ">", "<=", ">="):
+            op, right = self.take(), self.operand()
+            sides = {left[0], right[0]}
+            if op in ("==", "!=") and sides == {"event", "str"}:
+                name = left[1] if left[0] == "str" else right[1]
+                return ("bool", (self.event == name) == (op == "=="))
+            return ("unknown", None)
+        return left
+
+    def operand(self):
+        tok = self.take()
+        if tok == "(":
+            v = self.disjunction()
+            assert self.take() == ")"
+            return ("bool", truth(v)) if truth(v) is not None else ("unknown", None)
+        if self.peek() == "(":
+            self.take()
+            depth = 1
+            while depth:
+                t = self.take()
+                depth += {"(": 1, ")": -1}.get(t, 0)
+            return ("unknown", None)
+        if tok.startswith("'"):
+            return ("str", tok[1:-1].replace("''", "'"))
+        if tok == "github.event_name":
+            return ("event", None)
+        if tok in ("true", "false"):
+            return ("bool", tok == "true")
+        return ("unknown", None)
+
+
+def truth(v):
+    if isinstance(v, tuple):
+        kind, val = v
+        if kind == "bool":
+            return val
+        if kind == "str":
+            return val != ""
+        return None
+    return v
+
+
+def may_run(expr, event):
+    return expr is None or Expr(str(expr), event).value() is not False
+
+
+def triggers(doc):
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return [on]
+    return list(on or [])
+
+
+def runs_action(job):
+    return [s for s in job.get("steps") or [] if ACTION in str(s.get("uses", ""))]
+
+
+def findings(name, text):
+    doc = yaml.safe_load(text)
+    jobs = doc.get("jobs") or {}
+    events = triggers(doc)
+    reach = {}
+
+    def reachable(j):
+        if j not in reach:
+            job = jobs[j]
+            needs = job.get("needs") or []
+            needs = [needs] if isinstance(needs, str) else needs
+            cond = str(job.get("if") or "")
+            ignores_needs = re.search(r"\b(always|failure|cancelled)\(\)", cond)
+            reach[j] = [e for e in events if may_run(job.get("if"), e)
+                        and (ignores_needs or all(e in reachable(n) for n in needs))]
+        return reach[j]
+
+    out = []
+    for j, job in jobs.items():
+        for step in runs_action(job):
+            for e in reachable(j):
+                if e not in accepted and may_run(step.get("if"), e):
+                    out.append(f"{name}: job {j} runs {ACTION} on {e}, which the action refuses")
+    return sorted(set(out))
+
+
+def golden_workflows(path):
+    cur, buf = None, []
+    for line in open(path):
+        if line.startswith("===== "):
+            if cur:
+                yield cur, "".join(buf)
+            cur, buf = line.split()[1], []
+        elif not line.startswith("note: "):
+            buf.append(line)
+    if cur:
+        yield cur, "".join(buf)
+
+
+fails = 0
+
+
+def case(name, problems):
+    global fails
+    if problems:
+        fails += 1
+        print(f"FAIL  {name}")
+        for p in problems:
+            print(f"        {p}")
+    else:
+        print(f"ok    {name}")
+
+
+docs = []
+goldens = sorted(glob.glob(os.path.join(runner_dir, "test/golden/**/*.txt"), recursive=True))
+for g in goldens:
+    for wf, text in golden_workflows(g):
+        if wf.startswith(".github/workflows/") and wf.endswith(".yml"):
+            docs.append((f"{os.path.relpath(g, runner_dir)} {wf}", text))
+staged = {os.path.basename(f): f for f in glob.glob(os.path.join(kit_dir, ".github/staged-workflows/*.yml"))}
+installed = {os.path.basename(f): f for f in glob.glob(os.path.join(kit_dir, ".github/workflows/*.yml"))}
+for f in sorted({**installed, **staged}.values()):
+    docs.append((os.path.relpath(f, kit_dir), open(f).read()))
+
+templates = sorted(glob.glob(os.path.join(runner_dir, "templates/agent-runner/*.yml")))
+rendered = {wf.rsplit("/", 1)[-1] for g in goldens for wf, _ in golden_workflows(g)}
+case("every template that runs the Claude action is rendered into a golden file",
+     [f"{os.path.basename(t)} is in no golden file" for t in templates
+      if ACTION in open(t).read() and os.path.basename(t) not in rendered])
+
+refs = set()
+for t in templates:
+    refs |= {(os.path.relpath(t, runner_dir), r) for r in re.findall(ACTION + r"@[^\s'\"]+", open(t).read())}
+for name, text in docs:
+    refs |= {(name, r) for r in re.findall(ACTION + r"@[^\s'\"]+", text)}
+case("every use of the Claude action is a version claude-code-action.txt lists the events of",
+     sorted(f"{n}: {r}" for n, r in refs if r not in pinned))
+
+case(f"no job runs the Claude action on an event it refuses ({len(docs)} workflows)",
+     [p for name, text in docs if ACTION in text for p in findings(name, text)])
+
+node = dict(golden_workflows(os.path.join(runner_dir, "test/golden/node.txt")))
+doctor = yaml.safe_load(node[".github/workflows/agent-verify-doctor.yml"])
+case("the doctor rendered for an app runs the Claude action on no push",
+     [f"job {j}: if {job.get('if')!r} lets push through" for j, job in doctor["jobs"].items()
+      if runs_action(job) and may_run(job.get("if"), "push")])
+
+doctor["jobs"]["doctor"]["if"] = "vars.AGENT_PAUSED != 'true'"
+got = findings("agent-verify-doctor.yml", yaml.safe_dump(doctor))
+want = "agent-verify-doctor.yml: job doctor runs anthropics/claude-code-action on push, which the action refuses"
+case("the agent step put back on push is caught, naming the workflow, the job and the event",
+     [] if want in got else [f"got {got}"])
+
+wf = """on: [push, workflow_dispatch, pull_request]
+jobs:
+  gate:
+    if: github.event_name != 'push' && vars.X != 'true'
+    runs-on: x
+    steps: [{run: 'true'}]
+  agent:
+    needs: gate
+    if: needs.gate.outputs.go == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request')
+    runs-on: x
+    steps: [{uses: anthropics/claude-code-action@v1}]
+  late:
+    needs: gate
+    if: always() && contains(github.event.head_commit.message, 'x')
+    runs-on: x
+    steps: [{uses: anthropics/claude-code-action@v1, if: "!startsWith(github.ref, 'refs/tags')"}]
+  never:
+    if: github.event_name == 'push' && false
+    runs-on: x
+    steps: [{uses: anthropics/claude-code-action@v1}]
+"""
+got = findings("w.yml", wf)
+want = ["w.yml: job late runs anthropics/claude-code-action on push, which the action refuses"]
+case("a job's if and its needs decide which events reach it; always() ignores the needs",
+     [] if got == want else [f"got {got}"])
+
+sys.exit(1 if fails else 0)
+PY

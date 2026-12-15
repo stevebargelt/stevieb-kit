@@ -1329,6 +1329,7 @@ fi
 # from the steps rendered into the golden files (bin/test-agent-ran, Kit #103).
 if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-agent-ran" || FAILED=1
+  "$RUNNER_DIR/bin/test-action-events" || FAILED=1
 fi
 
 # agent.yml's jobs call the scripts the installer copies into .github/agent-runner/ (Kit #166):

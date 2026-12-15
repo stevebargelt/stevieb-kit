@@ -1502,7 +1502,7 @@ jobs:
 
   resolve:
     needs: find
-    if: github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
     strategy:
       fail-fast: false
       matrix:
@@ -2701,12 +2701,14 @@ name: Agent verify doctor
 
 # Runs the app's Verification setup check in the runner: an agent follows the Doctor section of
 # each of the app's verify skills (.claude/skills/verify-*/SKILL.md) on main and reports pass or
-# fail. The job passes only when every Doctor passed. agent-review reads this workflow's runs on main
-# (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE decides
-# auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
-# run passed and is no older than the last change to the skill.
-# Runs when the skill changes on main (a deleted skill fails, so the rule holds) and by hand
-# ("Run workflow"). Without a verify skill it never runs on its own, so it never counts as a pass.
+# fail. The job passes only when every Doctor passed. agent-review reads this workflow's dispatched
+# runs on main (.github/agent-runner/automerge-rule.sh): until one passes, the variable AGENT_AUTOMERGE
+# decides auto-merge; from the first pass on, a pull request auto-merges only while the latest finished
+# dispatched run passed and is no older than the last change to the skill.
+# Runs by hand ("Run workflow") and when the skill changes on main (a deleted skill fails, so the rule
+# holds): claude-code-action refuses a push, so the push run's dispatch job only starts a dispatched
+# run on main, where the agent runs. Without a verify skill it never runs on its own, so it never
+# counts as a pass.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   push:
@@ -2718,13 +2720,14 @@ permissions: {}
 
 jobs:
   doctor:
-    if: vars.AGENT_PAUSED != 'true'
+    if: github.event_name == 'workflow_dispatch' && vars.AGENT_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
       actions: read
+      checks: read
     concurrency:
       group: agent-verify-doctor
       cancel-in-progress: false
@@ -2766,6 +2769,13 @@ jobs:
       # The job's conclusion is the Doctor's: agent-review reads it.
       - name: The Doctor's result
         if: always() && steps.skill.outputs.path != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          AGENT_OUTCOME: ${{ steps.claude.outcome }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: bash .github/agent-runner/verify-doctor.sh result
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
@@ -2834,6 +2844,25 @@ jobs:
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore
+
+  dispatch:
+    if: github.event_name == 'push' && vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Start the Doctor on the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/agent-runner/verify-doctor.sh dispatch
 ===== .github/workflows/agent-settings-check.yml
 name: Agent settings check
 
