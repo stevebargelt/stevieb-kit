@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TEMPLATES="$RUNNER_DIR/templates/agent-runner"
+FIXTURES="$RUNNER_DIR/test/fixtures"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+fresh() { : > "$T/out"; : > "$T/summary"; }
+run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T"; "$@" ) 2>&1; }
+
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh)
+
+CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
+mkdir -p "$T/kit/runners/github-actions"
+cp "$RUNNER_DIR/coding-standards.md" "$T/kit/runners/github-actions/"
+git -C "$T/kit" init -q && git -C "$T/kit" add -A \
+  && git -C "$T/kit" -c user.name=t -c user.email=t@example.invalid commit -qm kit
+sha="$(git -C "$T/kit" rev-parse HEAD)"
+fresh; out="$(KIT_REPOSITORY=owner/kit run "$TEMPLATES/kit-at.sh")"
+[[ "$out" == *"Kit scripts: owner/kit@$sha"* && "$out" == *"coding-standards.md (blob "*" at $sha)"* \
+   && "$(cat "$T/summary")" == "Kit: owner/kit@$sha" ]] && ok || no "$out"
+
+CASE="toolchain.sh writes Go's go.mod, Node's version file, and nothing for an app with neither"
+got=""
+for app in go node neither; do
+  fresh; ( cd "$FIXTURES/$app" && run "$TEMPLATES/toolchain.sh" > /dev/null )
+  got+="$app:[$(tr '\n' ' ' < "$T/out")]"
+done
+[[ "$got" == "go:[go_version_file=go.mod ]node:[node_version_file=.nvmrc ]neither:[]" ]] && ok || no "$got"
+
+CASE="docs-map.sh says present only when docs/doc-map.md exists"
+mkdir -p "$T/app/docs"; fresh; ( cd "$T/app" && run "$TEMPLATES/docs-map.sh" > /dev/null ); without="$(cat "$T/out")|$(cat "$T/summary")"
+: > "$T/app/docs/doc-map.md"; fresh; ( cd "$T/app" && run "$TEMPLATES/docs-map.sh" > /dev/null ); with="$(cat "$T/out")"
+[[ "$without" == "|No docs/doc-map.md: run /create-doc-map first." && "$with" == "present=true" ]] && ok || no "without: $without; with: $with"
+
+CASE="claude-ran.sh passes when the transcript holds a result, and fails saying why when there is none"
+fresh; EXECUTION_FILE="$RUNNER_DIR/test/usage/result.json" run "$TEMPLATES/claude-ran.sh" > /dev/null; ran=$?
+ran_out="$(cat "$T/out")"
+fresh; EXECUTION_FILE="" REPO=owner/app DEFAULT_BRANCH=main run "$TEMPLATES/claude-ran.sh" > /dev/null; none=$?
+[[ $ran == 0 && "$ran_out" == "cause=ran" && $none == 1 && "$(cat "$T/out")" == *"cause=no-result"* \
+   && "$(cat "$T/summary")" == "Claude did not run: "* ]] && ok || no "ran: $ran $ran_out; none: $none $(cat "$T/out") $(cat "$T/summary")"
+
+CASE="report-usage.sh prints the agent-usage annotation, and nothing without a transcript"
+with="$(EXECUTION_FILE="$RUNNER_DIR/test/usage/result.json" run "$TEMPLATES/report-usage.sh")"; a=$?
+without="$(EXECUTION_FILE="$T/none.json" run "$TEMPLATES/report-usage.sh")"; b=$?
+[[ $a == 0 && "$with" == "::notice title=agent-usage::{"* && $b == 0 && -z "$without" ]] && ok || no "with: $a $with; without: $b $without"
+
+CASE="save-transcript.sh saves nothing, and passes, without a transcript or AGENT_LOG_KEY"
+a="$(EXECUTION_FILE="$T/none.json" KEY=age1x run "$TEMPLATES/save-transcript.sh")"; ra=$?
+b="$(EXECUTION_FILE="$RUNNER_DIR/test/usage/result.json" KEY="" run "$TEMPLATES/save-transcript.sh")"; rb=$?
+[[ $ra == 0 && "$a" == "no transcript" && $rb == 0 && "$b" == "::warning::AGENT_LOG_KEY is not set"* && ! -e "$T/transcript.json.age" ]] && ok || no "$ra $a; $rb $b"
+
+CASE="run-start.sh writes the time the run started"
+fresh; run "$TEMPLATES/run-start.sh" > /dev/null
+grep -qE '^at=[0-9]{2}:[0-9]{2} UTC$' "$T/out" && ok || no "$(cat "$T/out")"
+
+CASE="every run: step of every called workflow calls a script this test runs"
+missed="$(python3 -I - "$RUNNER_DIR/called" "${TESTED[@]}" <<'PY'
+import glob, os, re, sys
+import yaml
+folder, tested = sys.argv[1], set(sys.argv[2:])
+for f in sorted(glob.glob(os.path.join(folder, "*.yml"))):
+    for job in (yaml.safe_load(open(f)).get("jobs") or {}).values():
+        for s in job.get("steps") or []:
+            m = re.search(r"/agent-runner/([a-z0-9-]+\.sh)", str(s.get("run", "")))
+            if m and m.group(1) not in tested:
+                print(f"{os.path.basename(f)}: {m.group(1)}")
+PY
+)"
+[[ -z "$missed" && -n "$(ls "$RUNNER_DIR"/called/*.yml 2>/dev/null)" ]] && ok || no "untested: $missed"
+
+exit $(( fails > 0 ))

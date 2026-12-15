@@ -4,6 +4,9 @@
 #   install-agent-action <app>             e.g. install-agent-action pixtron
 #   install-agent-action <app> --dry-run   print the workflows it would write, and the
 #                                          verification skill issue it would file; change nothing
+#   install-agent-action <app> --callers   write the Kit's caller (runners/github-actions/callers/)
+#                                          for each workflow that has one, a copy for the rest;
+#                                          with --dry-run as well, print them
 #
 # <app> is the directory under the clone root: AGENT_CLONE_ROOT, default ~/code. The script:
 #   1. writes .github/workflows/agent.yml (a ready-for-agent label starts a run; it ends in
@@ -105,8 +108,16 @@ HELPERS="${AGENT_HELPERS:-}"
 
 APP="${1:-}"
 DRY=0
-[[ "${2:-}" == "--dry-run" ]] && DRY=1
-[[ -n "$APP" && "$APP" != -* ]] || { echo "usage: install-agent-action <app> [--dry-run]" >&2; exit 2; }
+CALLERS=0
+usage() { echo "usage: install-agent-action <app> [--dry-run] [--callers]" >&2; exit 2; }
+[[ -n "$APP" && "$APP" != -* ]] || usage
+for arg in "${@:2}"; do
+  case "$arg" in
+    --dry-run) DRY=1 ;;
+    --callers) CALLERS=1 ;;
+    *) usage ;;
+  esac
+done
 
 CLONE="$CLONE_ROOT/$APP"
 [[ -d "$CLONE/.git" ]] || { echo "no clone at $CLONE; clone it from its pointer in AGENTS.md first" >&2; exit 1; }
@@ -749,6 +760,10 @@ render() { # template -> stdout
               s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.claude\.#steps.$s.#g if $s; $t/e'
 }
 
+workflow() { # file name -> stdout
+  if (( CALLERS )) && [[ -f "$RUNNER_DIR/callers/$1" ]]; then cat "$RUNNER_DIR/callers/$1"; else render "$TEMPLATES/$1"; fi
+}
+
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml)
 [[ -z "$VERCEL_JSON" ]] || AGENT_WORKFLOWS+=(agent-vercel-preview.yml)
 # One-off: only while vercel-preview is incomplete and another environment holds the token (4e).
@@ -805,7 +820,7 @@ grep -Eq '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" && HAS_VERIFY=1
 VERIFY_WARNING="warning: no verification skill (.claude/skills/verify-*/SKILL.md) on $BASE. Make one with /create-verification-skill in a session in the app, and prove it end to end before merging it."
 
 if (( DRY )); then
-  for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; render "$TEMPLATES/$t"; done
+  for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; workflow "$t"; done
   echo "===== settings"; settings want
   "$RUNNER_DIR/bin/repo-lockdown" "$REPO" --dry-run
   vercel_env_check
@@ -830,7 +845,7 @@ else
   git -C "$CLONE" worktree add -q -B "$BRANCH" "$WT" "$BASE"
 fi
 mkdir -p "$WT/.github/workflows"
-for t in "${AGENT_WORKFLOWS[@]}"; do render "$TEMPLATES/$t" > "$WT/.github/workflows/$t"; done
+for t in "${AGENT_WORKFLOWS[@]}"; do workflow "$t" > "$WT/.github/workflows/$t"; done
 # The one-off bootstrap goes once vercel-preview reads as set, or the app has no vercel.json. Not
 # merely because no source was found: a gh that cannot list environment secrets (an agent's
 # token) reads every environment as empty, and dropping the bootstrap then would undo it unrun.

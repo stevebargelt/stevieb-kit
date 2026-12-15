@@ -10,17 +10,24 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
 
   - top level: name, on (workflow_call alone, with its inputs and secrets), permissions
     (required, never write-all), concurrency, jobs;
-  - a job: name, runs-on, needs, if, permissions (within the workflow's), timeout-minutes,
+  - a job: name, runs-on, needs, if, permissions (within the workflow's, or any scopes when the
+    workflow's are {}), timeout-minutes,
     concurrency, environment (one of ENVIRONMENTS), outputs, steps; or a call of another of the
     Kit's called workflows by path (./.github/workflows/called-<name>.yml);
+  - a job of steps starts with the Kit's checkout: actions/checkout of job.workflow_repository at
+    job.workflow_sha into kit, then the one step `mv kit "$RUNNER_TEMP/kit"`; no other checkout
+    names a repository;
   - a step: a uses: step (an action in ACTIONS, at a full commit SHA, given only that action's
     inputs, never script, run or entrypoint, a path only inside the workspace, and
-    claude-code-action's claude_args only CLAUDE_ARGS_FLAGS), or a run: step of one line,
+    claude-code-action's claude_args only CLAUDE_ARGS_FLAGS, its plugin_marketplaces only
+    PLUGIN_MARKETPLACES and its plugins only <name>@ one of theirs, its settings only
+    CLAUDE_SETTINGS_KEYS with effortLevel one of EFFORT_LEVELS; upload-artifact's path may also be
+    a file under ${{ runner.temp }}, never under its kit), or a run: step of one line,
     "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
   - a step's env: names matching ENV_NAME and not ENV_NEVER, each value a literal or one
-    ${{ }} expression; secrets only as secrets.NAME, NAME in on.workflow_call.secrets or
+    ${{ }} expression; GH_TOKEN only as ${{ github.token }}; secrets only as secrets.NAME, NAME in on.workflow_call.secrets or
     KIT_SECRETS;
   - its source is a file named <name>.yml, not a symlink.
 
@@ -67,6 +74,7 @@ ACTIONS = {
     "actions/checkout": ("persist-credentials", "ref", "fetch-depth", "path", "repository", "token",
                          "sparse-checkout", "sparse-checkout-cone-mode", "filter", "fetch-tags"),
     "actions/setup-node": ("node-version", "node-version-file", "cache", "cache-dependency-path"),
+    "actions/setup-go": ("go-version-file", "go-version", "cache"),
     "actions/cache/restore": ("key", "path", "restore-keys", "fail-on-cache-miss", "lookup-only"),
     "actions/cache/save": ("key", "path"),
     "actions/upload-artifact": ("name", "path", "retention-days", "if-no-files-found", "overwrite",
@@ -77,12 +85,24 @@ ACTIONS = {
                                       "allowed_bots", "track_progress", "additional_permissions",
                                       "use_sticky_comment", "trigger_phrase", "label_trigger",
                                       "base_branch", "branch_prefix", "show_full_output",
-                                      "display_report", "bot_id", "bot_name"),
+                                      "display_report", "bot_id", "bot_name", "plugin_marketplaces", "plugins"),
     "hashicorp/setup-terraform": ("terraform_version", "terraform_wrapper"),
 }
-CLAUDE_SETTINGS_KEYS = ("env", "permissions", "model", "enabledPlugins", "extraKnownMarketplaces")
+CLAUDE_SETTINGS_KEYS = ("env", "permissions", "model", "enabledPlugins", "extraKnownMarketplaces", "effortLevel")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+PLUGIN_MARKETPLACES = {
+    "https://github.com/anthropics/claude-plugins-official.git": "claude-plugins-official",
+    "https://github.com/stevebargelt/stevieb-kit.git": "stevieb-kit",
+}
+PLUGIN = re.compile(r"[a-z0-9][a-z0-9-]*@(?P<marketplace>[a-z0-9][a-z0-9-]*)")
+KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{ job.workflow_sha }}",
+                     "path": "kit", "persist-credentials": False}
+KIT_MOVE = 'mv kit "$RUNNER_TEMP/kit"'
+GH_TOKEN_VALUE = "${{ github.token }}"
+RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/(?!kit(?:/|$))[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
 CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
-                     "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose")
+                     "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose",
+                     "--append-system-prompt")
 WORKSPACE_PATH = re.compile(r"!?(?!/)(?!~)[A-Za-z0-9_.*/-]+")
 
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
@@ -165,12 +185,13 @@ def rule_workflow_permissions(c):
 
 def rule_job_permissions(c):
     out = []
+    each_job_names_its_own = c.data.get("permissions") == {}
     top = holds.permissions(c.data.get("permissions")) or {}
     for job_id, job in jobs(c.data):
         if "permissions" not in job:
             continue
         bad = permission_problems(job["permissions"], f"job {job_id}'s")
-        grown = holds.wider(holds.permissions(job["permissions"]) or {}, top)
+        grown = [] if each_job_names_its_own else holds.wider(holds.permissions(job["permissions"]) or {}, top)
         out += bad or ([f"job {job_id}'s permissions go beyond the workflow's ({', '.join(grown)})"] if grown else [])
     return out
 
@@ -294,8 +315,13 @@ def rule_claude_settings(c):
         bad = extra(settings, CLAUDE_SETTINGS_KEYS)
         if bad:
             out.append(f"{label}'s settings hold {', '.join(bad)}; only {', '.join(CLAUDE_SETTINGS_KEYS)}")
+        if "effortLevel" in settings and settings["effortLevel"] not in EFFORT_LEVELS:
+            out.append(f"{label}'s settings set effortLevel {settings['effortLevel']!r}; only {', '.join(EFFORT_LEVELS)}")
         env = settings.get("env")
-        out += [f"{label}'s settings set {k}" for k in (env if isinstance(env, dict) else {}) if not env_name_ok(str(k), settings_env=True)]
+        env = env if isinstance(env, dict) else {}
+        out += [f"{label}'s settings set {k}" for k in env if not env_name_ok(str(k), settings_env=True)]
+        out += [f"{label}'s settings set {k} to {v!r}, not a number of milliseconds" for k, v in env.items()
+                if BASH_TIMEOUT.fullmatch(str(k)) and not re.fullmatch(r"[0-9]{1,8}", str(v))]
     return out
 
 
@@ -316,13 +342,67 @@ def rule_claude_args(c):
     return out
 
 
+def claude_steps(c, key):
+    for label, s in steps(c.data):
+        if (isinstance(s, dict) and action_of(s.get("uses")) == "anthropics/claude-code-action"
+                and isinstance(s.get("with"), dict) and key in s["with"]):
+            yield label, str(s["with"][key])
+
+
+def rule_claude_plugins(c):
+    out = []
+    for label, text in claude_steps(c, "plugin_marketplaces"):
+        bad = [l.strip() for l in text.splitlines() if l.strip() and l.strip() not in PLUGIN_MARKETPLACES]
+        if bad:
+            out.append(f"{label} adds the plugin marketplace {', '.join(bad)}; only {', '.join(PLUGIN_MARKETPLACES)}")
+    for label, text in claude_steps(c, "plugins"):
+        names = set(PLUGIN_MARKETPLACES.values())
+        bad = [l.strip() for l in text.splitlines() if l.strip()
+               and not ((m := PLUGIN.fullmatch(l.strip())) and m.group("marketplace") in names)]
+        if bad:
+            out.append(f"{label} installs the plugin {', '.join(bad)}; only <name>@ one of {', '.join(sorted(names))}")
+    return out
+
+
+def rule_kit_checkout(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        if "uses" in job or not isinstance(job.get("steps"), list):
+            continue
+        s = job["steps"]
+        first = s[0] if s and isinstance(s[0], dict) else {}
+        second = s[1] if len(s) > 1 and isinstance(s[1], dict) else {}
+        if not (set(first) == {"uses", "with"} and action_of(first["uses"]) == "actions/checkout"
+                and first["with"] == KIT_CHECKOUT_WITH):
+            out.append(f"job {job_id} does not start with the Kit's checkout: actions/checkout with {KIT_CHECKOUT_WITH}")
+        if second != {"run": KIT_MOVE}:
+            out.append(f"job {job_id}'s second step is not `{KIT_MOVE}` alone")
+        for n, step in enumerate(s[2:], 3):
+            if isinstance(step, dict) and (step.get("run") == KIT_MOVE or (
+                    isinstance(step.get("with"), dict) and step["with"].get("path") == "kit")):
+                out.append(f"job {job_id} step {n} places the Kit again; only its first two steps do")
+    return out
+
+
+def rule_checkout_repository(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        for n, s in enumerate(job.get("steps") if isinstance(job.get("steps"), list) else [], 1):
+            if (n > 1 and isinstance(s, dict) and action_of(s.get("uses")) == "actions/checkout"
+                    and isinstance(s.get("with"), dict) and "repository" in s["with"]):
+                out.append(f"job {job_id} step {n} checks out {s['with']['repository']}; only the Kit's checkout names a repository")
+    return out
+
+
 def rule_with_path(c):
     out = []
     for label, s in steps(c.data):
         if not (isinstance(s, dict) and "uses" in s and isinstance(s.get("with"), dict) and "path" in s["with"]):
             continue
         lines = [l.strip() for l in str(s["with"]["path"]).splitlines() if l.strip()]
-        bad = [l for l in lines if not WORKSPACE_PATH.fullmatch(l) or ".." in l.split("/")]
+        upload = action_of(s["uses"]) == "actions/upload-artifact"
+        bad = [l for l in lines if ".." in l.split("/")
+               or not (WORKSPACE_PATH.fullmatch(l) or (upload and RUNNER_TEMP_FILE.fullmatch(l)))]
         if bad or not lines:
             out.append(f"{label} gives path {', '.join(bad) or 'nothing'}; a path is relative to the workspace, with no .., ~, $ or ${{{{ }}}}")
     return out
@@ -334,6 +414,8 @@ def rule_run_line(c):
         if not (isinstance(s, dict) and "run" in s):
             continue
         run = s["run"]
+        if run == KIT_MOVE:
+            continue
         if not isinstance(run, str) or not RUN_LINE.fullmatch(run):
             out.append(f"{label} runs {str(run)[:80]!r}; a run: step is one line, \"{SCRIPTS_FOLDER}/<name>.sh\" and arguments that are plain words or \"$NAME\"")
     return out
@@ -348,8 +430,12 @@ def rule_run_script_shipped(c):
     return out
 
 
+BASH_TIMEOUT = re.compile(r"BASH_(DEFAULT|MAX)_TIMEOUT_MS")
+
+
 def env_name_ok(name, settings_env=False):
-    if settings_env and re.fullmatch(r"ANTHROPIC_DEFAULT_(OPUS|FABLE|SONNET|HAIKU)_MODEL|CLAUDE_CODE_USE_BEDROCK|AWS_REGION", name):
+    if settings_env and (BASH_TIMEOUT.fullmatch(name) or re.fullmatch(
+            r"ANTHROPIC_DEFAULT_(OPUS|FABLE|SONNET|HAIKU)_MODEL|CLAUDE_CODE_USE_BEDROCK|AWS_REGION", name)):
         return True
     return bool(ENV_NAME.fullmatch(name)) and not ENV_NEVER.fullmatch(name)
 
@@ -366,7 +452,7 @@ def rule_env_names(c):
         if not isinstance(env, dict):
             out.append(f"{label}'s env: is not a mapping")
             continue
-        bad = [str(k) for k in env if not env_name_ok(str(k))]
+        bad = [str(k) for k, v in env.items() if not env_name_ok(str(k)) and not (str(k) == "GH_TOKEN" and v == GH_TOKEN_VALUE)]
         if bad:
             out.append(f"{label} sets {', '.join(bad)}; a loader, shell or tool reads it")
     return out
@@ -425,6 +511,9 @@ RULES = {
     "with-listed": rule_with_listed,
     "claude-settings": rule_claude_settings,
     "claude-args": rule_claude_args,
+    "claude-plugins": rule_claude_plugins,
+    "kit-checkout": rule_kit_checkout,
+    "checkout-repository": rule_checkout_repository,
     "with-path": rule_with_path,
     "run-line": rule_run_line,
     "run-script-shipped": rule_run_script_shipped,

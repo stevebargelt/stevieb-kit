@@ -67,6 +67,28 @@ def with_step(step, job="docs"):
     return dump(data)
 
 
+def claude(**given):
+    return with_step({"uses": f"anthropics/claude-code-action@{SHA}", "with": given})
+
+
+def kit_checkout(**changed):
+    data = good_data()
+    data["jobs"]["docs"]["steps"][0]["with"].update(changed)
+    return dump(data)
+
+
+def check_source(**changes):
+    with open(os.path.join(GOOD, "agent-check.yml"), encoding="utf-8") as fh:
+        data = yaml.safe_load(fh.read().replace("\non:", '\n"on":'))
+    for path, value in changes.items():
+        node = data
+        keys = path.split("__")
+        for k in keys[:-1]:
+            node = node[k]
+        node[keys[-1]] = value
+    return dump(data)
+
+
 def source(**changes):
     data = good_data()
     for path, value in changes.items():
@@ -172,6 +194,31 @@ REFUSED = [
     ("with-path", "a path under ~", with_step({"uses": f"actions/cache/restore@{SHA}", "with": {"key": "k", "path": "~/.npm"}})),
     ("with-listed", "download-artifact from another repository",
      with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "kit", "repository": "someone/else", "run-id": "1"}})),
+    ("job-permissions", "a job's scopes over a workflow's read-all, not {}",
+     check_source(permissions="read-all")),
+    ("action-listed", "actions/setup-python beside the listed setup-go", with_step({"uses": f"actions/setup-python@{SHA}"})),
+    ("with-listed", "setup-go given a token", with_step({"uses": f"actions/setup-go@{SHA}", "with": {"go-version-file": "go.mod", "token": "x"}})),
+    ("claude-plugins", "a plugin marketplace the Kit does not list",
+     claude(plugin_marketplaces="https://github.com/anthropics/claude-plugins-official.git\nhttps://github.com/someone/else.git")),
+    ("claude-plugins", "a plugin from a marketplace the Kit does not list", claude(plugins="mattpocock-skills@someone-else")),
+    ("claude-settings", "effortLevel not one of the levels", claude(settings='{"effortLevel": "ultra"}')),
+    ("claude-settings", "a BASH_ variable other than the two timeouts", claude(settings='{"env": {"BASH_ENV": "./x"}}')),
+    ("claude-settings", "a Bash timeout that is not a number", claude(settings='{"env": {"BASH_MAX_TIMEOUT_MS": "$(id)"}}')),
+    ("claude-args", "--system-prompt beside the allowed --append-system-prompt", claude(claude_args="--system-prompt x")),
+    ("with-path", "upload-artifact from the Kit under runner.temp",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/kit/x"}})),
+    ("with-path", "upload-artifact climbing out of runner.temp",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/../x"}})),
+    ("with-path", "a runner.temp path on cache/restore, not upload-artifact",
+     with_step({"uses": f"actions/cache/restore@{SHA}", "with": {"key": "k", "path": "${{ runner.temp }}/x"}})),
+    ("env-names", "GH_TOKEN set to anything but github.token",
+     with_step(run_step(SCRIPT, {"GH_TOKEN": "${{ inputs.token }}"}))),
+    ("kit-checkout", "the Kit checked out at main, not the called commit", kit_checkout(ref="main")),
+    ("kit-checkout", "the Kit checked out into the workspace's root", kit_checkout(path=".")),
+    ("kit-checkout", "the Kit's checkout keeping its credentials", kit_checkout(**{"persist-credentials": True})),
+    ("kit-checkout", "the Kit placed a second time, later in the job", with_step({"run": 'mv kit "$RUNNER_TEMP/kit"'})),
+    ("checkout-repository", "a later checkout of another repository",
+     with_step({"uses": f"actions/checkout@{SHA}", "with": {"repository": "someone/else", "path": "x"}})),
     ("env-values", "two expressions in one value",with_step(run_step(SCRIPT, {"A": "${{ inputs.a }}${{ inputs.b }}"}))),
 ]
 
@@ -240,10 +287,10 @@ def mutate(rng):
             step["with"] = {"x": 1}
         return "step key", data
     if kind == 3:
-        docs["steps"][1]["run"] = rng.choice(BAD_RUNS).format(s=SCRIPT)
+        docs["steps"][3]["run"] = rng.choice(BAD_RUNS).format(s=SCRIPT)
         return "run text", data
     if kind == 4:
-        docs["steps"][1]["env"][rng.choice(BAD_ENV)] = "x"
+        docs["steps"][3]["env"][rng.choice(BAD_ENV)] = "x"
         return "env name", data
     if kind == 5:
         docs["steps"][0]["with"][rng.choice(BAD_WITH)] = "x"
@@ -252,7 +299,7 @@ def mutate(rng):
         if rng.randrange(2):
             docs["steps"][0]["with"]["path"] = rng.choice(BAD_PATHS)
         else:
-            docs["steps"][3]["with"]["claude_args"] = rng.choice(BAD_CLAUDE_ARGS)
+            docs["steps"][5]["with"]["claude_args"] = rng.choice(BAD_CLAUDE_ARGS)
         return "with value", data
     if kind == 6:
         docs["steps"][0]["uses"] = rng.choice([
@@ -263,7 +310,7 @@ def mutate(rng):
         docs["steps"][rng.randrange(len(docs["steps"]))] = rng.choice(
             ["run x", {"name": "x"}, {"uses": f"actions/checkout@{SHA}", "run": SCRIPT}, None, ["x"]])
         return "step shape", data
-    docs["steps"][1]["env"]["X"] = rng.choice([
+    docs["steps"][3]["env"]["X"] = rng.choice([
         "${{ toJSON(secrets) }}", "${{ secrets.OTHER }}", "${{ join(secrets, ',') }}", "${{ a }} ${{ b }}",
         "$(id)", "${{ secrets[inputs.x] }}"])
     return "env value", data

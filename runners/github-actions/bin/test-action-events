@@ -147,10 +147,47 @@ def runs_action(job):
     return [s for s in job.get("steps") or [] if ACTION in str(s.get("uses", ""))]
 
 
-def findings(name, text):
+CALLED_REF = re.compile(r"(?:^|/)\.github/workflows/called-([a-z0-9][a-z0-9-]*)\.ya?ml(?:@\S+)?$")
+
+
+def called_names(doc):
+    return {m.group(1) for job in (doc.get("jobs") or {}).values() if isinstance(job, dict)
+            for m in [CALLED_REF.search(str(job.get("uses", "")))] if m}
+
+
+def called_name(path):
+    base = os.path.basename(path)
+    if os.path.basename(os.path.dirname(path)) == "called":
+        return re.sub(r"\.ya?ml$", "", base)
+    m = re.fullmatch(r"called-([a-z0-9][a-z0-9-]*)\.ya?ml", base)
+    return m.group(1) if m else None
+
+
+def reaching(docs):
+    """name -> doc for every workflow; a called one's events are the events of every workflow that calls it."""
+    parsed = {name: yaml.safe_load(text) or {} for name, text in docs}
+    calls = {name: called_names(doc) for name, doc in parsed.items()}
+    of_called = {}
+
+    def events_of(name, seen=()):
+        doc = parsed[name]
+        own = [e for e in triggers(doc) if e != "workflow_call"]
+        me = called_name(name.split()[-1])
+        if "workflow_call" in triggers(doc) and me and name not in seen:
+            for other, names in calls.items():
+                if me in names and other != name:
+                    own += events_of(other, seen + (name,))
+        return sorted(set(own))
+
+    for name in parsed:
+        of_called[name] = events_of(name)
+    return of_called
+
+
+def findings(name, text, events=None):
     doc = yaml.safe_load(text)
     jobs = doc.get("jobs") or {}
-    events = triggers(doc)
+    events = triggers(doc) if events is None else events
     reach = {}
 
     def reachable(j):
@@ -206,10 +243,17 @@ for g in goldens:
     for wf, text in golden_workflows(g):
         if wf.startswith(".github/workflows/") and wf.endswith(".yml"):
             docs.append((f"{os.path.relpath(g, runner_dir)} {wf}", text))
-staged = {os.path.basename(f): f for f in glob.glob(os.path.join(kit_dir, ".github/staged-workflows/*.yml"))}
-installed = {os.path.basename(f): f for f in glob.glob(os.path.join(kit_dir, ".github/workflows/*.yml"))}
+def yml(folder):
+    return [f for pattern in ("*.yml", "*.yaml") for f in glob.glob(os.path.join(folder, pattern))]
+
+
+staged = {os.path.basename(f): f for f in yml(os.path.join(kit_dir, ".github/staged-workflows"))}
+installed = {os.path.basename(f): f for f in yml(os.path.join(kit_dir, ".github/workflows"))}
 for f in sorted({**installed, **staged}.values()):
     docs.append((os.path.relpath(f, kit_dir), open(f).read()))
+for folder in ("called", "callers"):
+    for f in sorted(yml(os.path.join(runner_dir, folder))):
+        docs.append((os.path.relpath(f, kit_dir), open(f).read()))
 
 templates = sorted(glob.glob(os.path.join(runner_dir, "templates/agent-runner/*.yml")))
 rendered = {wf.rsplit("/", 1)[-1] for g in goldens for wf, _ in golden_workflows(g)}
@@ -225,8 +269,36 @@ for name, text in docs:
 case("every use of the Claude action is a version claude-code-action.txt lists the events of",
      sorted(f"{n}: {r}" for n, r in refs if r not in pinned))
 
-case(f"no job runs the Claude action on an event it refuses ({len(docs)} workflows)",
-     [p for name, text in docs if ACTION in text for p in findings(name, text)])
+events = reaching(docs)
+case(f"no job runs the Claude action on an event it refuses ({len(docs)} workflows, a called one on its callers' events)",
+     [p for name, text in docs if ACTION in text for p in findings(name, text, events[name])])
+case("the Kit's called workflows are read, each reached through a caller",
+     [f"{n}: no caller reaches it" for n, _ in docs if n.startswith("runners/github-actions/called/") and not events[n]]
+     or ([] if any(n.startswith("runners/github-actions/called/") for n, _ in docs) else ["no called workflow read"]))
+
+CALLED_DOCS = """on: workflow_call
+jobs:
+  docs:
+    runs-on: x
+    steps: [{uses: anthropics/claude-code-action@v1}]
+"""
+
+
+def caller(*events):
+    return yaml.safe_dump({"on": list(events), "jobs": {"docs": {
+        "uses": "stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main", "secrets": "inherit"}}})
+
+
+got = reaching([("runners/github-actions/called/agent-docs.yaml", CALLED_DOCS),
+                ("runners/github-actions/callers/agent-docs.yml", caller("schedule", "workflow_dispatch"))])
+case("a called workflow, .yaml too, runs on its callers' events, not as workflow_call",
+     [] if got["runners/github-actions/called/agent-docs.yaml"] == ["schedule", "workflow_dispatch"]
+     and not findings("c", CALLED_DOCS, got["runners/github-actions/called/agent-docs.yaml"]) else [f"got {got}"])
+
+got = reaching([(".github/workflows/called-agent-docs.yml", CALLED_DOCS), (".github/workflows/agent-docs.yml", caller("push"))])
+want = "c: job docs runs anthropics/claude-code-action on push, which the action refuses"
+case("a called workflow whose caller runs on push is caught, published copy or source",
+     [] if findings("c", CALLED_DOCS, got[".github/workflows/called-agent-docs.yml"]) == [want] else [f"got {got}"])
 
 node = dict(golden_workflows(os.path.join(runner_dir, "test/golden/node.txt")))
 doctor = yaml.safe_load(node[".github/workflows/agent-verify-doctor.yml"])
