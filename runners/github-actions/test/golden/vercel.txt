@@ -726,8 +726,8 @@ jobs:
         env:
           ENV_BEFORE: ${{ steps.env-before.outputs.env }}
           PATH_BEFORE: ${{ steps.env-before.outputs.path }}
-          FIXES_START: ${{ steps.fixes.outputs.start }}
-          FIXES_SINCE: ${{ steps.fixes.outputs.since }}
+          FIXES_START: ""
+          FIXES_SINCE: ""
         run: |
           import hashlib, json, os, sys
           own = {"ENV_BEFORE", "PATH_BEFORE", "FIXES_START", "FIXES_SINCE", "PATH", "GITHUB_ACTION", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REF", "GITHUB_ACTION_REPOSITORY",
