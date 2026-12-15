@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # review-fixes.sh — whether the review's own fixes need a second review: more than
-# REVIEW_FIX_LINES lines of code outside tests and docs. Then auto-merge goes off if an earlier
-# run left it on (the workflow's merge step turns it on only when the second review writes its
+# REVIEW_FIX_LINES lines of code outside tests and docs. Then auto-merge goes off (if an earlier
+# run left it on; the workflow's merge step turns it on only when the second review writes its
 # "clean" file and nothing holds), the checkout
 # moves to the new head with the base branch's instruction files, and the outputs start it.
 #
 #   bash "$REVIEW_SCRIPTS/review-fixes.sh"     as the step with id `fixes` (REVIEW_SCRIPTS: the
 #                                              folder read again after the reviewer)
 #
-# Outputs (GITHUB_OUTPUT): fixed and second=true, only when a second review is due. Sets
-# SECOND_START and SECOND_SINCE in GITHUB_ENV.
+# Outputs (GITHUB_OUTPUT): fixed, second=true, start and since, only when a second review is due.
+# Sets SECOND_START and SECOND_SINCE in GITHUB_ENV to the same start and since: the environment
+# check after the second reviewer passes them only when they still match these outputs.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again into a new folder, so the reviewer cannot rewrite it in RUNNER_TEMP. (The read uses
-# the checkout's git, which the reviewer could also change: issue #203.)
+# read again from GitHub's API into a new folder, so the reviewer cannot change it either.
+# The new head it counts and checks out still comes through the checkout's git (git fetch
+# origin), which the first reviewer could change.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-review.
@@ -35,8 +37,8 @@ git reset -q --hard FETCH_HEAD
 bash "$here/review-base-docs.sh" use
 # Only the second review itself may say its fixes are clean.
 rm -f "$RUNNER_TEMP/second-review-clean"
-echo "SECOND_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+start=$(git rev-parse HEAD)
 # The second review's own review is the one submitted after now.
-echo "SECOND_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
-echo "fixed=$fixed" >> "$GITHUB_OUTPUT"
-echo "second=true" >> "$GITHUB_OUTPUT"
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf 'SECOND_START=%s\nSECOND_SINCE=%s\n' "$start" "$since" >> "$GITHUB_ENV"
+printf 'fixed=%s\nsecond=true\nstart=%s\nsince=%s\n' "$fixed" "$start" "$since" >> "$GITHUB_OUTPUT"
