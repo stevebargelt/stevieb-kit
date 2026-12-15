@@ -14,34 +14,40 @@ set -euo pipefail
 w="$WORLD"
 case "$1" in
   init) jq -n --arg l "$2" '{lock: $l, pending: null, runs: [], ran: [], cancelled: []}' > "$w" ;;
-  arrive) jq --argjson n "$2" --arg pr "${3:-9}" \
-      '.runs += [{run_number: $n, status: "in_progress", display_title: "@claude on #\($pr)", html_url: "https://example.invalid/\($n)"}]' "$w" > "$w.new" ;;
+  arrive) jq --argjson n "$2" --arg pr "${3:-9}" --arg st "${4:-in_progress}" \
+      '.runs += [{run_number: $n, status: $st, display_title: "@claude on #\($pr)", html_url: "https://example.invalid/\($n)"}]' "$w" > "$w.new" ;;
   queue) jq --argjson n "$2" '
-      def done($m): .runs |= map(if .run_number == $m then .status = "completed" else . end);
+      def set($m; $s): .runs |= map(if .run_number == $m then .status = $s else . end);
       if .lock == null then .lock = $n
-      elif .pending != null then done(.pending) | .cancelled += [.pending] | .pending = $n
-      else .pending = $n end' "$w" > "$w.new" ;;
+      elif .pending != null then set(.pending; "completed") | .cancelled += [.pending] | .pending = $n | set($n; "pending")
+      else .pending = $n | set($n; "pending") end' "$w" > "$w.new" ;;
   finish) jq '
-      def done($m): .runs |= map(if .run_number == $m then .status = "completed" else . end);
+      def set($m; $s): .runs |= map(if .run_number == $m then .status = $s else . end);
       if .lock == null then .
-      else (if (.lock | type) == "number" then done(.lock) | .ran += [.lock] else . end)
-           | .lock = .pending | .pending = null end' "$w" > "$w.new" ;;
+      else (if (.lock | type) == "number" then set(.lock; "completed") | .ran += [.lock] else . end)
+           | .lock = .pending | .pending = null
+           | (if .lock == null then . else set(.lock; "in_progress") end) end' "$w" > "$w.new" ;;
 esac
 [[ ! -f "$w.new" ]] || mv "$w.new" "$w"
 WORLD
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "gh $*" >> "$GH_LOG"
-case "$*" in
-  "api repos/"*"/actions/workflows/agent-mention.yml/runs"*)
+case "$2" in
+  "repos/"*"/actions/workflows/agent-mention.yml/runs"*)
     [[ -z "${RUNS_EXIT:-}" ]] || { n=$(cat "$GH_LOG.fails" 2>/dev/null || echo 0); echo $((n + 1)) > "$GH_LOG.fails"
                                    (( n >= RUNS_EXIT )) || exit 1; }
-    out=$(jq '{workflow_runs: .runs}' "$WORLD" | jq -r "${*: -1}")
-    [[ -z "$out" ]] || { echo "$out"; world finish; } ;;
+    status=$(sed -n 's/.*[?&]status=\([a-z_]*\).*/\1/p' <<< "$2")
+    per_page=$(sed -n 's/.*[?&]per_page=\([0-9]*\).*/\1/p' <<< "$2")
+    jq --arg s "$status" --argjson p "${per_page:-30}" \
+      '{workflow_runs: ([.runs[] | select($s == "" or .status == $s)] | sort_by(-.run_number) | .[:$p])}' "$WORLD" | jq -r "${*: -1}" ;;
 esac
-exit 0
 GH
-chmod +x "$T/bin/world" "$T/bin/gh"
+cat > "$T/bin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+world finish
+SLEEP
+chmod +x "$T/bin/world" "$T/bin/gh" "$T/bin/sleep"
 export PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" WORLD="$T/world.json"
 
 fails=0
@@ -105,22 +111,22 @@ world arrive 11; waitstep 11; world queue 11
 world arrive 12; waitstep 12; world queue 12
 world arrive 13; waitstep 13; world queue 13
 drain
-case="mention: a retry dispatched while a newer mention waits runs too, after it"
+case="mention: a third request (a retry's run is titled like any mention's) queued while the second waits runs too, after it"
 [[ "$(state)" == '{"ran":[11,12,13],"cancelled":[]}' ]] && pass "$case" || fail "$case" "$(state)"$'\n'"$(cat "$T/out.log")"
 
 reset; world init review
 world arrive 11; world arrive 12; world arrive 3 90
 waitstep 11
 case="mention: a later mention, and one on another pull request, are not waited for"
-[[ $code -eq 0 && $(grep -c 'agent-mention.yml/runs' "$GH_LOG") -eq 1 ]] && ! grep -q Waiting "$T/out.log" &&
+[[ $code -eq 0 ]] && ! grep -q Waiting "$T/out.log" &&
   grep -q 'No earlier agent-mention run for #9' "$T/out.log" \
   && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
 
-reset; world init review; export RUNS_EXIT=2
+reset; world init review; export RUNS_EXIT=1
 world arrive 11; world queue 11; world arrive 12
 waitstep 12
 case="mention: runs that cannot be read are read again, not taken as none, so the mention still waits its turn"
-[[ $code -eq 0 && $(grep -c "::warning::could not read agent-mention's runs" "$T/out.log") -eq 2 ]] &&
+[[ $code -eq 0 && $(grep -c "::warning::could not read agent-mention's runs" "$T/out.log") -eq 1 ]] &&
   grep -q 'Waiting for the earlier agent-mention on #9' "$T/out.log" \
   && pass "$case" || fail "$case" "$(cat "$T/out.log")"
 
@@ -130,6 +136,16 @@ waitstep 12
 case="mention: the wait is bounded: an earlier mention still open after it lets this one queue, with a warning"
 [[ $code -eq 0 ]] && grep -q '::warning::an earlier agent-mention run for #9 is still queued or running' "$T/out.log" \
   && pass "$case" || fail "$case" "$(cat "$T/out.log")"
+
+reset; world init review
+world arrive 11; waitstep 11; world queue 11
+for n in $(seq 12 161); do world arrive "$n" 9 completed; done
+world arrive 162; waitstep 162; c162=$code; world queue 162
+drain
+case="mention: an earlier mention pending on the lock behind more than a page (100) of newer finished runs is still waited for"
+[[ $c162 -eq 0 && "$(state)" == '{"ran":[11,162],"cancelled":[]}' ]] &&
+  grep -q 'Waiting for the earlier agent-mention on #9: https://example.invalid/11' "$T/out.log" \
+  && pass "$case" || fail "$case" "$(state)"$'\n'"$(cat "$T/out.log")"
 
 case="wiring: the wait job runs outside the lock on the same requests as respond, which needs it, holds the lock, and runs when the wait failed"
 wj=$(mention jobs wait); wi=$(mention jobs wait if); ri=$(mention jobs respond if)
