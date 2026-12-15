@@ -123,7 +123,7 @@ without one, is not an item, whatever labels it kept. Each **pipeline item** get
 An item is **stuck** (high: a nudge moves it; med: it needs a decision) when it is queued and not blocked
 for over 30 min with no agent run (any `Agent…` workflow, working or waiting) on the issue or one of its pull
 requests (an issue built before says `Back in the queue for 40m after a partial PR`, or `after an agent
-run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for the owner, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
+run`), green in `checks` for over 15 min, red for over 30 min, `ready` for over 15 min, `building` for over 90 min with no agent run working on it, held for a person, or a session agent with the owner's say-so, or parked; a **frozen promotion** (an issue labelled `promotion-frozen`, which the
 runner's agent-promote.yml files when a dev proof fails, so prod stays on its last promoted commit) is stuck
 (med) at once, in any stage before `merged`. A `session` item carries `Held for a session agent: <reason>` (the
 reason from the pull request's body's `Held for a session agent: … A session agent …` line, else what the label

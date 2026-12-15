@@ -48,7 +48,8 @@ must wait for the owner, or nothing when none applies:
       fence or an HTML comment is no heading; as on GitHub, a fence or a comment opens only at
       the start of a line indented at most three spaces), writes them whole to --out (empty when the one
       section is the single line "Nothing, merges itself when green.") and prints what it asks:
-        nothing   the nothing line, or only a staged workflow's own step;
+        nothing   the nothing line, or only a staged workflow's own step, in a body with no other
+                  Owner heading, even one in a fence, a comment, a list item or a quote;
         steps     anything else;
         many      more than one such section;
         missing   no such section.
@@ -637,11 +638,12 @@ def fix_lines(args):
 
 OWNER_HEADING = re.compile(r"^[#* ]*(🙋 *)?(owner: do this before merging|left undone)", re.I)
 OWNER_HEADING_END = re.compile(r"merging|left undone", re.I)
-HEADING = re.compile(r"^ {0,3}(#{1,6})(\s|$)")
-HEADING_CLOSE = re.compile(r"(^|\s+)#+\s*$")
+HEADING = re.compile(r"^ {0,3}(#{1,6})([ \t]|$)")
+HEADING_CLOSE = re.compile(r"(^|[ \t]+)#+[ \t]*$")
 BELOW_EVERY_HEADING = 7
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
+LINE_LEAD = re.compile(r"^(\s|>|[-+*](\s|$)|[0-9]+[.)](\s|$))*")
 FOOTER = re.compile(r"^\s*🤖 Generated with \[Claude Code\]\(https://claude\.(com|ai)/(claude-)?code\)\s*$")
 NOTHING = re.compile(r"^\s*\**Nothing, merges itself when green\.?\**\s*$")
 STAGED_STEP = re.compile(r"^\s*([0-9]+[.)]|[-*])?\s*read the staged workflow in the diff, then merge\.?\s*$", re.I)
@@ -696,6 +698,10 @@ def owner_sections(body):
     return sections
 
 
+def owner_headings(body):
+    return sum(1 for line in body.split("\n") if OWNER_HEADING.match(LINE_LEAD.sub("", line)))
+
+
 def owner_kind(section):
     if section is None:
         return "missing"
@@ -709,8 +715,9 @@ def owner_kind(section):
 
 def owner_steps(args):
     with open(args.body, encoding="utf-8") as f:
-        sections = owner_sections(f.read())
-    if len(sections) > 1:
+        body = f.read()
+    sections = owner_sections(body)
+    if len(sections) > 1 or (owner_kind(sections[0] if sections else None) == "nothing" and owner_headings(body) > 1):
         kind, shown = "many", [line for s in sections for line in s + [""]][:-1]
     else:
         section = sections[0] if sections else None
