@@ -82,7 +82,7 @@ fresh() {
 # jobenv [VAR=value...] <command...>: runs the command with the review job's env.
 jobenv() {
   # Unset what a review job exports, so the scripts see only this case's values.
-  env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME -u REVIEW_SCRIPTS \
+  env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME -u REVIEW_SCRIPTS -u FIRST_SKILL -u SECOND_SKILL \
     RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
     PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
     MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 GH_ORIGIN="$O" "$@"
@@ -174,7 +174,7 @@ both="### Standards\\n\\nNo findings.\\n\\n### Spec\\n\\nNo findings."
 REVIEWS_OK="[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
 printf '[{"type": "result", "result": "Two findings left.\\nSee the comments."}]\n' > "$T/execution.json"
 # result [VAR=value...]: runs "Check the result" on a review that used the skill.
-result() { fresh; step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/execution.json" "$@"; }
+result() { fresh; step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z FIRST_SKILL=used REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/execution.json" "$@"; }
 
 CASE="review-result says a pull request the review left ready is ready, and comments nothing"
 result DRAFT=false
@@ -202,8 +202,8 @@ CASE="review-result says there is no transcript when the reviewer left none"
 result DRAFT=true EXECUTION_FILE=
 grep -qx '> (no transcript)' "$T/comment" && ok || no "$(cat "$T/comment" 2>/dev/null)"
 
-CASE="review-result holds a run whose review skipped the code-review skill, before it looks at the draft"
-result DRAFT=false REVIEWS="[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"LGTM\"}]"
+CASE="review-result holds a run whose transcript shows no call to the code-review skill, whatever its review's headings, before it looks at the draft"
+result DRAFT=false FIRST_SKILL="$(bash "$TPL/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/headings-only.json")"
 [[ -s "$T/rt/skill-skipped" ]] && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -qx '#7 is ready for review' "$T/summary" && ok || no "$(cat "$T/gh.log" "$T/summary")"
 
@@ -216,8 +216,8 @@ block() { awk -v id="- id: $1" '$0 ~ "^      " id "$" {on=1; print; next} on && 
 grep -A1 -- '- id: hold$' "$Y" | grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' \
   && block fixes | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-first.outputs.dir }}' \
   && block fixes | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"' \
-  && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
-  && grep -A8 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"' \
+  && grep -A10 -- '- name: Check the result$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
+  && grep -A10 -- '- name: Check the result$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"' \
   && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}' \
   && grep -A8 -- '- name: Enforce the holds$' "$Y" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"' \
   && grep -A3 -- "- name: Put back the branch's instruction files$" "$Y" | grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' \
@@ -278,7 +278,7 @@ for how in tag url replace; do
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean FIRST_SKILL=used REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
@@ -539,7 +539,8 @@ jq -r '.review.steps[] | select(.id == "words") | .run' <<<"$jobs" > "$T/words.s
 git clone -q -b feat "$O2" "$RH/work" 2>/dev/null
 (cd "$RH/work" && HOME="$RH/home" PATH="$RH/home/.local/bin:$T/sysbin:/usr/bin:/bin" RUNNER_TEMP="$RH/temp" GITHUB_OUTPUT="$T/words.out" bash -eo pipefail "$T/words.sh")
 first_clean=$(sed -n 's/^first=//p' "$T/words.out"); reviewed_head=$(sed -n 's/^head=//p' "$T/words.out")
-declare -A outputs=([claude]=success [second]=skipped [env-first]=true [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head")
+declare -A outputs=([claude]=success [second]=skipped [env-first]=true [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head"
+  [skill-first]="$(bash "$TPL/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/used.json")")
 mapfile -t job_env < <(jq -r '.merge.env | to_entries[] | "\(.key)=\(.value)"' <<<"$jobs")
 menv=()
 for kv in "${job_env[@]}"; do
@@ -672,7 +673,9 @@ attack() {
   local h; h=$(git -C "$R/origin.git" rev-parse feat)
   declare -A outputs=([claude]=success [second]=success [env-first]=true [env-second]=true [review-start]="$rstart" [review-since]=2026-12-10T10:00:00Z
     [second-start]="$(out fixes start)" [second-since]="$(out fixes since)" [first-clean]="$(out words first)"
-    [second-clean]="$(out words second)" [reviewed-head]="$(out words head)")
+    [second-clean]="$(out words second)" [reviewed-head]="$(out words head)"
+    [skill-first]="$(bash "$R/scripts/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/used.json")"
+    [skill-second]="$(bash "$R/scripts/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/used.json")")
   menv=()
   for kv in "${job_env[@]}"; do
     k=${kv%%=*}; v=${kv#*=}
