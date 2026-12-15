@@ -57,9 +57,10 @@ a="$(EXECUTION_FILE="$T/none.json" KEY=age1x run "$TEMPLATES/save-transcript.sh"
 b="$(EXECUTION_FILE="$RUNNER_DIR/test/usage/result.json" KEY="" run "$TEMPLATES/save-transcript.sh")"; rb=$?
 [[ $ra == 0 && "$a" == "no transcript" && $rb == 0 && "$b" == "::warning::AGENT_LOG_KEY is not set"* && ! -e "$T/transcript.json.age" ]] && ok || no "$ra $a; $rb $b"
 
-CASE="run-start.sh writes the time the run started"
+CASE="run-start.sh writes the time the run started, and the stamp mention-not-run.sh compares"
 fresh; run "$TEMPLATES/run-start.sh" > /dev/null
-grep -qE '^at=[0-9]{2}:[0-9]{2} UTC$' "$T/out" && ok || no "$(cat "$T/out")"
+grep -qE '^at=[0-9]{2}:[0-9]{2} UTC$' "$T/out" && grep -qE '^stamp=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$T/out" \
+  && ok || no "$(cat "$T/out")"
 
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "$RUNNER_DIR/called" "${TESTED[@]}" <<'PY'
@@ -129,6 +130,34 @@ calls="$(cat "$T/ghrec/calls")"; body="$(cat "$T/not-run.md")"
    && "$calls" == *"issue comment 7 --repo owner/app --body-file"* \
    && "$body" == *"(https://github.example/owner/app/actions/runs/42)"* \
    && "$body" == *"(https://github.example/owner/app/actions/workflows/agent-update-branch.yml)"* ]] && ok || no "rc=$rc $out | $calls | $body"
+
+CASE="every called job that runs Claude checks, always, that it ran; the mention then fails and comments when it did not"
+missed="$(python3 -I - "$RUNNER_DIR/called" <<'PY'
+import glob, os, re, sys
+import yaml
+SCRIPT = '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/{}"'
+NOT_RUN_ENV = {"GH_TOKEN", "REPO", "NUMBER", "PR", "CAUSE", "WHY", "DEFAULT_BRANCH", "REQUEST_URL", "TRIGGER_AT", "STARTED_AT"}
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.yml"))):
+    name = os.path.basename(f)
+    for jname, job in (yaml.safe_load(open(f)).get("jobs") or {}).items():
+        steps = job.get("steps") or []
+        claude = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("anthropics/claude-code-action@")]
+        if not claude:
+            continue
+        after = steps[claude[0] + 1:]
+        ran = next((s for s in after if s.get("id") == "ran"), None)
+        if not ran or not re.match(r"always\(\)(\s*&&|$)", str(ran.get("if", ""))) or ran.get("run") != SCRIPT.format("claude-ran.sh"):
+            print(f"{name} {jname}: no always() claude-ran.sh step with id ran after Claude")
+        if name == "agent-mention.yml":
+            fail = after[after.index(ran) + 1:] if ran else []
+            nr = next((s for s in fail if s.get("run") == SCRIPT.format("mention-not-run.sh")), None)
+            if not nr or str(nr.get("if", "")).split() != "always() && steps.ran.outputs.cause != 'ran'".split():
+                print(f"{name} {jname}: no mention-not-run.sh step after it when cause is not ran")
+            elif NOT_RUN_ENV - set(nr.get("env") or {}):
+                print(f"{name} {jname}: mention-not-run.sh lacks {sorted(NOT_RUN_ENV - set(nr.get('env') or {}))}")
+PY
+)"
+[[ -z "$missed" ]] && ok || no "$missed"
 
 CASE="AGENT_PAUSED stops every job of every called workflow"
 running=""
