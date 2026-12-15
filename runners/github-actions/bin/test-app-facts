@@ -271,7 +271,7 @@ def installer_view(text):
 
 BASE_WORKFLOWS = ["agent.yml", "agent-review.yml", "agent-update-branch.yml", "agent-mention.yml", "agent-install-workflows.yml",
                   "agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml",
-                  "agent-settings-check.yml", "agent-verify-upkeep.yml"]
+                  "agent-settings-check.yml", "agent-verify-upkeep.yml", "agent-review-retry.yml"]
 
 
 def facts_view(f):

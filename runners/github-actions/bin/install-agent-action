@@ -786,7 +786,7 @@ workflow() {
   render "$TEMPLATES/$1"
 }
 
-AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml)
+AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml agent-review-retry.yml)
 [[ -z "$VERCEL_JSON" ]] || AGENT_WORKFLOWS+=(agent-vercel-preview.yml)
 # While an environment holds the token (4e): it fills vercel-preview when incomplete, and proves the bypass secret on every run.
 [[ -z "$VERCEL_SOURCE" ]] || AGENT_WORKFLOWS+=(agent-vercel-bootstrap.yml)
@@ -895,6 +895,8 @@ install -m 755 "$TEMPLATES/staged-copies.sh" "$WT/.github/agent-runner/staged-co
 install -m 755 "$TEMPLATES/verify-upkeep.sh" "$WT/.github/agent-runner/verify-upkeep.sh"
 install -m 755 "$TEMPLATES/verify-doctor.sh" "$WT/.github/agent-runner/verify-doctor.sh"
 install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runner/dependencies.sh"
+install -m 755 "$TEMPLATES/review-stall.py" "$WT/.github/agent-runner/review-stall.py"
+install -m 755 "$TEMPLATES/stall-retry.sh" "$WT/.github/agent-runner/stall-retry.sh"
 # The wait for a pull request's required checks that every agent run uses (RULES).
 install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
 # What an agent run calls after merging the default branch into a pull request, so it gets
@@ -1006,6 +1008,7 @@ else
 - \`agent-settings-check.yml\`: each Monday, compares this repository's settings (auto-merge allowed, branch protection and its required checks, the runner's labels, the verify variables) with what the installer sets, and files or updates one \`ready-for-human\` issue, \`Agent runner settings drifted\`, listing each difference and the command that fixes it.
 - \`agent-verify-upkeep.yml\`: where the app has a verify skill (\`.claude/skills/verify-*/\`), each Sunday when the app changed since its last upkeep, or a merged pull request found map drift, an agent runs pstack's \`maintain-verification-skill\` and opens one draft pull request staging the corrections it proved under \`.github/staged-skills/\`.
 $(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commits proven on dev. After each dev deploy the standing suite (the \`DEV_PROOF_COMMAND\` variable) and the [dev] checks record \`dev-proven\` on the commit; the newest proven commit is promoted with the prod environment's \`PROMOTE_COMMAND\`. A one-way door waits for the owner's \`approve\`; a red dev freezes promotion and, after 4 hours, opens a revert. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret and a \`prod\` environment."; fi)
+- \`agent-review-retry.yml\`: a review that ends a draft records what it stalled on (an open issue, a pending check, its GitHub access running out); this asks for the review again, with no owner step, when that issue closes, the check completes, or (every 15 minutes) 10 minutes after the access ran out, and every 15 minutes it also asks for one on any clean, green draft of the agent's with no \`needs-owner\` and no review for \`AGENT_STALL_HOURS\` hours (default 6). A draft that keeps stalling for the same reason (twice for its access, three times for anything else) gets \`needs-owner\` instead. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\` or \`.claude/\`, so it stages a workflow under \`.github/staged-workflows/\` and a skill under \`.github/staged-skills/\`. A pull request staging a workflow merges itself after review when the staged file passes the staged-workflow policy (\`holds.py staged-workflow\`: no new secret, no wider permissions, no risky trigger, every action pinned, no agent workflow), and is held, naming the rule, when it fails; merging moves each staged copy into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."

@@ -2467,6 +2467,53 @@ jobs:
           path: ${{ runner.temp }}/transcript.json.age
           retention-days: 30
           if-no-files-found: ignore
+===== .github/workflows/agent-review-retry.yml
+name: Agent review retry
+
+on:
+  issues:
+    types: [closed]
+  check_suite:
+    types: [completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: agent-review-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      vars.AGENT_PAUSED != 'true' &&
+      (github.event_name != 'check_suite' || github.event.check_suite.pull_requests[0] != null)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/agent-runner
+          persist-credentials: false
+      - name: Review again each stalled draft whose blocker cleared
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ISSUE: ${{ github.event.issue.number }}
+          SHA: ${{ github.event.check_suite.head_sha }}
+          STALL_HOURS: ${{ vars.AGENT_STALL_HOURS }}
+        run: .github/agent-runner/stall-retry.sh
 ===== .github/workflows/agent-promote.yml
 name: Agent promote
 
