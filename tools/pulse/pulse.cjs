@@ -591,7 +591,7 @@ var GitHubSource = class {
     const passed = await mapLimit(kept, PARALLEL, async (r) => {
       const branch = encodeURIComponent(r.default_branch ?? "main");
       try {
-        const res2 = await this.gh.get(`/repos/${r.full_name}/actions/workflows/agent-verify-doctor.yml/runs?branch=${branch}&status=success&per_page=1`);
+        const res2 = await this.gh.get(`/repos/${r.full_name}/actions/workflows/agent-verify-doctor.yml/runs?branch=${branch}&status=success&event=workflow_dispatch&per_page=1`);
         return (res2.body?.total_count ?? 0) > 0;
       } catch {
         return void 0;

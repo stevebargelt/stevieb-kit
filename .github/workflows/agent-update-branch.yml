@@ -302,7 +302,7 @@ jobs:
 
   resolve:
     needs: find
-    if: github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.update != 'true' && needs.find.outputs.prs != '[]' && needs.find.outputs.prs != ''
     strategy:
       fail-fast: false
       matrix:
