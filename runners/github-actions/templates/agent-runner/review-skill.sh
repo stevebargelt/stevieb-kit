@@ -48,6 +48,7 @@ if [[ "$state" != OPEN ]]; then
 fi
 echo "Code-review skill: skipped ($posted reviews this run posted, $reason)" >> "$GITHUB_STEP_SUMMARY"
 echo "$reason" > "$RUNNER_TEMP/skill-skipped"
+[[ "${1:-}" != quiet ]] || exit 0
 gh pr merge "$PR" --repo "$REPO" --disable-auto >/dev/null 2>&1 || true
 gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null
 gh pr comment "$PR" --repo "$REPO" --body "The review skipped the code-review skill ($reason). Add \`agent-review\` to run it again." >/dev/null

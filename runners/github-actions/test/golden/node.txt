@@ -285,7 +285,7 @@ jobs:
           if-no-files-found: ignore
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
-      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh, inlined.
+      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh.
       - name: Check that Claude ran
         id: ran
         if: always()
@@ -296,61 +296,11 @@ jobs:
           PR: ''
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
-          bash -s > "$RUNNER_TEMP/ran.txt" <<'SH'
-          # Did claude-code-action run Claude? It ends its step green without running it when this run's
-          # copy of the workflow differs from the default branch's ("workflow validation"): a pull request
-          # whose branch was made before a runner update runs the older copy from its merge ref (Kit #103).
-          # Inlined by install-agent-action into every workflow that must not pass without Claude, as the
-          # step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
-          #
-          #   cause=ran               the transcript holds a result: Claude ran
-          #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
-          #                           and the pull request (when there is one) does not change it, so a run
-          #                           from the default branch's copy (or after merging it in) will work
-          #   cause=changes-workflow  the action skipped: the pull request itself changes the workflow,
-          #                           so merging the default branch in does not help
-          #   cause=no-result         no transcript, or one without a result, for any other reason
-          #   why=<one sentence>      what happened, for a comment and the job summary (not for ran)
-          #
-          # Reads EXECUTION_FILE (the action's execution_file output, empty when it skipped), REPO,
-          # DEFAULT_BRANCH, PR (empty when the run is not for a pull request), and GitHub's
-          # GITHUB_WORKFLOW_REF and GITHUB_WORKFLOW_SHA. It never fails: a lookup that fails reads as no-result.
-          set -uo pipefail
-
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]] &&
-             jq -e 'any(.[]?; .type? == "result")' "$EXECUTION_FILE" >/dev/null 2>&1; then
-            echo "cause=ran"
-            exit 0
-          fi
-
-          # A transcript means the action got past workflow validation and ran Claude, which then did not
-          # finish: the default branch changing the workflow during a long run is not why, so nothing here
-          # may read as a skip (that would re-dispatch work Claude may already have pushed).
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
-            echo "cause=no-result"
-            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
-            exit 0
-          fi
-
-          # GITHUB_WORKFLOW_REF is owner/repo/<path>@<ref>.
-          path="${GITHUB_WORKFLOW_REF:-}"; path="${path#"$REPO"/}"; path="${path%%@*}"
-          here=$(gh api "repos/$REPO/contents/$path?ref=${GITHUB_WORKFLOW_SHA:-}" --jq .sha 2>/dev/null) || here=""
-          main=$(gh api "repos/$REPO/contents/$path?ref=$DEFAULT_BRANCH" --jq .sha 2>/dev/null) || main=""
-
-          if [[ -n "$path" && -n "$here" && -n "$main" && "$here" != "$main" ]]; then
-            if [[ -n "${PR:-}" ]] && gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' 2>/dev/null | grep -qxF "$path"; then
-              echo "cause=changes-workflow"
-              echo "why=claude-code-action skipped without running Claude: this pull request changes $path, and the action runs only a workflow identical to $DEFAULT_BRANCH's (workflow validation)."
-            else
-              echo "cause=behind"
-              echo "why=claude-code-action skipped without running Claude: this run's copy of $path differs from $DEFAULT_BRANCH's, which changed it after this run's commit was made (workflow validation)."
-            fi
-            exit 0
-          fi
-
-          echo "cause=no-result"
-          echo "why=claude-code-action ended without a transcript, so Claude did not run."
-          SH
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/agent-ran.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
+          bash "$dir/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
@@ -358,7 +308,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -366,15 +317,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-result.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/agent-result.sh"
+            > "$dir/agent-result.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # The prompt tells the agent to open a pull request or park the issue. This makes
       # sure one of the two happened, so a run never ends silently. A run in which Claude did
       # not run or did not finish (step ran) fails, whatever it finds.
       - name: Check the result
         if: always()
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE: ${{ needs.gate.outputs.issue }}
@@ -383,7 +336,7 @@ jobs:
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: bash "$RUNNER_TEMP/after-agent/agent-result.sh"
+        run: bash "${AFTER_AGENT:?}/agent-result.sh"
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
       - name: Report the usage
@@ -391,59 +344,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -459,8 +383,9 @@ name: Agent review
 # It posts its findings as inline review comments, pushes fixes, and marks the pull
 # request ready for review once the review is clean. Merging is the workflow's, never the
 # agent's: a hook refuses every command of the agent's that would merge or turn on auto-merge
-# (meatgeekv2 #961: the reviewer merged a held pull request before the holds ran). After
-# "Enforce the holds", the workflow's own step turns on auto-merge with the Claude App's token,
+# (meatgeekv2 #961: the reviewer merged a held pull request before the holds ran). The holds and
+# the merge run in their own job, `merge`, on a runner no reviewer ran on. After
+# "Enforce the holds" there, the workflow's own step turns on auto-merge with the Claude App's token,
 # so the pull request merges itself when the required checks pass, only when the run's review
 # counts (it has the code-review skill's sections), the pull request is ready, the auto-merge
 # rule allows it and nothing holds its final head. The rule (.github/agent-runner/automerge-rule.sh): the variable
@@ -543,8 +468,17 @@ jobs:
           sparse-checkout: .github/agent-runner
           persist-credentials: false
       - id: pick
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          if [[ ! -f .github/agent-runner/pick-runner.sh ]]; then
+            why="the review's scripts on $DEFAULT_BRANCH are older than this workflow (they have no pick-runner.sh): install the runner again"
+            gh pr merge "$PR" --disable-auto --repo "$REPO" || true
+            gh pr edit "$PR" --add-label needs-owner --repo "$REPO" || true
+            gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why. Nothing was reviewed."
+            echo "::error title=Not reviewed::$why"; exit 1
+          fi
           runner=$(.github/agent-runner/pick-runner.sh pr "$PR")
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "Runner for #$PR: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -553,6 +487,19 @@ jobs:
     needs: pick
     runs-on: ${{ needs.pick.outputs.runner }}
     timeout-minutes: 90
+    outputs:
+      cause: ${{ steps.ran.outputs.cause }}
+      claude: ${{ steps.claude.outcome }}
+      second: ${{ steps.second.outcome }}
+      env-first: ${{ steps.env-first.outputs.same }}
+      env-second: ${{ steps.env-second.outputs.same }}
+      review-start: ${{ steps.hold.outputs.start }}
+      review-since: ${{ steps.hold.outputs.since }}
+      second-start: ${{ steps.fixes.outputs.start }}
+      second-since: ${{ steps.fixes.outputs.since }}
+      first-clean: ${{ steps.words.outputs.first }}
+      second-clean: ${{ steps.words.outputs.second }}
+      reviewed-head: ${{ steps.words.outputs.head }}
     # One lock per pull request for every agent run that pushes to it (review, branch update,
     # @claude), at job level so a run that skips never takes a place in the queue.
     concurrency:
@@ -621,15 +568,15 @@ jobs:
 
       # A reviewer runs Bash as the runner's user, so it can write GITHUB_ENV and GITHUB_PATH (a
       # BASH_ENV, an LD_PRELOAD, a GH_TOKEN, a folder of its own first on PATH), and the runner
-      # applies those to every later step, the merge step included, whatever folder the scripts are
+      # applies those to every later step in this job, whatever folder the scripts are
       # read from. The job's environment (a hash of each value) and PATH are kept here, as step
       # outputs written before any reviewer runs; "Check the reviewer left the environment as it
       # was" runs right after each reviewer, and nothing merges unless both say it did.
       # What this does not close: the runner's user can write to folders already on PATH (such as
       # ~/.local/bin) and has sudo, so a reviewer can still replace a program a later step runs or
       # change gh's config (~/.config/gh), and a process it leaves running can write files after
-      # the check. Only a job on another
-      # runner that never ran a reviewer closes those (issue #210).
+      # the check. That is why the holds and the merge run in the merge job, on another runner
+      # that never ran a reviewer; here the check only decides whether that job runs.
       - id: env-before
         name: Keep the environment before the review
         shell: /usr/bin/python3 -I {0}
@@ -825,7 +772,7 @@ jobs:
               sys.exit(1)
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
-      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh, inlined.
+      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh.
       - name: Check that Claude ran
         id: ran
         if: always()
@@ -836,73 +783,25 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
-          bash -s > "$RUNNER_TEMP/ran.txt" <<'SH'
-          # Did claude-code-action run Claude? It ends its step green without running it when this run's
-          # copy of the workflow differs from the default branch's ("workflow validation"): a pull request
-          # whose branch was made before a runner update runs the older copy from its merge ref (Kit #103).
-          # Inlined by install-agent-action into every workflow that must not pass without Claude, as the
-          # step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
-          #
-          #   cause=ran               the transcript holds a result: Claude ran
-          #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
-          #                           and the pull request (when there is one) does not change it, so a run
-          #                           from the default branch's copy (or after merging it in) will work
-          #   cause=changes-workflow  the action skipped: the pull request itself changes the workflow,
-          #                           so merging the default branch in does not help
-          #   cause=no-result         no transcript, or one without a result, for any other reason
-          #   why=<one sentence>      what happened, for a comment and the job summary (not for ran)
-          #
-          # Reads EXECUTION_FILE (the action's execution_file output, empty when it skipped), REPO,
-          # DEFAULT_BRANCH, PR (empty when the run is not for a pull request), and GitHub's
-          # GITHUB_WORKFLOW_REF and GITHUB_WORKFLOW_SHA. It never fails: a lookup that fails reads as no-result.
-          set -uo pipefail
-
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]] &&
-             jq -e 'any(.[]?; .type? == "result")' "$EXECUTION_FILE" >/dev/null 2>&1; then
-            echo "cause=ran"
-            exit 0
-          fi
-
-          # A transcript means the action got past workflow validation and ran Claude, which then did not
-          # finish: the default branch changing the workflow during a long run is not why, so nothing here
-          # may read as a skip (that would re-dispatch work Claude may already have pushed).
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
-            echo "cause=no-result"
-            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
-            exit 0
-          fi
-
-          # GITHUB_WORKFLOW_REF is owner/repo/<path>@<ref>.
-          path="${GITHUB_WORKFLOW_REF:-}"; path="${path#"$REPO"/}"; path="${path%%@*}"
-          here=$(gh api "repos/$REPO/contents/$path?ref=${GITHUB_WORKFLOW_SHA:-}" --jq .sha 2>/dev/null) || here=""
-          main=$(gh api "repos/$REPO/contents/$path?ref=$DEFAULT_BRANCH" --jq .sha 2>/dev/null) || main=""
-
-          if [[ -n "$path" && -n "$here" && -n "$main" && "$here" != "$main" ]]; then
-            if [[ -n "${PR:-}" ]] && gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' 2>/dev/null | grep -qxF "$path"; then
-              echo "cause=changes-workflow"
-              echo "why=claude-code-action skipped without running Claude: this pull request changes $path, and the action runs only a workflow identical to $DEFAULT_BRANCH's (workflow validation)."
-            else
-              echo "cause=behind"
-              echo "why=claude-code-action skipped without running Claude: this run's copy of $path differs from $DEFAULT_BRANCH's, which changed it after this run's commit was made (workflow validation)."
-            fi
-            exit 0
-          fi
-
-          echo "cause=no-result"
-          echo "why=claude-code-action ended without a transcript, so Claude did not run."
-          SH
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/agent-ran.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
+          bash "$dir/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/not-reviewed.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/not-reviewed.sh"
+            > "$dir/not-reviewed.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Nothing was reviewed: the run fails, so the pull request never looks reviewed, and says on
       # it why and what happens next (not-reviewed.sh). A branch made before a runner update
       # changed this workflow on the default branch runs the older copy, which the action refuses
@@ -911,13 +810,14 @@ jobs:
       - name: Fail when Claude did not review
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
-        run: bash "$RUNNER_TEMP/after-agent/not-reviewed.sh"
+        run: bash "${AFTER_AGENT:?}/not-reviewed.sh"
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
       - name: Report the usage
@@ -925,59 +825,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -997,6 +868,9 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       # The review's own fixes get a second review on the new head when they change more than
@@ -1119,59 +993,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.second.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.second.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.second.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.second.outputs.execution_file != ''
         with:
@@ -1189,6 +1034,9 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       # When a reviewer changed the job's environment, or the scripts could not be read again,
@@ -1196,7 +1044,7 @@ jobs:
       # a comment says why. Python by its full path with -I, and gh by the PATH from before the
       # review, without the variables that change what a shell or gh runs; PR, REPO and the token
       # come from this step's own env. (A variable that loads code into any program can still stop
-      # the comment; the merge step's `if:` does not run it either way.)
+      # the comment; the merge job, whose `if:` reads both checks, does not run either way.)
       - id: held
         name: Hold when a reviewer changed the environment or the scripts could not be read again
         if: >-
@@ -1212,6 +1060,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PATH_BEFORE: ${{ steps.env-before.outputs.path }}
           SCRIPTS_AFTER: ${{ steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome || 'success' }}
+          MISSING: ${{ steps.scripts-after.outputs.missing }}
           FIRST: ${{ steps.claude.outcome != 'skipped' && (steps.env-first.outputs.same == 'true' && 'same' || steps.env-first.outputs.changed && format('changed:{0}', steps.env-first.outputs.changed) || 'unchecked') || 'same' }}
           SECOND: ${{ steps.second.outcome != 'skipped' && (steps.env-second.outputs.same == 'true' && 'same' || steps.env-second.outputs.changed && format('changed:{0}', steps.env-second.outputs.changed) || 'unchecked') || 'same' }}
         run: |
@@ -1224,7 +1073,8 @@ jobs:
               elif got != "same":
                   why.append(f"the {who} reviewer's environment could not be checked (a variable that loads code into any program, such as LD_PRELOAD, or DEVELOPER_DIR, which picks macOS's python3, was set, or the check failed)")
           if e["SCRIPTS_AFTER"] != "success":
-              why.append(f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
+              why.append(f"the review's scripts on {e['BASE']} are older than this workflow (they have no {e['MISSING']}): install the runner again" if e.get("MISSING")
+                         else f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
           drop = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"}
           env = {k: v for k, v in e.items() if k not in drop and not k.startswith(("LD_", "DYLD_", "BASH_FUNC_", "GIT_"))}
           env["PATH"] = e["PATH_BEFORE"] or "/usr/bin:/bin"
@@ -1244,7 +1094,7 @@ jobs:
           sys.exit(1)
 
       # The hold above did not get its comment onto the pull request (gh failed, or the step could
-      # not start): nothing merges, since Enforce and the merge step read the same checks, and the
+      # not start): nothing merges, since the merge job's `if:` reads the same checks, and the
       # run says so in its annotations and summary, where the owner looks when a run fails.
       - name: Say a held pull request got no comment
         if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'
@@ -1276,27 +1126,13 @@ jobs:
           REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
         run: bash "${REVIEW_SCRIPTS:?}/review-result.sh"
 
-      # The same hold rules, from the code, on the body as the review left it. When one
-      # applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
-      # with a comment that repeats the owner's steps, so the notification has them. When none
-      # applies to a ready pull request whose review counts, it hands its head to the merge step.
-      - name: Enforce the holds
-        id: enforce
-        if: always() && steps.ran.outputs.cause == 'ran' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true')
-        env:
-          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
-          SECOND_OUTCOME: ${{ steps.second.outcome }}
-          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
-        run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
-
-      - name: Merge when nothing holds
-        # Each reviewer's environment check is read by the runner here, not by a shell a reviewer could have changed.
-        if: ${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}
-        env:
-          HEAD_SHA: ${{ steps.enforce.outputs.head }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
-        run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"
+      - id: words
+        name: Pass the reviews' word on to the merge job
+        if: always() && steps.ran.outputs.cause == 'ran'
+        run: |
+          [[ "$(cat "$RUNNER_TEMP/first-review-clean" 2>/dev/null || true)" == clean ]] && echo "first=clean" >> "$GITHUB_OUTPUT" || true
+          [[ "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" == clean ]] && echo "second=clean" >> "$GITHUB_OUTPUT" || true
+          echo "head=$(git rev-parse HEAD 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
 
       # What the verify skill captured in the real app on the final head, which the pull
       # request's Evidence names.
@@ -1308,6 +1144,92 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+  merge:
+    needs: review
+    if: >-
+      !cancelled() && needs.review.outputs.cause == 'ran' && needs.review.outputs.env-first == 'true' &&
+      (needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: agent-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      AUTOMERGE: ${{ vars.AGENT_AUTOMERGE }}
+      HOLD_PATHS: '^\.github/workflows/'
+      MACOS_PATHS: ''
+      TF_ROOTS: ''
+      REVIEW_FIX_LINES: 40
+      CLAUDE_OUTCOME: ${{ needs.review.outputs.claude }}
+      SECOND_OUTCOME: ${{ needs.review.outputs.second }}
+      REVIEW_START: ${{ needs.review.outputs.review-start }}
+      REVIEW_SINCE: ${{ needs.review.outputs.review-since }}
+      SECOND_START: ${{ needs.review.outputs.second-start }}
+      SECOND_SINCE: ${{ needs.review.outputs.second-since }}
+      FIRST_CLEAN: ${{ needs.review.outputs.first-clean }}
+      SECOND_CLEAN: ${{ needs.review.outputs.second-clean }}
+      REVIEWED_HEAD: ${{ needs.review.outputs.reviewed-head }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Terraform for the plan
+        if: env.TF_ROOTS != ''
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - id: scripts
+        name: Read the review's scripts from the base branch
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
+          bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Hold when the merge job could not get ready
+        if: always() && steps.scripts.outcome != 'success'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MISSING: ${{ steps.scripts.outputs.missing }}
+        run: |
+          why="the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run"
+          [[ -z "$MISSING" ]] || why="the review's scripts on $BASE are older than this workflow (they have no $MISSING): install the runner again"
+          gh pr merge "$PR" --repo "$REPO" --disable-auto || true
+          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
+          gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why. Auto-merge is off ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it yourself."
+          echo "::error title=Held::$why"
+          exit 1
+
+      # The same hold rules, from the code, on the body as the review left it. When one
+      # applies: turn auto-merge off if it is on, and hand a ready pull request to the owner
+      # with a comment that repeats the owner's steps, so the notification has them. When none
+      # applies to a ready pull request whose review counts, it hands its head to the merge step.
+      - name: Enforce the holds
+        id: enforce
+        env:
+          REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
+
+      - name: Merge when nothing holds
+        if: ${{ !cancelled() && env.CLAUDE_OUTCOME == 'success' && steps.enforce.outputs.merge == 'true' }}
+        env:
+          HEAD_SHA: ${{ steps.enforce.outputs.head }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"
 ===== .github/workflows/agent-update-branch.yml
 name: Agent update branch
 
@@ -1610,7 +1532,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1618,14 +1541,16 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/update-result.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/update-result.sh"
+            > "$dir/update-result.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       - name: Check the result
         if: always()
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash "$RUNNER_TEMP/after-agent/update-result.sh"
+        run: bash "${AFTER_AGENT:?}/update-result.sh"
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
       - name: Report the usage
@@ -1633,59 +1558,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -1802,7 +1698,7 @@ jobs:
 
 
       # Did Claude run? The action passes without running it when this run's copy of the workflow
-      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh, inlined.
+      # differs from the default branch's (workflow validation). The Kit's agent-ran.sh.
       - name: Check that Claude ran
         id: ran
         if: always()
@@ -1813,61 +1709,11 @@ jobs:
           PR: ${{ github.event.pull_request.number || '' }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
-          bash -s > "$RUNNER_TEMP/ran.txt" <<'SH'
-          # Did claude-code-action run Claude? It ends its step green without running it when this run's
-          # copy of the workflow differs from the default branch's ("workflow validation"): a pull request
-          # whose branch was made before a runner update runs the older copy from its merge ref (Kit #103).
-          # Inlined by install-agent-action into every workflow that must not pass without Claude, as the
-          # step with id `ran`; the steps after it read what it prints, as lines for $GITHUB_OUTPUT:
-          #
-          #   cause=ran               the transcript holds a result: Claude ran
-          #   cause=behind            the action skipped (no transcript): this run's workflow is not the default branch's,
-          #                           and the pull request (when there is one) does not change it, so a run
-          #                           from the default branch's copy (or after merging it in) will work
-          #   cause=changes-workflow  the action skipped: the pull request itself changes the workflow,
-          #                           so merging the default branch in does not help
-          #   cause=no-result         no transcript, or one without a result, for any other reason
-          #   why=<one sentence>      what happened, for a comment and the job summary (not for ran)
-          #
-          # Reads EXECUTION_FILE (the action's execution_file output, empty when it skipped), REPO,
-          # DEFAULT_BRANCH, PR (empty when the run is not for a pull request), and GitHub's
-          # GITHUB_WORKFLOW_REF and GITHUB_WORKFLOW_SHA. It never fails: a lookup that fails reads as no-result.
-          set -uo pipefail
-
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]] &&
-             jq -e 'any(.[]?; .type? == "result")' "$EXECUTION_FILE" >/dev/null 2>&1; then
-            echo "cause=ran"
-            exit 0
-          fi
-
-          # A transcript means the action got past workflow validation and ran Claude, which then did not
-          # finish: the default branch changing the workflow during a long run is not why, so nothing here
-          # may read as a skip (that would re-dispatch work Claude may already have pushed).
-          if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
-            echo "cause=no-result"
-            echo "why=claude-code-action ended without a result in its transcript, so Claude did not finish."
-            exit 0
-          fi
-
-          # GITHUB_WORKFLOW_REF is owner/repo/<path>@<ref>.
-          path="${GITHUB_WORKFLOW_REF:-}"; path="${path#"$REPO"/}"; path="${path%%@*}"
-          here=$(gh api "repos/$REPO/contents/$path?ref=${GITHUB_WORKFLOW_SHA:-}" --jq .sha 2>/dev/null) || here=""
-          main=$(gh api "repos/$REPO/contents/$path?ref=$DEFAULT_BRANCH" --jq .sha 2>/dev/null) || main=""
-
-          if [[ -n "$path" && -n "$here" && -n "$main" && "$here" != "$main" ]]; then
-            if [[ -n "${PR:-}" ]] && gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path' 2>/dev/null | grep -qxF "$path"; then
-              echo "cause=changes-workflow"
-              echo "why=claude-code-action skipped without running Claude: this pull request changes $path, and the action runs only a workflow identical to $DEFAULT_BRANCH's (workflow validation)."
-            else
-              echo "cause=behind"
-              echo "why=claude-code-action skipped without running Claude: this run's copy of $path differs from $DEFAULT_BRANCH's, which changed it after this run's commit was made (workflow validation)."
-            fi
-            exit 0
-          fi
-
-          echo "cause=no-result"
-          echo "why=claude-code-action ended without a transcript, so Claude did not run."
-          SH
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/agent-ran.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
+          bash "$dir/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
@@ -1875,7 +1721,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1883,9 +1730,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/mention-not-run.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+            > "$dir/mention-not-run.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Claude did not answer: the run fails and says so where it was asked. A review on a pull
       # request whose branch predates a change to this workflow on the default branch runs the
       # older copy, which the action refuses (Kit #103): agent-update-branch merges the default
@@ -1895,6 +1743,7 @@ jobs:
       - name: Fail when Claude did not run
         if: always() && steps.ran.outputs.cause != 'ran' && steps.retry.outcome != 'failure'
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
@@ -1909,7 +1758,7 @@ jobs:
           TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at || inputs.since }}
           ATTEMPT: ${{ inputs.attempt || '1' }}
           STARTED_AT: ${{ steps.start.outputs.stamp }}
-        run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+        run: bash "${AFTER_AGENT:?}/mention-not-run.sh"
 
       - name: Fail when claude-code-action failed after Claude ran
         if: always() && steps.claude.outcome == 'failure' && steps.ran.outputs.cause == 'ran'
@@ -1923,59 +1772,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2291,59 +2111,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2416,59 +2207,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2596,59 +2358,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2755,59 +2488,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2911,59 +2615,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -3176,59 +2851,30 @@ jobs:
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 - "$EXECUTION_FILE" <<'PY' || true
-          import json
-          import math
-          import sys
-          # Prints one agent-usage annotation from claude-code-action's execution file, a JSON array of the
-          # Agent SDK's messages whose last "result" message holds the run's totals (num_turns,
-          # total_cost_usd, duration_ms, usage). Tokens in count input plus cache reads and cache writes.
-          # A missing or unreadable file, or a field that is not there or not a finite number, prints
-          # nothing; it always exits 0.
-
-
-          def num(v):
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-                  return v
-              return None
-
-
-          try:
-              with open(sys.argv[1]) as f:
-                  messages = json.load(f)
-              result = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"][-1]
-              u = result["usage"]
-              usage = {
-                  "turns": num(result["num_turns"]),
-                  "costUsd": num(result["total_cost_usd"]),
-                  "input": num(u["input_tokens"]),
-                  "output": num(u["output_tokens"]),
-                  "durationMs": num(result["duration_ms"]),
-              }
-              cache = [num(u.get(k, 0)) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")]
-              if None in usage.values() or None in cache:
-                  sys.exit(0)
-              usage["input"] += sum(cache)
-              print("::notice title=agent-usage::" + json.dumps(usage, separators=(",", ":")))
-          except Exception:
-              pass
-          PY
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [[ -f "$EXECUTION_FILE" ]] || { echo "no transcript"; exit 0; }
-          [[ -n "$KEY" ]] || { echo "::warning::AGENT_LOG_KEY is not set, so the transcript is not saved"; exit 0; }
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) p=linux-amd64 ;; Linux-ARM64) p=linux-arm64 ;; macOS-ARM64) p=darwin-arm64 ;; *) p=darwin-amd64 ;;
-          esac
-          curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-$p.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/age/age" -r "$KEY" -o "$RUNNER_TEMP/transcript.json.age" "$EXECUTION_FILE"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:

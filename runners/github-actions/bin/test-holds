@@ -46,6 +46,7 @@ cat > "$T/api/gh" <<GH
 #!/usr/bin/env bash
 case "\$*" in
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$T/api/contents" ;;
+  "api repos/"*"/git/ref/heads/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*) source "$RUNNER_DIR/test/gh-commits-api.sh" ;;
   *) echo "gh stub: \$*" >&2; exit 1 ;;
 esac
 GH
@@ -289,24 +290,60 @@ CASE="a 60-line reviewer fix counts as 60 lines of code, over the 40 that start 
 R="$T/fix"; git init -q "$R"; (cd "$R" && printf 'a\n' > a.ts && git add . && git commit -qm base)
 start=$(git -C "$R" rev-parse HEAD)
 (cd "$R" && seq 1 60 > src.ts && seq 1 30 > src.test.ts && printf 'doc\n' > README.md && git add . && git commit -qm fix)
-n=$(cd "$R" && python3 "$HOLDS" fix-lines "$start" HEAD)
-limit=$(sed -nE 's/^ *REVIEW_FIX_LINES: ([0-9]+)$/\1/p' "$REVIEW")
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$(git -C "$R" rev-parse HEAD)")
+limit=$(sed -nE 's/^ *REVIEW_FIX_LINES: ([0-9]+)$/\1/p' "$REVIEW" | sort -u)
 [[ "$n" == 60 && "$limit" == 40 ]] && ok || no "fix-lines: '$n', REVIEW_FIX_LINES: '$limit'"
 
 CASE="fix-lines counts only the branch's own commits, not main's that a merge brought in"
 (cd "$R" && git checkout -qb side "$start" && seq 1 100 > main-only.ts && git add . && git commit -qm "main's work" \
   && git checkout -q - && git merge -q --no-edit side)
-n=$(cd "$R" && python3 "$HOLDS" fix-lines "$start" HEAD)
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$(git -C "$R" rev-parse HEAD)")
 [[ "$n" == 60 ]] && ok || no "fix-lines after a merge of main: '$n'"
+
+CASE="fix-lines fails when <since> is not on <to>'s first-parent line"
+PATH="$T/api:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$(git -C "$R" rev-parse side)" "$(git -C "$R" rev-parse HEAD)" >/dev/null 2>&1 && rc=0 || rc=$?
+[[ $rc != 0 ]] && ok || no "fix-lines off the first-parent line: exit $rc"
+
+CASE="fix-lines counts every file of a fix commit whose files GitHub's commits API pages (350 one-line files, past the 300 one page holds)"
+P="$T/paged"; git init -q "$P"; (cd "$P" && printf 'a\n' > a.ts && git add . && git commit -qm base)
+pstart=$(git -C "$P" rev-parse HEAD)
+(cd "$P" && for i in $(seq 1 350); do printf 'x\n' > "f$i.ts"; done && git add . && git commit -qm fix)
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$P/.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)")
+[[ "$n" == 350 ]] && ok || no "fix-lines over pages: '$n'"
+
+CASE="fix-lines counts every commit of a compare GitHub pages (150 one-line fix commits, past the 100 one page holds)"
+(cd "$P" && for i in $(seq 1 150); do printf 'y\n' > "c$i.ts" && git add "c$i.ts" && git commit -qm "fix $i"; done)
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$P/.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)")
+[[ "$n" == 500 ]] && ok || no "fix-lines over compare pages: '$n'"
+
+CASE="fix-lines reads GitHub, not the checkout's git: a refs/replace object or a moved origin there changes nothing"
+git clone -q --bare "$R" "$T/fix-origin.git"; head=$(git -C "$R" rev-parse HEAD)
+(cd "$R" && git checkout -qb small "$start" && printf 'x\n' > tiny.ts && git add . && git commit -qm small && git checkout -q main \
+  && git replace "$head" small && git remote add origin "$T/nowhere.git")
+fooled=$(cd "$R" && git diff --numstat "$start" "$head" | wc -l | tr -d ' ')
+n=$(cd "$R" && PATH="$T/api:$PATH" GH_ORIGIN="$T/fix-origin.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$head")
+[[ "$fooled" == 1 && "$n" == 60 ]] && ok || no "the checkout's git saw $fooled changed files; fix-lines: '$n'"
+
+CASE="fix-lines fails, printing no count, when a commit has more files than GitHub lists (3000), however few the code lines it can see"
+P="$T/padded"; git init -q "$P"; (cd "$P" && printf 'a\n' > a.ts && git add . && git commit -qm base)
+pstart=$(git -C "$P" rev-parse HEAD)
+(cd "$P" && mkdir pad && (cd pad && seq 1 3000 | xargs touch) && seq 1 60 > src.ts && git add . && git commit -qm padded)
+git clone -q --bare "$P" "$T/padded.git"
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$T/padded.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)" 2>"$T/padded.err"); rc=$?
+[[ $rc != 0 && -z "$n" ]] && grep -q "at most 3000 files" "$T/padded.err" && ok || no "exit $rc, printed '$n', $(cat "$T/padded.err")"
+
+CASE="fix-lines fails, printing no count, when GitHub cannot serve the commits"
+n=$(cd "$R" && PATH="$T/api:$PATH" GH_ORIGIN="$T/fix-origin.git" COMMITS_FAIL=1 python3 "$HOLDS" fix-lines --repo o/r "$start" "$head" 2>/dev/null); rc=$?
+[[ $rc != 0 && -z "$n" ]] && ok || no "exit $rc, printed '$n'"
 
 CASE="agent-review runs a second review when the fixes pass the limit, and no longer holds the first review's fixes"
 wiring=$(cat "$REVIEW" "$TPL/review-fixes.sh" "$TPL/review-hold.sh")
 grep -q '(( fixed > REVIEW_FIX_LINES )) || exit 0' <<<"$wiring" \
   && grep -q "if: always() && steps.fixes.outputs.second == 'true'" <<<"$wiring" \
-  && grep -q 'fix-lines "$REVIEW_START" FETCH_HEAD' <<<"$wiring" \
+  && grep -q 'fix-lines --repo "$REPO" "$REVIEW_START" "$head"' <<<"$wiring" \
   && ! grep -q "echo \"the review's own fixes changed" <<<"$wiring" \
   && grep -q 'gh pr merge "$PR" --repo "$REPO" --disable-auto' <<<"$wiring" \
-  && grep -q 'SECOND_OUTCOME: ${{ steps.second.outcome }}' <<<"$wiring" \
+  && grep -q 'second: ${{ steps.second.outcome }}' <<<"$wiring" && grep -q 'SECOND_OUTCOME: ${{ needs.review.outputs.second }}' <<<"$wiring" \
   && grep -A4 -- '- id: fixes' "$REVIEW" | grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-fixes.sh"' \
   && ok || no "the fixes step, the second review step or its outcome check is missing from agent-review.yml"
 
@@ -556,7 +593,10 @@ case "$*" in
   "pr view"*"--json body"*) cat "$GH_DIR/body" ;;
   "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "pr diff"*) [[ -z "${DIFF_FAILS:-}" ]] || { echo "gh: diff too large (HTTP 406)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
+  "api -H Accept: application/vnd.github.diff repos/"*"/compare/"*) [[ -z "${COMPARE_FAILS:-}" ]] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
+  "pr view"*"--json headRefOid"*) git --git-dir="$GH_ORIGIN" rev-parse "$HEAD_REF" ;;
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$API" ;;
+  "api repos/"*"/git/ref/heads/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*) source "$COMMITS_API" ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
 GH
@@ -584,7 +624,7 @@ cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 run_hold() {
   printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"; cp "$TPL/review-hold.sh" "$T/rt/"
   rm -rf "$T/rt/hold"; mkdir "$T/rt/hold"
-  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" API="$T/api/contents" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S:$PATH" API="$T/api/contents" COMMITS_API="$RUNNER_DIR/test/gh-commits-api.sh" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
     RUNNER_TEMP="$T/rt" HOLD_DIR="$T/rt/hold" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
     HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/rt/review-hold.sh") 2>"$T/hold.err"
 }
@@ -672,33 +712,42 @@ CASE="review-hold.sh holds large fixes from a first review that no second review
 out=$(run_hold fix.ts REVIEW_START="$hold_base")
 [[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
 
-CASE="review-hold.sh holds the review's fixes when a reviewer broke the checkout's origin, so git cannot fetch them"
-git -C "$H" remote set-url origin "$T/nowhere.git"
+CASE="review-hold.sh counts the review's fixes from GitHub when a reviewer pointed the checkout's origin at a rewritten repository"
+git clone -q --bare "$HO" "$T/rewritten.git"
+(cd "$H" && git checkout -q -b tiny "$hold_base" && printf 'x\n' > tiny.ts && git add . && git commit -qm tiny \
+  && git push -q -f "$T/rewritten.git" HEAD:feat && git checkout -q - && git branch -qD tiny)
+git -C "$H" remote set-url origin "$T/rewritten.git"
 out=$(run_hold fix.ts REVIEW_START="$hold_base")
 git -C "$H" remote set-url origin "$HO"
-[[ "$out" == "the review's own fixes could not be counted (fetching feat failed), so nothing checked their size" ]] && ok || no "$out"
+[[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
+
+CASE="review-hold.sh holds, saying so, when GitHub cannot serve the commits of the review's fixes"
+out=$(run_hold fix.ts REVIEW_START="$hold_base" COMMITS_FAIL=1)
+[[ "$out" == "the review's own fixes could not be counted from GitHub's copy of feat, so nothing checked their size" ]] && ok || no "$out"
+
+CASE="review-hold.sh holds the review's fixes, after the first review or the second, when GitHub cannot serve their start commit"
+a=$(run_hold fix.ts REVIEW_START=0000000000000000000000000000000000000000)
+b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START=0000000000000000000000000000000000000000 SECOND_OUTCOME=success SECOND_CLEAN=clean)
+want="the review's own fixes could not be counted from GitHub's copy of feat, so nothing checked their size"
+[[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'"
 
 CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
 out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
 [[ "$out" == "main's auto-merge rule could not be read, so it is not known whether it may merge" \
   && "$(cat "$T/rt/hold/rule.txt")" == "unknown: main's .github/agent-runner/automerge-rule.sh could not be read" ]] && ok || no "printed: '$out'; rule: $(cat "$T/rt/hold/rule.txt")"
 
-CASE="review-hold.sh holds, saying so, when the branch with the review's fixes cannot be fetched (it counts nothing then)"
+CASE="review-hold.sh holds, saying so, when GitHub has no branch with the review's fixes (it counts nothing then)"
 a=$(run_hold fix.ts REVIEW_START="$hold_base" HEAD_REF=gone)
-echo clean > "$T/rt/second-review-clean"
-b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success HEAD_REF=gone)
-rm -f "$T/rt/second-review-clean"
-want="the review's own fixes could not be counted (fetching gone failed), so nothing checked their size"
+b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success SECOND_CLEAN=clean HEAD_REF=gone)
+want="the review's own fixes could not be counted from GitHub's copy of gone, so nothing checked their size"
 [[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'; stderr: $(cat "$T/hold.err")"
 
 CASE="review-hold.sh does not hold 60 lines of first-review fixes once a second review found them clean"
-echo clean > "$T/rt/second-review-clean"
-out=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success)
+out=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success SECOND_CLEAN=clean)
 [[ -z "$out" ]] && ok || no "$out"
 
 CASE="review-hold.sh holds when the second review did not finish, or did not write its clean file"
 a=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=failure)
-rm -f "$T/rt/second-review-clean"
 b=$(run_hold fix.ts SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success)
 [[ "$a" == "the second review of the review's own fixes did not finish (failure)" \
   && "$b" == "the second review of the review's own fixes did not find them clean (its comment says why)" ]] && ok || no "$a / $b"
@@ -761,13 +810,13 @@ a=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged API_FAILS_PATH=.git
 b=$(run_hold .github/staged-workflows/gone.yml HEAD_REF=staged)
 [[ "$a" == "its staged workflows could not be read, so the policy could not decide" && -z "$b" ]] && ok || no "500: '$a'; deleted: '$b'"
 
-CASE="review-hold.sh holds when GitHub cannot serve the diff, never reading it from a checkout a reviewer rewrote"
+CASE="review-hold.sh reads a diff too large for gh pr diff from the compare API, and holds when GitHub serves neither, never reading it from a checkout a reviewer rewrote"
 # The checkout's origin points at the rewritten repository, whose feat adds nothing: a git diff would be empty.
 cp "$FIX/migration-drop-column.diff" "$T/gh/diff"
 git -C "$H" remote set-url origin "$HE"
-a=$(run_hold db/migrations/2.sql DIFF_FAILS=1); b=$(run_hold db/migrations/2.sql)
+a=$(run_hold db/migrations/2.sql DIFF_FAILS=1 COMPARE_FAILS=1); b=$(run_hold db/migrations/2.sql); c=$(run_hold db/migrations/2.sql DIFF_FAILS=1)
 git -C "$H" remote set-url origin "$HO"
-[[ "$a" == "its diff could not be read from GitHub, so nothing checked it" && -n "$b" && "$b" != "$a" ]] && ok || no "failed read: '$a'; read: '$b'; stderr: $(cat "$T/hold.err")"
+[[ "$a" == "its diff could not be read from GitHub, so nothing checked it" && -n "$b" && "$b" != "$a" && "$c" == "$b" ]] && ok || no "failed read: '$a'; read: '$b'; compare API's: '$c'; stderr: $(cat "$T/hold.err")"
 
 # A reviewer can write in RUNNER_TEMP: each file review-hold.sh writes and reads back, planted
 # there as a symlink that would turn the hold into a merge (pr.diff to /dev/null, installed.yml
@@ -812,7 +861,7 @@ step_run() {
     on {sub(/^          /, ""); print}' "$REVIEW"
 }
 # The scripts as review-rules.sh puts them: side by side, each running its siblings and holds.py.
-cp "$TPL/review-no-merge.sh" "$TPL/review-enforce.sh" "$TPL/review-hold.sh" "$T/rt/"; cp "$TPL/review-skill.sh" "$T/review-skill.sh"
+cp "$TPL/review-no-merge.sh" "$TPL/review-enforce.sh" "$TPL/review-hold.sh" "$T/rt/"; cp "$TPL/review-skill.sh" "$T/review-skill.sh"; cp "$TPL/review-skill.sh" "$T/rt/"
 cp "$TPL/review-merge.sh" "$T/merge.sh"
 # guard <command>: the hook's exit code for that Bash command (2 refuses it).
 guard() { jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$T/rt/review-no-merge.sh" 2>/dev/null; echo $?; }
@@ -882,8 +931,8 @@ merge_step=$(awk '/^      - name: Merge when nothing holds$/ {on=1; print; next}
 [[ $(grep -c . <<<"$auto") == 1 && "$script_auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
    && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at ]] \
   && grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"' <<<"$merge_step" \
-  && grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' <<<"$merge_step" \
-  && grep -qF "if: \${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}" <<<"$merge_step" \
+  && grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}' <<<"$merge_step" \
+  && grep -qF "if: \${{ !cancelled() && env.CLAUDE_OUTCOME == 'success' && steps.enforce.outputs.merge == 'true' }}" <<<"$merge_step" \
   && grep -qw review-merge.sh "$TPL/review-rules.sh" && ok || no "auto-merge lines: $auto"$'\n'"step: $merge_step"
 
 # A pull request in memory: gh stub over $M (state, draft, reviews, what was posted).
@@ -932,11 +981,12 @@ replay() {
   printf '%s\n' "$files" > "$T/gh/files"; rm -f "$T/rt/skill-used" "$T/rt/skill-skipped" "$T/rt/first-review-clean"
   : > "$T/out"; : > "$T/summary"
   for c in "$@"; do [[ "$(guard "$c")" == 2 ]] || (PATH="$S2:$PATH"; eval "$c") >/dev/null; done
-  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S2:$S:$PATH" M="$M" GH_DIR="$T/gh" HEAD_OID=feedc0de \
+  local first=""; [[ "$(cat "$T/rt/first-review-clean" 2>/dev/null)" != clean ]] || first=clean
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S2:$S:$PATH" M="$M" GH_DIR="$T/gh" HEAD_OID=feedc0de \
     TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
     REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" REVIEW_SINCE=2026-12-14T15:00:00Z \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success ${vars[@]+"${vars[@]}"} bash -c '
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de ${vars[@]+"${vars[@]}"} bash -c '
       bash "$RUNNER_TEMP/../review-skill.sh" >/dev/null || exit 1
       bash "$RUNNER_TEMP/review-enforce.sh" || exit 1
       if grep -q "^merge=true$" "$GITHUB_OUTPUT"; then
@@ -979,7 +1029,7 @@ replay a.ts "$with_sections" CLAUDE_OUTCOME=failure -- 'gh pr ready 1' 'echo cle
 
 CASE="the merge step refuses to merge without the first review's clean file, whatever handed it a head"
 rm -rf "${M:?}"/*; echo OPEN > "$M/state"; rm -f "$T/rt/first-review-clean"; : > "$T/summary"
-(PATH="$S2:$PATH" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r HEAD_SHA=feedc0de GITHUB_STEP_SUMMARY="$T/summary" RUN_URL=https://run \
+(PATH="$S2:$PATH" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r HEAD_SHA=feedc0de FIRST_CLEAN='' GITHUB_STEP_SUMMARY="$T/summary" RUN_URL=https://run \
   ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req bash "$T/merge.sh") >"$T/replay.log" 2>&1; rc=$?
 [[ $rc == 1 && "$(cat "$M/state")" == OPEN ]] && ! grep -q 'pr merge' "$M/log" 2>/dev/null && ok || no "exit $rc: $(cat "$T/replay.log")"
 
@@ -989,21 +1039,21 @@ grep -q 'echo clean > ${{ runner.temp }}/first-review-clean' "$REVIEW" \
   && grep -qF 'rm -f "$RUNNER_TEMP/first-review-clean"' "$TPL/review-start.sh" \
   && ok || no "the prompt or the hold step is missing the first review's clean file"
 
-# enforce_only <draft> <skill-used: yes|no>: "Enforce the holds" alone, on an open pull request with no
-# hold; prints its summary line. Only the draft or the missing skill check can stop the merge here.
+# enforce_only <draft> <reviews readable: yes|no>: "Enforce the holds" alone, on an open pull request
+# with no hold and a clean first review; prints its summary line.
 enforce_only() {
   rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo "$1" > "$M/draft"; : > "$T/out"; : > "$T/summary"
-  rm -f "$T/rt/skill-skipped" "$T/rt/skill-used"; [[ "$2" == no ]] || : > "$T/rt/skill-used"; echo clean > "$T/rt/first-review-clean"
-  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
+  [[ "$2" == no ]] || printf '%s\n' "$with_sections" > "$M/reviews.json"
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
     AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
-    CLAUDE_OUTCOME=success bash "$T/rt/review-enforce.sh") >"$T/replay.log" 2>&1
+    REVIEW_SINCE=2026-12-14T15:00:00Z CLAUDE_OUTCOME=success FIRST_CLEAN=clean bash "$T/rt/review-enforce.sh") >"$T/replay.log" 2>&1
   grep -o 'Auto-merge after review: [a-z]*' "$T/summary"
 }
 
-CASE="a pull request the review left a draft is not merged, and nor is one whose skill check never ran"
+CASE="a pull request the review left a draft is not merged, and nor is one whose reviews could not be read"
 a=$(enforce_only true yes); a_out=$(cat "$T/out"); b=$(enforce_only false no); b_out=$(cat "$T/out"); c=$(enforce_only false yes)
-[[ "$a" == "Auto-merge after review: allowed" && "$b" == "$a" && "$c" == "$a" && -z "$a_out" && -z "$b_out" \
-   && "$(cat "$T/out")" == $'merge=true\nhead=feedc0de' ]] && ok || no "draft: $a [$a_out]; no skill check: $b [$b_out]; both fine: $c [$(cat "$T/out")]"
+[[ "$a" == "Auto-merge after review: allowed" && "$b" == "Auto-merge after review: the" && "$c" == "$a" && -z "$a_out" && -z "$b_out" \
+   && "$(cat "$T/out")" == $'merge=true\nhead=feedc0de' ]] && ok || no "draft: $a [$a_out]; reviews unreadable: $b [$b_out]; both fine: $c [$(cat "$T/out")]"
 
 CASE="a merge the agent got past the guard fails the run, naming it"
 echo MERGED > "$M/state"; echo claude > "$M/by"; : > "$T/out"

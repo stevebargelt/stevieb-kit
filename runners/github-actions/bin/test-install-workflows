@@ -52,7 +52,9 @@ case "$1 $2" in
       *) printf '%s\n' "${BODY:-}" ;;
     esac ;;
   "api "*) [[ -n "${API_FAILS:-}" ]] && exit 1
-    if [[ "$*" == *"/pulls/"*"/files"* ]]; then printf '%s\n' "${FILES:-}"; else [[ -n "${PULLS:-}" ]] && echo "$PULLS"; fi ;;
+    if [[ "$*" == *"/pulls/"*"/files"* ]]; then printf '%s\n' "${FILES:-}"
+    elif [[ "$*" == *"/pulls/"*"/reviews"* && -n "${REVIEWS:-}" ]]; then printf '%s\n' "$REVIEWS"
+    elif [[ "$*" == *"/contents/"* ]]; then :; else [[ -n "${PULLS:-}" ]] && echo "$PULLS"; fi ;;
   "issue list")
     [[ -n "${OPEN_ISSUE:-}" ]] || exit 0
     [[ "$*" == *env.TITLE* && -n "${OPEN_TITLE:-}" && "$OPEN_TITLE" != "${TITLE:-}" ]] || echo "$OPEN_ISSUE" ;;
@@ -640,7 +642,8 @@ grep -qF 'since=$(date -u +%Y-%m-%dT%H:%M:%SZ)' "$T/review-fixes.sh" && grep -qF
   && ok || no "$(cat "$T/review-fixes.sh" "$T/second.txt")"
 
 CASE="agent-review's hold step sets REVIEW_SINCE, and \"Check the result\" runs the check"
-grep -qF 'echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"' "$T/review-start.sh" \
+grep -qF "printf 'REVIEW_START=%s\\nREVIEW_SINCE=%s\\n' \"\$start\" \"\$since\" >> \"\$GITHUB_ENV\"" "$T/review-start.sh" \
+  && grep -qF "printf 'start=%s\\nsince=%s\\n' \"\$start\" \"\$since\" >> \"\$GITHUB_OUTPUT\"" "$T/review-start.sh" \
   && grep -qF 'bash "$here/review-skill.sh"' "$T/review-result.sh" && ok || no "$(cat "$T/review-start.sh" "$T/review-result.sh")"
 
 # With green checks, a reviewer's own `gh pr merge --auto` merged at once, before the holds could
@@ -651,14 +654,15 @@ awk '/^ *5\. When the review is clean/ {on=1} on && /^ *$/ {exit} on' "$HOME_REP
 grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
   && ! grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
 
-# enforce <skill-skipped reason or ""> <view json> [changed file]: runs the "Enforce the holds" step
-# on a pull request whose body says it merges itself, after a first review that finished and wrote
-# its clean file, with fresh logs. AUTOMERGE=true; nothing else held unless the changed file (default src/app.ts) holds it.
+# enforce <"no Standards/Spec sections" or ""> <view json> [changed file]: runs the "Enforce the holds"
+# step on a pull request whose body says it merges itself, after a clean first review (FIRST_CLEAN).
+# AUTOMERGE=true; nothing else held unless the changed file (default src/app.ts) holds it.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -rf "$T/skill-skipped" "$T"/hold.*
-  [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
-  echo clean > "$T/first-review-clean"
+  local reviews='[{"submitted_at": "2026-12-14T16:00:00Z", "user": {"login": "claude[bot]"}, "body": "### Standards\nNo findings.\n### Spec\nNo findings."}]'
+  [[ -z "$1" ]] || reviews='[{"submitted_at": "2026-12-14T16:00:00Z", "user": {"login": "claude[bot]"}, "body": "LGTM"}]'
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
+    FIRST_CLEAN=clean REVIEW_SINCE=2026-12-14T15:00:00Z REVIEWS="$reviews" \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \
     bash "$T/review-enforce.sh" >/dev/null 2>>"$T/step.log")
@@ -685,6 +689,14 @@ grep -q '^Auto-merge after review: the review skipped the code-review skill (no 
   && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$held_dir/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
+CASE="agent-review's Enforce step, when the code-review skill check itself fails: holds with the hold comment, and hands no head to the merge"
+mv "$T/review-skill.sh" "$T/review-skill.sh.real"; printf 'exit 3\n' > "$T/review-skill.sh"; : > "$T/enforce-out"
+enforce "" '{"autoMergeRequest": null, "isDraft": false}'
+mv "$T/review-skill.sh.real" "$T/review-skill.sh"
+grep -q -- '--add-label needs-owner' "$T/gh.log" && grep -q 'pr comment' "$T/gh.log" \
+  && grep -qF 'Why: the code-review skill check failed (exit 3).' "$held_dir/hold.md" && ! grep -q '^merge=true' "$T/enforce-out" \
+  && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/enforce-out" "$T/step.log" 2>/dev/null | tail -20)"
+
 # --- pick's condition: which pull request events start a review ---
 # The `if:` of the pick job, read as text (the template's @@...@@ slots are not YAML), joined to one line.
 awk '/^  pick:$/ {p=1; next} p && /^    if: >-$/ {on=1; next} on && !/^      / {exit} on' \
@@ -696,11 +708,11 @@ picks() {
     expr = File.read(ARGV[0]).gsub(/\b(github|vars)((?:\.[A-Za-z_]\w*)+)/) { "ctx.dig(#{([$1] + $2.split(".").drop(1)).map(&:inspect).join(", ")})" }
     print(eval(expr) ? "true" : "false")' "$T/pick-if.txt" "$1"
 }
-# event <action> <draft> <author> [label] [paused]: a pull_request event on a branch of o/r.
+# event <action> <draft> <author> [label] [paused] [state=open] [head repo=o/r]: a pull_request event.
 event() {
   printf '{"vars": {"AGENT_PAUSED": "%s"}, "github": {"repository": "o/r", "event": {"action": "%s", "label": {"name": "%s"},
-    "pull_request": {"state": "open", "draft": %s, "user": {"login": "%s"}, "head": {"repo": {"full_name": "o/r"}}}}}}' \
-    "${5:-}" "$1" "${4:-}" "$2" "$3"
+    "pull_request": {"state": "%s", "draft": %s, "user": {"login": "%s"}, "head": {"repo": {"full_name": "%s"}}}}}}' \
+    "${5:-}" "$1" "${4:-}" "${6:-open}" "$2" "$3" "${7:-o/r}"
 }
 : > "$T/step.log"; : > "$T/gh.log"
 [[ -s "$T/pick-if.txt" ]] || no "could not find pick's if: in agent-review.yml"
@@ -722,6 +734,12 @@ CASE="agent-review reviews any pull request given the agent-review label"
 
 CASE="agent-review reviews nothing while AGENT_PAUSED is true"
 [[ "$(picks "$(event opened false 'claude[bot]' '' true)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
+
+CASE="agent-review does not review a pull request from a fork, even given the agent-review label"
+[[ "$(picks "$(event labeled false someone agent-review '' open fork/r)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
+
+CASE="agent-review does not review a closed pull request given the agent-review label"
+[[ "$(picks "$(event labeled false someone agent-review '' closed)")" == false ]] && ok || no "reviewed: $(cat "$T/pick-if.txt")"
 
 # The Kit's publish job (bin/publish-called, ADR 0008) writes .github/workflows/ too, from the
 # called workflows' source: its own test, against a scratch repository.
