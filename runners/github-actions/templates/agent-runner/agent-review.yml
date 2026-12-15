@@ -129,13 +129,12 @@ jobs:
       # pull request cannot change the rules that review it: the hold rules (holds.py), the
       # coding standards the reviewer applies and the review's own scripts (review-rules.sh).
       # (This workflow is main's already: a pull request can only stage a workflow, and a staged
-      # agent workflow is always held.) Each read names refs/remotes/origin/$BASE, which a tag
-      # called origin/<branch> cannot shadow.
+      # agent workflow is always held.) Each read is GitHub's copy of refs/heads/$BASE, through its
+      # API, never the checkout's git, which the reviewer can change (a remote URL, refs/replace).
       - name: Read the review's rules from the base branch
         run: |
           set -euo pipefail
-          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
-          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$RUNNER_TEMP/review-rules.sh"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$RUNNER_TEMP/review-rules.sh"
           bash "$RUNNER_TEMP/review-rules.sh"
 
       - name: Set up Terraform for the plan
@@ -159,8 +158,31 @@ jobs:
       - id: start
         run: echo "at=$(date -u +%H:%M) UTC" >> "$GITHUB_OUTPUT"
 
+      # A reviewer runs Bash as the runner's user, so it can write GITHUB_ENV and GITHUB_PATH (a
+      # BASH_ENV, an LD_PRELOAD, a GH_TOKEN, a folder of its own first on PATH), and the runner
+      # applies those to every later step, the merge step included, whatever folder the scripts are
+      # read from. The job's environment (a hash of each value) and PATH are kept here, as step
+      # outputs written before any reviewer runs; "Check the reviewer left the environment as it
+      # was" runs right after each reviewer, and nothing merges unless both say it did.
+      # What this does not close: the runner's user can write to folders already on PATH (such as
+      # ~/.local/bin) and has sudo, so a reviewer can still replace a program a later step runs or
+      # change gh's config (~/.config/gh), and a process it leaves running can write files after
+      # the check. Only a job on another
+      # runner that never ran a reviewer closes those (issue #210).
+      - id: env-before
+        name: Keep the environment before the review
+        shell: /usr/bin/python3 -I {0}
+        run: |
+          import hashlib, json, os
+          own = {"ENV_BEFORE", "PATH_BEFORE", "FIXES_START", "FIXES_SINCE", "PATH", "GITHUB_ACTION", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REF", "GITHUB_ACTION_REPOSITORY",
+                 "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY", "_", "SHLVL", "PWD", "OLDPWD"}
+          env = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in os.environ.items() if k not in own}
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"env={json.dumps(env, sort_keys=True)}\npath={os.environ['PATH']}\n")
+
       # Every Bash command is allowed (the runner is thrown away after the run) but a merge: the
-      # review-no-merge.sh hook refuses those, here and in the second review.
+      # review-no-merge.sh hook refuses those, here and in the second review (which runs the copy
+      # read again after the first reviewer stopped).
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
@@ -297,6 +319,56 @@ jobs:
             ready goes back to draft: `gh pr ready ${{ github.event.pull_request.number }} --undo`) and comment
             on it with what is left and why.
 
+      # Right after the reviewer, before any later step reads what it wrote: the environment and
+      # PATH must be as env-before kept them. Only the action's own changes pass: ALLOWED_TOOLS and
+      # DISALLOWED_TOOLS (it exports them), SECOND_START and SECOND_SINCE when they are exactly the
+      # values review-fixes.sh wrote (its step outputs; before it runs, they must be unset), and its
+      # Bun and Claude Code folders put first on PATH, when nothing in them shadows a command already
+      # on PATH. Python runs by its full path with -I, so neither PATH nor PYTHON* variables choose
+      # what runs; the `if:` (read by the runner, not a shell) skips the check, which then never says
+      # "same", when a variable that loads code into any program, or picks macOS's python3, is set.
+      - id: env-first
+        name: Check the reviewer left the environment as it was
+        if: always() && steps.claude.outcome != 'skipped' && !env.LD_PRELOAD && !env.LD_LIBRARY_PATH && !env.LD_AUDIT && !env.DYLD_INSERT_LIBRARIES && !env.DYLD_LIBRARY_PATH && !env.DYLD_FRAMEWORK_PATH && !env.DEVELOPER_DIR
+        shell: /usr/bin/python3 -I {0}
+        env:
+          ENV_BEFORE: ${{ steps.env-before.outputs.env }}
+          PATH_BEFORE: ${{ steps.env-before.outputs.path }}
+          FIXES_START: ${{ steps.fixes.outputs.start }}
+          FIXES_SINCE: ${{ steps.fixes.outputs.since }}
+        run: |
+          import hashlib, json, os, sys
+          own = {"ENV_BEFORE", "PATH_BEFORE", "FIXES_START", "FIXES_SINCE", "PATH", "GITHUB_ACTION", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REF", "GITHUB_ACTION_REPOSITORY",
+                 "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY", "_", "SHLVL", "PWD", "OLDPWD"}
+          kept = {"ALLOWED_TOOLS", "DISALLOWED_TOOLS", "SECOND_START", "SECOND_SINCE"}
+          before = json.loads(os.environ["ENV_BEFORE"])
+          now = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in os.environ.items() if k not in own}
+          changed = sorted(k for k in before.keys() | now.keys() if k not in kept and before.get(k) != now.get(k))
+          # SECOND_START and SECOND_SINCE must be exactly what review-fixes.sh wrote (its step outputs), or absent before it ran.
+          changed += [k for k, want in (("SECOND_START", "FIXES_START"), ("SECOND_SINCE", "FIXES_SINCE")) if os.environ.get(k, "") != os.environ.get(want, "")]
+          old, path = os.environ["PATH_BEFORE"].split(os.pathsep), os.environ.get("PATH", "").split(os.pathsep)
+          added = path[:max(len(path) - len(old), 0)]
+          if path[len(added):] != old:
+              changed.append("PATH (no longer the earlier PATH with folders put first)")
+          home = os.environ.get("HOME", "")
+          tools = {os.path.join(home, ".bun", "bin"), os.path.join(home, ".local", "bin")}
+          def names(d):
+              try: return set(os.listdir(d))
+              except OSError: return set()
+          for d in dict.fromkeys(added):
+              shadow = sorted(names(d) & set().union(*(names(o) for o in old if o != d)))
+              if d not in tools:
+                  changed.append(f"PATH ({d} put first)")
+              elif shadow:
+                  changed.append(f"PATH ({d} shadows {', '.join(shadow[:5])})")
+          # One line: a file name or PATH entry with a newline in it cannot write a line "same=true".
+          text = " ".join("; ".join(changed).splitlines())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"changed={text}\n" if changed else "same=true\n")
+          if changed:
+              print(f"::error title=Held::A reviewer changed the job's environment: {text}")
+              sys.exit(1)
+
 @@AGENT_RAN ${{ github.event.pull_request.number }}@@
       - name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran'
@@ -326,16 +398,16 @@ jobs:
 @@REDACT@@
 @@TRANSCRIPT ${{ github.event.pull_request.number }}-review@@
       # The reviewer could write to RUNNER_TEMP, and so to the scripts review-rules.sh put there.
-      # Every script that runs after a reviewer is the base branch's, read again once it stopped
-      # into a new folder, and run from that folder (the step's REVIEW_SCRIPTS).
+      # Every script that runs after a reviewer is the base branch's, read again from GitHub's API
+      # once it stopped (never through the checkout's git, which the reviewer could change) into a
+      # new folder, and run from that folder (the step's REVIEW_SCRIPTS).
       - id: scripts-first
         name: Read the review's scripts again after the review
         if: always() && steps.claude.outcome == 'success' && steps.ran.outputs.cause == 'ran'
         run: |
           set -euo pipefail
-          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
-          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
@@ -410,6 +482,50 @@ jobs:
                what is left and why. Never merge it and never turn on auto-merge: merging is the workflow's, after it
                enforces the holds, and a hook refuses merge commands.
 
+      # The same check right after the second reviewer.
+      - id: env-second
+        name: Check the reviewer left the environment as it was
+        if: always() && steps.second.outcome != 'skipped' && !env.LD_PRELOAD && !env.LD_LIBRARY_PATH && !env.LD_AUDIT && !env.DYLD_INSERT_LIBRARIES && !env.DYLD_LIBRARY_PATH && !env.DYLD_FRAMEWORK_PATH && !env.DEVELOPER_DIR
+        shell: /usr/bin/python3 -I {0}
+        env:
+          ENV_BEFORE: ${{ steps.env-before.outputs.env }}
+          PATH_BEFORE: ${{ steps.env-before.outputs.path }}
+          FIXES_START: ${{ steps.fixes.outputs.start }}
+          FIXES_SINCE: ${{ steps.fixes.outputs.since }}
+        run: |
+          import hashlib, json, os, sys
+          own = {"ENV_BEFORE", "PATH_BEFORE", "FIXES_START", "FIXES_SINCE", "PATH", "GITHUB_ACTION", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REF", "GITHUB_ACTION_REPOSITORY",
+                 "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY", "_", "SHLVL", "PWD", "OLDPWD"}
+          kept = {"ALLOWED_TOOLS", "DISALLOWED_TOOLS", "SECOND_START", "SECOND_SINCE"}
+          before = json.loads(os.environ["ENV_BEFORE"])
+          now = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in os.environ.items() if k not in own}
+          changed = sorted(k for k in before.keys() | now.keys() if k not in kept and before.get(k) != now.get(k))
+          # SECOND_START and SECOND_SINCE must be exactly what review-fixes.sh wrote (its step outputs), or absent before it ran.
+          changed += [k for k, want in (("SECOND_START", "FIXES_START"), ("SECOND_SINCE", "FIXES_SINCE")) if os.environ.get(k, "") != os.environ.get(want, "")]
+          old, path = os.environ["PATH_BEFORE"].split(os.pathsep), os.environ.get("PATH", "").split(os.pathsep)
+          added = path[:max(len(path) - len(old), 0)]
+          if path[len(added):] != old:
+              changed.append("PATH (no longer the earlier PATH with folders put first)")
+          home = os.environ.get("HOME", "")
+          tools = {os.path.join(home, ".bun", "bin"), os.path.join(home, ".local", "bin")}
+          def names(d):
+              try: return set(os.listdir(d))
+              except OSError: return set()
+          for d in dict.fromkeys(added):
+              shadow = sorted(names(d) & set().union(*(names(o) for o in old if o != d)))
+              if d not in tools:
+                  changed.append(f"PATH ({d} put first)")
+              elif shadow:
+                  changed.append(f"PATH ({d} shadows {', '.join(shadow[:5])})")
+          # One line: a file name or PATH entry with a newline in it cannot write a line "same=true".
+          text = " ".join("; ".join(changed).splitlines())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"changed={text}\n" if changed else "same=true\n")
+          if changed:
+              print(f"::error title=Held::A reviewer changed the job's environment: {text}")
+              sys.exit(1)
+
+
 @@TRANSCRIPT@second ${{ github.event.pull_request.number }}-second-review@@
 
       # Read again after the last reviewer (the second, when one ran), for every step below.
@@ -418,21 +534,79 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
-          git show "refs/remotes/origin/$BASE:.github/agent-runner/review-rules.sh" > "$dir/review-rules.sh"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
-      # When the scripts could not be read again, nothing below may let the pull request through:
-      # auto-merge goes off and the owner decides.
-      - name: Hold when the review's scripts could not be read again
-        if: always() && steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome != 'success'
+      # When a reviewer changed the job's environment, or the scripts could not be read again,
+      # nothing below may let the pull request through: auto-merge goes off, the owner decides, and
+      # a comment says why. Python by its full path with -I, and gh by the PATH from before the
+      # review, without the variables that change what a shell or gh runs; PR, REPO and the token
+      # come from this step's own env. (A variable that loads code into any program can still stop
+      # the comment; the merge step's `if:` does not run it either way.)
+      - id: held
+        name: Hold when a reviewer changed the environment or the scripts could not be read again
+        if: >-
+          always() && ((steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome != 'success')
+          || (steps.claude.outcome != 'skipped' && steps.env-first.outputs.same != 'true')
+          || (steps.second.outcome != 'skipped' && steps.env-second.outputs.same != 'true'))
+        shell: /usr/bin/python3 -I {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PATH_BEFORE: ${{ steps.env-before.outputs.path }}
+          SCRIPTS_AFTER: ${{ steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome || 'success' }}
+          FIRST: ${{ steps.claude.outcome != 'skipped' && (steps.env-first.outputs.same == 'true' && 'same' || steps.env-first.outputs.changed && format('changed:{0}', steps.env-first.outputs.changed) || 'unchecked') || 'same' }}
+          SECOND: ${{ steps.second.outcome != 'skipped' && (steps.env-second.outputs.same == 'true' && 'same' || steps.env-second.outputs.changed && format('changed:{0}', steps.env-second.outputs.changed) || 'unchecked') || 'same' }}
         run: |
-          gh pr merge "$PR" --repo "$REPO" --disable-auto || true
-          gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
-          echo "::error title=Held::The review's scripts could not be read again from $BASE, so its holds could not run"
-          exit 1
+          import os, shutil, subprocess, sys, tempfile
+          e = os.environ
+          why = []
+          for who, got in (("first", e["FIRST"]), ("second", e["SECOND"])):
+              if got.startswith("changed:"):
+                  why.append(f"the {who} reviewer changed the job's environment, which every later step runs with: {got[len('changed:'):]}")
+              elif got != "same":
+                  why.append(f"the {who} reviewer's environment could not be checked (a variable that loads code into any program, such as LD_PRELOAD, or DEVELOPER_DIR, which picks macOS's python3, was set, or the check failed)")
+          if e["SCRIPTS_AFTER"] != "success":
+              why.append(f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
+          drop = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"}
+          env = {k: v for k, v in e.items() if k not in drop and not k.startswith(("LD_", "DYLD_", "BASH_FUNC_", "GIT_"))}
+          env["PATH"] = e["PATH_BEFORE"] or "/usr/bin:/bin"
+          # A new, empty config folder: the reviewer could write ~/.config/gh (an http_unix_socket, say).
+          env["GH_CONFIG_DIR"] = tempfile.mkdtemp()
+          gh = shutil.which("gh", path=env["PATH"]) or "gh"
+          def run(*args):
+              return subprocess.run([gh, *args, "--repo", e["REPO"]], env=env, stdout=subprocess.DEVNULL).returncode == 0
+          run("pr", "merge", e["PR"], "--disable-auto")
+          run("pr", "edit", e["PR"], "--add-label", "needs-owner")
+          if run("pr", "comment", e["PR"], "--body", "## 🙋 Needs the owner before merging\n\nWhy: " + "; ".join(why)
+                 + f".\n\nAuto-merge is off and nothing merges from this run ({e['RUN_URL']}). Read the run's log, then merge it"
+                 + " yourself or add the `agent-review` label to review it again."):
+              with open(e["GITHUB_OUTPUT"], "a") as out:
+                  out.write("commented=true\n")
+          print(f"::error title=Held::{'; '.join(why)}")
+          sys.exit(1)
+
+      # The hold above did not get its comment onto the pull request (gh failed, or the step could
+      # not start): nothing merges, since Enforce and the merge step read the same checks, and the
+      # run says so in its annotations and summary, where the owner looks when a run fails.
+      - name: Say a held pull request got no comment
+        if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'
+        shell: /usr/bin/python3 -I {0}
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          import os, sys
+          msg = (f"#{os.environ['PR']} is held, and no comment says so: the hold step could not post it. Nothing merges from this run;"
+                 " read the log of \"Hold when a reviewer changed the environment or the scripts could not be read again\" for why it held.")
+          print(f"::error title=Held without a comment::{msg}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(msg + "\n")
+          sys.exit(1)
 
       - name: Put back the branch's instruction files
         if: always()
@@ -456,7 +630,7 @@ jobs:
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds
         id: enforce
-        if: always() && steps.ran.outputs.cause == 'ran'
+        if: always() && steps.ran.outputs.cause == 'ran' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true')
         env:
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           SECOND_OUTCOME: ${{ steps.second.outcome }}
@@ -464,7 +638,8 @@ jobs:
         run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
 
       - name: Merge when nothing holds
-        if: ${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' }}
+        # Each reviewer's environment check is read by the runner here, not by a shell a reviewer could have changed.
+        if: ${{ !cancelled() && steps.claude.outcome == 'success' && steps.enforce.outputs.merge == 'true' && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true') }}
         env:
           HEAD_SHA: ${{ steps.enforce.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
