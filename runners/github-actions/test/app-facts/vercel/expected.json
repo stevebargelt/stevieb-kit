@@ -24,6 +24,17 @@
     },
     "source_env": {
       "unknown": "read from the repository's GitHub environments, which app facts is not given"
+    },
+    "bypass": {
+      "secret": "VERCEL_AUTOMATION_BYPASS_SECRET",
+      "workflows": [
+        "agent-checks.yml",
+        "agent-mention.yml",
+        "agent-review.yml",
+        "agent-verify-doctor.yml",
+        "agent-verify-upkeep.yml",
+        "agent.yml"
+      ]
     }
   },
   "dev_deploy_workflow": null,
