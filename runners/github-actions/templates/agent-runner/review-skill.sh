@@ -4,11 +4,8 @@
 #
 #   bash "$REVIEW_SCRIPTS/review-skill.sh"     (review-result.sh runs it, from its own folder)
 #
-# The run used the skill when each reviewer's transcript shows a call to it: FIRST_SKILL, and
-# SECOND_SKILL when a second review ran (SECOND_SINCE), are what review-skill-call.sh printed for
-# that reviewer's execution file ("used", or what it found instead), which agent-review.yml passes
-# on as step and job outputs. The review's own "Standards" and "Spec" headings are not the
-# evidence: the prompt asks for them, so a reviewer that never loaded the skill can write them.
+# FIRST_SKILL, and SECOND_SKILL when a second review ran (SECOND_SINCE), are what
+# review-skill-call.sh printed for that reviewer's transcript: "used", or what it found instead.
 # Half the reviews skipped the skill, every one that missed something among them (retro R16). A
 # run without it is not a review: auto-merge off, needs-owner, a comment (and
 # RUNNER_TEMP/skill-skipped, which review-enforce.sh reads). The job summary says which, for

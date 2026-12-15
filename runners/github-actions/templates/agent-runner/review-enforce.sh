@@ -8,9 +8,8 @@
 #
 # Reads CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN, SECOND_CLEAN, REVIEW_START, REVIEW_SINCE, SECOND_START,
 # SECOND_SINCE, FIRST_SKILL, SECOND_SKILL, REVIEW_RESULT, ENV_FIRST, ENV_SECOND, PR, REPO and what
-# review-hold.sh reads. Outputs
-# (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
-# holds. Fails when the agent merged the pull request: only the workflow's merge step may.
+# review-hold.sh reads. Outputs (GITHUB_OUTPUT): merge=true and head (the commit the holds were read
+# on), only when nothing holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh reads from GitHub's API, so
 # a pull request cannot change the script that reviews it.

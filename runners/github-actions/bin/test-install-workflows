@@ -554,7 +554,6 @@ reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comme
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
 # --- The code-review skill check: a run whose transcripts show no call to the skill is held ---
 
-# call <transcript>: what review-skill-call.sh prints for a recorded transcript in test/review-skill/.
 TRANSCRIPTS="$HOME_REPO/test/review-skill"
 call() { bash "$T/review-skill-call.sh" "$TRANSCRIPTS/$1" 2>>"$T/step.log"; }
 
@@ -657,7 +656,6 @@ CASE="agent-review's skill check never reads the review's posted reviews"
 skill FIRST_SKILL="$(call headings-only.json)"
 ! grep -q 'reviews' "$T/gh.log" && ! grep -v '^#' "$T/review-skill.sh" | grep -q 'Standards' && ok || no "$(cat "$T/gh.log")"
 
-# The workflow's steps around the check, read as text.
 REVIEW_YML="$HOME_REPO/templates/agent-runner/agent-review.yml"
 step_of() { awk -v id="$1" '$0 ~ "^      - id: "id"$" {on=1; print; next} on && /^      (- |# )/ {exit} on' "$REVIEW_YML"; }
 line_of() { grep -n -- "$1" "$REVIEW_YML" | head -1 | cut -d: -f1; }

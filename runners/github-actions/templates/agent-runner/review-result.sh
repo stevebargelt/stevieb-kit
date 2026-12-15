@@ -5,8 +5,7 @@
 #   bash "$REVIEW_SCRIPTS/review-result.sh"    as the step "Check the result" (REVIEW_SCRIPTS: the
 #                                              folder read again after the reviews)
 #
-# Reads PR, REPO, BASE, RUN_URL, EXECUTION_FILE (the reviewer's transcript), DEFAULT_BRANCH, and
-# FIRST_SKILL and SECOND_SKILL (review-skill-call.sh's answers, which review-skill.sh reads).
+# Reads PR, REPO, BASE, RUN_URL, EXECUTION_FILE, DEFAULT_BRANCH, FIRST_SKILL and SECOND_SKILL.
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy

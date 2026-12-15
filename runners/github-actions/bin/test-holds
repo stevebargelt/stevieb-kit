@@ -1047,9 +1047,8 @@ chmod +x "$S2/gh" "$S2/curl"
 with_sections='[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot]"},"body":"### Standards\nNo findings.\n### Spec\nNo findings."}]'
 # replay <files> <reviews json> [VAR=value...] -- <agent commands...>: a review run on pull request 1.
 # Each agent command goes through the merge guard, and one it lets through runs (a merge merges). The
-# review step succeeded, and its transcript called the code-review skill (FIRST_SKILL=used), unless a
-# VAR says otherwise. Then "Check the
-# result"'s skill check, "Enforce the holds" and, when that hands it the head, "Merge when nothing holds".
+# review step succeeded and called the code-review skill (FIRST_SKILL=used) unless a VAR says otherwise.
+# Then "Check the result"'s skill check, "Enforce the holds" and, when that hands it the head, "Merge when nothing holds".
 replay() {
   local files="$1" reviews="$2"; shift 2
   local vars=(); while [[ "$1" != -- ]]; do vars+=("$1"); shift; done; shift
