@@ -1574,6 +1574,14 @@ GH
         echo "ok    claude login: a token file ending in $(printf %q "$ending") is scrubbed"
       fi
     done
+    printf '%s\n%s' "$tok" "second-line-$RANDOM" > "$rt/claude-login/token"
+    printf '[{"type":"result","result":"x %s y"}]\n' "$tok" > "$T/exec.json"
+    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
+    if (( rc == 0 )) || ! grep -q '^::error::The transcript still holds the Claude token after the replace, so it must not be saved.$' <<<"$out"; then
+      echo "FAIL  claude login: a transcript the replace leaves the token in passed the redact step (exit $rc): $out"; FAILED=1
+    else
+      echo "ok    claude login: a transcript the replace leaves the token in fails the redact step, so it is not saved"
+    fi
     printf '%s' "$tok" > "$rt/claude-login/token"
     bad="$(python3 - "$T/login.txt" <<'PY'
 import sys, yaml
