@@ -17,7 +17,8 @@
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. After the reviews it runs in the merge
 # job, on a runner no reviewer ran on. The files it compares, the diff and the review's own fixes
-# come from GitHub's API, never from the checkout's git. What it still reads through git: the
+# come from GitHub's API, never from the checkout's git (the fixes: the branch's ref, then
+# holds.py fix-lines --repo). What it still reads through git: the
 # published called workflows that holds.py compares with the Kit's sources (holds.py --base,
 # main's remote-tracking ref). What it still reads from the checkout: the Terraform it plans,
 # and those called workflow sources (a change to either holds anyway, as a change to the
@@ -199,15 +200,13 @@ fi
 if [[ -n "${SECOND_START:-}" && "${SECOND_CLEAN:-}" != clean ]]; then
   echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
 fi
-# The fixes are measured from GitHub's copy of the branch (holds.py fix-lines --repo): a head or
-# commit GitHub cannot serve is not a branch with no fixes. It holds, or a large fix nobody
-# reviewed would merge.
+not_counted="the review's own fixes could not be counted from GitHub's copy of $HEAD_REF, so nothing checked their size"
 if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]]; then
-  head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null) || head=""
+  head=$(gh api "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$HEAD_REF" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha 2>/dev/null) \
+    && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "$not_counted"; exit 0; }
   from=${SECOND_START:-$REVIEW_START}
-  if [[ -z "$head" ]] || ! fixed=$(python3 "$here/holds.py" fix-lines --repo "$REPO" "$from" "$head" 2>/dev/null); then
-    echo "the review's own fixes could not be read, so nothing measured them"; exit 0
-  elif [[ -n "${SECOND_START:-}" ]]; then
+  fixed=$(python3 "$here/holds.py" fix-lines --repo "$REPO" "$from" "$head" 2>/dev/null) || { echo "$not_counted"; exit 0; }
+  if [[ -n "${SECOND_START:-}" ]]; then
     (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
   else
     # No second review started (the first review failed or timed out after pushing, or
