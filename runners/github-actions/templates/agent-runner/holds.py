@@ -42,12 +42,14 @@ must wait for the owner, or nothing when none applies:
       (called-*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
-  holds.py fix-lines [--repo owner/name] <from> <to>
+  holds.py fix-lines --repo <owner/name> <from> <to>
       prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
       changed on the branch itself (first parent: not main's commits a merge brought in): the
       review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
-      review run on the new head before anything merges. With --repo, the commits come from
-      GitHub's API instead of the checkout's git.
+      review run on the new head before anything merges. Read from GitHub's API (compare,
+      then each commit), never the checkout's git, which a reviewer can rewrite; a read that
+      fails, a compare GitHub cuts short, a <from> not on <to>'s first-parent line, or a commit
+      with more files than GitHub lists (3000), exits non-zero.
 
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.
@@ -586,45 +588,39 @@ def staged_workflow(args):
 NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\.(md|snap)$")
 
 
-FIX_COMMITS = 100
-FILES_PER_PAGE = 100
+GITHUB_COMMIT_FILES_LIMIT = 3000
 
 
-def fix_lines_api(repo, since, to):
-    n, sha = 0, to
-    for _ in range(FIX_COMMITS):
-        if sha == since:
-            return n
-        files, page = [], 0
-        while True:
-            page += 1
-            c = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/commits/{sha}?per_page={FILES_PER_PAGE}&page={page}"],
-                                          capture_output=True, text=True, check=True).stdout)
-            got = c.get("files") or []
-            files += got
-            if len(got) < FILES_PER_PAGE:
-                break
-        parents = c.get("parents") or []
-        if len(parents) == 1:
-            n += sum(f.get("additions", 0) + f.get("deletions", 0) for f in files
-                     if not NOT_CODE.search(f.get("filename", "")))
-        if not parents:
-            break
-        sha = parents[0]["sha"]
-    raise SystemExit(f"fix-lines: {since} is not a first-parent ancestor of {to} within {FIX_COMMITS} commits")
+def gh_lines(*args):
+    return subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=True).stdout.splitlines()
 
 
 def fix_lines(args):
-    if args.repo:
-        print(fix_lines_api(args.repo, args.since, args.to))
-        return
-    out = subprocess.run(["git", "log", "--first-parent", "--no-merges", "--numstat", "--format=", f"{args.since}..{args.to}"],
-                         capture_output=True, text=True, check=True).stdout
-    n = 0
-    for line in out.splitlines():
+    since, to = args.since.lower(), args.to.lower()
+    total, parents = None, {}
+    for line in gh_lines(f"repos/{args.repo}/compare/{since}...{to}?per_page=100", "--paginate", "--jq",
+                         '"T\\t\\(.total_commits)", (.commits[] | "C\\t\\(.sha)\\t\\([.parents[].sha] | join(" "))")'):
         parts = line.split("\t")
-        if len(parts) == 3 and parts[0].isdigit() and not NOT_CODE.search(parts[2]):
-            n += int(parts[0]) + int(parts[1])
+        if parts[0] == "T":
+            total = int(parts[1])
+        elif parts[0] == "C" and len(parts) == 3:
+            parents[parts[1]] = parts[2].split()
+    if total is None or total != len(parents):
+        sys.exit(f"fix-lines: GitHub listed {len(parents)} of {total} commits in {since}...{to}")
+    n, sha = 0, to
+    while sha in parents:
+        if len(parents[sha]) == 1:
+            files = gh_lines(f"repos/{args.repo}/commits/{sha}", "--paginate", "--jq",
+                             '.files[]? | "\\(.additions)\\t\\(.deletions)\\t\\(.filename)"')
+            if len(files) >= GITHUB_COMMIT_FILES_LIMIT:
+                sys.exit(f"fix-lines: GitHub lists at most {GITHUB_COMMIT_FILES_LIMIT} files of a commit, and {sha} has {len(files)}")
+            for line in files:
+                parts = line.split("\t", 2)
+                if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and not NOT_CODE.search(parts[2]):
+                    n += int(parts[0]) + int(parts[1])
+        sha = parents[sha][0] if parents[sha] else None
+    if sha != since:
+        sys.exit(f"fix-lines: {since} is not on {to}'s first-parent line")
     print(n)
 
 
@@ -646,8 +642,8 @@ def main():
     w.add_argument("--staged", required=True, help="the staged copy (.github/staged-workflows/<name>)")
     w.add_argument("--installed", default="", help="the installed copy on the base branch; empty for a new workflow")
     w.set_defaults(func=staged_workflow)
-    f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed")
-    f.add_argument("--repo", default="", help="owner/name: read the commits from GitHub's API (full shas), not the checkout's git")
+    f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed, read from GitHub")
+    f.add_argument("--repo", required=True, help="owner/name on GitHub")
     f.add_argument("since")
     f.add_argument("to")
     f.set_defaults(func=fix_lines)
