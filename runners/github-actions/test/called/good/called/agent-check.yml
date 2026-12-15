@@ -7,5 +7,15 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      checks: read
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
       - run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-checks.sh"'

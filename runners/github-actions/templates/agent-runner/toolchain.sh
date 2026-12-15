@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+python3 -I "$here/app-facts.py" "${1:-.}" | python3 -I -c '
+import json, sys
+t = json.load(sys.stdin)["toolchain"]
+out = []
+go = t.get("go")
+if isinstance(go, dict) and go.get("version_file"):
+    out.append("go_version_file=" + go["version_file"])
+node = t.get("node")
+if isinstance(node, dict) and isinstance(node.get("version"), dict):
+    v = node["version"]
+    if v.get("file"):
+        out.append("node_version_file=" + v["file"])
+    elif v.get("value"):
+        out.append("node_version=" + str(v["value"]))
+for line in out:
+    if "\n" in line or "\r" in line:
+        sys.exit("toolchain: a value holds a newline")
+for line in out:
+    print(line)
+' | tee -a "$GITHUB_OUTPUT"
