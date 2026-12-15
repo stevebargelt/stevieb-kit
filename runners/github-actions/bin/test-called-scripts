@@ -78,6 +78,16 @@ done
 want="vercel-preview:[work=true dir=web node_version_file=web/.nvmrc ];vercel-bootstrap:[work=true dir=web node_version_file=web/.nvmrc ];promote:[work=false ];"
 [[ "$got" == "$want" ]] && ok || no "got:  $got"$'\n'"want: $want"
 
+CASE="has-work.sh: a Vercel app with no .nvmrc builds its preview on Node 24"
+mkdir -p "$T/vercel-24"; cp -R "$FIXTURES/vercel/." "$T/vercel-24/"; rm "$T/vercel-24/web/.nvmrc"
+fresh; ( cd "$T/vercel-24" && run "$TEMPLATES/has-work.sh" vercel-preview > /dev/null )
+got="$(tr '\n' ' ' < "$T/out")"
+[[ "$got" == "work=true dir=web node_version=24 " ]] && ok || no "$got"
+
+CASE="has-work.sh fails, writing no outputs, when the step has no GITHUB_OUTPUT"
+fresh; out="$( cd "$FIXTURES/vercel" && ( export GITHUB_STEP_SUMMARY="$T/summary"; unset GITHUB_OUTPUT; "$TEMPLATES/has-work.sh" vercel-preview ) 2>&1 )"; rc=$?
+[[ $rc != 0 && ! -s "$T/out" && ! -s "$T/summary" ]] && ok || no "$rc $out"
+
 CASE="has-work.sh: an app with a dev deploy has promotion work, naming the deploy workflow"
 fresh; ( cd "$FIXTURES/vercel-dev" && run "$TEMPLATES/has-work.sh" promote > /dev/null )
 got="$(tr '\n' ' ' < "$T/out")"

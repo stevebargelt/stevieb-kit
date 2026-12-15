@@ -18,7 +18,10 @@ if what in ("vercel-preview", "vercel-bootstrap"):
     else:
         out += ["work=true", "dir=" + v["dir"]]
         node = v["node"]
-        out.append("node_version_file=" + node["file"] if "file" in node else "node_version=" + str(node["value"]))
+        if "file" in node:
+            out.append("node_version_file=" + node["file"])
+        else:
+            out.append("node_version=" + str(node["value"]))
 else:
     if f["promotion"] is not True:
         why = "no workflow named for a dev deploy in .github/workflows: nothing to prove or promote"
@@ -33,4 +36,4 @@ if why:
     print("Nothing to do: " + why, file=open(sys.argv[2], "a"))
 print("\n".join(out), file=open(sys.argv[3], "a"))
 print("\n".join(out))
-' "$what" "${GITHUB_STEP_SUMMARY:-/dev/null}" "${GITHUB_OUTPUT:-/dev/null}"
+' "$what" "$GITHUB_STEP_SUMMARY" "$GITHUB_OUTPUT"

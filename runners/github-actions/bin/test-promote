@@ -320,9 +320,6 @@ pcheck "promote.sh record: lists the [dev] items and records dev-proven with the
 pcheck "agent-promote.yml's steps call promote.sh, and the installer copies it with promote.py" \
   '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in dev suite record approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
 pcheck "agent-promote.yml: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" <(sed "/Read promote.sh from the default branch/,+5d" "$WF")'
-# Every job that runs promote.sh from \$RUNNER_TEMP reads it first, in a step of its own whose
-# BRANCH is the default branch, by its full ref; the prove job reads it before the suite runs it,
-# as the commit dev runs may predate promote.sh.
 reads_from_default() {
   python3 - "$1" <<'PY'
 import re, sys
@@ -346,7 +343,6 @@ PY
 if reads_from_default "$WF"
 then echo "ok    agent-promote.yml: every job reads promote.sh from refs/heads/ of the default branch, with contents: read, before it runs it"
 else echo "FAIL  agent-promote.yml: every job reads promote.sh from refs/heads/ of the default branch, with contents: read, before it runs it"; fails=$((fails + 1)); fi
-# The prove job's read pinned to the branch the deploy ran on, or to an unqualified ref, is refused.
 python3 - "$WF" "$T/head-branch.yml" "$T/bare-ref.yml" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
