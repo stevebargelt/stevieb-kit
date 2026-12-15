@@ -12,7 +12,8 @@ USAGE = """usage:
 """
 
 MARK = "<!-- agent-stall "
-MAX_TRIES = 3
+MAX_TRIES = {"token": 2}
+DEFAULT_TRIES = 3
 TOKEN_WAIT = datetime.timedelta(minutes=10)
 BOT = "claude[bot]"
 TOKEN_RE = re.compile(r"(token|github access|access)\b.{0,80}\b(ran out|run out|runs out|running out|expired?)|minute 50", re.I | re.S)
@@ -31,7 +32,7 @@ def parse_time(s):
 
 def markers(repo, pr):
     out = gh("api", "--paginate", f"repos/{repo}/issues/{pr}/comments",
-             "--jq", '.[] | select(.body | contains("<!-- agent-stall ")) | [.created_at, .body] | @json')
+             "--jq", f'.[] | select(.body | contains({json.dumps(MARK)})) | [.created_at, .body] | @json')
     found = []
     for line in out.splitlines():
         if not line.strip():
@@ -48,18 +49,21 @@ def markers(repo, pr):
 
 def issue_state(repo, n):
     try:
-        state, is_pr = gh("api", f"repos/{repo}/issues/{n}", "--jq", '"\\(.state) \\(.pull_request != null)"').split()
+        state, is_pr, created = gh("api", f"repos/{repo}/issues/{n}", "--jq",
+                                   '"\\(.state) \\(.pull_request != null) \\(.created_at)"').split()
     except (RuntimeError, ValueError):
         return None
-    return state, is_pr == "true"
+    return state, is_pr == "true", created
 
 
-def checks(repo, pr):
-    out = gh("pr", "checks", str(pr), "--repo", repo, "--json", "name,bucket", ok=(0, 1, 8))
+def checks(repo, pr, but_run=None):
+    out = gh("pr", "checks", str(pr), "--repo", repo, "--json", "name,bucket,link", ok=(0, 1, 8))
     try:
-        return {c["name"]: c["bucket"] for c in json.loads(out)}
+        found = json.loads(out)
     except ValueError:
         return {}
+    own = f"/actions/runs/{but_run}/" if but_run else None
+    return {c["name"]: c["bucket"] for c in found if not (own and own in (c.get("link") or ""))}
 
 
 def named_issues(said, repo):
@@ -82,8 +86,10 @@ def classify(said, own, open_issue, pending, repo):
     return {"reason": "none"}, "no outside blocker named"
 
 
-def record(repo, pr, said):
-    view = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "headRefName,headRefOid,closingIssuesReferences"))
+def record(repo, pr, said, run_id=None, since=None):
+    view = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "headRefName,headRefOid,closingIssuesReferences,labels"))
+    if "needs-owner" in {label["name"] for label in view.get("labels") or []}:
+        return {"marker": "", "hold": False, "held": True, "why": "it already waits for the owner (needs-owner)"}
     own = {int(pr)} | {i["number"] for i in view.get("closingIssuesReferences") or []}
     b = re.match(r"agent/(\d+)-", view.get("headRefName", ""))
     if b:
@@ -91,9 +97,9 @@ def record(repo, pr, said):
 
     def open_issue(n):
         s = issue_state(repo, n)
-        return s is not None and s[0] == "open" and not s[1]
+        return s is not None and s[0] == "open" and not s[1] and not (since and s[2] >= since)
 
-    pending = [n for n, bucket in checks(repo, pr).items() if bucket == "pending"]
+    pending = [n for n, bucket in checks(repo, pr, but_run=run_id).items() if bucket == "pending"]
     stall, why = classify(said, own, open_issue, pending, repo)
     stall["sha"] = view.get("headRefOid", "")
     earlier = markers(repo, pr)
@@ -103,12 +109,13 @@ def record(repo, pr, said):
             break
         tries += 1
     stall["try"] = tries
-    return {"marker": MARK + json.dumps(stall, separators=(",", ":")) + " -->", "hold": tries >= MAX_TRIES,
-            "why": f"{why} (stall {tries} of {MAX_TRIES} for this reason)"}
+    most = MAX_TRIES.get(stall["reason"], DEFAULT_TRIES)
+    return {"marker": MARK + json.dumps(stall, separators=(",", ":")) + " -->", "hold": tries >= most, "held": False,
+            "why": f"{why} (stall {tries} of {most} for this reason)"}
 
 
 def review_runs(repo, branch):
-    out = gh("api", f"repos/{repo}/actions/workflows/agent-review.yml/runs?branch={branch}&per_page=30",
+    out = gh("api", f"repos/{repo}/actions/workflows/agent-review.yml/runs?branch={branch}&per_page=100",
              "--jq", '.workflow_runs[] | select(.conclusion != "skipped") | .created_at')
     return sorted(line.strip() for line in out.splitlines() if line.strip())
 
@@ -160,7 +167,7 @@ def main(argv):
     if argv[:1] == ["record"] and len(argv) == 3 and argv[1] == "--said":
         with open(argv[2], encoding="utf-8", errors="replace") as f:
             said = f.read()
-        print(json.dumps(record(repo, os.environ["PR"], said)))
+        print(json.dumps(record(repo, os.environ["PR"], said, os.environ.get("GITHUB_RUN_ID"), os.environ.get("REVIEW_SINCE"))))
         return 0
     if argv[:1] == ["due"] and len(argv) in (2, 3):
         hours = float(os.environ.get("STALL_HOURS") or 6)

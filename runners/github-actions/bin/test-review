@@ -57,10 +57,10 @@ case "$*" in
     git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
       || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api repos/"*"/git/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*|"api repos/"*"/pulls/"*) source "$COMMITS_API" ;;
-  "pr view"*"--json headRefName,headRefOid,closingIssuesReferences"*) echo '{"headRefName":"feat","headRefOid":"feedc0de","closingIssuesReferences":[]}' ;;
+  "pr view"*"--json headRefName,headRefOid,closingIssuesReferences"*) printf '{"headRefName":"feat","headRefOid":"feedc0de","closingIssuesReferences":[],"labels":[%s]}\n' "${LABELS:-}" ;;
   "pr checks"*) echo "${CHECKS:-[]}" ;;
   "api --paginate repos/o/r/issues/7/comments"*) printf '%s' "${STALLS:-}" ;;
-  "api repos/o/r/issues/980 "*) echo "open false" ;;
+  "api repos/o/r/issues/980 "*) echo "open false 2026-12-01T00:00:00Z" ;;
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
@@ -220,6 +220,12 @@ step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z FIRST_SKILL=used REVIEWS
 grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -qF 'It stalled again for the same reason, blocked by #980 (stall 3 of 3 for this reason), so it waits for a person' "$T/comment" \
   && grep -qx '#7 held: blocked by #980 (stall 3 of 3 for this reason)' "$T/summary" && ok || no "$(cat "$T/gh.log" "$T/comment" "$T/stderr" 2>/dev/null)"
+
+CASE="review-result records no stall on a draft that already waits for the owner, and keeps asking for the label"
+fresh; cp "$TPL/review-stall.py" "$T/rt/"
+step review-result.sh REVIEW_SINCE=2026-12-10T10:00:00Z FIRST_SKILL=used REVIEWS="$REVIEWS_OK" EXECUTION_FILE="$T/stall.json" DRAFT=true LABELS='{"name":"needs-owner"}'
+grep -qF 'Add the `agent-review` label to run it again.' "$T/comment" && ! grep -q 'agent-stall' "$T/comment" \
+  && ! grep -q 'add-label needs-owner' "$T/gh.log" && ok || no "$(cat "$T/comment" "$T/stderr" 2>/dev/null)"
 
 CASE="review-result says there is no transcript when the reviewer left none"
 result DRAFT=true EXECUTION_FILE=

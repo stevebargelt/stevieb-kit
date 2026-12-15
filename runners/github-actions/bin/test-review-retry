@@ -36,15 +36,15 @@ ok() { echo "ok    $CASE"; }
 no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
 reset() { rm -rf "$T/s" "$T/requested"; mkdir -p "$T/s"; }
 said() { printf '%s\n' "$1" > "$T/said"; }
-record() { PR=7 python3 -I "$T/scripts/review-stall.py" record --said "$T/said" 2>"$T/err"; }
+record() { PR=7 GITHUB_RUN_ID=555 REVIEW_SINCE=2026-12-15T11:00:00Z python3 -I "$T/scripts/review-stall.py" record --said "$T/said" 2>"$T/err"; }
 due() { python3 -I "$T/scripts/review-stall.py" due "$@" 2>"$T/err"; }
 marker() { printf '%s\n' "$(jq -cn --arg at "$2" --arg m "<!-- agent-stall $1 -->" '[$at, ("The review run ended...\n\n" + $m)] | @json' | jq -r .)" >> "$T/s/markers-$3"; }
 pull() { printf '%s\n' "$(jq -cn --argjson n "$1" --argjson d "$2" --arg u "$3" --arg b "$4" --arg l "$5" '[$n, $d, $u, $b, "head\($n)", $l]')" >> "$T/s/pulls"; }
-pr7() { printf '{"headRefName":"agent/42-thing","headRefOid":"abc","closingIssuesReferences":[{"number":42}]}' > "$T/s/pr-7.json"; }
+pr7() { printf '{"headRefName":"agent/42-thing","headRefOid":"abc","closingIssuesReferences":[{"number":42}],"labels":[%s]}' "${1:-}" > "$T/s/pr-7.json"; }
 
 CASE="record: an open issue the reviewer names is the blocker, not the pull request, its own issue, a closed issue or another pull request"
 reset; pr7
-echo "open false" > "$T/s/issue-980"; echo "open false" > "$T/s/issue-42"; echo "closed false" > "$T/s/issue-5"; echo "open true" > "$T/s/issue-6"
+echo "open false 2026-12-01T00:00:00Z" > "$T/s/issue-980"; echo "open false 2026-12-01T00:00:00Z" > "$T/s/issue-42"; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-5"; echo "open true 2026-12-01T00:00:00Z" > "$T/s/issue-6"
 said "No simulator run proved it: blocked by #980 (see #42, #5, #6 and #7, and meatgeekv2#12)."
 out=$(record)
 [[ "$(jq -c '.marker | capture("agent-stall (?<j>\\{.*\\}) -->").j | fromjson' <<<"$out")" == '{"reason":"issue","issues":[980],"sha":"abc","try":1}' ]] \
@@ -58,6 +58,27 @@ said "The iOS check on a real simulator never finished."
 out=$(record)
 jq -e '.marker | contains("{\"reason\":\"check\",\"checks\":[\"ios-live-proof\"],\"sha\":\"abc\",\"try\":1}")' <<<"$out" >/dev/null && ok || no "$out $(cat "$T/err")"
 
+CASE="record: this review run's own job and an issue filed after the review started are not blockers"
+reset; pr7
+printf '[{"name":"review","bucket":"pending","link":"https://github.com/o/r/actions/runs/555/job/1"},{"name":"check","bucket":"pass","link":"https://github.com/o/r/actions/runs/554/job/2"}]' > "$T/s/checks-7"
+echo "open false 2026-12-15T11:30:00Z" > "$T/s/issue-990"
+said "Filed #990 for the follow-up; the code has a finding."
+out=$(record)
+jq -e '.marker | contains("\"reason\":\"none\"")' <<<"$out" >/dev/null && ok || no "$out $(cat "$T/err")"
+
+CASE="record: a draft that already has needs-owner records no stall"
+reset; pr7 '{"name":"needs-owner"}'; echo "open false 2026-12-01T00:00:00Z" > "$T/s/issue-980"
+said "Blocked by #980."
+out=$(record)
+[[ "$(jq -r .held <<<"$out")" == true && "$(jq -r .marker <<<"$out")" == "" ]] && ok || no "$out $(cat "$T/err")"
+
+CASE="record: the second token stall in a row holds, so a token stall gets one more run"
+reset; pr7
+marker '{"reason":"token","sha":"a","try":1}' 2026-12-15T10:00:00Z 7
+said "My GitHub access ran out."
+out=$(record)
+[[ "$(jq -r .hold <<<"$out")" == true ]] && jq -e '.why | endswith("(stall 2 of 2 for this reason)")' <<<"$out" >/dev/null && ok || no "$out $(cat "$T/err")"
+
 CASE="record: a reviewer whose GitHub access ran out is a token stall"
 reset; pr7
 said "The branch's iOS live proof was still running close to when my GitHub access ran out."
@@ -65,12 +86,12 @@ out=$(record)
 jq -e '.marker | contains("\"reason\":\"token\"")' <<<"$out" >/dev/null && ok || no "$out $(cat "$T/err")"
 
 CASE="record: the third stall in a row for the same reason holds; a different reason between starts the count again"
-reset; pr7; echo "open false" > "$T/s/issue-980"
+reset; pr7; echo "open false 2026-12-01T00:00:00Z" > "$T/s/issue-980"
 marker '{"reason":"issue","issues":[980],"sha":"a","try":1}' 2026-12-15T09:00:00Z 7
 marker '{"reason":"issue","issues":[980],"sha":"a","try":2}' 2026-12-15T10:00:00Z 7
 said "Still blocked by #980."
 third=$(record)
-reset; pr7; echo "open false" > "$T/s/issue-980"
+reset; pr7; echo "open false 2026-12-01T00:00:00Z" > "$T/s/issue-980"
 marker '{"reason":"issue","issues":[980],"sha":"a","try":1}' 2026-12-15T09:00:00Z 7
 marker '{"reason":"token","sha":"a","try":1}' 2026-12-15T10:00:00Z 7
 said "Still blocked by #980."
@@ -79,23 +100,22 @@ reset_count=$(record)
   && [[ "$(jq -r .hold <<<"$reset_count")" == false ]] && jq -e '.marker | contains("\"try\":1")' <<<"$reset_count" >/dev/null \
   && ok || no "third: $third / after another reason: $reset_count $(cat "$T/err")"
 
-# A draft of claude[bot]'s, #7 on agent/42-thing, stalled at 11:00 on #980.
 issue_stall() { reset; pull 7 true 'claude[bot]' agent/42-thing ''; marker '{"reason":"issue","issues":[980],"sha":"head7","try":1}' 2026-12-15T11:00:00Z 7; echo "2026-12-15T10:00:00Z" > "$T/s/runs-agent_42-thing"; }
 
 CASE="due --issue: the draft whose review named the closed issue is due"
-issue_stall; echo "closed false" > "$T/s/issue-980"
+issue_stall; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-980"
 out=$(due --issue 980)
 [[ "$out" == 7 ]] && grep -q '^#7: every issue its review named is closed: #980' "$T/err" && ok || no "$out $(cat "$T/err")"
 
 CASE="due --issue: not due while another issue it named is open, after a newer review run, with needs-owner, or for another issue"
-issue_stall; echo "closed false" > "$T/s/issue-980"; echo "open false" > "$T/s/issue-981"
+issue_stall; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-980"; echo "open false 2026-12-01T00:00:00Z" > "$T/s/issue-981"
 : > "$T/s/markers-7"; marker '{"reason":"issue","issues":[980,981],"sha":"head7","try":1}' 2026-12-15T11:00:00Z 7
 a=$(due --issue 980)
-issue_stall; echo "closed false" > "$T/s/issue-980"; printf '2026-12-15T10:00:00Z\n2026-12-15T11:30:00Z\n' > "$T/s/runs-agent_42-thing"
+issue_stall; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-980"; printf '2026-12-15T10:00:00Z\n2026-12-15T11:30:00Z\n' > "$T/s/runs-agent_42-thing"
 b=$(due --issue 980)
-issue_stall; echo "closed false" > "$T/s/issue-980"; : > "$T/s/pulls"; pull 7 true 'claude[bot]' agent/42-thing 'needs-owner'
+issue_stall; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-980"; : > "$T/s/pulls"; pull 7 true 'claude[bot]' agent/42-thing 'needs-owner'
 c=$(due --issue 980)
-issue_stall; echo "closed false" > "$T/s/issue-980"
+issue_stall; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-980"
 d=$(due --issue 979)
 [[ -z "$a$b$c$d" ]] && ok || no "another open: $a / newer run: $b / needs-owner: $c / other issue: $d"
 
@@ -110,7 +130,7 @@ c=$(due --sha head7)
 CASE="due --sweep: a token stall is due once, 10 minutes after it, and a sweep also catches a cleared issue"
 reset; pull 7 true 'claude[bot]' agent/7-a ''; marker '{"reason":"token","sha":"head7","try":1}' 2026-12-15T11:45:00Z 7
 pull 8 true 'claude[bot]' agent/8-b ''; marker '{"reason":"token","sha":"head8","try":1}' 2026-12-15T11:55:00Z 8
-pull 9 true 'claude[bot]' agent/9-c ''; marker '{"reason":"issue","issues":[980],"sha":"head9","try":1}' 2026-12-15T11:00:00Z 9; echo "closed false" > "$T/s/issue-980"
+pull 9 true 'claude[bot]' agent/9-c ''; marker '{"reason":"issue","issues":[980],"sha":"head9","try":1}' 2026-12-15T11:00:00Z 9; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-980"
 echo "2026-12-15T11:40:00Z" > "$T/s/runs-agent_7-a"; echo "2026-12-15T11:50:00Z" > "$T/s/runs-agent_8-b"; echo "2026-12-15T10:00:00Z" > "$T/s/runs-agent_9-c"
 for n in 7 8 9; do echo '[{"name":"check","bucket":"fail"}]' > "$T/s/checks-$n"; done
 out=$(due --sweep | paste -sd, -)
@@ -132,7 +152,7 @@ out=$(due --sweep | paste -sd, -)
 [[ "$out" == "10,18" ]] && grep -q '^#10: a clean, green draft with no review for 6 hours' "$T/err" && ok || no "$out $(cat "$T/err")"
 
 CASE="stall-retry.sh asks for the review of each due draft with the owner's token, and fails, naming them, without it"
-issue_stall; echo "closed false" > "$T/s/issue-980"
+issue_stall; echo "closed false 2026-12-01T00:00:00Z" > "$T/s/issue-980"
 EVENT=issues ISSUE=980 REVIEW_TOKEN=pat "$T/scripts/stall-retry.sh" >"$T/out" 2>&1; a=$?
 got=$(cat "$T/requested" 2>/dev/null); rm -f "$T/requested"
 EVENT=issues ISSUE=980 REVIEW_TOKEN='' "$T/scripts/stall-retry.sh" >"$T/out2" 2>&1; b=$?

@@ -45,12 +45,16 @@ if [[ "$m" == CONFLICTING ]]; then
   fi
 fi
 marker=""
-if [[ "$m" != CONFLICTING && -f "$here/review-stall.py" ]]; then
+if [[ "$m" != CONFLICTING && ! -f "$here/review-stall.py" ]]; then
+  echo "::warning title=Stall not recorded::#$PR: $BASE has no .github/agent-runner/review-stall.py, so nothing reviews it again by itself: install the runner again"
+elif [[ "$m" != CONFLICTING ]]; then
   printf '%s\n' "$said" > "$RUNNER_TEMP/review-said.txt"
   if stall=$(python3 -I "$here/review-stall.py" record --said "$RUNNER_TEMP/review-said.txt"); then
     marker=$(jq -r .marker <<<"$stall")
     why=$(jq -r .why <<<"$stall")
-    if [[ "$(jq -r .hold <<<"$stall")" == true ]]; then
+    if [[ "$(jq -r .held <<<"$stall")" == true ]]; then
+      echo "#$PR stalled: $why" | tee -a "$GITHUB_STEP_SUMMARY"
+    elif [[ "$(jq -r .hold <<<"$stall")" == true ]]; then
       gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
       next="It stalled again for the same reason, $why, so it waits for a person, or a session agent with the owner's say-so: clear what holds it, then add the \`agent-review\` label."
       echo "#$PR held: $why" | tee -a "$GITHUB_STEP_SUMMARY"
