@@ -1,19 +1,14 @@
 #!/usr/bin/env bash
-# test-verify-skill: the Kit's own verify skill, verify-pulse (#85). It drives pulse's sample page, and the
-# Kit's runner is wired to it. Reads the skill and workflows where a merge leaves them (.claude/skills,
-# .github/workflows), or where an agent staged them (.github/staged-skills, .github/staged-workflows).
-#   1. the Kit's agent.yml and agent-review.yml name verify-pulse, load it with the Skill tool and upload
-#      ${{ runner.temp }}/agent-evidence/ as agent-evidence-<issue>-<run>-<attempt>;
-#   2. agent-install-workflows.yml installs staged skills (what moves verify-pulse into .claude/skills);
-#   3. the skill's frontmatter names it verify-pulse and lets the Skill tool load it, and drive.mjs
+# test-verify-skill: the Kit's own verify skill, verify-pulse (#85). It drives pulse's sample page.
+#   1. the skill's frontmatter names it verify-pulse and lets the Skill tool load it, and drive.mjs
 #      type-checks (tsc --checkJs, its lint);
-#   4. `drive --doctor` passes, and `drive <dir> all` prints PASS for every journey in the feature map
+#   2. `drive --doctor` passes, and `drive <dir> all` prints PASS for every journey in the feature map
 #      and saves its screenshot and accessibility-tree text;
-#   5. an unknown journey prints FAIL and exits 1;
-#   6. a pulse that never prints its start line makes the Doctor fail, and drive stops it;
-#   7. SKILL.md's Doctor block, run as written in a copy of the tree with no node_modules (a fresh clone),
+#   3. an unknown journey prints FAIL and exits 1;
+#   4. a pulse that never prints its start line makes the Doctor fail, and drive stops it;
+#   5. SKILL.md's Doctor block, run as written in a copy of the tree with no node_modules (a fresh clone),
 #      installs what it needs and passes.
-# Needs `npm ci` here and Playwright's Chromium, as live-proof does. Step 7 runs `npm ci` and
+# Needs `npm ci` here and Playwright's Chromium, as live-proof does. Step 5 runs `npm ci` and
 # `npx playwright install --with-deps chromium` again, in the copy.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,21 +16,9 @@ cd "$root"
 fails=0
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
-pick() { if [[ -e "$1" ]]; then echo "$1"; else echo "$2"; fi; }
 
-skill="$(pick .github/staged-skills/verify-pulse .claude/skills/verify-pulse)"
-[[ -f "$skill/SKILL.md" ]] || { echo "FAIL  no verify-pulse skill in .github/staged-skills or .claude/skills"; exit 1; }
-
-for wf in agent.yml agent-review.yml; do
-  f="$(pick ".github/staged-workflows/$wf" ".github/workflows/$wf")"
-  grep -qF '`verify-pulse` (.claude/skills/verify-pulse/SKILL.md)' "$f" && pass "$f names verify-pulse" || fail "$f does not name verify-pulse"
-  grep -qF 'load it with the Skill tool' "$f" || grep -qF 'Load it with the Skill tool' "$f" \
-    && pass "$f loads it with the Skill tool" || fail "$f does not load it with the Skill tool"
-  grep -qE '^ +path: \$\{\{ runner\.temp \}\}/agent-evidence/$' "$f" && grep -qE '^ +name: agent-evidence-\$\{\{ [a-z.]+\.issue \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$' "$f" \
-    && pass "$f uploads agent-evidence-<issue>-<run>-<attempt>" || fail "$f does not upload the evidence folder"
-done
-inst="$(pick .github/staged-workflows/agent-install-workflows.yml .github/workflows/agent-install-workflows.yml)"
-grep -qF '.claude/skills/$(basename "$1")' "$inst" && pass "$inst installs staged skills into .claude/skills" || fail "$inst does not install staged skills"
+skill=.claude/skills/verify-pulse
+[[ -f "$skill/SKILL.md" ]] || { echo "FAIL  no verify-pulse skill in .claude/skills"; exit 1; }
 
 front="$(awk 'NR == 1 && $0 != "---" {exit} NR > 1 && $0 == "---" {exit} NR > 1' "$skill/SKILL.md")"
 grep -qx 'name: verify-pulse' <<<"$front" && pass "SKILL.md is named verify-pulse" || fail "SKILL.md's frontmatter does not name verify-pulse"

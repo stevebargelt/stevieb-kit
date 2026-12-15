@@ -566,27 +566,4 @@ if grep -q 'install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runne
    && grep -qF 'deps open-blockers "$ISSUE"' "$GATE" && grep -qF 'deps blocking "$CLOSED"' "$RELEASE"; then
   pass "$case"; else fail "$case" "the installer line or a call is missing"; fi
 
-KIT="$RUNNER_DIR/../.."
-KIT_WORKFLOW="$KIT/.github/staged-workflows/agent.yml"
-[[ -f "$KIT_WORKFLOW" ]] || KIT_WORKFLOW="$KIT/.github/workflows/agent.yml"
-case="the Kit's own agent.yml reads no dependency itself (no read a failure turns into nothing blocks it): its gate and release call the scripts"
-bad=$(grep -nE 'dependencies/(blocked_by|blocking)|blocked by.*\|\| *true' "$KIT_WORKFLOW")
-if [[ -z "$bad" ]] && grep -q 'run: .github/agent-runner/agent-gate.sh' "$KIT_WORKFLOW" \
-   && grep -q 'run: .github/agent-runner/agent-release.sh' "$KIT_WORKFLOW"; then pass "$case"
-else fail "$case" "${KIT_WORKFLOW#"$KIT/"}: ${bad:-a gate or release step does not call its script}"; fi
-
-case="the Kit's own agent.yml passes the gate and release what the template's do (ATTEMPT, DEFAULT_BRANCH, the release input)"
-missing=""
-for want in "ATTEMPT: \${{ github.event.inputs.attempt || '1' }}" "CLOSED: \${{ github.event.inputs.release || github.event.issue.number }}" \
-            "github.event.inputs.release != ''" "github.event.inputs.issue != ''"; do
-  for f in "$WORKFLOW" "$KIT_WORKFLOW"; do grep -qF "$want" "$f" || missing+=" ${f##*/github-actions/}: $want;"; done
-done
-[[ -z "$missing" ]] && pass "$case" || fail "$case" "$missing"
-
-for f in dependencies.sh agent-gate.sh agent-release.sh pick-runner.sh; do
-  case="the Kit's .github/agent-runner/$f is the template's"
-  cmp -s "$TEMPLATES/$f" "$KIT/.github/agent-runner/$f" && pass "$case" \
-    || fail "$case" "update .github/agent-runner/$f from runners/github-actions/templates/agent-runner/$f"
-done
-
 exit $(( fails > 0 ))

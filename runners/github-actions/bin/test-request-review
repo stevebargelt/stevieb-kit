@@ -124,10 +124,6 @@ case="no pull request number: exits 2"
 out=$("$SCRIPT" 2>&1); code=$?
 if [[ $code -eq 2 ]]; then pass "$case"; else fail "$case" "exit $code: $out"; fi
 
-case="the installed copy matches the template"
-if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/request-review.sh"; then pass "$case"
-else fail "$case" "update .github/agent-runner/request-review.sh from the template"; fi
-
 # The wiring: each place that leaves a draft needing a review calls the script.
 case="the installer copies request-review.sh into the app"
 if grep -q 'request-review.sh" "$WT/.github/agent-runner/request-review.sh"' "$HOME_REPO/bin/install-agent-action"; then pass "$case"

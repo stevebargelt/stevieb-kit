@@ -112,9 +112,5 @@ done
 if [[ -z "$missing" ]]; then pass "$case"
 else fail "$case" "missing:$missing"; fi
 
-case="the installed copy matches the template"
-if cmp -s "$SCRIPT" "$HOME_REPO/../../.github/agent-runner/wait-checks.sh"; then pass "$case"
-else fail "$case" "update .github/agent-runner/wait-checks.sh from the template"; fi
-
 (( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

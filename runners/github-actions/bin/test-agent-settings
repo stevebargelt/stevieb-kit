@@ -180,8 +180,4 @@ if grep -q -- "- auto-merge is not allowed" <<<"$out" && ! grep -q "could not be
   ok "auto-merge allowed is read from GraphQL when REST leaves it out"
 else fail "auto-merge from GraphQL" "$out"; fi
 
-# The installed copy is the template (install-agent-action copies it).
-if cmp -s "$RUNNER_DIR/../../.github/agent-runner/agent-settings.py" "$SCRIPT"; then ok "the Kit's installed copy matches the template"
-else fail "the Kit's .github/agent-runner/agent-settings.py is missing or differs from the template" ""; fi
-
 (( fails == 0 )) || { echo "$fails failed"; exit 1; }

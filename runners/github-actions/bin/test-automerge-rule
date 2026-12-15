@@ -90,10 +90,6 @@ fifty=$(for _ in $(seq 50); do printf '%s,' "$(run_failed 2026-12-11T09:00:00Z)"
 check "a pass older than the last 50 runs still switches the rule over" skill true \
   "[${fifty}$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "did not pass \(failure\)"
 
-# The installed copy is the template (install-agent-action copies it).
-installed="$RUNNER_DIR/../../.github/agent-runner/automerge-rule.sh"
-if cmp -s "$installed" "$SCRIPT"; then echo "ok    the Kit's installed copy matches the template"
-else echo "FAIL  the Kit's .github/agent-runner/automerge-rule.sh is missing or differs from the template"; fails=$((fails + 1)); fi
 # install-agent-action copies it next to wait-checks.sh, and agent-review.yml's hold rules
 # (review-hold.sh) run the base branch's copy of that path, never the pull request's own.
 HOLD="$RUNNER_DIR/templates/agent-runner/review-hold.sh"

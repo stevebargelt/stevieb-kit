@@ -70,8 +70,7 @@ name: CI
 #   - pulse's live proof drives its page (`pulse --sample`, the committed bundle) in headless Chromium with
 #     Playwright and prints an `ok` line per check, then `PASS pulse live proof` (tools/pulse/live-proof);
 #   - the Kit's own verify skill, verify-pulse, passes its Doctor and every journey of its feature map against
-#     that page, and the Kit's agent.yml and agent-review.yml load it and upload its evidence
-#     (tools/pulse/test-verify-skill);
+#     that page (tools/pulse/test-verify-skill);
 #   - pin-bedrock-models' script test drives that committed bundle with plain node against a made-up
 #     results file and a throwaway home (skills/pin-bedrock-models/scripts/test-pin-bedrock-models);
 #   - the plugin's duplicate-issue hook, fed PreToolUse JSON with a stand-in `gh`, refuses a
@@ -118,6 +117,16 @@ jobs:
         run: runners/github-actions/bin/test-install-workflows
       - name: Harness driver test
         run: runners/github-actions/bin/test-harness
+      - name: The Kit runs no agent runner
+        shell: python3 {0}
+        run: |
+          import glob, sys, yaml
+          agent = {"issues", "issue_comment", "pull_request_review", "pull_request_review_comment", "label"}
+          bad = [f"{f}: {sorted(agent & set(on))}" for f in sorted(glob.glob(".github/workflows/*.yml"))
+                 if isinstance(on := yaml.safe_load(open(f)).get(True) or {}, dict) and agent & set(on)]
+          bad += glob.glob(".github/agent-runner") + glob.glob(".github/workflows/agent*.yml")
+          print("\n".join(bad) or "ok")
+          sys.exit(bool(bad))
       - name: Verify upkeep plan test
         run: runners/github-actions/bin/test-verify-upkeep
       - name: wait-checks test

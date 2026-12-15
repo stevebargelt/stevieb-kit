@@ -305,10 +305,6 @@ rjob=$(wf jobs refresh)
   && python3 -c 'import json,sys; j=json.loads(sys.argv[1]); c=[s for s in j["steps"] if s.get("uses","").startswith("actions/checkout")]; assert c and all(s["with"]["persist-credentials"] is False for s in c)' "$rjob" \
   && pass "$case" || fail "$case" "$rjob"
 
-case="wiring: the Kit's .github/agent-runner/generated-merge.py is the template's"
-cmp -s "$RUNNER_DIR/templates/agent-runner/generated-merge.py" "$RUNNER_DIR/../../.github/agent-runner/generated-merge.py" \
-  && pass "$case" || fail "$case" "copy templates/agent-runner/generated-merge.py to .github/agent-runner/"
-
 case="wiring: the update waits for the refresh but runs when it fails, and reads generated-merge.py from the default branch"
 needs=$(wf jobs update needs); uif=$(wf jobs update if); urun=$(wf jobs update steps "Merge the default branch in" run)
 [[ "$needs" == *refresh* && "$uif" == *'!cancelled()'* && "$urun" == .github/agent-runner/update-merge.sh ]] \
