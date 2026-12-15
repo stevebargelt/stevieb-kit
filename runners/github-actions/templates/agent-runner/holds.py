@@ -42,11 +42,13 @@ must wait for the owner, or nothing when none applies:
       (called-*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
-  holds.py fix-lines <from> <to>
+  holds.py fix-lines --repo <owner/name> <from> <to>
       prints how many lines of code (not tests or docs) the non-merge commits <from>..<to>
       changed on the branch itself (first parent: not main's commits a merge brought in): the
       review's own fixes. Over the workflow's REVIEW_FIX_LINES, they get a second
-      review run on the new head before anything merges.
+      review run on the new head before anything merges. Read from GitHub's API (compare,
+      then each commit), never the checkout's git, which a reviewer can rewrite; a read that
+      fails, or a compare GitHub cuts short, exits non-zero.
 
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.
@@ -585,14 +587,31 @@ def staged_workflow(args):
 NOT_CODE = re.compile(TEST_FILE.pattern + r"|(^|/)fixtures/|\.testing\.[a-z]+$|\.(md|snap)$")
 
 
+def gh_lines(*args):
+    return subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=True).stdout.splitlines()
+
+
 def fix_lines(args):
-    out = subprocess.run(["git", "log", "--first-parent", "--no-merges", "--numstat", "--format=", f"{args.since}..{args.to}"],
-                         capture_output=True, text=True, check=True).stdout
-    n = 0
-    for line in out.splitlines():
+    since, to = args.since.lower(), args.to.lower()
+    total, parents = None, {}
+    for line in gh_lines(f"repos/{args.repo}/compare/{since}...{to}?per_page=100", "--paginate", "--jq",
+                         '"T\\t\\(.total_commits)", (.commits[] | "C\\t\\(.sha)\\t\\([.parents[].sha] | join(" "))")'):
         parts = line.split("\t")
-        if len(parts) == 3 and parts[0].isdigit() and not NOT_CODE.search(parts[2]):
-            n += int(parts[0]) + int(parts[1])
+        if parts[0] == "T":
+            total = int(parts[1])
+        elif parts[0] == "C" and len(parts) == 3:
+            parents[parts[1]] = parts[2].split()
+    if total is None or total != len(parents):
+        sys.exit(f"fix-lines: GitHub listed {len(parents)} of {total} commits in {since}...{to}")
+    n, sha = 0, to
+    while sha in parents:
+        if len(parents[sha]) == 1:
+            for line in gh_lines(f"repos/{args.repo}/commits/{sha}", "--paginate", "--jq",
+                                 '.files[]? | "\\(.additions)\\t\\(.deletions)\\t\\(.filename)"'):
+                parts = line.split("\t", 2)
+                if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and not NOT_CODE.search(parts[2]):
+                    n += int(parts[0]) + int(parts[1])
+        sha = parents[sha][0] if parents[sha] else None
     print(n)
 
 
@@ -614,7 +633,8 @@ def main():
     w.add_argument("--staged", required=True, help="the staged copy (.github/staged-workflows/<name>)")
     w.add_argument("--installed", default="", help="the installed copy on the base branch; empty for a new workflow")
     w.set_defaults(func=staged_workflow)
-    f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed")
+    f = sub.add_parser("fix-lines", help="count the lines of code commits <since>..<to> changed, read from GitHub")
+    f.add_argument("--repo", required=True, help="owner/name on GitHub")
     f.add_argument("since")
     f.add_argument("to")
     f.set_defaults(func=fix_lines)

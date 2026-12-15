@@ -15,7 +15,8 @@
 # changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
 # `workflow run` when $DISPATCH_FAILS is set. It answers the contents API (a file on a branch)
 # from the bare repository $GH_ORIGIN, read directly as GitHub would serve it: never through a
-# checkout's .git, which a stand-in reviewer rewrites. It does not run `--jq`: each answer is the value the
+# checkout's .git, which a stand-in reviewer rewrites; the branch's ref, compare and commits the same
+# way (test/gh-commits-api.sh). It does not run `--jq`: each answer is the value the
 # real call's filter would print (the body, `true`/`false`, one file name per line); the one
 # call with no filter, `--json autoMergeRequest,isDraft`, gets the JSON itself.
 
@@ -56,6 +57,7 @@ case "$*" in
     dec() { printf '%b' "${1//%/\\x}"; }
     git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
       || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
+  "api repos/"*"/git/ref/heads/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*) source "$COMMITS_API" ;;
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
@@ -65,7 +67,7 @@ case "$*" in
 esac
 GH
 chmod +x "$T/bin/gh"
-export PATH="$T/bin:$PATH" T
+export PATH="$T/bin:$PATH" T COMMITS_API="$RUNNER_DIR/test/gh-commits-api.sh"
 
 # A pull request's branch "feat" on a local origin; main has no automerge-rule.sh (the old rule).
 O="$T/origin.git"; W="$T/work"; git init -q --bare "$O"; git clone -q "$O" "$W" 2>/dev/null
@@ -84,7 +86,7 @@ jobenv() {
   env -u REVIEW_START -u REVIEW_SINCE -u SECOND_START -u SECOND_SINCE -u SECOND_OUTCOME -u REVIEW_SCRIPTS \
     RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
     PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
-    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 "$@"
+    MACOS_PATHS= TF_ROOTS= REVIEW_FIX_LINES=40 RUN_URL=https://example.invalid/run/1 GH_ORIGIN="$O" "$@"
 }
 # step <script> [VAR=value...]: runs it as its step does, in the checkout, with the job's env.
 step() {
@@ -142,6 +144,23 @@ grep -qx 'fixed=60' "$T/out" && grep -qx 'second=true' "$T/out" && grep -qx "SEC
   && grep -q 'pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
   && [[ "$(grep '^base-docs' "$T/gh.log" | paste -sd, -)" == "base-docs restore,base-docs use" ]] \
   && ok || no "$(cat "$T/out" "$T/env" "$T/gh.log" "$T/stderr")"
+
+CASE="review-fixes counts the fixes from GitHub when the reviewer pointed the checkout's origin at a rewritten repository, and reviews the real head"
+(cd "$W" && git reset -q --hard "$start")
+git clone -q --bare "$O" "$T/rewritten.git"
+(cd "$W" && seq 1 3 > tiny.ts && git add . && git commit -qm tiny && git push -q -f "$T/rewritten.git" HEAD:feat \
+  && git reset -q --hard "$start" && git remote set-url origin "$T/rewritten.git")
+fresh; printf 'echo "base-docs $1" >> "$T/gh.log"\n' > "$T/rt/review-base-docs.sh"
+step review-fixes.sh REVIEW_START="$start" AUTO=true
+git -C "$W" remote set-url origin "$O"
+grep -qx 'fixed=60' "$T/out" && grep -qx "start=$new" "$T/out" && grep -qx "SECOND_START=$new" "$T/env" \
+  && [[ "$(git -C "$W" rev-parse HEAD)" == "$new" ]] && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
+
+CASE="review-fixes starts no second review when GitHub cannot serve the fixes' commits"
+(cd "$W" && git reset -q --hard "$start")
+fresh; step review-fixes.sh REVIEW_START="$start" COMMITS_FAIL=1; code=$?
+(( code != 0 )) && ! grep -q '^second=' "$T/out" && [[ ! -s "$T/env" && "$(git -C "$W" rev-parse HEAD)" == "$start" ]] \
+  && ok || no "exit $code; $(cat "$T/out" "$T/env")"
 
 CASE="review-fixes starts no second review of a pull request the reviewer already merged"
 (cd "$W" && git reset -q --hard "$start")

@@ -46,6 +46,7 @@ cat > "$T/api/gh" <<GH
 #!/usr/bin/env bash
 case "\$*" in
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$T/api/contents" ;;
+  "api repos/"*"/git/ref/heads/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*) source "$RUNNER_DIR/test/gh-commits-api.sh" ;;
   *) echo "gh stub: \$*" >&2; exit 1 ;;
 esac
 GH
@@ -289,21 +290,33 @@ CASE="a 60-line reviewer fix counts as 60 lines of code, over the 40 that start 
 R="$T/fix"; git init -q "$R"; (cd "$R" && printf 'a\n' > a.ts && git add . && git commit -qm base)
 start=$(git -C "$R" rev-parse HEAD)
 (cd "$R" && seq 1 60 > src.ts && seq 1 30 > src.test.ts && printf 'doc\n' > README.md && git add . && git commit -qm fix)
-n=$(cd "$R" && python3 "$HOLDS" fix-lines "$start" HEAD)
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$(git -C "$R" rev-parse HEAD)")
 limit=$(sed -nE 's/^ *REVIEW_FIX_LINES: ([0-9]+)$/\1/p' "$REVIEW")
 [[ "$n" == 60 && "$limit" == 40 ]] && ok || no "fix-lines: '$n', REVIEW_FIX_LINES: '$limit'"
 
 CASE="fix-lines counts only the branch's own commits, not main's that a merge brought in"
 (cd "$R" && git checkout -qb side "$start" && seq 1 100 > main-only.ts && git add . && git commit -qm "main's work" \
   && git checkout -q - && git merge -q --no-edit side)
-n=$(cd "$R" && python3 "$HOLDS" fix-lines "$start" HEAD)
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$R/.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$(git -C "$R" rev-parse HEAD)")
 [[ "$n" == 60 ]] && ok || no "fix-lines after a merge of main: '$n'"
+
+CASE="fix-lines reads GitHub, not the checkout's git: a refs/replace object or a moved origin there changes nothing"
+git clone -q --bare "$R" "$T/fix-origin.git"; head=$(git -C "$R" rev-parse HEAD)
+(cd "$R" && git checkout -qb small "$start" && printf 'x\n' > tiny.ts && git add . && git commit -qm small && git checkout -q main \
+  && git replace "$head" small && git remote add origin "$T/nowhere.git")
+fooled=$(cd "$R" && git diff --numstat "$start" "$head" | wc -l | tr -d ' ')
+n=$(cd "$R" && PATH="$T/api:$PATH" GH_ORIGIN="$T/fix-origin.git" python3 "$HOLDS" fix-lines --repo o/r "$start" "$head")
+[[ "$fooled" == 1 && "$n" == 60 ]] && ok || no "the checkout's git saw $fooled changed files; fix-lines: '$n'"
+
+CASE="fix-lines fails, printing no count, when GitHub cannot serve the commits"
+n=$(cd "$R" && PATH="$T/api:$PATH" GH_ORIGIN="$T/fix-origin.git" COMMITS_FAIL=1 python3 "$HOLDS" fix-lines --repo o/r "$start" "$head" 2>/dev/null); rc=$?
+[[ $rc != 0 && -z "$n" ]] && ok || no "exit $rc, printed '$n'"
 
 CASE="agent-review runs a second review when the fixes pass the limit, and no longer holds the first review's fixes"
 wiring=$(cat "$REVIEW" "$TPL/review-fixes.sh" "$TPL/review-hold.sh")
 grep -q '(( fixed > REVIEW_FIX_LINES )) || exit 0' <<<"$wiring" \
   && grep -q "if: always() && steps.fixes.outputs.second == 'true'" <<<"$wiring" \
-  && grep -q 'fix-lines "$REVIEW_START" FETCH_HEAD' <<<"$wiring" \
+  && grep -q 'fix-lines --repo "$REPO" "$REVIEW_START" "$head"' <<<"$wiring" \
   && ! grep -q "echo \"the review's own fixes changed" <<<"$wiring" \
   && grep -q 'gh pr merge "$PR" --repo "$REPO" --disable-auto' <<<"$wiring" \
   && grep -q 'SECOND_OUTCOME: ${{ steps.second.outcome }}' <<<"$wiring" \
@@ -557,6 +570,7 @@ case "$*" in
   "pr view"*"--json files"*|"api --paginate repos/"*"/files"*) cat "$GH_DIR/files" ;;
   "pr diff"*) [[ -z "${DIFF_FAILS:-}" ]] || { echo "gh: diff too large (HTTP 406)" >&2; exit 1; }; cat "$GH_DIR/diff" ;;
   "api -H Accept: application/vnd.github.raw repos/"*"/contents/"*) source "$API" ;;
+  "api repos/"*"/git/ref/heads/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*) source "$COMMITS_API" ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
 GH
@@ -584,7 +598,7 @@ cp "$FIX/code-change.diff" "$T/gh/diff"; cp "$HOLDS" "$T/rt/holds.py"
 run_hold() {
   printf '%s\n' "$1" > "$T/gh/files"; shift; : > "$T/tf.log"; cp "$TPL/review-hold.sh" "$T/rt/"
   rm -rf "$T/rt/hold"; mkdir "$T/rt/hold"
-  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" API="$T/api/contents" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
+  (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME PATH="$S:$PATH" API="$T/api/contents" COMMITS_API="$RUNNER_DIR/test/gh-commits-api.sh" GH_ORIGIN="$HO" GH_DIR="$T/gh" TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" \
     RUNNER_TEMP="$T/rt" HOLD_DIR="$T/rt/hold" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true REVIEW_FIX_LINES=40 \
     HOLD_PATHS='^\.github/workflows/' TF_ROOTS="infra/envs/dev infra/envs/prod" "$@" bash "$T/rt/review-hold.sh") 2>"$T/hold.err"
 }
@@ -672,23 +686,30 @@ CASE="review-hold.sh holds large fixes from a first review that no second review
 out=$(run_hold fix.ts REVIEW_START="$hold_base")
 [[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
 
-CASE="review-hold.sh holds the review's fixes when a reviewer broke the checkout's origin, so git cannot fetch them"
-git -C "$H" remote set-url origin "$T/nowhere.git"
+CASE="review-hold.sh counts the review's fixes from GitHub when a reviewer pointed the checkout's origin at a rewritten repository"
+git clone -q --bare "$HO" "$T/rewritten.git"
+(cd "$H" && git checkout -q -b tiny "$hold_base" && printf 'x\n' > tiny.ts && git add . && git commit -qm tiny \
+  && git push -q -f "$T/rewritten.git" HEAD:feat && git checkout -q - && git branch -qD tiny)
+git -C "$H" remote set-url origin "$T/rewritten.git"
 out=$(run_hold fix.ts REVIEW_START="$hold_base")
 git -C "$H" remote set-url origin "$HO"
-[[ "$out" == "the review's own fixes could not be counted (fetching feat failed), so nothing checked their size" ]] && ok || no "$out"
+[[ "$out" == "the first review's own fixes changed 60 lines of code (over 40), and no second review ran" ]] && ok || no "$out"
+
+CASE="review-hold.sh holds, saying so, when GitHub cannot serve the commits of the review's fixes"
+out=$(run_hold fix.ts REVIEW_START="$hold_base" COMMITS_FAIL=1)
+[[ "$out" == "the review's own fixes could not be counted (GitHub could not serve feat's commits), so nothing checked their size" ]] && ok || no "$out"
 
 CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
 out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
 [[ "$out" == "main's auto-merge rule could not be read, so it is not known whether it may merge" \
   && "$(cat "$T/rt/hold/rule.txt")" == "unknown: main's .github/agent-runner/automerge-rule.sh could not be read" ]] && ok || no "printed: '$out'; rule: $(cat "$T/rt/hold/rule.txt")"
 
-CASE="review-hold.sh holds, saying so, when the branch with the review's fixes cannot be fetched (it counts nothing then)"
+CASE="review-hold.sh holds, saying so, when GitHub has no branch with the review's fixes (it counts nothing then)"
 a=$(run_hold fix.ts REVIEW_START="$hold_base" HEAD_REF=gone)
 echo clean > "$T/rt/second-review-clean"
 b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success HEAD_REF=gone)
 rm -f "$T/rt/second-review-clean"
-want="the review's own fixes could not be counted (fetching gone failed), so nothing checked their size"
+want="the review's own fixes could not be counted (GitHub could not serve gone's commits), so nothing checked their size"
 [[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'; stderr: $(cat "$T/hold.err")"
 
 CASE="review-hold.sh does not hold 60 lines of first-review fixes once a second review found them clean"
