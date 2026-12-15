@@ -60,7 +60,6 @@ if grep -q "gh label create promotion-hold --repo o/app" <<<"$out" && grep -q "g
   ok "promotion's labels: missing ones are drift with --promote, and not wanted without it"
 else fail "promotion's labels" "$out"; fi
 
-# needs-session (the Kit's issue #139): a pull request whose only owner steps are .claude/ edits waits on it.
 jq '.labels |= map(select(.name != "needs-session"))' "$F/in-step.json" > "$T/session.json"
 out=$(check --have "$T/session.json")
 if grep -q -- "- label needs-session is missing" <<<"$out" && grep -q "gh label create needs-session --repo o/app" <<<"$out"; then

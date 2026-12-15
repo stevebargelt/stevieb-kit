@@ -738,8 +738,6 @@ def diff_of(lines, path):
 
 
 def applied(patch, path, new, base):
-    """The file's text on <base> ("" for a new file) and after the patch, or None when the
-    patch does not apply there to a regular, non-executable file."""
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
         subprocess.run(["git", "read-tree", base], env=env, check=True, capture_output=True)
@@ -755,13 +753,11 @@ def applied(patch, path, new, base):
 
 SKILL_KEYS = {"name", "description", "allowed-tools", "hooks", "model", "license", "metadata", "argument-hint",
               "disable-model-invocation", "user-invocable", "when_to_use", "version"}
-COMMAND = re.compile(r"!`")
+COMMAND = re.compile(r"!`|^\s*(`{3,}|~{3,})\s*!")
 
 
 def frontmatter(text):
-    """A SKILL.md's frontmatter as a mapping ({} for none); ValueError when it cannot be read,
-    holds a duplicate key, or a key SKILL_KEYS does not know."""
-    import yaml  # PyYAML, on every GitHub-hosted runner
+    import yaml
 
     class Strict(yaml.SafeLoader):
         pass
@@ -773,10 +769,10 @@ def frontmatter(text):
         return loader.construct_mapping(node, deep=deep)
 
     Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
-    lines = text.split("\n")
+    lines = text.removeprefix("﻿").split("\n")
     if not lines or lines[0].rstrip() != "---":
         return {}
-    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in ("---", "...")), None)
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() == "---"), None)
     if end is None:
         raise ValueError("no end")
     try:
@@ -808,16 +804,12 @@ def hooks_of(v):
 
 
 def skill_gains_power(path, before, after):
-    """Why a skill file's change from <before> ("" for none) to <after> takes effect on the
-    machine that loads it without asking, or None. Gaining power: emptying the file, adding or
-    changing a !`command` line, or, in a SKILL.md, frontmatter that cannot be read or adds to
-    allowed-tools or hooks."""
     if not after.strip():
         return "it empties the file"
     old = [l for l in before.split("\n") if COMMAND.search(l)]
     if any(COMMAND.search(l) and l not in old for l in after.split("\n")):
         return "it adds a !`command` line"
-    if os.path.basename(path) != "SKILL.md":
+    if os.path.basename(path).lower() != "skill.md":
         return None
     try:
         new = frontmatter(after)

@@ -11,10 +11,8 @@ export const HOLDS_DAYS = 14;
 /** The first line of agent-review's hold comment. */
 export const HOLD_HEADING = "## 🙋 Needs a person or session agent with the owner's say-so before merging";
 
-/** Every wording of that first line: "the owner" at first, then who the hold waits for. */
 const HOLD_HEADING_LINE = /^## 🙋 Needs (the owner|a person or session agent with the owner's say-so|a session agent) before merging\s*$/;
 
-/** Whether a comment is agent-review's hold comment, in any of its wordings. */
 export const isHoldComment = (body: string): boolean => HOLD_HEADING_LINE.test(body.split('\n', 1)[0]);
 
 export interface HoldPull {

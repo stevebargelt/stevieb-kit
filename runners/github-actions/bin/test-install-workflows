@@ -650,10 +650,9 @@ awk '/^ *5\. When the review is clean/ {on=1} on && /^ *$/ {exit} on' "$HOME_REP
 grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
   && ! grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
 
-# enforce <skill-skipped reason or ""> <view json> [changed file] [owner section]: runs the "Enforce
-# the holds" step on a pull request whose owner section (default: it merges itself) is given, after a
-# first review that finished and wrote its clean file, with fresh logs. AUTOMERGE=true; nothing else
-# held unless the changed file (default src/app.ts) holds it. NOT_CLEAN=1: the review wrote no clean file.
+# enforce <skill-skipped reason or ""> <view json> [changed file] [owner section]: runs the "Enforce the holds"
+# step after a first review that finished and wrote its clean file, with fresh logs. AUTOMERGE=true; nothing
+# else held unless the changed file (default src/app.ts) holds it. NOT_CLEAN=1: the review wrote no clean file.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped" "$T/body.md" "$T/hold.md" "$T/hold-label"
   [[ -z "$1" ]] || echo "$1" > "$T/skill-skipped"
@@ -691,9 +690,8 @@ grep -q -- '--add-label needs-owner' "$T/gh.log" \
   && ! grep -qi 'held for the owner\|needs the owner' "$T/body.md" "$T/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/body.md" "$T/hold.md" "$T/step.log" 2>/dev/null | tail -20)"
 
-# A checkout whose origin/main has the .claude/skills/ file the session step's diff applies to.
-SR="$T/session-repo"; git init -q "$SR" && mkdir -p "$SR/.claude/skills/x" && printf 'a\nb\n' > "$SR/.claude/skills/x/SKILL.md" \
-  && git -C "$SR" add -A && git -C "$SR" commit -qm base && git -C "$SR" update-ref refs/remotes/origin/main HEAD
+SR="$T/session-repo"; git init -q -b main "$SR" && mkdir -p "$SR/.claude/skills/x" && printf 'a\nb\n' > "$SR/.claude/skills/x/SKILL.md" \
+  && git -C "$SR" add -A && git -C "$SR" commit -qm base && git -C "$SR" remote add origin "$SR"
 session_step=$'1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n```'
 
 CASE="agent-review's Enforce step labels .claude/skills/ owner steps needs-session, and says a session agent applies them"

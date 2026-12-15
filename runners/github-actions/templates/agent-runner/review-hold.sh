@@ -34,8 +34,9 @@ body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
 # holds.py owner-steps reads it, writes it whole for the hold comment, and says what it asks.
 printf '%s\n' "$body" > "$RUNNER_TEMP/body-read.md"
-git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" 2>/dev/null || true
-owner=$(python3 "$here/holds.py" owner-steps --body "$RUNNER_TEMP/body-read.md" --base "refs/remotes/origin/$BASE" \
+owner_base="refs/remotes/origin/$BASE"
+git fetch -q origin "+refs/heads/$BASE:$owner_base" 2>/dev/null || owner_base="refs/unfetched/$BASE"
+owner=$(python3 "$here/holds.py" owner-steps --body "$RUNNER_TEMP/body-read.md" --base "$owner_base" \
   --out "$RUNNER_TEMP/owner-steps.md") || { : > "$RUNNER_TEMP/owner-steps.md"; owner="unread"; }
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.

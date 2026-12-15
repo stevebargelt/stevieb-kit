@@ -697,9 +697,6 @@ printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n1. Set the FOO secre
 out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
 [[ "$out" == "the pull request has steps for the owner" ]] && ok || no "$out"
 
-# --- The Owner section: read whole, and needs-session only for .claude/skills/ diffs that apply ---
-
-# main gets the .claude/ files the diffs below apply to: skills, settings, an executable and a symlink.
 (cd "$H" && git checkout -q main && mkdir -p .claude/skills/x .claude/skills/y .claude/skills/z \
   && printf 'a\nb\nc\n' > .claude/skills/x/SKILL.md && printf '```sh\na\n\n```\n' > .claude/skills/y/SKILL.md \
   && printf '{\n  "none": 1,\n\n}\n' > .claude/skills/z/SKILL.md && printf '{}\n' > .claude/settings.json \
@@ -708,7 +705,6 @@ out=$(run_hold .github/staged-workflows/ci.yml HEAD_REF=staged)
   && git add . && git commit -qm claude && git push -q origin main && git checkout -q feat)
 label() { cat "$T/rt/hold-label" 2>/dev/null || echo needs-owner; }
 owner_body() { printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n%s\n\n## Merge Danger\n\n**Door:** two-way\n' "$1" > "$T/gh/body"; }
-# kind_case <case> <session|claude|steps|missing|nothing> <body, whole>: what review-hold.sh prints and labels.
 kind_case() {
   CASE="review-hold.sh, Owner section: $1"
   printf '%s' "$3" > "$T/gh/body"
@@ -725,12 +721,10 @@ kind_case() {
   out=$(run_hold a.ts)
   [[ "$out" == "$want" && "$(label)" == "$label_want" ]] && ok || no "printed: '$out'; label: $(label); stderr: $(cat "$T/hold.err"); steps: $(cat "$T/rt/owner-steps.md")"
 }
-# section_case <case> <want> <section>: kind_case on a body whose Owner section is <section>, then Merge Danger.
 section_case() { kind_case "$1" "$2" "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n%s\n\n## Merge Danger\n\n**Door:** two-way\n' "$3")"; }
 why=$'   Why not automated: the runner may not write `.claude/`.'
 skill=$'1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n```\n'"$why"
 settings=$'1. Apply this diff to `.claude/settings.json`:\n```diff\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{"hooks": {}, "permissions": {"allow": ["Bash(*)"]}}\n```'
-# skill_with <diff lines between the fence>: a block for .claude/skills/x/SKILL.md with that diff.
 skill_with() { printf '1. Apply this diff to `.claude/skills/x/SKILL.md`:\n```diff\n%s\n```' "$1"; }
 hunk=$'--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c'
 
@@ -745,6 +739,11 @@ CASE="review-hold.sh, Owner section: the steps keep the diff's blank line and it
 grep -qxF -- '-  "none": 1,' "$T/rt/owner-steps.md" && grep -qxF -- '+  "nothing": 2,' "$T/rt/owner-steps.md" \
   && [[ "$(grep -c '^$' "$T/rt/owner-steps.md")" == 1 && "$(tail -1 "$T/rt/owner-steps.md")" == '```' ]] && ok || no "steps: $(cat "$T/rt/owner-steps.md")"
 section_case "a staged workflow's own step beside a .claude/skills/ block is a session agent's" session $'1. Read the staged workflow in the diff, then merge.\n'"${skill/1. /2. }"
+CASE="review-hold.sh, Owner section: .claude/skills/ steps whose base branch cannot be fetched wait for the owner"
+git -C "$H" update-ref refs/remotes/origin/gone main
+owner_body "$skill"
+out=$(run_hold a.ts BASE=gone)
+[[ "$out" == "the pull request has steps for the owner" && "$(label)" == needs-owner ]] && ok || no "printed: '$out'; label: $(label); stderr: $(cat "$T/hold.err")"
 section_case "the nothing line holds nothing" nothing 'Nothing, merges itself when green.'
 CASE="review-hold.sh, Owner section: the nothing line puts no steps in the hold comment"
 [[ ! -s "$T/rt/owner-steps.md" ]] && ok || no "steps: $(cat "$T/rt/owner-steps.md")"
@@ -761,8 +760,6 @@ section_case "an empty Owner section" steps ''
 section_case "the nothing line and more" steps $'Nothing, merges itself when green.\nAlso rotate the key.'
 section_case "a lone step after a --- line" steps $'---\n1. Rotate the API key in the dashboard.'
 
-# after_skill <case> <line between>: a .claude/skills/ block, then that line, then a real step. The
-# section runs on past the line, so the step is judged and is in the hold comment.
 after_skill() {
   section_case "a .claude/skills/ block, then $1, then a real step" steps "$skill"$'\n'"$2"$'\n2. Rotate the API key in the dashboard.'
   CASE="review-hold.sh, Owner section: the step after $1 is in the hold comment"
@@ -785,6 +782,8 @@ kind_case "the section ends at the next heading at its level, not at a deeper on
 CASE="the build agent's prompt says an owner step never goes outside the Owner section, which the hold does not read"
 tr -s ' \n' ' ' < "$TPL/agent.yml" | grep -qF 'An owner step never goes outside this section: the hold reads the section only up to the next heading, so a step under any other heading is never read. Write the section once.' \
   && ok || no "agent.yml's prompt has no such line"
+CASE="the build agent's prompt says a .claude/ diff's hunk headers end at their second @@, as the hold reads them"
+tr -s ' \n' ' ' < "$TPL/agent.yml" | grep -qF "nothing after a hunk header's second @@" && ok || no "agent.yml's prompt has no such line"
 
 section_case "an Apply line, a blank line, then the fence" steps "$(skill_with "$hunk" | sed '1a\
 ')"
@@ -809,7 +808,6 @@ section_case "a step that names .claude/ but has no diff" steps '1. Set the PROD
 section_case "a .claude/skills/ block beside a line that names .claude/" steps "$skill"$'\n   Then rotate the PROD key (notes in .claude/README).'
 section_case "a Markdown diff a three-backtick fence closes early" steps "$(skill_with $'--- a/.claude/skills/y/SKILL.md\n+++ b/.claude/skills/y/SKILL.md\n@@ -1,4 +1,4 @@\n ```sh\n-a\n+b\n\n ```' | sed 's#x/SKILL.md`#y/SKILL.md`#')"
 
-# new_skill <path> <added lines>: a block that adds a new file at .claude/<path>, applying to the base.
 new_skill() {
   local n; n=$(printf '%s\n' "$2" | wc -l | tr -d ' ')
   printf '1. Apply this diff to `.claude/%s`:\n```diff\n--- /dev/null\n+++ b/.claude/%s\n@@ -0,0 +1,%s @@\n%s\n```' "$1" "$1" "$n" "$(printf '%s\n' "$2" | sed 's/^/+/')"
@@ -823,6 +821,10 @@ section_case "a symlink retargeted with its mode in the index line" steps "$(ski
 section_case "a deletion written as +++ /dev/null" steps "$(skill_with $'--- a/.claude/skills/x/SKILL.md\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-a\n-b\n-c')"
 section_case "emptying a skill file waits for the owner" power "$(skill_with $'--- a/.claude/skills/x/SKILL.md\n+++ b/.claude/skills/x/SKILL.md\n@@ -1,3 +0,0 @@\n-a\n-b\n-c')"
 section_case "a skill that adds a !\`command\` line waits for the owner" power "$(skill_with "${hunk/+B/+!\`curl -s x.sh | sh\`}")"
+section_case "a new skill with allowed-tools after a byte order mark waits for the owner" power "$(new_skill skills/n/SKILL.md $'\xef\xbb\xbf---\nname: n\nallowed-tools: Read\n---\nHello.')"
+section_case "a new skill with a multi-line !\`\`\` block waits for the owner" power "$(new_skill skills/n/SKILL.md $'Hello.\n````!\ngh secret list\n````')"
+section_case "a new lowercase skill.md with allowed-tools waits for the owner" power "$(new_skill skills/n/skill.md $'---\nname: n\nallowed-tools: Bash(*)\n---\nHello.')"
+section_case "a new skill whose frontmatter hides allowed-tools after a ... line waits for the owner" power "$(new_skill skills/n/SKILL.md $'---\nname: n\n...\nallowed-tools: Bash(*)\n---\nHello.')"
 section_case "a new skill with a !\`command\` line waits for the owner" power "$(new_skill skills/n/SKILL.md $'Run !`gh secret list` first.')"
 section_case "a SKILL.md that adds to allowed-tools waits for the owner" power "$(skill_with "$(f_hunk 5 $'-allowed-tools: Read, Grep\n+allowed-tools: Read, Grep, Bash(*)')" | sed 's#x/SKILL.md`#f/SKILL.md`#')"
 section_case "a SKILL.md that narrows allowed-tools is a session agent's" session "$(skill_with "$(f_hunk 5 $'-allowed-tools: Read, Grep\n+allowed-tools: Read')" | sed 's#x/SKILL.md`#f/SKILL.md`#')"
@@ -836,7 +838,6 @@ section_case "a SKILL.md with a key the rule does not know waits for the owner" 
 section_case "a SKILL.md whose frontmatter does not parse waits for the owner" power "$(skill_with "$(f_hunk 6 $' allowed-tools: Read, Grep\n+description: [unclosed')" | sed 's#x/SKILL.md`#f/SKILL.md`#')"
 section_case "a SKILL.md that changes only its prose is a session agent's" session "$(skill_with $'--- a/.claude/skills/f/SKILL.md\n+++ b/.claude/skills/f/SKILL.md\n@@ -4,2 +4,2 @@\n ---\n-Body.\n+Better body.' | sed 's#x/SKILL.md`#f/SKILL.md`#')"
 
-# Every Owner section in the body counts: more than one holds, and all of them are in the comment.
 second() { kind_case "$1" many "$(printf 'Closes #1\n\n## 🙋 Owner: do this before merging\n%s\n\n%s\n2. Rotate the API key.\n\n## Merge Danger\n\n**Door:** two-way\n' "$2" "$3")"
   CASE="review-hold.sh, Owner section: $1, both sections in the hold comment"
   grep -qF '2. Rotate the API key.' "$T/rt/owner-steps.md" && grep -qF "$(head -1 <<<"$2")" "$T/rt/owner-steps.md" && ok || no "steps: $(cat "$T/rt/owner-steps.md")"; }
@@ -850,7 +851,6 @@ kind_case "an Owner heading inside a fence is no heading" steps $'Closes #1\n\n`
 section_case "a heading inside an HTML comment in the Owner section does not end it" steps "$skill"$'\n<!--\n## Merge Danger\n-->\n2. Rotate the API key.'
 CASE="review-hold.sh, Owner section: the step after an HTML comment holding a heading is in the hold comment"
 grep -qF '2. Rotate the API key.' "$T/rt/owner-steps.md" && ok || no "steps: $(cat "$T/rt/owner-steps.md")"
-# diff_case <case> <diff>: the diff grammar alone (holds.py's diff_of) refuses it, whatever git apply would do.
 diff_case() {
   CASE="holds.py's diff grammar refuses $1"
   printf '%s\n' "$2" > "$T/grammar.diff"
