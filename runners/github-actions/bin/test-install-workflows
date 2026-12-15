@@ -575,6 +575,22 @@ CASE="the skill check skips an unreadable transcript"
 CASE="the skill check skips a call to the skill that failed"
 [[ "$(call failed-call.json)" == "no call to it in its transcript" ]] && ok || no "printed '$(call failed-call.json)'"
 
+CASE="the skill check skips a call to Claude Code's built-in code-review or another plugin's"
+for name in code-review other-plugin:code-review mattpocock-skills:code-review-extra; do
+  jq --arg n "$name" '(.[] | select(.type == "assistant") | .message.content[] | select(.name? == "Skill") | .input.skill) |= $n' \
+    "$TRANSCRIPTS/used.json" > "$T/other-skill.json"
+  [[ "$(bash "$T/review-skill-call.sh" "$T/other-skill.json")" == "no call to it in its transcript" ]] || break
+  name=
+done
+[[ -z "$name" ]] && ok || no "counted '$name'"
+
+CASE="the second check skips a transcript written before the second reviewer started, and reads one written after"
+cp "$TRANSCRIPTS/used.json" "$T/first-transcript.json"; TZ=UTC touch -t 202612101020.00 "$T/first-transcript.json"
+stale=$(bash "$T/review-skill-call.sh" "$T/first-transcript.json" 2026-12-10T10:30:00Z)
+same=$(TZ=UTC touch -t 202612101030.00 "$T/first-transcript.json" && bash "$T/review-skill-call.sh" "$T/first-transcript.json" 2026-12-10T10:30:00Z)
+fresh=$(TZ=UTC touch -t 202612101045.00 "$T/first-transcript.json" && bash "$T/review-skill-call.sh" "$T/first-transcript.json" 2026-12-10T10:30:00Z)
+[[ "$stale" == "no transcript of its own" && "$same" == "no transcript of its own" && "$fresh" == used ]] && ok || no "printed '$stale', '$same', '$fresh'"
+
 # skill [VAR=value...]: runs the check as the review run's "Check the result" step does, with the
 # run started at 2026-12-10T10:00:00Z and the first reviewer's transcript answer FIRST_SKILL=used
 # unless a VAR=value overrides them. Sets $reason; the log, comments and summary are fresh.
@@ -656,9 +672,13 @@ grep -qF 'EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}' <<<"$s" &&
 CASE="agent-review reads the second reviewer's own transcript, with the scripts read after it"
 s=$(step_of skill-second)
 grep -qF 'EXECUTION_FILE: ${{ steps.second.outputs.execution_file }}' <<<"$s" && grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' <<<"$s" \
-  && grep -qF "steps.second.outcome != 'skipped'" <<<"$s" && grep -qF 'review-skill-call.sh" "$EXECUTION_FILE")' <<<"$s" \
+  && grep -qF "steps.second.outcome != 'skipped'" <<<"$s" && grep -qF 'review-skill-call.sh" "$EXECUTION_FILE" "${SECOND_SINCE:?}")' <<<"$s" \
   && (( $(line_of '- id: scripts-after$') < $(line_of '- id: skill-second$') && $(line_of '- id: skill-second$') < $(line_of 'name: Check the result$') )) \
   && ok || no "$s"
+
+CASE="agent-review's two prompts name the plugin's code-review skill, the one the check counts"
+[[ $(grep -c 'with the `mattpocock-skills:code-review` skill (not Claude Code'"'"'s built-in `code-review`)' "$REVIEW_YML") == 2 ]] \
+  && ! grep -qE 'with the code-review skill' "$REVIEW_YML" && ok || no "$(grep -n 'code-review skill' "$REVIEW_YML")"
 
 CASE="agent-review hands both answers to \"Check the result\" and, through the job's outputs, to the merge job"
 grep -qxF '      skill-first: ${{ steps.skill-first.outputs.skill }}' "$REVIEW_YML" && grep -qxF '      skill-second: ${{ steps.skill-second.outputs.skill }}' "$REVIEW_YML" \

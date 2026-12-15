@@ -623,7 +623,7 @@ jobs:
             written by another agent for issue #${{ steps.hold.outputs.issue }}. You did not write it: review it
             as a stranger would. Anything still unfinished at minute 50 goes in the body's "🙋 Owner" section.
 
-            1. Review it with the code-review skill: the diff against `origin/${{ github.event.pull_request.base.ref }}`,
+            1. Review it with the `mattpocock-skills:code-review` skill (not Claude Code's built-in `code-review`): the diff against `origin/${{ github.event.pull_request.base.ref }}`,
                with the issue as the spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and every rule in
                the coding standards applied to the diff. Read the standards from `${{ runner.temp }}/rules/`
                (coding-standards.md, and CODING_STANDARDS.md when the repository has one): the base branch's copies.
@@ -877,10 +877,8 @@ jobs:
           done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
-      # Did the first reviewer call the code-review skill? Its transcript says, not its review's
-      # headings. Read before the second reviewer starts, which writes its own execution file.
       - id: skill-first
-        name: Read the review's transcript for the code-review skill call
+        name: Read the review's transcript for the code-review skill call, before the second reviewer overwrites it
         if: always() && steps.scripts-first.outcome == 'success'
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
@@ -920,7 +918,7 @@ jobs:
             ${{ steps.fixes.outputs.fixed }} lines of code: more than ${{ env.REVIEW_FIX_LINES }}, so nothing merges until you
             have reviewed them. You did not write them: review them as a stranger would.
 
-            1. Review the fixes, `git diff ${{ env.REVIEW_START }}..HEAD`, with the code-review skill, the issue as the
+            1. Review the fixes, `git diff ${{ env.REVIEW_START }}..HEAD`, with the `mattpocock-skills:code-review` skill (not Claude Code's built-in `code-review`), the issue as the
                spec (`gh issue view ${{ steps.hold.outputs.issue }}`), and the coding standards in `${{ steps.scripts-first.outputs.dir }}/rules/`
                (the base branch's copies; never this branch's). The instruction files in this checkout (AGENTS.md, CLAUDE.md,
                CLAUDE.local.md, `.claude/`, `.mcp.json` and what they import) are the base branch's copies of the ones the
@@ -1056,14 +1054,13 @@ jobs:
           done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
-      # The same for the second reviewer, on its own transcript.
       - id: skill-second
-        name: Read the second review's transcript for the code-review skill call
+        name: Read the second review's own transcript, written after it started, for the code-review skill call
         if: always() && steps.second.outcome != 'skipped' && steps.scripts-after.outcome == 'success'
         env:
           EXECUTION_FILE: ${{ steps.second.outputs.execution_file }}
           REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}
-        run: echo "skill=$(bash "${REVIEW_SCRIPTS:?}/review-skill-call.sh" "$EXECUTION_FILE")" >> "$GITHUB_OUTPUT"
+        run: echo "skill=$(bash "${REVIEW_SCRIPTS:?}/review-skill-call.sh" "$EXECUTION_FILE" "${SECOND_SINCE:?}")" >> "$GITHUB_OUTPUT"
 
       # When a reviewer changed the job's environment, or the scripts could not be read again,
       # nothing below may let the pull request through: auto-merge goes off, the owner decides, and
