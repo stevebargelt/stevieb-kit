@@ -157,7 +157,7 @@ CASE="the upkeep adds pstack next to mattpocock-skills, by model alias, and runs
 wrong=$(ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); c = y["jobs"]["upkeep"]["steps"].find { |s| s["id"] == "claude" }["with"]
   puts "marketplaces: #{c["plugin_marketplaces"]}" unless c["plugin_marketplaces"].split == %w[https://github.com/anthropics/claude-plugins-official.git https://github.com/cursor/plugins.git]
   puts "plugins: #{c["plugins"]}" unless c["plugins"].split == %w[mattpocock-skills@claude-plugins-official pstack@cursor-plugins]
-  puts "model: #{c["claude_args"]}" unless c["claude_args"] =~ /--model opus\b/
+  puts "model: #{c["claude_args"]}" unless c["claude_args"] =~ /--model \$\{\{ vars.AGENT_MODEL \|\| \x27opus\x27 \}\}/
   ["/pstack:maintain-verification-skill", ".github/staged-skills/", "ready-for-agent", "--draft",
    "VERIFY_TOKEN_COMMAND is not set", "`not run, no verify identity`"].each { |w| puts "prompt lacks #{w}" unless c["prompt"].include?(w) }' \
   "$T/workflow.yml" 2>&1)

@@ -98,7 +98,7 @@ jobs:
             pstack@cursor-plugins
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model opus
+            --model ${{ vars.AGENT_MODEL || 'opus' }}
             --permission-mode acceptEdits
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,WebSearch,Bash"
 @@APPEND@@          prompt: |

@@ -123,6 +123,8 @@ jobs:
         run: runners/github-actions/bin/test-repo-lockdown
       - name: Staged-workflow move test
         run: runners/github-actions/bin/test-install-workflows
+      - name: Harness driver test
+        run: runners/github-actions/bin/test-harness
       - name: Verify upkeep plan test
         run: runners/github-actions/bin/test-verify-upkeep
       - name: wait-checks test
