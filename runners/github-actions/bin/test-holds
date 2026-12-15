@@ -839,7 +839,7 @@ step_run() {
     on {sub(/^          /, ""); print}' "$REVIEW"
 }
 # The scripts as review-rules.sh puts them: side by side, each running its siblings and holds.py.
-cp "$TPL/review-no-merge.sh" "$TPL/review-enforce.sh" "$TPL/review-hold.sh" "$T/rt/"; cp "$TPL/review-skill.sh" "$T/review-skill.sh"; cp "$TPL/review-skill.sh" "$T/rt/"
+cp "$TPL/review-no-merge.sh" "$TPL/review-enforce.sh" "$TPL/review-hold.sh" "$T/rt/"; cp "$TPL/review-skill.sh" "$T/review-skill.sh"; cp "$TPL/review-skill.sh" "$TPL/review-skill-call.sh" "$T/rt/"
 cp "$TPL/review-merge.sh" "$T/merge.sh"
 # guard <command>: the hook's exit code for that Bash command (2 refuses it).
 guard() { jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$T/rt/review-no-merge.sh" 2>/dev/null; echo $?; }
@@ -950,7 +950,8 @@ chmod +x "$S2/gh" "$S2/curl"
 with_sections='[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot]"},"body":"### Standards\nNo findings.\n### Spec\nNo findings."}]'
 # replay <files> <reviews json> [VAR=value...] -- <agent commands...>: a review run on pull request 1.
 # Each agent command goes through the merge guard, and one it lets through runs (a merge merges). The
-# review step succeeded unless a VAR says CLAUDE_OUTCOME otherwise. Then "Check the
+# review step succeeded, and its transcript called the code-review skill (FIRST_SKILL=used), unless a
+# VAR says otherwise. Then "Check the
 # result"'s skill check, "Enforce the holds" and, when that hands it the head, "Merge when nothing holds".
 replay() {
   local files="$1" reviews="$2"; shift 2
@@ -964,7 +965,7 @@ replay() {
     TF_LOG="$T/tf.log" TF_PLAN="$FIX/plan-update.json" RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true \
     REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" REVIEW_SINCE=2026-12-14T15:00:00Z \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de ${vars[@]+"${vars[@]}"} bash -c '
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=req CLAUDE_OUTCOME=success FIRST_CLEAN="$first" REVIEWED_HEAD=feedc0de FIRST_SKILL=used SECOND_SKILL= SECOND_SINCE= ${vars[@]+"${vars[@]}"} bash -c '
       bash "$RUNNER_TEMP/../review-skill.sh" >/dev/null || exit 1
       bash "$RUNNER_TEMP/review-enforce.sh" || exit 1
       if grep -q "^merge=true$" "$GITHUB_OUTPUT"; then
@@ -988,8 +989,8 @@ replay a.ts "$with_sections" -- 'gh pr ready 1' 'echo clean > "$T/rt/first-revie
   && grep -q 'Merge: auto-merge on for #1 at feedc0de, by the workflow' "$T/summary" \
   && ok || no "state: $(cat "$M/state"); gh: $(cat "$M/log"); curl: $(cat "$M/curl.log" 2>/dev/null); $(cat "$T/replay.log")"
 
-CASE="a review without the code-review skill's sections cannot end in a merge"
-replay a.ts '[{"submitted_at":"2026-12-14T16:00:00Z","user":{"login":"claude[bot]"},"body":"LGTM"}]' -- 'gh pr ready 1' 'echo clean > "$T/rt/first-review-clean"'
+CASE="a review whose transcript shows no call to the code-review skill cannot end in a merge, whatever headings it wrote"
+replay a.ts "$with_sections" FIRST_SKILL="$(bash "$T/rt/review-skill-call.sh" "$RUNNER_DIR/test/review-skill/headings-only.json")" -- 'gh pr ready 1' 'echo clean > "$T/rt/first-review-clean"'
 [[ "$(cat "$M/state")" == OPEN ]] && ! grep -q '^merge=true$' "$T/out" && grep -q -- '--add-label needs-owner' "$M/log" \
   && ok || no "state: $(cat "$M/state"); out: $(cat "$T/out"); $(cat "$T/replay.log")"
 
@@ -1017,21 +1018,21 @@ grep -q 'echo clean > ${{ runner.temp }}/first-review-clean' "$REVIEW" \
   && grep -qF 'rm -f "$RUNNER_TEMP/first-review-clean"' "$TPL/review-start.sh" \
   && ok || no "the prompt or the hold step is missing the first review's clean file"
 
-# enforce_only <draft> <reviews readable: yes|no>: "Enforce the holds" alone, on an open pull request
-# with no hold and a clean first review; prints its summary line.
+# enforce_only <draft> <transcript called the skill: yes|no>: "Enforce the holds" alone, on an open
+# pull request with no hold and a clean first review; prints its summary line.
 enforce_only() {
   rm -rf "${M:?}"/*; echo OPEN > "$M/state"; echo "$1" > "$M/draft"; : > "$T/out"; : > "$T/summary"
-  [[ "$2" == no ]] || printf '%s\n' "$with_sections" > "$M/reviews.json"
+  printf '%s\n' "$with_sections" > "$M/reviews.json"; local skill=used; [[ "$2" == yes ]] || skill="no call to it in its transcript"
   (cd "$H" && env -u REVIEW_START -u SECOND_START -u SECOND_OUTCOME -u SECOND_CLEAN PATH="$S2:$S:$PATH" GH_DIR="$T/gh" HEAD_OID=feedc0de RUNNER_TEMP="$T/rt" PR=1 REPO=o/r BASE=main HEAD_REF=feat \
     AUTOMERGE=true REVIEW_FIX_LINES=40 HOLD_PATHS='^\.github/workflows/' TF_ROOTS="" GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/out" \
-    REVIEW_SINCE=2026-12-14T15:00:00Z CLAUDE_OUTCOME=success FIRST_CLEAN=clean bash "$T/rt/review-enforce.sh") >"$T/replay.log" 2>&1
+    REVIEW_SINCE=2026-12-14T15:00:00Z CLAUDE_OUTCOME=success FIRST_CLEAN=clean FIRST_SKILL="$skill" SECOND_SKILL= SECOND_SINCE= bash "$T/rt/review-enforce.sh") >"$T/replay.log" 2>&1
   grep -o 'Auto-merge after review: [a-z]*' "$T/summary"
 }
 
-CASE="a pull request the review left a draft is not merged, and nor is one whose reviews could not be read"
+CASE="a pull request the review left a draft is not merged, and nor is one whose transcript shows no skill call"
 a=$(enforce_only true yes); a_out=$(cat "$T/out"); b=$(enforce_only false no); b_out=$(cat "$T/out"); c=$(enforce_only false yes)
 [[ "$a" == "Auto-merge after review: allowed" && "$b" == "Auto-merge after review: the" && "$c" == "$a" && -z "$a_out" && -z "$b_out" \
-   && "$(cat "$T/out")" == $'merge=true\nhead=feedc0de' ]] && ok || no "draft: $a [$a_out]; reviews unreadable: $b [$b_out]; both fine: $c [$(cat "$T/out")]"
+   && "$(cat "$T/out")" == $'merge=true\nhead=feedc0de' ]] && ok || no "draft: $a [$a_out]; no skill call: $b [$b_out]; both fine: $c [$(cat "$T/out")]"
 
 CASE="a merge the agent got past the guard fails the run, naming it"
 echo MERGED > "$M/state"; echo claude > "$M/by"; : > "$T/out"

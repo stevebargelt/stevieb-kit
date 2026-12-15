@@ -552,83 +552,120 @@ CASE="agent-review does not hold a pull request that stages a skill"
 reason=$(cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
   PR=7 REPO=o/r AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES=".github/staged-skills/verify-app/SKILL.md" BODY="Closes #1" bash "$T/review-hold.sh" 2>>"$T/step.log")
 [[ -z "$reason" ]] && ok || no "reason: '$reason'"
-# --- The code-review skill check: a run whose reviews lack Standards and Spec is held ---
+# --- The code-review skill check: a run whose transcripts show no call to the skill is held ---
 
-# skill <reviews json> [VAR=value...]: runs the check as the review run's "Check the result" step
-# does, with the run started at 2026-12-10T10:00:00Z unless a VAR=value overrides it. Sets $reason;
-# the log, comments and summary are fresh.
+# call <transcript>: what review-skill-call.sh prints for a recorded transcript in test/review-skill/.
+TRANSCRIPTS="$HOME_REPO/test/review-skill"
+call() { bash "$T/review-skill-call.sh" "$TRANSCRIPTS/$1" 2>>"$T/step.log"; }
+
+CASE="the skill check passes a transcript with a call to the code-review skill"
+[[ "$(call used.json)" == used ]] && ok || no "printed '$(call used.json)'"
+
+CASE="the skill check skips a transcript whose review has both headings and no call to the skill"
+grep -qF '### Standards' "$TRANSCRIPTS/headings-only.json" && grep -qF '### Spec' "$TRANSCRIPTS/headings-only.json" \
+  && [[ "$(call headings-only.json)" == "no call to it in its transcript" ]] && ok || no "printed '$(call headings-only.json)'"
+
+CASE="the skill check skips a run with no transcript"
+[[ "$(call missing.json)" == "no transcript" && "$(bash "$T/review-skill-call.sh" "")" == "no transcript" ]] \
+  && ok || no "printed '$(call missing.json)'"
+
+CASE="the skill check skips an unreadable transcript"
+[[ "$(call unreadable.json)" == "an unreadable transcript" ]] && ok || no "printed '$(call unreadable.json)'"
+
+CASE="the skill check skips a call to the skill that failed"
+[[ "$(call failed-call.json)" == "no call to it in its transcript" ]] && ok || no "printed '$(call failed-call.json)'"
+
+# skill [VAR=value...]: runs the check as the review run's "Check the result" step does, with the
+# run started at 2026-12-10T10:00:00Z and the first reviewer's transcript answer FIRST_SKILL=used
+# unless a VAR=value overrides them. Sets $reason; the log, comments and summary are fresh.
 skill() {
-  local reviews=$1; shift
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -f "$T/skill-skipped"
   reason=$(cd "$T" && env PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" \
-    GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r REVIEW_SINCE=2026-12-10T10:00:00Z PULLS="$reviews" "$@" \
+    GITHUB_STEP_SUMMARY="$T/summary" PR=7 REPO=o/r REVIEW_SINCE=2026-12-10T10:00:00Z FIRST_SKILL=used SECOND_SKILL= SECOND_SINCE= "$@" \
     bash "$T/review-skill.sh" 2>>"$T/step.log")
 }
-bot='"user": {"login": "claude[bot]", "type": "Bot"}'
-both="### Standards\\n\\nNo findings.\\n\\n### Spec\\n\\n- The issue asks for a test; there is none."
-# held [why]: the check held the run for $why (default: no Standards/Spec sections), and said so.
+# held <why>: the check held the run for $why, and said so.
 held() {
-  local why=${1:-no Standards/Spec sections}
+  local why=$1
   [[ "$reason" == *"skipped the code-review skill ($why)"* && -s "$T/skill-skipped" ]] \
     && grep -q -- '--disable-auto' "$T/gh.log" && grep -q -- '--add-label needs-owner' "$T/gh.log" \
     && grep -qF "The review skipped the code-review skill ($why). Add \`agent-review\` to run it again." "$T/comments" \
-    && grep -q '^Code-review skill: skipped' "$T/summary"
+    && grep -qF "Code-review skill: skipped ($why)" "$T/summary"
 }
 
-CASE="agent-review counts a review with Standards and Spec sections: no hold, no comment"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
-[[ -z "$reason" && ! -e "$T/skill-skipped" && ! -s "$T/comments" ]] && ! grep -qE 'needs-owner|disable-auto' "$T/gh.log" \
-  && grep -q '^Code-review skill: used (1 of 1 ' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/summary")"
+CASE="agent-review counts a run whose transcript calls the skill: no hold, no comment"
+skill FIRST_SKILL="$(call used.json)"
+[[ -z "$reason" && ! -e "$T/skill-skipped" && -e "$T/skill-used" && ! -s "$T/comments" ]] && ! grep -qE 'needs-owner|disable-auto' "$T/gh.log" \
+  && grep -qxF "Code-review skill: used (the review's transcript calls it)" "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/summary")"
 
-CASE="agent-review holds a run whose review has no Standards/Spec sections, and comments"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"Looks good: one finding inline.\"}]"
-held && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/comments" "$T/summary")"
+CASE="agent-review holds a run whose review has both headings and no skill call, and comments"
+skill FIRST_SKILL="$(call headings-only.json)"
+held "the review had no call to it in its transcript" && [[ ! -e "$T/skill-used" ]] && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/comments" "$T/summary")"
 
-CASE="agent-review holds a run that posted no review at all"
-skill "[]"
-held && grep -q '(0 reviews this run posted' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+CASE="agent-review holds a run with no transcript"
+skill FIRST_SKILL="$(call missing.json)"
+held "the review had no transcript" && ok || no "reason: '$reason'; $(cat "$T/summary")"
 
-CASE="agent-review holds a run with only Standards, not Spec"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"### Standards\\n\\nNo findings.\"}]"
-held && ok || no "reason: '$reason'"
+CASE="agent-review holds a run with an unreadable transcript"
+skill FIRST_SKILL="$(call unreadable.json)"
+held "the review had an unreadable transcript" && ok || no "reason: '$reason'; $(cat "$T/summary")"
 
-CASE="agent-review does not count an earlier run's review with both sections"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T09:00:00Z\", \"body\": \"$both\"}, {$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"LGTM\"}]"
-held && ok || no "reason: '$reason'"
-
-CASE="agent-review does not count a person's review with both sections"
-skill "[{\"user\": {\"login\": \"someone\", \"type\": \"User\"}, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
-held && ok || no "reason: '$reason'"
-
-CASE="agent-review reads every page of reviews (gh api --paginate prints one array per page)"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:10:00Z\", \"body\": \"first pass\"}][{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
-[[ -z "$reason" ]] && grep -q '^Code-review skill: used (1 of 2 ' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/summary")"
-
-CASE="agent-review does not count another bot's review with both sections"
-skill "[{\"user\": {\"login\": \"other-reviewer[bot]\", \"type\": \"Bot\"}, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]"
-held && ok || no "reason: '$reason'"
-
-CASE="agent-review holds when the reviews cannot be read"
-skill "" API_FAILS=1
-held "its reviews could not be read" && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/comments" "$T/summary")"
+CASE="agent-review holds a run whose transcript was never read (the step did not run)"
+skill FIRST_SKILL=
+held "the review had no transcript read" && ok || no "reason: '$reason'; $(cat "$T/summary")"
 
 CASE="agent-review holds, saying so, when the review never started (no REVIEW_SINCE)"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}]" REVIEW_SINCE=
+skill REVIEW_SINCE=
 held "the review never started" && ok || no "reason: '$reason'; $(cat "$T/summary")"
 
 CASE="agent-review records a skipped skill on a pull request the reviewer already merged, and holds nothing"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"LGTM\"}]" STATE=MERGED
+skill FIRST_SKILL="$(call headings-only.json)" STATE=MERGED
 [[ -z "$reason" && ! -e "$T/skill-skipped" && ! -s "$T/comments" ]] && ! grep -qE 'needs-owner|disable-auto' "$T/gh.log" \
-  && grep -q '^Code-review skill: skipped (1 reviews this run posted, no Standards/Spec sections; the pull request is MERGED' "$T/summary" \
+  && grep -qxF 'Code-review skill: skipped (the review had no call to it in its transcript; the pull request is MERGED, so nothing held)' "$T/summary" \
   && ok || no "reason: '$reason'; $(cat "$T/gh.log" "$T/summary")"
 
-CASE="agent-review holds a run whose second review posted no Standards/Spec sections of its own"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}, {$bot, \"submitted_at\": \"2026-12-10T10:40:00Z\", \"body\": \"LGTM\"}]" SECOND_SINCE=2026-12-10T10:30:00Z
-held "the second review posted no Standards/Spec sections" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+CASE="agent-review holds a run whose second review's own transcript has no skill call"
+skill SECOND_SINCE=2026-12-10T10:30:00Z SECOND_SKILL="$(call headings-only.json)"
+held "the second review had no call to it in its transcript" && ok || no "reason: '$reason'; $(cat "$T/summary")"
 
-CASE="agent-review counts a run whose first and second reviews both have Standards and Spec"
-skill "[{$bot, \"submitted_at\": \"2026-12-10T10:20:00Z\", \"body\": \"$both\"}, {$bot, \"submitted_at\": \"2026-12-10T10:40:00Z\", \"body\": \"$both\"}]" SECOND_SINCE=2026-12-10T10:30:00Z
-[[ -z "$reason" && ! -e "$T/skill-skipped" ]] && grep -q '^Code-review skill: used (2 of 2 ' "$T/summary" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+CASE="agent-review holds a run whose second review's transcript was never read"
+skill SECOND_SINCE=2026-12-10T10:30:00Z
+held "the second review had no transcript read" && ok || no "reason: '$reason'; $(cat "$T/summary")"
+
+CASE="agent-review counts a run whose first and second transcripts both call the skill"
+skill SECOND_SINCE=2026-12-10T10:30:00Z SECOND_SKILL="$(call used.json)"
+[[ -z "$reason" && ! -e "$T/skill-skipped" ]] && grep -qxF "Code-review skill: used (the review's transcript calls it, and so does the second review's)" "$T/summary" \
+  && ok || no "reason: '$reason'; $(cat "$T/summary")"
+
+CASE="agent-review's skill check never reads the review's posted reviews"
+skill FIRST_SKILL="$(call headings-only.json)"
+! grep -q 'reviews' "$T/gh.log" && ! grep -v '^#' "$T/review-skill.sh" | grep -q 'Standards' && ok || no "$(cat "$T/gh.log")"
+
+# The workflow's steps around the check, read as text.
+REVIEW_YML="$HOME_REPO/templates/agent-runner/agent-review.yml"
+step_of() { awk -v id="$1" '$0 ~ "^      - id: "id"$" {on=1; print; next} on && /^      (- |# )/ {exit} on' "$REVIEW_YML"; }
+line_of() { grep -n -- "$1" "$REVIEW_YML" | head -1 | cut -d: -f1; }
+
+CASE="agent-review reads the first reviewer's transcript before the second reviewer starts, with the scripts read after it"
+s=$(step_of skill-first)
+grep -qF 'EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}' <<<"$s" && grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-first.outputs.dir }}' <<<"$s" \
+  && grep -qF 'echo "skill=$(bash "${REVIEW_SCRIPTS:?}/review-skill-call.sh" "$EXECUTION_FILE")" >> "$GITHUB_OUTPUT"' <<<"$s" \
+  && (( $(line_of '- id: scripts-first$') < $(line_of '- id: skill-first$') && $(line_of '- id: skill-first$') < $(line_of '- id: second$') )) \
+  && ok || no "$s"
+
+CASE="agent-review reads the second reviewer's own transcript, with the scripts read after it"
+s=$(step_of skill-second)
+grep -qF 'EXECUTION_FILE: ${{ steps.second.outputs.execution_file }}' <<<"$s" && grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts-after.outputs.dir }}' <<<"$s" \
+  && grep -qF "steps.second.outcome != 'skipped'" <<<"$s" && grep -qF 'review-skill-call.sh" "$EXECUTION_FILE")' <<<"$s" \
+  && (( $(line_of '- id: scripts-after$') < $(line_of '- id: skill-second$') && $(line_of '- id: skill-second$') < $(line_of 'name: Check the result$') )) \
+  && ok || no "$s"
+
+CASE="agent-review hands both answers to \"Check the result\" and, through the job's outputs, to the merge job"
+grep -qxF '      skill-first: ${{ steps.skill-first.outputs.skill }}' "$REVIEW_YML" && grep -qxF '      skill-second: ${{ steps.skill-second.outputs.skill }}' "$REVIEW_YML" \
+  && grep -qxF '      FIRST_SKILL: ${{ needs.review.outputs.skill-first }}' "$REVIEW_YML" && grep -qxF '      SECOND_SKILL: ${{ needs.review.outputs.skill-second }}' "$REVIEW_YML" \
+  && awk '/name: Check the result$/ {on=1} on && /^        run:/ {exit} on' "$REVIEW_YML" | grep -qF 'FIRST_SKILL: ${{ steps.skill-first.outputs.skill }}' \
+  && awk '/name: Check the result$/ {on=1} on && /^        run:/ {exit} on' "$REVIEW_YML" | grep -qF 'SECOND_SKILL: ${{ steps.skill-second.outputs.skill }}' \
+  && grep -qF 'review-skill-call.sh review-result.sh' "$T/review-rules.sh" && ok || no "the outputs or env are missing"
 
 # --- The wiring: the steps around the check ---
 
@@ -654,15 +691,14 @@ awk '/^ *5\. When the review is clean/ {on=1} on && /^ *$/ {exit} on' "$HOME_REP
 grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
   && ! grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
 
-# enforce <"no Standards/Spec sections" or ""> <view json> [changed file]: runs the "Enforce the holds"
+# enforce <FIRST_SKILL other than used, or ""> <view json> [changed file]: runs the "Enforce the holds"
 # step on a pull request whose body says it merges itself, after a clean first review (FIRST_CLEAN).
 # AUTOMERGE=true; nothing else held unless the changed file (default src/app.ts) holds it.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -rf "$T/skill-skipped" "$T"/hold.*
-  local reviews='[{"submitted_at": "2026-12-14T16:00:00Z", "user": {"login": "claude[bot]"}, "body": "### Standards\nNo findings.\n### Spec\nNo findings."}]'
-  [[ -z "$1" ]] || reviews='[{"submitted_at": "2026-12-14T16:00:00Z", "user": {"login": "claude[bot]"}, "body": "LGTM"}]'
+  local first=used; [[ -z "$1" ]] || first=$1
   (cd "$T" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GH_COMMENTS="$T/comments" RUNNER_TEMP="$T" CLAUDE_OUTCOME=success \
-    FIRST_CLEAN=clean REVIEW_SINCE=2026-12-14T15:00:00Z REVIEWS="$reviews" \
+    FIRST_CLEAN=clean REVIEW_SINCE=2026-12-14T15:00:00Z FIRST_SKILL="$first" \
     GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/enforce-out" PR=7 REPO=o/r BASE=main HEAD_REF=feat AUTOMERGE=true HOLD_PATHS="$HOLD_PATHS" FILES="${3:-src/app.ts}" \
     BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Summary' VIEW="$2" \
     bash "$T/review-enforce.sh" >/dev/null 2>>"$T/step.log")
@@ -671,9 +707,9 @@ enforce() {
 }
 
 CASE="agent-review's Enforce step, on a review that skipped the skill: auto-merge off, body says held, no second comment"
-enforce "no Standards/Spec sections" '{"autoMergeRequest": {}, "isDraft": false}'
+enforce "no call to it in its transcript" '{"autoMergeRequest": {}, "isDraft": false}'
 grep -q -- '--disable-auto' "$T/gh.log" && grep -q -- '--add-label needs-owner' "$T/gh.log" \
-  && grep -qF 'Held for the owner: the review skipped the code-review skill (no Standards/Spec sections).' "$held_dir/body.md" \
+  && grep -qF 'Held for the owner: the review skipped the code-review skill (the review had no call to it in its transcript).' "$held_dir/body.md" \
   && ! grep -q 'merges itself' "$held_dir/body.md" && ! grep -q 'pr comment' "$T/gh.log" \
   && grep -q '^Auto-merge after review: the review skipped the code-review skill' "$T/summary" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/step.log" 2>/dev/null | tail -20)"
@@ -684,9 +720,9 @@ enforce "" '{"autoMergeRequest": {}, "isDraft": false}'
   && ok || no "$(cat "$T/gh.log" "$T/summary")"
 
 CASE="agent-review's Enforce step, on a review that skipped the skill and another hold: both reasons, and the hold comment"
-enforce "no Standards/Spec sections" '{"autoMergeRequest": null, "isDraft": false}' "$WF/ci.yml"
-grep -q '^Auto-merge after review: the review skipped the code-review skill (no Standards/Spec sections); it changes ' "$T/summary" \
-  && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (no Standards/Spec sections); it changes $WF/ci.yml" "$held_dir/hold.md" \
+enforce "no call to it in its transcript" '{"autoMergeRequest": null, "isDraft": false}' "$WF/ci.yml"
+grep -q '^Auto-merge after review: the review skipped the code-review skill (the review had no call to it in its transcript); it changes ' "$T/summary" \
+  && grep -q 'pr comment' "$T/gh.log" && grep -qF "Why: the review skipped the code-review skill (the review had no call to it in its transcript); it changes $WF/ci.yml" "$held_dir/hold.md" \
   && ok || no "$(cat "$T/gh.log" "$T/summary" "$T/comments" "$T/step.log" 2>/dev/null | tail -20)"
 
 CASE="agent-review's Enforce step, when the code-review skill check itself fails: holds with the hold comment, and hands no head to the merge"

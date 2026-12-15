@@ -7,7 +7,7 @@
 #   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the merge job's step "Enforce the holds" (id enforce)
 #
 # Reads CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN, SECOND_CLEAN, REVIEW_START, REVIEW_SINCE,
-# SECOND_START, SECOND_SINCE, PR and REPO, and what review-hold.sh reads. Outputs
+# SECOND_START, SECOND_SINCE, FIRST_SKILL, SECOND_SKILL, PR and REPO, and what review-hold.sh reads. Outputs
 # (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
 # holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #
