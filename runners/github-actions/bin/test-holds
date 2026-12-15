@@ -311,6 +311,11 @@ pstart=$(git -C "$P" rev-parse HEAD)
 n=$(PATH="$T/api:$PATH" GH_ORIGIN="$P/.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)")
 [[ "$n" == 350 ]] && ok || no "fix-lines over pages: '$n'"
 
+CASE="fix-lines counts every commit of a compare GitHub pages (150 one-line fix commits, past the 100 one page holds)"
+(cd "$P" && for i in $(seq 1 150); do printf 'y\n' > "c$i.ts" && git add "c$i.ts" && git commit -qm "fix $i"; done)
+n=$(PATH="$T/api:$PATH" GH_ORIGIN="$P/.git" python3 "$HOLDS" fix-lines --repo o/r "$pstart" "$(git -C "$P" rev-parse HEAD)")
+[[ "$n" == 500 ]] && ok || no "fix-lines over compare pages: '$n'"
+
 CASE="fix-lines reads GitHub, not the checkout's git: a refs/replace object or a moved origin there changes nothing"
 git clone -q --bare "$R" "$T/fix-origin.git"; head=$(git -C "$R" rev-parse HEAD)
 (cd "$R" && git checkout -qb small "$start" && printf 'x\n' > tiny.ts && git add . && git commit -qm small && git checkout -q main \
@@ -718,12 +723,12 @@ git -C "$H" remote set-url origin "$HO"
 
 CASE="review-hold.sh holds, saying so, when GitHub cannot serve the commits of the review's fixes"
 out=$(run_hold fix.ts REVIEW_START="$hold_base" COMMITS_FAIL=1)
-[[ "$out" == "the review's own fixes could not be counted (GitHub could not serve feat's commits), so nothing checked their size" ]] && ok || no "$out"
+[[ "$out" == "the review's own fixes could not be counted from GitHub's copy of feat, so nothing checked their size" ]] && ok || no "$out"
 
 CASE="review-hold.sh holds the review's fixes, after the first review or the second, when GitHub cannot serve their start commit"
 a=$(run_hold fix.ts REVIEW_START=0000000000000000000000000000000000000000)
 b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START=0000000000000000000000000000000000000000 SECOND_OUTCOME=success SECOND_CLEAN=clean)
-want="the review's own fixes could not be counted (GitHub could not serve feat's commits), so nothing checked their size"
+want="the review's own fixes could not be counted from GitHub's copy of feat, so nothing checked their size"
 [[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'"
 
 CASE="review-hold.sh holds when GitHub cannot serve the base's auto-merge rule (a 500), never falling back to the old rule"
@@ -734,7 +739,7 @@ out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
 CASE="review-hold.sh holds, saying so, when GitHub has no branch with the review's fixes (it counts nothing then)"
 a=$(run_hold fix.ts REVIEW_START="$hold_base" HEAD_REF=gone)
 b=$(run_hold fix.ts REVIEW_START="$hold_base" SECOND_START="$(git -C "$H" rev-parse HEAD)" SECOND_OUTCOME=success SECOND_CLEAN=clean HEAD_REF=gone)
-want="the review's own fixes could not be counted (GitHub could not serve gone's commits), so nothing checked their size"
+want="the review's own fixes could not be counted from GitHub's copy of gone, so nothing checked their size"
 [[ "$a" == "$want" && "$b" == "$want" ]] && ok || no "first: '$a'; second: '$b'; stderr: $(cat "$T/hold.err")"
 
 CASE="review-hold.sh does not hold 60 lines of first-review fixes once a second review found them clean"

@@ -207,10 +207,7 @@ fi
 if [[ -n "${SECOND_START:-}" && "${SECOND_CLEAN:-}" != clean ]]; then
   echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
 fi
-# The review's fixes are counted on the branch as pushed, read from GitHub (its ref, then
-# holds.py fix-lines --repo). A read that fails is not a branch with no fixes: it holds, or a
-# large fix nobody reviewed would merge.
-not_counted="the review's own fixes could not be counted (GitHub could not serve $HEAD_REF's commits), so nothing checked their size"
+not_counted="the review's own fixes could not be counted from GitHub's copy of $HEAD_REF, so nothing checked their size"
 if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]]; then
   head=$(gh api "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$HEAD_REF" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha 2>/dev/null) \
     && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "$not_counted"; exit 0; }

@@ -15,7 +15,7 @@
 # changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
 # `workflow run` when $DISPATCH_FAILS is set. It answers the contents API (a file on a branch)
 # from the bare repository $GH_ORIGIN, read directly as GitHub would serve it: never through a
-# checkout's .git, which a stand-in reviewer rewrites (refs and commits: test/gh-commits-api.sh). It does not run `--jq`: each answer is the value the
+# checkout's .git, which a stand-in reviewer rewrites Bar refs and commits (test/gh-commits-api.sh, which runs the filter), it does not run `--jq`: each answer is the value the
 # real call's filter would print (the body, `true`/`false`, one file name per line); the one
 # call with no filter, `--json autoMergeRequest,isDraft`, gets the JSON itself.
 
