@@ -652,6 +652,7 @@ jobs:
         run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"
 @@VERIFY{@@
 
+@@EVIDENCE_SCRUB@@
       # What the verify skill captured in the real app on the final head, which the pull
       # request's Evidence names.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
