@@ -3,7 +3,7 @@
 
 A hold stays only where no machine can stand in for the owner. This script reads what the pull
 request does, not what its author says it does, and prints one line per reason the pull request
-must wait for the owner, or nothing when none applies:
+must wait for a person, or a session agent with the owner's say-so, or nothing when none applies:
 
   holds.py check --diff <unified diff> --plans <dir> --base <default branch ref> [--root <dir>]
       - a destructive migration: what a pull request adds under migrations/, or SQL under
@@ -46,10 +46,12 @@ must wait for the owner, or nothing when none applies:
       reads every "🙋 Owner: do this before merging" section in the body, each from its heading
       to the next heading at its level or above, or the end of the body (a heading inside a
       fence or an HTML comment is no heading; as on GitHub, a fence or a comment opens only at
-      the start of a line indented at most three spaces), writes them whole to --out (empty when the one
+      the start of a line indented at most three spaces; a heading with no text shown ends
+      nothing), writes them whole to --out (empty when the one
       section is the single line "Nothing, merges itself when green.") and prints what it asks:
         nothing   the nothing line, or only a staged workflow's own step, in a body with no other
-                  Owner heading, even one in a fence, a comment, a list item or a quote;
+                  Owner heading, even one in a fence, a comment, a list item or a quote, read
+                  as GitHub shows it (markup, emoji, shortcodes and spacing aside);
         steps     anything else;
         many      more than one such section;
         missing   no such section.
@@ -72,6 +74,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 # --- Migrations ---------------------------------------------------------------------------
 
@@ -636,8 +639,11 @@ def fix_lines(args):
     print(n)
 
 
-OWNER_HEADING = re.compile(r"^[#* ]*(🙋 *)?(owner: do this before merging|left undone)", re.I)
-OWNER_HEADING_END = re.compile(r"merging|left undone", re.I)
+OWNER_WORDS = re.compile(r"^(owner: do this before merging|left undone)")
+OWNER_HEADING_END = re.compile(r"m\W*e\W*r\W*g\W*i\W*n\W*g|l\W*e\W*f\W*t\W*u\W*n\W*d\W*o\W*n\W*e", re.I)
+SHORTCODE = re.compile(r":[a-z0-9_+-]+:", re.I)
+OWNER_LEAD = re.compile(r"^(?:[\s#*_~]|:[a-z0-9_+-]+:|[^\x00-\x7f\w])*", re.I)
+INVISIBLE = re.compile(r"<[^>]*>|&#?\w+;")
 HEADING = re.compile(r"^ {0,3}(#{1,6})([ \t]|$)")
 HEADING_CLOSE = re.compile(r"(^|[ \t]+)#+[ \t]*$")
 BELOW_EVERY_HEADING = 7
@@ -664,6 +670,20 @@ def fence_open(line):
     return m.group(1) if m and not (m.group(1)[0] == "`" and "`" in m.group(2)) else ""
 
 
+def words(text):
+    text = "".join(c for c in SHORTCODE.sub(" ", text) if unicodedata.category(c)[0] not in "CM" or c in "\t\n")
+    text = re.sub(r"[^\w:]|_", " ", text.casefold())
+    return re.sub(r"\s*:\s*", ": ", " ".join(text.split())).strip()
+
+
+def is_owner_heading(line):
+    return bool(OWNER_WORDS.match(words(line)))
+
+
+def heading_shown(line, m):
+    return bool(words(INVISIBLE.sub("", HEADING_CLOSE.sub("", line[m.end():]))).strip(": "))
+
+
 def is_only_nothing(section):
     return len(section) == 1 and bool(NOTHING.match(section[0]))
 
@@ -680,12 +700,12 @@ def owner_sections(body):
         else:
             mark = fence_open(line)
             comment = not mark and comment_opens(line)
-        if not hidden and level is not None and (m := HEADING.match(line)) and len(m.group(1)) <= level:
+        if not hidden and level is not None and (m := HEADING.match(line)) and len(m.group(1)) <= level and heading_shown(line, m):
             level = None
-        if not hidden and level is None and OWNER_HEADING.match(line):
+        if not hidden and level is None and (lead := line[OWNER_LEAD.match(line).end():])[:1].isalnum() and is_owner_heading(lead):
             h = HEADING.match(line)
             level = len(h.group(1)) if h else BELOW_EVERY_HEADING
-            rest = line[OWNER_HEADING_END.search(line).end():].lstrip("*: ")
+            rest = line[OWNER_HEADING_END.search(line).end():].lstrip("*_: ")
             rest = HEADING_CLOSE.sub("", rest) if h else rest
             sections.append([rest] if rest.strip() else [])
         elif level is not None and (hidden or not FOOTER.match(line)):
@@ -699,7 +719,7 @@ def owner_sections(body):
 
 
 def owner_headings(body):
-    return sum(1 for line in body.split("\n") if OWNER_HEADING.match(LINE_LEAD.sub("", line)))
+    return sum(1 for line in body.split("\n") if is_owner_heading(LINE_LEAD.sub("", line)))
 
 
 def owner_kind(section):
