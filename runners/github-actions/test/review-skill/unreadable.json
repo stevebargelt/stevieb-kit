@@ -1,0 +1,6 @@
+[
+  { "type": "system", "subtype": "init", "session_id": "s1", "tools": ["Bash", "Skill"] },
+  { "type": "assistant", "message": { "role": "assistant", "content": [
+    { "type": "text", "text": "I'll review the diff with the code-review skill." },
+    { "type": "tool_use", "id": "toolu_01", "name": "Skill", "input": { "skill": "mattpocock-skills:code-review", "args": "origin/main" } }
+  ] }, "par
