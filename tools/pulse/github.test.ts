@@ -103,7 +103,7 @@ describe('GitHubSource', () => {
     const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
     await src.listRepos(now);
     expect(src.repoRules).toEqual([{ repo: 'owner/acorn', rule: 'verification' }, { repo: 'owner/birch', rule: 'old' }]);
-    expect(calls.find((c) => c.url.includes('/owner/acorn/actions/workflows/agent-verify-doctor.yml/runs'))!.url).toContain('branch=main&status=success');
+    expect(calls.find((c) => c.url.includes('/owner/acorn/actions/workflows/agent-verify-doctor.yml/runs'))!.url).toContain('branch=main&status=success&event=workflow_dispatch');
   });
 
   it('reads the holds line from the pull requests opened in 14 days, paged until one reaches back past them, and the comments since (#182)', async () => {
