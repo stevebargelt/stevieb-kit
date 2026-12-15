@@ -466,7 +466,7 @@ first_line=$(grep -nE '^      - id: env-first$' "$Y" | cut -d: -f1)
 second_line=$(grep -nE '^      - id: env-second$' "$Y" | cut -d: -f1)
 [[ "$(envs env-first)" == "$want_first" && "$(envs env-second)" == "$want_second" \
    && -n "$fixes_line" && "$first_line" -lt "$fixes_line" && "$fixes_line" -lt "$second_line" ]] \
-  && ok || no "env-first: $(envs env-first); env-second: $(envs env-second)"
+  && ok || no "env-first (line $first_line): $(envs env-first); fixes at line $fixes_line; env-second (line $second_line): $(envs env-second)"
 
 CASE="both environment checks are skipped, never same, when a loader variable or DEVELOPER_DIR (which picks the python3 macOS's /usr/bin/python3 runs) is set"
 gates=$(grep -A2 -E '^      - id: env-(first|second)$' "$Y" | grep -E '^        if: ')

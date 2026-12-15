@@ -6,7 +6,9 @@
 #   test-install-dry-run --update   writes the golden files from today's output instead
 #
 # A template change that is meant shows up as a golden file change in the same pull request:
-# run it with --update and read the diff. Only the pinned actionlint is downloaded: each fixture becomes a
+# run it with --update and read the diff. Nothing leaves this machine but the download of the
+# pinned actionlint, which then lints every rendered workflow in the golden files and the
+# --callers dry run: each fixture becomes a
 # clone of a bare repository in a temp directory, and `gh` is a stand-in that says every
 # repository is private and has no variables. It also runs the real install against a gh
 # stand-in that logs its calls, to show when the verification skill issue is filed. A last case
@@ -1954,15 +1956,15 @@ if (( ! UPDATE )); then
       awk -v d="$2/" '/^===== \.github\/workflows\/[^\/]+\.ya?ml$/ {f = d substr($0, 7); next} /^===== / {f = ""; next} f {print > f}' "$1"
     }
     actionlint_workflows_in() {
-      ( cd "$1" && SHELLCHECK_OPTS="--severity=warning" "$AL" -oneline .github/workflows/*.yml 2>&1 )
+      ( cd "$1" && shopt -s nullglob && SHELLCHECK_OPTS="--severity=warning" "$AL" -oneline .github/workflows/*.yml .github/workflows/*.yaml 2>&1 )
     }
     bad="" count=0
-    for g in "$GOLDEN"/*.txt "$GOLDEN"/*/*.txt; do
+    for g in "$GOLDEN"/*.txt "$GOLDEN"/*/*.txt "$T/callers.txt"; do
       [[ -f "$g" ]] || continue
-      name="${g#"$GOLDEN/"}"; dir="$T/lint/${name%.txt}"
+      name="${g#"$GOLDEN/"}"; name="${name#"$T/"}"; dir="$T/lint/${name%.txt}"
       mkdir -p "$dir/.github/workflows"
       write_golden_workflows_under "$g" "$dir"
-      count=$((count + $(find "$dir/.github/workflows" -name '*.yml' | wc -l)))
+      count=$((count + $(find "$dir/.github/workflows" -name '*.y*ml' | wc -l)))
       out="$(actionlint_workflows_in "$dir")" || bad+="$(sed "s|^|$name: |" <<<"$out")"$'\n'
     done
     if (( count == 0 )); then
@@ -1970,7 +1972,7 @@ if (( ! UPDATE )); then
     elif [[ -n "$bad" ]]; then
       echo "FAIL  actionlint $ACTIONLINT_VERSION rejects a rendered workflow (an app's workflow lint would fail):"; sed 's/^/        /' <<<"${bad%$'\n'}"; FAILED=1
     else
-      echo "ok    actionlint $ACTIONLINT_VERSION: all $count rendered workflows in the golden files pass"
+      echo "ok    actionlint $ACTIONLINT_VERSION: all $count rendered workflows in the golden files and the --callers dry run pass"
     fi
     mkdir -p "$T/lint-bad/.github/workflows"
     printf '%s\n' 'on: push' 'jobs:' '  j:' '    runs-on: ubuntu-latest' '    steps:' \
