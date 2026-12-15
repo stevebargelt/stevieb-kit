@@ -505,8 +505,8 @@ all="$(cat "$T/kr/out/rules/"* 2>/dev/null)"
 
 CASE="the called review's hold rules and scripts are the Kit's at the called commit, never the app's"
 copied_review=$(sed -nE 's/^for s in (review-[^;]*); do$/\1/p' "$TPL/review-rules.sh")
-diffs=$(cd "$TPL" && for f in holds.py $copied_review $(ls review-*.sh | grep -vx review-rules.sh); do
-  cmp -s "$f" "$T/kr/out/$f" || echo "$f"; done)
+diffs=$(cd "$TPL" && for f in holds.py $copied_review review-*.sh; do
+  [[ "$f" == review-rules.sh ]] || cmp -s "$f" "$T/kr/out/$f" || echo "$f"; done)
 [[ -n "$copied_review" && -z "$diffs" && ! -e "$T/kr/out/review-rules.sh" ]] && ok || no "not the Kit's copy: $diffs"
 
 CASE="an app CODING_STANDARDS.md with no kit-baseline block is the app's section whole; one that holds only the block gives none"
