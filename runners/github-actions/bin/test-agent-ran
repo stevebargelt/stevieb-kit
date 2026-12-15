@@ -9,7 +9,8 @@
 #
 # Nothing leaves this machine. The stand-in `gh` answers from variables: the workflow file's blob
 # sha on the default branch (main) and on the run's ref (WF_HERE), the pull request's files
-# (PR_FILES), its mergeability (MERGEABLE), its comments (COMMENTS), and whether a dispatch works
+# (PR_FILES), its mergeability (MERGEABLE), its comments (COMMENTS), its head branch (HEAD_REF, from
+# a fork when HEAD_FORK=true) and that branch's last push (PUSHED_AT), and whether a dispatch works
 # (DISPATCH_EXIT). It logs every call, and the body of every comment, to $T/gh.log.
 # Run by test-install-dry-run, which CI runs, after the golden files are checked.
 
@@ -29,8 +30,12 @@ case "$1 $2" in
   "api repos/"*"/contents/"*)
     case "$2" in *"?ref=main") echo "${WF_MAIN:-aaa}" ;; *) echo "${WF_HERE:-aaa}" ;; esac ;;
   "api repos/"*"/comments") printf '%s\n' "${COMMENTS:-}" ;;
+  "api repos/"*"/activity"*) echo "${PUSHED_AT:-}" ;;
   "pr view")
-    case "$*" in *files*) printf '%s\n' "${PR_FILES:-}" ;; *mergeable*) echo "${MERGEABLE:-MERGEABLE}" ;; esac ;;
+    case "$*" in
+      *headRefName*)
+        [[ -n "${HEAD_REF:-}" ]] || exit 1
+        jq -n --arg h "$HEAD_REF" --argjson f "${HEAD_FORK:-false}" '{headRefName: $h, isCrossRepository: $f}' | jq -r "${*: -1}" ;; *files*) printf '%s\n' "${PR_FILES:-}" ;; *mergeable*) echo "${MERGEABLE:-MERGEABLE}" ;; esac ;;
   "workflow run") exit "${DISPATCH_EXIT:-0}" ;;
   "pr comment"|"issue comment")
     for ((i = 1; i <= $#; i++)); do
@@ -77,7 +82,7 @@ reset() {
   # The result checks run the default branch's scripts, read here after the agent runs.
   rm -rf "$T/after-agent"; cp -R "$RUNNER_DIR/templates/agent-runner" "$T/after-agent"
   export REPO=o/r DEFAULT_BRANCH=main GITHUB_WORKFLOW_SHA=f00 EXECUTION_FILE=""
-  unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY
+  unset WF_HERE PR_FILES MERGEABLE COMMENTS DISPATCH_EXIT CAUSE WHY HEAD_REF HEAD_FORK PUSHED_AT
 }
 out() { sed -n "s/^$1=//p" "$T/output" | tail -1; }
 
@@ -131,7 +136,8 @@ case="ran: a failed lookup reads as no-result, and the script still exits 0"
 review_env() {
   export GH_TOKEN=x PR=7 BASE=main HEAD_SHA=abc123 \
     GITHUB_WORKFLOW_REF="o/r/.github/workflows/agent-review.yml@refs/pull/7/merge" \
-    RUN_URL=https://example.invalid/run UPDATE_URL=https://example.invalid/update
+    RUN_URL=https://example.invalid/run UPDATE_URL=https://example.invalid/update \
+    REQUEST_URL=https://example.invalid/o/r/pull/9#issuecomment-42 TRIGGER_AT=2026-12-13T17:01:35Z
 }
 
 # A review whose action skipped for workflow validation: the acceptance case of Kit #103.
@@ -189,7 +195,9 @@ case="review: a check that never set a cause still fails the run"
 case="review: the result and hold steps run only when Claude ran; the failure step only when not"
 r=$(step agent-review.yml review "Check the result" if); h=$(step agent-review.yml review "Enforce the holds" if)
 f=$(step agent-review.yml review "Fail when Claude did not review" if); a=$(step agent-review.yml review ran if)
-if [[ "$r" == "always() && steps.ran.outputs.cause == 'ran'" && "$h" == "$r" &&
+# Enforce also waits for each reviewer's environment check (env-first, env-second).
+if [[ "$r" == "always() && steps.ran.outputs.cause == 'ran'" &&
+      "$h" == "$r && steps.env-first.outputs.same == 'true' && (steps.second.outcome == 'skipped' || steps.env-second.outputs.same == 'true')" &&
       "$f" == "always() && steps.ran.outputs.cause != 'ran'" && "$a" == "always()" ]]; then pass "$case"
 else fail "$case" "check: $r"$'\n'"holds: $h"$'\n'"fail: $f"$'\n'"ran: $a"; fi
 
@@ -201,7 +209,8 @@ p=$(step agent-update-branch.yml resolve claude with)
 # @claude on a pull request whose branch is behind.
 mention_env() {
   export GH_TOKEN=x NUMBER=9 PR=9 GITHUB_WORKFLOW_REF="o/r/.github/workflows/agent-mention.yml@refs/pull/9/merge" \
-    RUN_URL=https://example.invalid/run UPDATE_URL=https://example.invalid/update
+    RUN_URL=https://example.invalid/run UPDATE_URL=https://example.invalid/update \
+    REQUEST_URL=https://example.invalid/o/r/pull/9#issuecomment-42 TRIGGER_AT=2026-12-13T17:01:35Z
 }
 reset; mention_env; export WF_HERE=bbb PR_FILES=src/a.ts
 runstep agent-mention.yml respond ran; ran_code=$code
@@ -221,6 +230,43 @@ reset; mention_env; export PR="" CAUSE=behind WHY="w."
 runstep agent-mention.yml respond "Fail when Claude did not run"
 case="mention: behind with no pull request named says ask again, and dispatches nothing"
 [[ $code -eq 1 ]] && grep -q 'Ask again' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+case="mention: the not-run comment links the request it dropped"
+[[ $code -eq 1 ]] && grep -qF 'Claude did not answer this request (https://example.invalid/o/r/pull/9#issuecomment-42)' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+# claude-code-action refuses a pull request whose head was pushed at or after the request (Kit #138).
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:02:47Z
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: a pull request pushed to after the request says the branch moved, and when"
+[[ $code -eq 1 ]] && grep -q 'gh api repos/o/r/activity?ref=refs/heads/feature&per_page=1' "$GH_LOG" &&
+  grep -qF 'pushed to at 2026-12-13T17:02:47Z, after this request at 2026-12-13T17:01:35Z' "$GH_LOG" &&
+  grep -qF 'Ask again: the next run sees the new head.' "$GH_LOG" && ! grep -q 'workflow run' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+# A fork's head branch is not in this repository: a branch here with its name says nothing about it.
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=main HEAD_FORK=true PUSHED_AT=2026-12-13T17:02:47Z
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: a pull request from a fork is not called moved by a push to a branch here of the same name"
+[[ $code -eq 1 ]] && ! grep -q 'activity' "$GH_LOG" && ! grep -q 'after this request' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=2026-12-13T17:00:00Z
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: a pull request last pushed before the request is not called moved"
+[[ $code -eq 1 ]] && grep -q 'Claude did not answer this request.*: w\.' "$GH_LOG" && ! grep -q 'after this request' "$GH_LOG" \
+  && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+reset; mention_env; export PR="" CAUSE=no-result WHY="w." HEAD_REF=feature PUSHED_AT=garbage
+runstep agent-mention.yml respond "Fail when Claude did not run"
+case="mention: a push time that is not a timestamp is not called moved"
+[[ $code -eq 1 ]] && ! grep -q 'after this request' "$GH_LOG" && pass "$case" || fail "$case" "$(cat "$GH_LOG" "$T/out.log")"
+
+case="mention: the failure step is given the request's link and time, for a comment or a review"
+p=$(step agent-mention.yml respond "Fail when Claude did not run" env)
+[[ "$p" == *"'REQUEST_URL': '\${{ github.event.comment.html_url || github.event.review.html_url }}'"* &&
+   "$p" == *"'TRIGGER_AT': '\${{ github.event.comment.created_at || github.event.review.submitted_at }}'"* ]] \
+  && pass "$case" || fail "$case" "$p"
 
 # An @claude in a pull request's conversation is an issue_comment, which runs the default
 # branch's copy: only a review's pull request may be named, or a behind run would merge a

@@ -28,9 +28,10 @@ issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part[[:space:]]+of)[[:
 echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
 # Where the review starts: a second review runs when the review's own commits after it
 # change too much.
-reason=$(bash "$here/review-hold.sh")
+hold=$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")
+reason=$(HOLD_DIR=$hold bash "$here/review-hold.sh")
 echo "REVIEW_START=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 # The reviews this run posts are the ones submitted after now.
 echo "REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
-echo "automerge=$(head -1 "$RUNNER_TEMP/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
-echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$RUNNER_TEMP/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
+echo "automerge=$(head -1 "$hold/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
+echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$hold/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"
