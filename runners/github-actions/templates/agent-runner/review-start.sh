@@ -26,8 +26,6 @@ body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # issue still has that issue as its spec, and its verify evidence is named for it.
 issue=$(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?|part[[:space:]]+of)[[:space:]]+#[0-9]+' <<<"$body" | head -1 | grep -oE '[0-9]+' || true)
 echo "issue=${issue:-none}" >> "$GITHUB_OUTPUT"
-# Where the review starts: a second review runs when the review's own commits after it
-# change too much.
 hold=$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")
 reason=$(HOLD_DIR=$hold bash "$here/review-hold.sh")
 start=$(git rev-parse HEAD)

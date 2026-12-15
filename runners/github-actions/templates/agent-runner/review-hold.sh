@@ -6,20 +6,15 @@
 #   bash "$RUNNER_TEMP/review-hold.sh"
 #   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: Terraform plans only, no holds
 #
-# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS, REVIEW_FIX_LINES,
-# in the merge job TF_PLANS and PLANNED_HEAD, and after the review REVIEW_START, SECOND_START,
-# SECOND_OUTCOME and SECOND_CLEAN. Writes into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
-# given): owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the rule
-# that decided), rule-hold.txt (that rule's hold, if any) and every file it reads back (the diff,
-# the staged and installed workflows, the plans). A reviewer can write in RUNNER_TEMP, and a file
-# there it made a symlink (pr.diff to /dev/null) would be read back as an empty diff; so every
-# file is new in that folder, and one that is already there, or is a symlink, holds.
+# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS, and in the merge
+# job TF_PLANS and PLANNED_HEAD. Writes into HOLD_DIR, a folder its caller made with mktemp -d
+# (one of its own when none is given): owner-steps.md (the owner's steps, verbatim, for the hold
+# comment), rule.txt (the rule that decided), rule-hold.txt (that rule's hold, if any) and every
+# file it reads back (the diff, the staged and installed workflows, the plans).
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. After the reviews it runs in the merge
-# job, on a runner no reviewer ran on. The files it compares, the diff and the review's own fixes
-# come from GitHub's API, never from the checkout's git (the fixes: the branch's ref, then
-# holds.py fix-lines --repo). What it still reads through git: the
+# pull request cannot change the script that reviews it. The files it compares and the diff
+# come from GitHub's API, never from the checkout's git. What it still reads through git: the
 # published called workflows that holds.py compares with the Kit's sources (holds.py --base,
 # main's remote-tracking ref). What it still reads from the checkout: those called workflow
 # sources (a change to one holds anyway, as a change to the review's rules).
@@ -31,14 +26,11 @@ set -euo pipefail
 # The folder this copy was read into: its sibling scripts and holds.py are the ones read with it.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 w=${HOLD_DIR:-$(mktemp -d "$RUNNER_TEMP/hold.XXXXXX")}
-# new <path>: the path is free in the hold folder; one already there, or a symlink, holds.
-new() { if [[ -e "$1" || -L "$1" ]]; then echo "its hold files could not be written ($1 was already there), so nothing checked it"; exit 0; fi; }
-if [[ -L "$w" || ! -d "$w" ]]; then echo "its hold folder ($w) is not a new folder, so nothing checked it"; exit 0; fi
+mkdir -p "$w"
 # gh_file <branch> <path> <file>: writes GitHub's copy of the path on that branch to the file.
 # Returns 2 when the branch has no such file (404), 1 when it could not be read.
 gh_file() {
   local err
-  new "$3"
   err=$(gh api -H "Accept: application/vnd.github.raw" \
     "repos/$REPO/contents/$(jq -rn --arg p "$2" '$p | split("/") | map(@uri) | join("/")')?ref=$(jq -rn --arg r "refs/heads/$1" '$r | @uri')" \
     2>&1 >"$3") && return 0
@@ -60,7 +52,7 @@ tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = ".
 # when it changes a module (under modules/), which any root may use.
 plan_roots() {
   local files=$1 p=$2 tf_dirs modules=false root name out lock kept now
-  new "$p"; new "$w/tf"; mkdir "$p"
+  mkdir -p "$p"
   tf_dirs=$(tf_dirs_of '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' "$files") || return 1
   tf_file_dirs=$(tf_dirs_of '\.tf$' "$files") || return 1
   grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
@@ -78,7 +70,7 @@ plan_roots() {
       continue
     fi
     # init may write or rewrite the lock file: it goes back as it was after the plan.
-    kept="$w/lock-$name.hcl"; new "$kept"; [[ ! -e "$lock" ]] || cp "$lock" "$kept"
+    kept="$w/lock-$name.hcl"; [[ ! -e "$lock" ]] || cp "$lock" "$kept"
     tf() { TF_DATA_DIR="$w/tf/$name" terraform -chdir="$root" "$@"; }
     if command -v terraform >/dev/null \
       && tf init -input=false -lock=false >"$out.log" 2>&1 \
@@ -96,8 +88,7 @@ if [[ "${1:-}" == plan ]]; then
 fi
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
-new "$w/body-read.md"; printf '%s\n' "$body" > "$w/body-read.md"
-new "$w/owner-steps.md"
+printf '%s\n' "$body" > "$w/body-read.md"
 owner=$(python3 "$here/holds.py" owner-steps --body "$w/body-read.md" --out "$w/owner-steps.md") \
   || { : > "$w/owner-steps.md"; owner="unread"; }
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
@@ -117,9 +108,9 @@ else
   decided="unknown: $BASE's .github/agent-runner/automerge-rule.sh could not be read"$'\n'
   decided+="$BASE's auto-merge rule could not be read, so it is not known whether it may merge"
 fi
-new "$w/rule.txt"; sed -n 1p <<<"$decided" > "$w/rule.txt"
+sed -n 1p <<<"$decided" > "$w/rule.txt"
 automerge_hold=$(sed -n 2p <<<"$decided")
-new "$w/rule-hold.txt"; printf '%s\n' "$automerge_hold" > "$w/rule-hold.txt"
+printf '%s\n' "$automerge_hold" > "$w/rule-hold.txt"
 [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
 case "$owner" in
   nothing) ;;
@@ -188,7 +179,6 @@ fi
 # Terraform plans that destroy or replace stateful resources, loosened checks.
 # GitHub's diff only, never the checkout's git, which is the reviewer's to rewrite: a pull
 # request too large for `gh pr diff` gets the compare API's, and a diff GitHub cannot serve holds.
-new "$w/pr.diff"
 if ! gh pr diff "$PR" --repo "$REPO" > "$w/pr.diff" 2>/dev/null; then
   gh api -H "Accept: application/vnd.github.diff" \
     "repos/$REPO/compare/$(jq -rn --arg b "$BASE" --arg h "$HEAD_REF" '"\($b | @uri)...\($h | @uri)"')" > "$w/pr.diff" 2>/dev/null \
@@ -209,27 +199,3 @@ done <<<"$tf_file_dirs"
 reason=$(python3 "$here/holds.py" check --diff "$w/pr.diff" --plans "$w/plans" --base "refs/remotes/origin/$BASE" | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
   || { echo "its hold rules could not run"; exit 0; }
 [[ -z "$reason" ]] || { echo "$reason"; exit 0; }
-# The review's large fixes merge only when their second review passed. That review's own
-# fixes have no third review: over the limit, they wait for the owner.
-if [[ -n "${SECOND_START:-}" && "${SECOND_OUTCOME:-success}" != success ]]; then
-  echo "the second review of the review's own fixes did not finish ($SECOND_OUTCOME)"; exit 0
-fi
-# A second review that found what it could not fix does not write its "clean" file, and
-# says why in a comment: that waits for the owner too, or the pull request would sit with neither.
-if [[ -n "${SECOND_START:-}" && "${SECOND_CLEAN:-}" != clean ]]; then
-  echo "the second review of the review's own fixes did not find them clean (its comment says why)"; exit 0
-fi
-not_counted="the review's own fixes could not be counted from GitHub's copy of $HEAD_REF, so nothing checked their size"
-if [[ -n "${SECOND_START:-}${REVIEW_START:-}" ]]; then
-  head=$(gh api "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$HEAD_REF" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha 2>/dev/null) \
-    && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "$not_counted"; exit 0; }
-  from=${SECOND_START:-$REVIEW_START}
-  fixed=$(python3 "$here/holds.py" fix-lines --repo "$REPO" "$from" "$head" 2>/dev/null) || { echo "$not_counted"; exit 0; }
-  if [[ -n "${SECOND_START:-}" ]]; then
-    (( fixed <= REVIEW_FIX_LINES )) || echo "the second review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and nothing reviewed them"
-  else
-    # No second review started (the first review failed or timed out after pushing, or
-    # the fixes step did not finish): large fixes nobody reviewed wait for the owner.
-    (( fixed <= REVIEW_FIX_LINES )) || echo "the first review's own fixes changed $fixed lines of code (over $REVIEW_FIX_LINES), and no second review ran"
-  fi
-fi

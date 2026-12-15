@@ -27,6 +27,10 @@ class Runs(unittest.TestCase):
                 run("agent-review.yml", "2026-12-15T01:00:01Z")]
         self.assertEqual(len(h.runs_of(runs, "agent-mention.yml", "2026-12-15T01:00:00Z")), 1)
 
+    def test_a_skipped_run_is_not_a_run(self):
+        runs = [run("agent-mention.yml", "2026-12-15T01:00:00Z"), run("agent-mention.yml", "2026-12-15T01:00:30Z", conclusion="skipped")]
+        self.assertEqual(len(h.runs_of(runs, "agent-mention.yml", "2026-12-15T01:00:00Z")), 1)
+
     def test_settled_needs_a_run_and_every_run_complete(self):
         self.assertFalse(h.settled([]))
         self.assertFalse(h.settled([run("a.yml", "t"), run("a.yml", "t", status="in_progress")]))
