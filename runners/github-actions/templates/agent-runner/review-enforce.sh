@@ -6,8 +6,8 @@
 #
 #   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the merge job's step "Enforce the holds" (id enforce)
 #
-# Reads CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN, SECOND_CLEAN, REVIEW_START, REVIEW_SINCE,
-# SECOND_START, SECOND_SINCE, PR and REPO, and what review-hold.sh reads. Outputs
+# Reads CLAUDE_OUTCOME, SECOND_OUTCOME, FIRST_CLEAN, SECOND_CLEAN, REVIEW_START, REVIEW_SINCE, SECOND_START,
+# SECOND_SINCE, REVIEW_RESULT, ENV_FIRST, ENV_SECOND, PR, REPO and what review-hold.sh reads. Outputs
 # (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when nothing
 # holds. Fails when the agent merged the pull request: only the workflow's merge step may.
 #
@@ -51,6 +51,17 @@ if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
 elif [[ "${FIRST_CLEAN:-}" != clean ]]; then
   held="the review did not find it clean (its review says what is left)${held:+; $held}"
 fi
+job=""
+if [[ "${REVIEW_RESULT:-}" != success ]]; then
+  job="the review job did not finish cleanly (it ended ${REVIEW_RESULT:-unknown}: failed, timed out or held), so its word cannot be trusted"
+fi
+if [[ "${ENV_FIRST:-}" != true ]]; then
+  job+="${job:+; }the first reviewer's environment check did not pass (${ENV_FIRST:-not run})"
+fi
+if [[ "${SECOND_OUTCOME:-skipped}" != skipped && "${ENV_SECOND:-}" != true ]]; then
+  job+="${job:+; }the second reviewer's environment check did not pass (${ENV_SECOND:-not run})"
+fi
+[[ -z "$job" ]] || held="$job${held:+; $held}"
 reason=$held
 if [[ -n "$skipped" ]]; then reason="the review skipped the code-review skill ($skipped)${held:+; $held}"; fi
 view=$(gh pr view "$PR" --repo "$REPO" --json autoMergeRequest,isDraft)
@@ -65,7 +76,7 @@ if [[ -z "$reason" ]]; then
 fi
 note=""
 if [[ "$auto" == true ]]; then gh pr merge "$PR" --repo "$REPO" --disable-auto; note=" (Auto-merge turned back off.)"; fi
-[[ "$draft" == false ]] || exit 0
+[[ "$draft" == false || -n "$job" ]] || exit 0
 gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
 # The implementing agent wrote its Owner section before any hold, so a held pull
 # request can still say it merges itself. Say what is true instead.

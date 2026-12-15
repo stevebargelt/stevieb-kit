@@ -4,10 +4,11 @@
 # the check after it (review-enforce.sh) run this same file.
 #
 #   bash "$RUNNER_TEMP/review-hold.sh"
+#   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: Terraform plans only, no holds
 #
-# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS and
-# REVIEW_FIX_LINES, and after the review REVIEW_START, SECOND_START, SECOND_OUTCOME and
-# SECOND_CLEAN. Writes into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
+# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS, REVIEW_FIX_LINES,
+# in the merge job TF_PLANS and PLANNED_HEAD, and after the review REVIEW_START, SECOND_START,
+# SECOND_OUTCOME and SECOND_CLEAN. Writes into HOLD_DIR, a folder its caller made with mktemp -d just before (one of its own when none is
 # given): owner-steps.md (the owner's steps, verbatim, for the hold comment), rule.txt (the rule
 # that decided), rule-hold.txt (that rule's hold, if any) and every file it reads back (the diff,
 # the staged and installed workflows, the plans). A reviewer can write in RUNNER_TEMP, and a file
@@ -20,9 +21,8 @@
 # come from GitHub's API, never from the checkout's git (the fixes: the branch's ref, then
 # holds.py fix-lines --repo). What it still reads through git: the
 # published called workflows that holds.py compares with the Kit's sources (holds.py --base,
-# main's remote-tracking ref). What it still reads from the checkout: the Terraform it plans,
-# and those called workflow sources (a change to either holds anyway, as a change to the
-# review's rules).
+# main's remote-tracking ref). What it still reads from the checkout: those called workflow
+# sources (a change to one holds anyway, as a change to the review's rules).
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
@@ -52,6 +52,48 @@ found() { grep "$@" || (( $? == 1 )); }
 # Terraform roots it touches. Plain awk, the same under GNU and BSD tools (GNU sed's
 # `t; s#…#` is refused by macOS's sed, the Kit's issue #195).
 tf_dirs_of() { found -E "$1" <<<"$2" | awk '{ if (!sub(/\/[^\/]*$/, "")) $0 = "."; print }' | sort -u; }
+# Terraform: plan each root the pull request changes and read the plan JSON, not the
+# author's description of it. A root that cannot plan holds. The providers and the plan
+# file stay in the runner's temp folder, out of the checkout; the JSON keeps only each change's address, mode, type and actions
+# (a plan holds secrets in plain text, and the plan job uploads the JSON), and a lock file init wrote is removed again.
+# A root is planned when the pull request changes Terraform in it; every root is planned
+# when it changes a module (under modules/), which any root may use.
+plan_roots() {
+  local files=$1 p=$2 tf_dirs modules=false root name out lock kept now
+  new "$p"; new "$w/tf"; mkdir "$p"
+  tf_dirs=$(tf_dirs_of '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' "$files") || return 1
+  tf_file_dirs=$(tf_dirs_of '\.tf$' "$files") || return 1
+  grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
+  if [[ -n "${TF_PLANS:-}" ]]; then
+    now=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null) || now=""
+  fi
+  for root in ${TF_ROOTS:-}; do
+    [[ "$modules" == true ]] || grep -qxF "$root" <<<"$tf_dirs" || continue
+    name=${root//\//_}; [[ "$root" != . ]] || name=top
+    out="$p/$name"; lock="$root/.terraform.lock.hcl"
+    if [[ -n "${TF_PLANS:-}" ]]; then
+      if [[ -n "$now" && "$now" == "${PLANNED_HEAD:-}" && -f "$TF_PLANS/$name.json" && ! -L "$TF_PLANS/$name.json" ]]; then
+        cp "$TF_PLANS/$name.json" "$out.json"
+      else : > "$out.failed"; fi
+      continue
+    fi
+    # init may write or rewrite the lock file: it goes back as it was after the plan.
+    kept="$w/lock-$name.hcl"; new "$kept"; [[ ! -e "$lock" ]] || cp "$lock" "$kept"
+    tf() { TF_DATA_DIR="$w/tf/$name" terraform -chdir="$root" "$@"; }
+    if command -v terraform >/dev/null \
+      && tf init -input=false -lock=false >"$out.log" 2>&1 \
+      && tf plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
+      && tf show -json "$out.tfplan" 2>>"$out.log" \
+        | jq -c '{resource_changes: [.resource_changes[]? | {address, mode, type, change: {actions: .change.actions}}]}' > "$out.json"; then :
+    else rm -f "$out.json"; : > "$out.failed"; fi
+    if [[ -e "$kept" ]]; then cp "$kept" "$lock"; else rm -f "$lock"; fi
+  done
+}
+if [[ "${1:-}" == plan ]]; then
+  plan_files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+  plan_roots "$plan_files" "$RUNNER_TEMP/plans"
+  exit
+fi
 body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
 # The owner's section holds: what the merge itself needs. "Checks after merge" does not.
 new "$w/body-read.md"; printf '%s\n' "$body" > "$w/body-read.md"
@@ -152,32 +194,9 @@ if ! gh pr diff "$PR" --repo "$REPO" > "$w/pr.diff" 2>/dev/null; then
     "repos/$REPO/compare/$(jq -rn --arg b "$BASE" --arg h "$HEAD_REF" '"\($b | @uri)...\($h | @uri)"')" > "$w/pr.diff" 2>/dev/null \
     || { echo "its diff could not be read from GitHub, so nothing checked it"; exit 0; }
 fi
-# Terraform: plan each root the pull request changes and read the plan JSON, not the
-# author's description of it. A root that cannot plan holds. The providers and the plan
-# file stay in the hold folder, out of the checkout the reviewer commits from (a plan file
-# can hold secrets), and a lock file init wrote is removed again.
-# A root is planned when the pull request changes Terraform in it; every root is planned
-# when it changes a module (under modules/), which any root may use.
-new "$w/plans"; new "$w/tf"; mkdir "$w/plans"
 # Roots that cannot be worked out hold: an empty list would plan nothing and hold nothing.
 no_roots="its Terraform roots could not be worked out, so nothing planned what it changes"
-tf_dirs=$(tf_dirs_of '\.(tf|tfvars|tfvars\.json)$|(^|/)\.terraform\.lock\.hcl$' "$files") || { echo "$no_roots"; exit 0; }
-tf_file_dirs=$(tf_dirs_of '\.tf$' "$files") || { echo "$no_roots"; exit 0; }
-modules=false; grep -qE '(^|/)modules(/|$)' <<<"$tf_dirs" && modules=true
-for root in ${TF_ROOTS:-}; do
-  [[ "$modules" == true ]] || grep -qxF "$root" <<<"$tf_dirs" || continue
-  name=${root//\//_}; [[ "$root" != . ]] || name=top
-  out="$w/plans/$name"; lock="$root/.terraform.lock.hcl"
-  # init may write or rewrite the lock file: it goes back as it was after the plan.
-  kept="$w/lock-$name.hcl"; new "$kept"; [[ ! -e "$lock" ]] || cp "$lock" "$kept"
-  tf() { TF_DATA_DIR="$w/tf/$name" terraform -chdir="$root" "$@"; }
-  if command -v terraform >/dev/null \
-    && tf init -input=false -lock=false >"$out.log" 2>&1 \
-    && tf plan -input=false -lock=false -out="$out.tfplan" >>"$out.log" 2>&1 \
-    && tf show -json "$out.tfplan" > "$out.json" 2>>"$out.log"; then :
-  else rm -f "$out.json"; : > "$out.failed"; fi
-  if [[ -e "$kept" ]]; then cp "$kept" "$lock"; else rm -f "$lock"; fi
-done
+plan_roots "$files" "$w/plans" || { echo "$no_roots"; exit 0; }
 # Terraform in a folder that is neither a root the installer found (a root added since)
 # nor a module is never planned, so it holds as a plan that could not run. So does a
 # module change in an app with no root to plan it.

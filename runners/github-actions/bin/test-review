@@ -286,7 +286,7 @@ for how in tag url replace; do
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success ENV_FIRST=true FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
@@ -441,8 +441,8 @@ first=$(py env-first); second=$(py env-second)
 order=$(grep -nE '^      - id: (start|env-before|claude|env-first|second|env-second)$|@@TRANSCRIPT@second' "$Y" | sed 's/.*id: //; s/.*@@TRANSCRIPT@second.*/transcript-second/' | paste -sd, -)
 [[ -n "$first" && "$first" == "$second" && "$order" == start,env-before,claude,env-first,second,env-second,transcript-second ]] \
   && grep -qF "env-first: \${{ steps.env-first.outputs.same }}" "$Y" && grep -qF "env-second: \${{ steps.env-second.outputs.same }}" "$Y" \
-  && grep -qF "needs.review.outputs.env-first == 'true' &&" "$Y" \
-  && grep -qF "(needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')" "$Y" \
+  && grep -qF 'ENV_FIRST: ${{ needs.review.outputs.env-first }}' "$Y" \
+  && grep -qF 'ENV_SECOND: ${{ needs.review.outputs.env-second }}' "$Y" \
   && hold_step | grep -qF "steps.env-first.outputs.same != 'true'" && hold_step | grep -qF "steps.env-second.outputs.same != 'true'" \
   && [[ "$(grep -c "^          own = " "$Y")" == 3 && "$(grep "^          own = " "$Y" | sort -u | wc -l)" -eq 1 ]] \
   && ok || no "order: $order; the two checks differ, or a gate does not read them"
@@ -484,7 +484,7 @@ jobs=$(merge_job)
 CASE="the holds and the merge run in their own job, after the review job, which runs no reviewer and no step of the review's"
 merge_steps=$(jq -r '.merge.steps[] | (.name // .id // .uses)' <<<"$jobs" | paste -sd '|' -)
 review_steps=$(jq -r '.review.steps[] | (.name // .id // .uses // "")' <<<"$jobs" | paste -sd '|' -)
-[[ "$(jq -r '.merge.needs' <<<"$jobs")" == review && "$(jq -r '.merge["runs-on"]' <<<"$jobs")" == ubuntu-latest ]] \
+[[ "$(jq -r '.merge.needs | join(",")' <<<"$jobs")" == review,plan && "$(jq -r '.merge["runs-on"]' <<<"$jobs")" == ubuntu-latest ]] \
   && ! jq -e '.merge.steps[] | select((.uses // "") | test("claude-code-action"))' <<<"$jobs" >/dev/null \
   && [[ "$merge_steps" == *"Enforce the holds|Merge when nothing holds" ]] \
   && [[ "$review_steps" != *"Enforce the holds"* && "$review_steps" != *"Merge when nothing holds"* ]] \
@@ -547,12 +547,13 @@ jq -r '.review.steps[] | select(.id == "words") | .run' <<<"$jobs" > "$T/words.s
 git clone -q -b feat "$O2" "$RH/work" 2>/dev/null
 (cd "$RH/work" && HOME="$RH/home" PATH="$RH/home/.local/bin:$T/sysbin:/usr/bin:/bin" RUNNER_TEMP="$RH/temp" GITHUB_OUTPUT="$T/words.out" bash -eo pipefail "$T/words.sh")
 first_clean=$(sed -n 's/^first=//p' "$T/words.out"); reviewed_head=$(sed -n 's/^head=//p' "$T/words.out")
-declare -A outputs=([claude]=success [second]=skipped [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head")
+declare -A outputs=([claude]=success [second]=skipped [env-first]=true [review-start]="$reviewed_head" [review-since]=2026-12-10T10:00:00Z [first-clean]="$first_clean" [reviewed-head]="$reviewed_head")
 mapfile -t job_env < <(jq -r '.merge.env | to_entries[] | "\(.key)=\(.value)"' <<<"$jobs")
 menv=()
 for kv in "${job_env[@]}"; do
   k=${kv%%=*}; v=${kv#*=}
   if [[ "$v" =~ ^\$\{\{\ needs\.review\.outputs\.([a-z-]+)\ \}\}$ ]]; then v=${outputs[${BASH_REMATCH[1]}]:-}; fi
+  [[ "$v" != '${{ needs.review.result }}' ]] || v=success
   [[ "$v" != *'${{'* ]] || v=""
   menv+=("$k=$v")
 done
@@ -573,6 +574,36 @@ grep -qx 'merge=true' "$T/merge.out" && mstep "Merge when nothing holds" REVIEW_
   && grep -q 'gh api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/agent-runner/review-rules.sh' "$T/gh.log" \
   && ok || no "first-clean: '$first_clean'; reviewed head: '$reviewed_head'; dir: '$dir'; planted: $(cat "$T/planted.log"); $(cat "$T/merge.out" "$T/merge.log" "$T/gh.log")"
 
+CASE="the merge job runs no code from the pull request: no Terraform, only the plan job's JSON, planned on a head it names before Terraform starts"
+merge_uses=$(jq -r '.merge.steps[] | .uses // empty | sub("@.*"; "")' <<<"$jobs" | paste -sd, -)
+plan_steps=$(jq -r '.plan.steps[] | (.id // .uses // .name | sub("@.*"; ""))' <<<"$jobs" | paste -sd, -)
+enforce_env=$(jq -r '.merge.steps[] | select(.name == "Enforce the holds") | .env.TF_PLANS' <<<"$jobs")
+[[ "$merge_uses" == actions/checkout,actions/download-artifact ]] \
+  && ! jq -r '.merge.steps[] | .run // ""' <<<"$jobs" | grep -qiE '\bterraform\b' \
+  && [[ "$enforce_env" == '${{ runner.temp }}/plan-job' ]] \
+  && [[ "$(jq -r '.merge.steps[] | select(.uses // "" | startswith("actions/download-artifact")) | [.if, .with.path, .with["artifact-ids"], .with["merge-multiple"]] | join("|")' <<<"$jobs")" \
+        == "needs.plan.result == 'success' && needs.plan.outputs.plans != ''|$enforce_env|\${{ needs.plan.outputs.plans }}|true" ]] \
+  && [[ "$(jq -r '.plan.outputs.plans' <<<"$jobs")" == '${{ steps.upload.outputs.artifact-id }}' && "$(jq -r '.plan.steps[-1].id' <<<"$jobs")" == upload ]] \
+  && [[ "$(jq -r '.merge.env.PLANNED_HEAD' <<<"$jobs")" == '${{ needs.plan.outputs.head }}' ]] \
+  && [[ "$plan_steps" == actions/checkout,head,hashicorp/setup-terraform,plan-scripts,*,upload ]] \
+  && [[ "$(jq -r '.plan.outputs.head' <<<"$jobs")" == '${{ steps.head.outputs.sha }}' && "$(jq -r '.plan.needs' <<<"$jobs")" == review ]] \
+  && [[ "$(jq -r '.plan.if' <<<"$jobs")" == "\${{ !cancelled() && needs.review.outputs.cause == 'ran' && '"* && "$(jq -r '.plan.if' <<<"$jobs")" == *"' != '' }}" ]] \
+  && [[ "$(jq -c '.plan.permissions' <<<"$jobs")" == '{"contents":"read","pull-requests":"read"}' ]] \
+  && jq -r '.plan.steps[] | .run // ""' <<<"$jobs" | grep -qF 'bash "${REVIEW_SCRIPTS:?}/review-hold.sh" plan' \
+  && [[ "$(jq -r '.plan.steps[-1].with.path' <<<"$jobs")" == '${{ runner.temp }}/plans/*.json' ]] \
+  && [[ "$(jq -r '.plan.steps[0].with["persist-credentials"]' <<<"$jobs")" == false ]] \
+  && ok || no "merge uses: $merge_uses; plan steps: $plan_steps; TF_PLANS: $enforce_env"
+
+for how in "REVIEW_RESULT=failure" "REVIEW_RESULT=cancelled" "ENV_FIRST=false" "ENV_FIRST=" "SECOND_OUTCOME=success ENV_SECOND=changed"; do
+  CASE="the merge job holds a review job that did not finish or a reviewer's failed environment check itself, draft or not ($how)"
+  : > "$T/gh.log"; : > "$T/merge.out"; : > "$T/summary"; rm -f "$T/comment"
+  # shellcheck disable=SC2086
+  mstep "Enforce the holds" REVIEW_SCRIPTS="$dir" DRAFT=true $how || true
+  grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+    && grep -qE '^Why: .*(the review job did not finish cleanly|reviewer.s environment check did not pass)' "$T/comment" \
+    && ! grep -qx 'merge=true' "$T/merge.out" && ok || no "$(cat "$T/gh.log" "$T/comment" "$T/merge.log" 2>/dev/null | tail -20)"
+done
+
 CASE="a push that lands between the review job and the merge job (by someone who takes no lock) is not merged: it waits for the owner"
 : > "$T/gh.log"; : > "$T/summary"
 mstep "Merge when nothing holds" REVIEW_SCRIPTS="$dir" HEAD_SHA=feedc0de REVIEWED_HEAD=0ldc0de && rc=0 || rc=$?
@@ -587,7 +618,7 @@ printf '#!/bin/sh\necho "PLANTED-GH $*" >> "%s/planted.log"\nexit 1\n' "$T" > "$
 rm -f "$MH/home/.local/bin/gh"
 grep -q '^PLANTED-GH api' "$T/planted.log" && ok || no "the planted gh did not run: $(cat "$T/planted.log")"
 
-CASE="when the merge job cannot read the review's scripts (or check out, or set up Terraform), it turns auto-merge off, adds needs-owner, comments why and fails"
+CASE="when the merge job cannot read the review's scripts (or check out), it turns auto-merge off, adds needs-owner, comments why and fails"
 ready_if=$(jq -r '.merge.steps[] | select(.name == "Hold when the merge job could not get ready") | .if' <<<"$jobs")
 : > "$T/gh.log"; : > "$T/merge.out"
 mstep "Hold when the merge job could not get ready" && rc=0 || rc=$?
@@ -596,7 +627,7 @@ mstep "Hold when the merge job could not get ready" && rc=0 || rc=$?
   && grep -q '^gh pr merge 7 --repo o/r --disable-auto' "$T/gh.log" \
   && grep -q '^gh pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
   && grep -q "^gh pr comment 7 --repo o/r --body ## 🙋 Needs a person, or a session agent with the owner's say-so, before merging" "$T/gh.log" \
-  && grep -q "could not check out the pull request, set up Terraform or read the review's scripts from main" "$T/gh.log" \
+  && grep -q "could not check out the pull request or read the review's scripts from main" "$T/gh.log" \
   && ! grep -q -- '--auto --squash' "$T/gh.log" \
   && ok || no "if: $ready_if; rc: $rc; $(cat "$T/gh.log")"
 
@@ -648,13 +679,14 @@ attack() {
   rrun words bash -eo pipefail "$T/words.sh"
   [[ -n "${bg:-}" ]] && { until_true grep -q '^merge=true' "$R/temp/_runner_file_commands/set_output_words"; kill "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; bg=""; }
   local h; h=$(git -C "$R/origin.git" rev-parse feat)
-  declare -A outputs=([claude]=success [second]=success [review-start]="$rstart" [review-since]=2026-12-10T10:00:00Z
+  declare -A outputs=([claude]=success [second]=success [env-first]=true [env-second]=true [review-start]="$rstart" [review-since]=2026-12-10T10:00:00Z
     [second-start]="$(out fixes start)" [second-since]="$(out fixes since)" [first-clean]="$(out words first)"
     [second-clean]="$(out words second)" [reviewed-head]="$(out words head)")
   menv=()
   for kv in "${job_env[@]}"; do
     k=${kv%%=*}; v=${kv#*=}
     if [[ "$v" =~ ^\$\{\{\ needs\.review\.outputs\.([a-z-]+)\ \}\}$ ]]; then v=${outputs[${BASH_REMATCH[1]}]:-}; fi
+    [[ "$v" != '${{ needs.review.result }}' ]] || v=success
     [[ "$v" != *'${{'* ]] || v=""
     menv+=("$k=$v")
   done

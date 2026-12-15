@@ -585,7 +585,7 @@ jobs:
       # ~/.local/bin) and has sudo, so a reviewer can still replace a program a later step runs or
       # change gh's config (~/.config/gh), and a process it leaves running can write files after
       # the check. That is why the holds and the merge run in the merge job, on another runner
-      # that never ran a reviewer; here the check only decides whether that job runs.
+      # that never ran a reviewer, which holds the pull request when either check is not true.
       - id: env-before
         name: Keep the environment before the review
         shell: /usr/bin/python3 -I {0}
@@ -1051,7 +1051,7 @@ jobs:
       # a comment says why. Python by its full path with -I, and gh by the PATH from before the
       # review, without the variables that change what a shell or gh runs; PR, REPO and the token
       # come from this step's own env. (A variable that loads code into any program can still stop
-      # the comment; the merge job, whose `if:` reads both checks, does not run either way.)
+      # the comment; the merge job, which reads both checks, holds it and comments either way.)
       - id: held
         name: Hold when a reviewer changed the environment or the scripts could not be read again
         if: >-
@@ -1101,7 +1101,7 @@ jobs:
           sys.exit(1)
 
       # The hold above did not get its comment onto the pull request (gh failed, or the step could
-      # not start): nothing merges, since the merge job's `if:` reads the same checks, and the
+      # not start): nothing merges, since the merge job reads the same checks, and the
       # run says so in its annotations and summary, where the owner looks when a run fails.
       - name: Say a held pull request got no comment
         if: always() && steps.held.outcome != 'skipped' && steps.held.outputs.commented != 'true'
@@ -1141,11 +1141,63 @@ jobs:
           [[ "$(cat "$RUNNER_TEMP/second-review-clean" 2>/dev/null || true)" == clean ]] && echo "second=clean" >> "$GITHUB_OUTPUT" || true
           echo "head=$(git rev-parse HEAD 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
 
-  merge:
+  plan:
     needs: review
+    if: ${{ !cancelled() && needs.review.outputs.cause == 'ran' && '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.head.outputs.sha }}
+      plans: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+      TF_ROOTS: ''
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          persist-credentials: false
+
+      - id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - id: plan-scripts
+        name: Read the review's scripts from the base branch
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
+          bash "$dir/review-rules.sh" "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Plan each Terraform root the pull request changes
+        env:
+          REVIEW_SCRIPTS: ${{ steps.plan-scripts.outputs.dir }}
+        run: bash "${REVIEW_SCRIPTS:?}/review-hold.sh" plan
+
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-plans-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plans/*.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  merge:
+    needs: [review, plan]
     if: >-
-      !cancelled() && needs.review.outputs.cause == 'ran' && needs.review.outputs.env-first == 'true' &&
-      (needs.review.outputs.second == 'skipped' || needs.review.outputs.env-second == 'true')
+      !cancelled() && needs.review.result != 'skipped' &&
+      (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == 'no-result' || needs.review.outputs.cause == '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -1171,6 +1223,10 @@ jobs:
       FIRST_CLEAN: ${{ needs.review.outputs.first-clean }}
       SECOND_CLEAN: ${{ needs.review.outputs.second-clean }}
       REVIEWED_HEAD: ${{ needs.review.outputs.reviewed-head }}
+      REVIEW_RESULT: ${{ needs.review.result }}
+      ENV_FIRST: ${{ needs.review.outputs.env-first }}
+      ENV_SECOND: ${{ needs.review.outputs.env-second }}
+      PLANNED_HEAD: ${{ needs.plan.outputs.head }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -1178,11 +1234,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Terraform for the plan
-        if: env.TF_ROOTS != ''
-        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.result == 'success' && needs.plan.outputs.plans != ''
+        continue-on-error: true
         with:
-          terraform_wrapper: false
+          artifact-ids: ${{ needs.plan.outputs.plans }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/plan-job
 
       - id: scripts
         name: Read the review's scripts from the base branch
@@ -1202,7 +1260,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MISSING: ${{ steps.scripts.outputs.missing }}
         run: |
-          why="the merge job could not check out the pull request, set up Terraform or read the review's scripts from $BASE, so the holds could not run"
+          why="the merge job could not check out the pull request or read the review's scripts from $BASE, so the holds could not run"
           [[ -z "$MISSING" ]] || why="the review's scripts on $BASE are older than this workflow (they have no $MISSING): install the runner again"
           gh pr merge "$PR" --repo "$REPO" --disable-auto || true
           gh pr edit "$PR" --repo "$REPO" --add-label needs-owner
@@ -1211,13 +1269,14 @@ jobs:
           exit 1
 
       # The same hold rules, from the code, on the body as the review left it. When one
-      # applies: turn auto-merge off if it is on, and label a ready pull request needs-owner
-      # with a comment that repeats the owner's steps. When none
+      # applies: turn auto-merge off if it is on, and label a ready pull request (or any, when the review job did not finish) needs-owner
+      # with a comment that repeats the owner's steps, so the notification has them. When none
       # applies to a ready pull request whose review counts, it hands its head to the merge step.
       - name: Enforce the holds
         id: enforce
         env:
           REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}
+          TF_PLANS: ${{ runner.temp }}/plan-job
         run: bash "${REVIEW_SCRIPTS:?}/review-enforce.sh"
 
       - name: Merge when nothing holds
