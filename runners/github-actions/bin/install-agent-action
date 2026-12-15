@@ -4,9 +4,6 @@
 #   install-agent-action <app>             e.g. install-agent-action pixtron
 #   install-agent-action <app> --dry-run   print the workflows it would write, and the
 #                                          verification skill issue it would file; change nothing
-#   install-agent-action <app> --callers   write the Kit's caller (runners/github-actions/callers/)
-#                                          for each workflow that has one, a copy for the rest;
-#                                          with --dry-run as well, print them
 #
 # <app> is the directory under the clone root: AGENT_CLONE_ROOT, default ~/code. The script:
 #   1. writes .github/workflows/agent.yml (a ready-for-agent label starts a run; it ends in
@@ -777,7 +774,7 @@ CALLED_LACKS=""
 [[ -z "$SETUP" || "$SETUP" == "${GO_SETUP:-}" ]] || CALLED_LACKS+=" its toolchain setup (a package install, Xcode or Azure steps)"
 [[ -z "$EXTRA" ]] || CALLED_LACKS+=" its runner notes"
 [[ -z "$REDACT" && "$RULES" == "$BASE_RULES" ]] || CALLED_LACKS+=" its Claude login"
-workflow() { # file name -> stdout
+workflow() {
   if (( CALLERS )) && [[ -f "$RUNNER_DIR/callers/$1" ]]; then
     if [[ -z "$CALLED_LACKS" ]]; then cat "$RUNNER_DIR/callers/$1"; return; fi
     echo "$1: the copy, not the caller: the called workflow does not yet carry$CALLED_LACKS" >&2
