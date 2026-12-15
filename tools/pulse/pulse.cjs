@@ -1725,7 +1725,7 @@ function sampleItems(now2, runs) {
       events,
       stuck: null
     };
-    const prBody = !o.held ? null : stage === "session" ? `Held for a session agent: ${o.held}. A session agent applies the .claude/ steps, then merges it.` : `Held for the owner: ${o.held}. Read it, then merge it yourself.`;
+    const prBody = !o.held ? null : stage === "session" ? `Held for a session agent: ${o.held}. A session agent applies the .claude/ steps, then merges it.` : `Held for a person, or a session agent with the owner's say-so: ${o.held}. Read it, then merge it.`;
     const back = stage === "queued" && partOf.length ? "partial" : null;
     item.stuck = stuckOf(item, { rollupAt: checks === "red" || checks === "green" ? since : null, prBody, runs: live, back, frozen: false }, now2);
     return item;
