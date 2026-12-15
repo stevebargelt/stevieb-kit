@@ -34,7 +34,6 @@ start=$(git rev-parse HEAD)
 # The reviews this run posts are the ones submitted after now.
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf 'REVIEW_START=%s\nREVIEW_SINCE=%s\n' "$start" "$since" >> "$GITHUB_ENV"
-# The same as step outputs, written before any reviewer runs: the merge job reads these.
 printf 'start=%s\nsince=%s\n' "$start" "$since" >> "$GITHUB_OUTPUT"
 echo "automerge=$(head -1 "$hold/rule-hold.txt" 2>/dev/null | grep . || echo allowed)" >> "$GITHUB_OUTPUT"
 echo "Auto-merge before review: ${reason:-allowed} (decided by the $(cat "$hold/rule.txt" 2>/dev/null || echo 'unknown rule'))" | tee -a "$GITHUB_STEP_SUMMARY"

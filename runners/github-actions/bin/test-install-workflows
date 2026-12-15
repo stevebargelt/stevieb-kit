@@ -655,10 +655,8 @@ grep -qF 'Never merge it and never turn on auto-merge' "$T/step5.txt" \
   && ! grep -qF -- '--auto --squash' "$T/step5.txt" && ok || no "$(cat "$T/step5.txt")"
 
 # enforce <"no Standards/Spec sections" or ""> <view json> [changed file]: runs the "Enforce the holds"
-# step on a pull request whose body says it merges itself, after a first review that finished and
-# said it is clean (FIRST_CLEAN), with fresh logs. Its reviews, which the step checks itself from
-# GitHub's API, lack the skill's sections when the first argument says so. AUTOMERGE=true; nothing
-# else held unless the changed file (default src/app.ts) holds it.
+# step on a pull request whose body says it merges itself, after a clean first review (FIRST_CLEAN).
+# AUTOMERGE=true; nothing else held unless the changed file (default src/app.ts) holds it.
 enforce() {
   : > "$T/gh.log"; : > "$T/comments"; : > "$T/summary"; rm -rf "$T/skill-skipped" "$T"/hold.*
   local reviews='[{"submitted_at": "2026-12-14T16:00:00Z", "user": {"login": "claude[bot]"}, "body": "### Standards\nNo findings.\n### Spec\nNo findings."}]'
