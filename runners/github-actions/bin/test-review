@@ -476,9 +476,9 @@ for v in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_
 done
 [[ "$(wc -l <<<"$gates")" == 2 && -z "$missing" ]] && ok || no "gates missing:$missing"
 
-GOLDEN="$RUNNER_DIR/test/golden/node.txt"
+GOLDEN="$RUNNER_DIR/test/golden/go.txt"
 merge_job() {
-  python3 - "$GOLDEN" <<'PY2'
+  python3 - "${1:-$GOLDEN}" <<'PY2'
 import json, sys, yaml
 text, on = [], False
 for line in open(sys.argv[1]):
@@ -598,12 +598,18 @@ enforce_env=$(jq -r '.merge.steps[] | select(.name == "Enforce the holds") | .en
   && [[ "$(jq -r '.merge.env.PLANNED_HEAD' <<<"$jobs")" == '${{ needs.plan.outputs.head }}' ]] \
   && [[ "$plan_steps" == actions/checkout,head,hashicorp/setup-terraform,plan-scripts,*,upload ]] \
   && [[ "$(jq -r '.plan.outputs.head' <<<"$jobs")" == '${{ steps.head.outputs.sha }}' && "$(jq -r '.plan.needs' <<<"$jobs")" == review ]] \
-  && [[ "$(jq -r '.plan.if' <<<"$jobs")" == "\${{ !cancelled() && needs.review.outputs.cause == 'ran' && '"* && "$(jq -r '.plan.if' <<<"$jobs")" == *"' != '' }}" ]] \
+  && [[ "$(jq -r '.plan.if' <<<"$jobs")" == "\${{ !cancelled() && needs.review.outputs.cause == 'ran' }}" ]] \
   && [[ "$(jq -c '.plan.permissions' <<<"$jobs")" == '{"contents":"read","pull-requests":"read"}' ]] \
   && jq -r '.plan.steps[] | .run // ""' <<<"$jobs" | grep -qF 'bash "${REVIEW_SCRIPTS:?}/review-hold.sh" plan' \
   && [[ "$(jq -r '.plan.steps[-1].with.path' <<<"$jobs")" == '${{ runner.temp }}/plans/*.json' ]] \
   && [[ "$(jq -r '.plan.steps[0].with["persist-credentials"]' <<<"$jobs")" == false ]] \
   && ok || no "merge uses: $merge_uses; plan steps: $plan_steps; TF_PLANS: $enforce_env"
+
+CASE="an app with no Terraform root gets no plan job, and its merge job reads nothing from one"
+no_tf=$(merge_job "$RUNNER_DIR/test/golden/node.txt")
+[[ "$(jq -r 'has("plan")' <<<"$no_tf")" == false && "$(jq -r '.merge.needs' <<<"$no_tf")" == review ]] \
+  && ! grep -qF 'needs.plan' <<<"$no_tf" && [[ "$(jq -r '.merge.env.TF_ROOTS' <<<"$no_tf")" == "" ]] \
+  && ok || no "$(jq -c '{plan: has("plan"), needs: .merge.needs}' <<<"$no_tf")"
 
 for how in "REVIEW_RESULT=failure" "REVIEW_RESULT=cancelled" "ENV_FIRST=false" "ENV_FIRST=" "SECOND_OUTCOME=success ENV_SECOND=changed"; do
   CASE="the merge job holds a review job that did not finish or a reviewer's failed environment check itself, draft or not ($how)"

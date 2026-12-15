@@ -7,7 +7,7 @@
 #
 # A template change that is meant shows up as a golden file change in the same pull request:
 # run it with --update and read the diff. Nothing leaves this machine but the download of the
-# pinned actionlint, which then lints every rendered workflow in the golden files and the
+# pinned actionlint and zizmor, which then lint every rendered workflow in the golden files and the
 # --callers dry run: each fixture becomes a
 # clone of a bare repository in a temp directory, and `gh` is a stand-in that says every
 # repository is private and has no variables. It also runs the real install against a gh
@@ -243,8 +243,8 @@ if (( ! UPDATE )); then
     app="$(basename "$g" .txt)"
     # The fixture keeps its .claude/ as dot-claude/; the app the installer reads has .claude/.
     skills="$(cd "$FIXTURES/$app" 2>/dev/null && ls -d dot-claude/skills/verify-*/SKILL.md 2>/dev/null | sed 's|^dot-claude/|.claude/|' || true)"
-    if grep -qE '@@VERIFY' "$g"; then
-      echo "FAIL  $app: a @@VERIFY marker was left in the rendered workflows"; FAILED=1; continue
+    if grep -qE '@@(VERIFY|TF)[{|}]' "$g"; then
+      echo "FAIL  $app: a @@VERIFY or @@TF marker was left in the rendered workflows"; FAILED=1; continue
     fi
     review="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g")"
     if ! grep -qE "^      MACOS_PATHS: '" <<<"$(awk '/^  [a-z][a-z-]*:$/ {on = ($0 == "  review:")} on' <<<"$review")" \
@@ -1931,6 +1931,19 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-called-scripts" || FAILED=1
 fi
 
+write_golden_workflows_under() {
+  awk -v d="$2/" '/^===== \.github\/workflows\/[^\/]+\.ya?ml$/ {f = d substr($0, 7); next} /^===== / {f = ""; next} f {print > f}' "$1"
+}
+download_pinned() { # name version url sha256 dir: downloads the tarball, checks its pin, unpacks name into dir
+  if ! curl -fsSL --retry 3 -o "$5/dl.tar.gz" "$3"; then
+    echo "FAIL  $1: could not download $1 $2"; return 1
+  elif [[ "$( (sha256sum "$5/dl.tar.gz" 2>/dev/null || shasum -a 256 "$5/dl.tar.gz") | cut -d' ' -f1)" != "$4" ]]; then
+    echo "FAIL  $1: the download's sha256 is not the pinned one"; return 1
+  elif ! tar -xzf "$5/dl.tar.gz" -C "$5" "$1"; then
+    echo "FAIL  $1: could not unpack it"; return 1
+  fi
+}
+
 ACTIONLINT_VERSION=1.7.12
 if (( ! UPDATE )); then
   case "$(uname -s)-$(uname -m)" in
@@ -1944,17 +1957,10 @@ if (( ! UPDATE )); then
   mkdir -p "$T/actionlint"
   if [[ -z "$al_os" ]]; then
     echo "FAIL  actionlint: no pinned actionlint for $(uname -s)-$(uname -m)"; FAILED=1
-  elif ! curl -fsSL --retry 3 -o "$T/actionlint/al.tar.gz" \
-         "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_${al_os}.tar.gz"; then
-    echo "FAIL  actionlint: could not download actionlint $ACTIONLINT_VERSION"; FAILED=1
-  elif [[ "$( (sha256sum "$T/actionlint/al.tar.gz" 2>/dev/null || shasum -a 256 "$T/actionlint/al.tar.gz") | cut -d' ' -f1)" != "$al_sha" ]]; then
-    echo "FAIL  actionlint: the download's sha256 is not the pinned one"; FAILED=1
-  elif ! tar -xzf "$T/actionlint/al.tar.gz" -C "$T/actionlint" actionlint; then
-    echo "FAIL  actionlint: could not unpack it"; FAILED=1
+  elif ! download_pinned actionlint "$ACTIONLINT_VERSION" \
+         "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_${al_os}.tar.gz" "$al_sha" "$T/actionlint"; then
+    FAILED=1
   else
-    write_golden_workflows_under() {
-      awk -v d="$2/" '/^===== \.github\/workflows\/[^\/]+\.ya?ml$/ {f = d substr($0, 7); next} /^===== / {f = ""; next} f {print > f}' "$1"
-    }
     actionlint_workflows_in() {
       ( cd "$1" && shopt -s nullglob && SHELLCHECK_OPTS="--severity=warning" "$AL" -oneline .github/workflows/*.yml .github/workflows/*.yaml 2>&1 )
     }
@@ -1982,6 +1988,66 @@ if (( ! UPDATE )); then
       echo "FAIL  actionlint: does not reject a step reading a later step's outputs"; sed 's/^/        /' <<<"$out"; FAILED=1
     else
       echo "ok    actionlint: rejects a step reading a later step's outputs"
+    fi
+  fi
+fi
+
+# zizmor, pinned, offline and at its default persona, as an app's workflow lint runs it, over every
+# rendered workflow of each fixture. Not the --callers dry run: its caller is pinned to the Kit's main
+# and inherits secrets by design (the Kit's ADR 0008), which zizmor flags. Its config is an app's .github/zizmor.yml
+# holding the exceptions an app has reviewed for the agent workflows, edited by the installer as the
+# real install edits it: any finding fails, such as a condition that reduces to a constant.
+ZIZMOR_VERSION=1.33.1
+if (( ! UPDATE )); then
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)  zz_os=x86_64-unknown-linux-gnu;  zz_sha=3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 ;;
+    Linux-aarch64) zz_os=aarch64-unknown-linux-gnu; zz_sha=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35 ;;
+    Darwin-arm64)  zz_os=aarch64-apple-darwin;      zz_sha=68516d45723aac36e9c87c47d56e8418009fcb919c6ceb44514d85b9d0c1c011 ;;
+    Darwin-x86_64) zz_os=x86_64-apple-darwin;       zz_sha=8b609d38243c6dd6ddd29bf93d02d886eb507383fe4735b1cde73e66e4de4f29 ;;
+    *) zz_os="" ;;
+  esac
+  ZZ="$T/zizmor/zizmor"
+  mkdir -p "$T/zizmor"
+  if [[ -z "$zz_os" ]]; then
+    echo "FAIL  zizmor: no pinned zizmor for $(uname -s)-$(uname -m)"; FAILED=1
+  elif ! download_pinned zizmor "$ZIZMOR_VERSION" \
+         "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-${zz_os}.tar.gz" "$zz_sha" "$T/zizmor"; then
+    FAILED=1
+  else
+    awk '/python3 - "\$WT\/.github\/zizmor.yml"/ {on = 1; next} /^PY$/ {on = 0} on' "$RUNNER_DIR/bin/install-agent-action" > "$T/zizmor-app-edit.py"
+    zizmor_workflows_in() {
+      printf '%s\n' 'rules:' \
+        '  dangerous-triggers:' '    ignore:' '      - agent-mention.yml' '' \
+        '  excessive-permissions:' '    ignore:' '      - agent.yml' '      - agent-review.yml' '      - agent-update-branch.yml' '' \
+        '  artipacked:' '    ignore:' '      - agent.yml' '      - agent-mention.yml' '      - agent-review.yml' '      - agent-update-branch.yml' \
+        > "$1/.github/zizmor.yml"
+      python3 "$T/zizmor-app-edit.py" "$1/.github/zizmor.yml" \
+        "$([[ -f "$1/.github/workflows/agent-promote.yml" ]] && echo 1 || echo 0)" \
+        "$([[ -f "$1/.github/workflows/agent-vercel-preview.yml" ]] && echo 1 || echo 0)" "$RUNNER_DIR/templates/agent-runner"
+      ( cd "$1" && "$ZZ" --offline --no-progress --color never --format plain --config .github/zizmor.yml .github/workflows 2>&1 )
+    }
+    bad="" count=0
+    for g in "$GOLDEN"/*.txt "$GOLDEN"/*/*.txt; do
+      name="${g#"$GOLDEN/"}"; dir="$T/zizmor-lint/${name%.txt}"
+      mkdir -p "$dir/.github/workflows"
+      write_golden_workflows_under "$g" "$dir"
+      count=$((count + $(find "$dir/.github/workflows" -name '*.y*ml' | wc -l)))
+      out="$(zizmor_workflows_in "$dir")" || bad+="$( (grep -E '^[a-z]+\[|-->' <<<"$out" || echo "$out") | sed "s|^|$name: |")"$'\n'
+    done
+    if (( count == 0 )); then
+      echo "FAIL  zizmor: found no rendered workflow in the golden files"; FAILED=1
+    elif [[ -n "$bad" ]]; then
+      echo "FAIL  zizmor $ZIZMOR_VERSION finds something in a rendered workflow (an app's workflow lint would fail):"; sed 's/^/        /' <<<"${bad%$'\n'}"; FAILED=1
+    else
+      echo "ok    zizmor $ZIZMOR_VERSION: all $count rendered workflows in the golden files pass"
+    fi
+    mkdir -p "$T/zizmor-bad/.github/workflows"
+    printf '%s\n' 'on: push' 'permissions: {}' 'jobs:' '  j:' "    if: \${{ github.ref == 'refs/heads/main' && 'infra' != '' }}" '    runs-on: ubuntu-latest' \
+      '    steps:' '      - run: echo ok' > "$T/zizmor-bad/.github/workflows/constant.yml"
+    if out="$(zizmor_workflows_in "$T/zizmor-bad")" || [[ "$out" != *'obfuscation'* ]]; then
+      echo "FAIL  zizmor: does not reject a condition comparing a filled-in value to ''"; sed 's/^/        /' <<<"$out"; FAILED=1
+    else
+      echo "ok    zizmor: rejects a condition comparing a filled-in value to ''"
     fi
   fi
 fi

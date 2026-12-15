@@ -737,6 +737,9 @@ deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space
 # that the repository has no verify skill. "@@VERIFY_SKILLS@@" names the skills. Driving dev as a
 # user is the "Agent verify identity" step above; the hold for an unverified iOS change is in
 # agent-review.yml's hold rules.
+# A block "@@TF{@@ … [@@TF|@@ …] @@TF}@@" works the same way on TF_ROOTS: its first part for an app
+# with a Terraform root (agent-review.yml's plan job and what the merge job reads from it), its
+# second part for any other, so no rendered condition compares a filled-in value to ''.
 VERIFY_SKILLS=""
 for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || true); do
   n="${s#.claude/skills/}"; n="${n%/SKILL.md}"
@@ -765,6 +768,8 @@ render() { # template -> stdout
   done
   VSKILLS_V="$VERIFY_SKILLS" perl -0pe 'if ($ENV{VSKILLS_V} ne "") { s/^\@\@VERIFY\|\@\@\n.*?(?=^\@\@VERIFY\}\@\@\n)//msg; s/^\@\@VERIFY[{}]\@\@\n//mg; s/\@\@VERIFY_SKILLS\@\@/$ENV{VSKILLS_V}/g }
                                        else { s/^\@\@VERIFY\{\@\@\n.*?^\@\@VERIFY[|}]\@\@\n//msg; s/^\@\@VERIFY\}\@\@\n//mg }' "$1" |
+  TFR_V="$TF_ROOTS" perl -0pe 'if ($ENV{TFR_V} ne "") { s/^\@\@TF\|\@\@\n.*?(?=^\@\@TF\}\@\@\n)//msg; s/^\@\@TF[{}]\@\@\n//mg }
+                               else { s/^\@\@TF\{\@\@\n.*?^\@\@TF[|}]\@\@\n//msg; s/^\@\@TF\}\@\@\n//mg }' |
   DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$setup" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
   MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$redact" EVSCRUB_V="$EVIDENCE_SCRUB" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" VSOURCE_V="$VERCEL_SOURCE" \
     perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;

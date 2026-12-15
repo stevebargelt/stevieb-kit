@@ -1087,7 +1087,7 @@ jobs:
 
   plan:
     needs: review
-    if: ${{ !cancelled() && needs.review.outputs.cause == 'ran' && 'infra' != '' }}
+    if: ${{ !cancelled() && needs.review.outputs.cause == 'ran' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

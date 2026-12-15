@@ -699,9 +699,10 @@ jobs:
           if-no-files-found: ignore
 @@VERIFY}@@
 
+@@TF{@@
   plan:
     needs: review
-    if: ${{ !cancelled() && needs.review.outputs.cause == 'ran' && '@@TF_ROOTS@@' != '' }}
+    if: ${{ !cancelled() && needs.review.outputs.cause == 'ran' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -751,8 +752,13 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+@@TF}@@
   merge:
+@@TF{@@
     needs: [review, plan]
+@@TF|@@
+    needs: review
+@@TF}@@
     if: >-
       !cancelled() && needs.review.result != 'skipped' &&
       (needs.review.outputs.cause == 'ran' || needs.review.outputs.cause == 'no-result' || needs.review.outputs.cause == '')
@@ -786,7 +792,9 @@ jobs:
       REVIEW_RESULT: ${{ needs.review.result }}
       ENV_FIRST: ${{ needs.review.outputs.env-first }}
       ENV_SECOND: ${{ needs.review.outputs.env-second }}
+@@TF{@@
       PLANNED_HEAD: ${{ needs.plan.outputs.head }}
+@@TF}@@
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -794,6 +802,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+@@TF{@@
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.plan.result == 'success' && needs.plan.outputs.plans != ''
         continue-on-error: true
@@ -801,6 +810,7 @@ jobs:
           artifact-ids: ${{ needs.plan.outputs.plans }}
           merge-multiple: true
           path: ${{ runner.temp }}/plan-job
+@@TF}@@
 
       - id: scripts
         name: Read the review's scripts from the base branch
