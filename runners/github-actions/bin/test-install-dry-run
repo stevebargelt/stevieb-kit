@@ -686,9 +686,9 @@ if (( ! UPDATE )); then
       /secrets: inherit|toJSON\(secrets\)|secrets\[/ {print "every secret is handed on: " wf " job " job ": " $0}
       /secrets\.VERCEL_TOKEN/ {
         preview = wf == ".github/workflows/agent-vercel-preview.yml" && (job == "settings" || job == "deploy")
-        boot = wf == ".github/workflows/agent-vercel-bootstrap.yml" && job == "fill"
+        boot = wf == ".github/workflows/agent-vercel-bootstrap.yml" && (job == "fill" || job == "preview")
         if (!(preview || boot) || !stepenv)
-          print "the token is outside a settings, deploy or bootstrap fill step'"'"'s env: " wf " job " job ": " $0
+          print "the token is outside a settings, deploy or bootstrap fill or preview step'"'"'s env: " wf " job " job ": " $0
         if (boot) bootjob[wf " " job] = 1; else tokjob[wf " " job] = 1
       }
       END {
@@ -1004,8 +1004,10 @@ if (( ! UPDATE )); then
     echo "FAIL  bootstrap: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
   elif ! grep -qx '    environment: "Vercel-production"' <<<"$boot" || ! grep -qx '          SOURCE: "Vercel-production"' <<<"$boot"; then
     echo "FAIL  bootstrap: the fill job does not run in the detected environment Vercel-production"; FAILED=1
-  elif [[ "$(awk '/^  [a-z-]+:$/ {job = $1} /^    if: / {print job " " $0}' <<<"$boot")" != "vercel-bootstrap-read:     if: github.ref_name == github.event.repository.default_branch"$'\n'"fill:     if: needs.vercel-bootstrap-read.outputs.complete != 'true'" ]]; then
-    echo "FAIL  bootstrap: vercel-bootstrap-read does not run only on the default branch, or fill not only while it reads vercel-preview incomplete"; FAILED=1
+  elif [[ "$(awk '/^  [a-z-]+:$/ {job = $1} /^    if: / {print job " " $0}' <<<"$boot")" != "vercel-bootstrap-read:     if: github.ref_name == github.event.repository.default_branch"$'\n'"fill:     if: needs.vercel-bootstrap-read.outputs.complete != 'true'"$'\n'"preview:     if: \${{ !cancelled() && needs.vercel-bootstrap-read.result == 'success' && needs.fill.result != 'failure' }}" ]]; then
+    echo "FAIL  bootstrap: vercel-bootstrap-read does not run only on the default branch, fill not only while it reads vercel-preview incomplete, or preview not on every run that read it (after fill, unless fill failed)"; FAILED=1
+  elif [[ "$(awk '/^  preview:$/ {on = 1; next} /^  [a-z-]+:$/ {on = 0} on && /^    (needs|environment): /' <<<"$boot")" != "    needs: [vercel-bootstrap-read, fill]"$'\n'"    environment: vercel-preview" ]]; then
+    echo "FAIL  bootstrap: the preview job does not run after read and fill, in the environment vercel-preview"; FAILED=1
   elif [[ "$(awk '/^on:$/ {on = 1; next} /^[a-z]/ {on = 0} on' <<<"$boot")" != "  push:"$'\n'"    branches: [main]"$'\n'"  workflow_dispatch:" ]]; then
     echo "FAIL  bootstrap: it does not run on push to main and by hand only"; FAILED=1
   elif grep -q '^environment vercel-preview: .*Run, with the IDs' "$g" || grep -q '^  gh secret set VERCEL_TOKEN' "$g" \
@@ -1017,12 +1019,12 @@ if (( ! UPDATE )); then
     echo "ok    bootstrap: written for a source environment, in it, on main, and no owner commands"
   fi
   # Which environment counts as the source, and when the bootstrap is written.
-  source_case() { # name, want (bootstrap|commands|set), environment specs...
+  source_case() { # name, want (bootstrap|commands|set|set+bootstrap), environment specs...
     local name="$1" want="$2"; shift 2
     if ! source_dry_run "$@"; then echo "FAIL  source environment: $name: the dry run failed"; sed 's/^/        /' "$T/source.err"; FAILED=1; return; fi
     local got=commands
     grep -qx '===== .github/workflows/agent-vercel-bootstrap.yml' "$T/source.txt" && got=bootstrap
-    grep -qx 'environment vercel-preview: set' "$T/source.txt" && got="${got/commands/set}"
+    grep -qx 'environment vercel-preview: set' "$T/source.txt" && got="${got/commands/set}" && got="${got/bootstrap/set+bootstrap}"
     if [[ "$got" == "$want" ]] && { [[ "$want" != commands ]] || grep -q '^  gh secret set VERCEL_TOKEN --env vercel-preview' "$T/source.txt"; }; then
       echo "ok    source environment: $name"
     else
@@ -1033,11 +1035,10 @@ if (( ! UPDATE )); then
   source_case "the token without both IDs does not count" commands "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID:"
   source_case "no environment holds the token" commands "dev::VERCEL_ORG_ID"
   source_case "an incomplete vercel-preview with a source" bootstrap "vercel-preview::VERCEL_ORG_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:"
-  REPO_SECRETS=$BYPASS source_case "a set vercel-preview with the bypass secret gets no bootstrap" set "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:"
   # Without the bypass secret the bootstrap fetches it (#159): from another environment holding
   # the token when there is one, else from vercel-preview itself.
   source_from() { # name, the environment the fill job should run in
-    local got; got="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-vercel-bootstrap.yml")} on && /^    environment: / {print $2}' "$T/source.txt")"
+    local got; got="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-vercel-bootstrap.yml")} on && /^  [a-z-]+:$/ {job = $1} on && job == "fill:" && /^    environment: / {print $2}' "$T/source.txt")"
     if [[ "$got" == "\"$2\"" ]]; then echo "ok    source environment: $1"
     else echo "FAIL  source environment: $1: the fill job runs in ${got:-no environment}, not $2"; FAILED=1; fi
   }
@@ -1045,6 +1046,11 @@ if (( ! UPDATE )); then
   source_from "it fills from another environment holding the token, before vercel-preview" Vercel-production
   source_case "vercel-preview alone, without the bypass secret, gets the bootstrap" bootstrap "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID"
   source_from "with no other source, it fills from vercel-preview itself" vercel-preview
+  # Once set, the bootstrap stays: fill skips, and each run proves the bypass secret (#259).
+  REPO_SECRETS=$BYPASS source_case "a set vercel-preview with the bypass secret keeps the bootstrap" set+bootstrap "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:"
+  source_from "once set, it still fills from another environment holding the token, before vercel-preview" Vercel-production
+  REPO_SECRETS=$BYPASS source_case "a set vercel-preview alone keeps the bootstrap" set+bootstrap "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID"
+  source_from "once set with no other source, it fills from vercel-preview itself" vercel-preview
 
   # The token check catches the bootstrap misused: reading the token without an environment, or
   # running an action. It may run in vercel-preview itself: when only the bypass secret is missing
@@ -1123,7 +1129,10 @@ GH
   # A curl stand-in plays Vercel: it answers only a request whose Authorization header, read from
   # a file (-H @file), carries the token, so the token is never on curl's command line. It keeps the
   # project's bypasses in $ENVDIR/bypasses (secret scope, one per line) and logs each call's
-  # arguments to curl-calls. VERCEL_FAIL=<status> makes every call answer that status.
+  # arguments to curl-calls. VERCEL_FAIL=<status> makes every call answer that status. The
+  # project's READY previews are the hosts in $ENVDIR/previews, newest first; a preview opens (200,
+  # HTML) only for PREVIEW_HOST and a header file holding exactly BYPASS_WANT's bypass header, and
+  # answers anything else as Vercel's login does: a 302 to vercel.com/sso-api.
   cat > "$T/fill-bin/curl" <<'CURL'
 #!/bin/bash
 printf '%s\n' "curl $*" >> "$ENVDIR/curl-calls"
@@ -1134,18 +1143,31 @@ while [[ $# -gt 0 ]]; do
     -H) [[ "$2" == @* ]] && auth+="$(cat "${2#@}")"; [[ "$2" == Authorization:* ]] && auth+="$2"; shift ;;
     --data|-d) data="$2"; shift ;;
     -w) write="$2"; shift ;;
+    -o) shift ;;
     -*) ;;
     *) url="$1" ;;
   esac
   shift
 done
 answer() { printf '%s' "$2"; [[ -n "$write" ]] && printf '\n%s' "$1"; [[ -n "$write" ]] || [[ "$1" == 2* ]]; exit 0; }
+bypasses() { jq -Rn '[inputs | split(" ") | {key: .[0], value: {scope: .[1], createdAt: 1, createdBy: "u"}}] | from_entries | {protectionBypass: .}' < <(cat "$ENVDIR/bypasses" 2>/dev/null); }
+case "$method $url" in
+  "GET https://"*.vercel.app/)
+    [[ "$write" == *http_code* ]] || { echo "the preview is opened without -w" >&2; exit 2; }
+    if [[ "$auth" == "x-vercel-protection-bypass: ${BYPASS_WANT:-unset}" && "$url" == "https://${PREVIEW_HOST:-unset}/" ]]; then
+      printf '200\ntext/html; charset=utf-8\n\n'
+    else
+      printf '302\ntext/plain\nhttps://vercel.com/sso-api?url=%s\n' "$url"
+    fi
+    exit 0 ;;
+esac
 [[ -n "${VERCEL_FAIL:-}" ]] && answer "$VERCEL_FAIL" '{"error":{"code":"forbidden","message":"You don'"'"'t have permission"}}'
 [[ "$auth" == *"Authorization: Bearer $VERCEL_TOKEN_WANT"* ]] || answer 403 '{"error":{"code":"forbidden","message":"Not authorized"}}'
 [[ -n "${VERCEL_BODY:-}" ]] && answer 200 "$VERCEL_BODY"
-bypasses() { jq -Rn '[inputs | split(" ") | {key: .[0], value: {scope: .[1], createdAt: 1, createdBy: "u"}}] | from_entries | {protectionBypass: .}' < <(cat "$ENVDIR/bypasses" 2>/dev/null); }
 case "$method $url" in
   "GET https://api.vercel.com/v9/projects/prj_1?teamId=team_1") answer 200 "$(bypasses)" ;;
+  "GET https://api.vercel.com/v6/deployments?projectId=prj_1&target=preview&state=READY&limit=1&teamId=team_1")
+    answer 200 "$(jq -Rn '[inputs | {uid: ("dpl_" + .), url: ., state: "READY", target: "preview"}] | {deployments: .}' < <(cat "$ENVDIR/previews" 2>/dev/null))" ;;
   "PATCH https://api.vercel.com/v1/projects/prj_1/protection-bypass?teamId=team_1")
     jq -e '.generate' <<<"$data" > /dev/null || answer 400 '{"error":{"message":"no generate"}}'
     echo "GeneratedBypassSecret0000000000x automation-bypass" >> "$ENVDIR/bypasses"; answer 200 "$(bypasses)" ;;
@@ -1253,8 +1275,50 @@ CURL
     fill_case "bypass: leaves no file holding the Vercel token" bash -c '! grep -rqF "$1" "$2" --exclude=curl-calls --exclude=values' _ "$TOK" "$T/fill-envs"
   fi
 
+  # The preview step (#259), on every bootstrap run: the project's newest READY preview, opened
+  # with the repository's bypass secret, must answer 200 and HTML; Vercel's login (a 302 to
+  # vercel.com/sso-api) fails the job; no preview yet passes. Neither secret is printed or passed
+  # on a command line.
+  BYP="ProvenBypassSecret0000000000000z"
+  preview_env=("${bypass_env[@]}" VERCEL_AUTOMATION_BYPASS_SECRET="$BYP" BYPASS_WANT="$BYP" PREVIEW_HOST=app-git-feature-team.vercel.app)
+  preview_case() { # name, then a check
+    local name="$1"; shift
+    if grep -qF "$BYP" "$T/step.out" "$T/fill-envs/calls" "$T/fill-envs/curl-calls" 2>/dev/null; then
+      echo "FAIL  preview: $name: the bypass secret shows in the output or in a call's arguments"; FAILED=1
+    else fill_case "preview: $name" "$@"; fi
+  }
+  if ! grep -qx '      - name: Open the newest preview with the bypass secret' <<<"$boot" \
+     || ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" preview' <<<"$boot"; then
+    echo "FAIL  preview: the bootstrap's Open the newest preview with the bypass secret step does not call vercel-bootstrap.sh preview"; FAILED=1
+  else
+    rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
+    printf '%s\n' app-git-feature-team.vercel.app app-git-older-team.vercel.app > "$T/fill-envs/previews"
+    run_step preview "${preview_env[@]}"; rc=$?
+    preview_case "the right secret opens the newest preview: 200, and its host" \
+      bash -c '(( $1 == 0 )) && grep -qx "preview app-git-feature-team.vercel.app: 200" "$2" && ! grep -q "::error::" "$2"' _ "$rc" "$T/step.out"
+    run_step preview "${preview_env[@]}" BYPASS_WANT=RotatedBypassSecret000000000000; rc=$?
+    preview_case "a wrong or rotated secret meets Vercel's login: the job fails, saying so" \
+      bash -c '(( $1 != 0 )) && grep -qx "preview app-git-feature-team.vercel.app: 302" "$2" && grep -q "^::error::.*vercel.com/sso-api.*VERCEL_AUTOMATION_BYPASS_SECRET" "$2"' _ "$rc" "$T/step.out"
+    rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
+    run_step preview "${preview_env[@]}"; rc=$?
+    preview_case "no preview yet passes, saying so, and opens nothing" \
+      bash -c '(( $1 == 0 )) && grep -q "no preview yet" "$2" && [[ "$(grep -c "vercel.app" "$3/curl-calls")" == 0 ]]' _ "$rc" "$T/step.out" "$T/fill-envs"
+    rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"; echo app-git-feature-team.vercel.app > "$T/fill-envs/previews"
+    run_step preview "${preview_env[@]}" VERCEL_AUTOMATION_BYPASS_SECRET=; rc=$?
+    preview_case "no bypass secret fails, naming it, before calling Vercel" \
+      bash -c '(( $1 != 0 )) && grep -q "^::error::.*VERCEL_AUTOMATION_BYPASS_SECRET" "$2" && [[ ! -s "$3/curl-calls" ]]' _ "$rc" "$T/step.out" "$T/fill-envs"
+    run_step preview "${preview_env[@]}" VERCEL_FAIL=403; rc=$?
+    preview_case "a refused deployments list fails, naming its status" \
+      bash -c '(( $1 != 0 )) && grep -q "::error::Vercel GET /v6/deployments.*HTTP 403" "$2"' _ "$rc" "$T/step.out"
+    run_step preview "${preview_env[@]}" VERCEL_BODY='null'; rc=$?
+    preview_case "an answer that is not the deployments list fails, opening nothing" \
+      bash -c '(( $1 != 0 )) && grep -q "::error::Vercel GET /v6/deployments.*the answer is not" "$2" && [[ "$(grep -c "vercel.app" "$3/curl-calls")" == 0 ]]' _ "$rc" "$T/step.out" "$T/fill-envs"
+    fill_case "preview: leaves no file holding the token or the bypass secret" \
+      bash -c '! grep -rqF -e "$1" -e "$2" "$3" --exclude=curl-calls --exclude=values' _ "$TOK" "$BYP" "$T/fill-envs"
+  fi
+
   # The real install writes the bootstrap while vercel-preview is incomplete and, once the
-  # bootstrap filled it, the next install drops it. The stand-in answers the environments from
+  # bootstrap filled it, the next install keeps it, so each run proves the bypass secret (#259). The stand-in answers the environments from
   # $ENVDIR and every other call as bin-real's does.
   mkdir -p "$T/drop-bin"
   cat > "$T/drop-bin/gh" <<'GH'
@@ -1287,11 +1351,11 @@ GH
   if ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$first" || ! grep -qx '.github/agent-runner/vercel-bootstrap.sh' <<<"$first" \
      || ! grep -qx '.github/agent-runner/vercel-preview.sh' <<<"$first"; then
     echo "FAIL  bootstrap drop: the install did not write the bootstrap, vercel-bootstrap.sh and vercel-preview.sh while vercel-preview was incomplete"; sed 's/^/        /' <<<"$first"; FAILED=1
-  elif grep -qxE '.github/(workflows/agent-vercel-bootstrap.yml|agent-runner/vercel-bootstrap.sh)' <<<"$second" || ! grep -qx '.github/workflows/agent-vercel-preview.yml' <<<"$second" \
-       || ! grep -qx '.github/agent-runner/vercel-preview.sh' <<<"$second"; then
-    echo "FAIL  bootstrap drop: the install after vercel-preview was set kept the bootstrap"; sed 's/^/        /' <<<"$second"; FAILED=1
+  elif ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$second" || ! grep -qx '.github/agent-runner/vercel-bootstrap.sh' <<<"$second" \
+       || ! grep -qx '.github/workflows/agent-vercel-preview.yml' <<<"$second" || ! grep -qx '.github/agent-runner/vercel-preview.sh' <<<"$second"; then
+    echo "FAIL  bootstrap kept once set: the install after vercel-preview was set dropped the bootstrap, so nothing proves the bypass secret"; sed 's/^/        /' <<<"$second"; FAILED=1
   else
-    echo "ok    bootstrap drop: written while vercel-preview is incomplete, dropped by the next install once it is set"
+    echo "ok    bootstrap kept once set: written while vercel-preview is incomplete, kept by the next install once it is set, to prove the bypass secret"
   fi
 fi
 
