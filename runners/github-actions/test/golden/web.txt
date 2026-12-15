@@ -296,10 +296,10 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/agent-ran"; mkdir "$RUNNER_TEMP/agent-ran"
+          dir=$(mktemp -d "$RUNNER_TEMP/agent-ran.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/agent-ran/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
-          bash "$RUNNER_TEMP/agent-ran/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
+            > "$dir/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
+          bash "$dir/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
@@ -307,7 +307,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -315,15 +316,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-result.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/agent-result.sh"
+            > "$dir/agent-result.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # The prompt tells the agent to open a pull request or park the issue. This makes
       # sure one of the two happened, so a run never ends silently. A run in which Claude did
       # not run or did not finish (step ran) fails, whatever it finds.
       - name: Check the result
         if: always()
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE: ${{ needs.gate.outputs.issue }}
@@ -332,7 +335,7 @@ jobs:
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: bash "$RUNNER_TEMP/after-agent/agent-result.sh"
+        run: bash "${AFTER_AGENT:?}/agent-result.sh"
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
       - name: Report the usage
@@ -345,10 +348,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -360,10 +363,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -463,8 +466,17 @@ jobs:
           sparse-checkout: .github/agent-runner
           persist-credentials: false
       - id: pick
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          if [[ ! -f .github/agent-runner/pick-runner.sh ]]; then
+            why="the review's scripts on $DEFAULT_BRANCH are older than this workflow (they have no pick-runner.sh): install the runner again"
+            gh pr merge "$PR" --disable-auto --repo "$REPO" || true
+            gh pr edit "$PR" --add-label needs-owner --repo "$REPO" || true
+            gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs the owner before merging"$'\n\n'"Why: $why. Nothing was reviewed."
+            echo "::error title=Not reviewed::$why"; exit 1
+          fi
           runner=$(.github/agent-runner/pick-runner.sh pr "$PR")
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "Runner for #$PR: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -756,22 +768,24 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/agent-ran"; mkdir "$RUNNER_TEMP/agent-ran"
+          dir=$(mktemp -d "$RUNNER_TEMP/agent-ran.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/agent-ran/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
-          bash "$RUNNER_TEMP/agent-ran/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
+            > "$dir/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
+          bash "$dir/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/not-reviewed.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/not-reviewed.sh"
+            > "$dir/not-reviewed.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Nothing was reviewed: the run fails, so the pull request never looks reviewed, and says on
       # it why and what happens next (not-reviewed.sh). A branch made before a runner update
       # changed this workflow on the default branch runs the older copy, which the action refuses
@@ -780,13 +794,14 @@ jobs:
       - name: Fail when Claude did not review
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
-        run: bash "$RUNNER_TEMP/after-agent/not-reviewed.sh"
+        run: bash "${AFTER_AGENT:?}/not-reviewed.sh"
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
       - name: Report the usage
@@ -799,10 +814,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -814,10 +829,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -837,6 +852,9 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       # The review's own fixes get a second review on the new head when they change more than
@@ -964,10 +982,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.second.outputs.execution_file != ''
@@ -979,10 +997,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.second.outputs.execution_file != ''
         with:
@@ -1000,6 +1018,9 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/review-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '$r | @uri')" > "$dir/review-rules.sh"
           bash "$dir/review-rules.sh" "$dir"
+          for s in review-fixes.sh review-no-merge.sh review-result.sh review-enforce.sh review-merge.sh; do
+            [[ -f "$dir/$s" ]] || { echo "missing=$s" >> "$GITHUB_OUTPUT"; echo "::error::the review's scripts on $BASE are older than this workflow (they have no $s): install the runner again"; exit 1; }
+          done
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       # When a reviewer changed the job's environment, or the scripts could not be read again,
@@ -1023,6 +1044,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PATH_BEFORE: ${{ steps.env-before.outputs.path }}
           SCRIPTS_AFTER: ${{ steps.ran.outputs.cause == 'ran' && steps.scripts-after.outcome || 'success' }}
+          MISSING: ${{ steps.scripts-after.outputs.missing }}
           FIRST: ${{ steps.claude.outcome != 'skipped' && (steps.env-first.outputs.same == 'true' && 'same' || steps.env-first.outputs.changed && format('changed:{0}', steps.env-first.outputs.changed) || 'unchecked') || 'same' }}
           SECOND: ${{ steps.second.outcome != 'skipped' && (steps.env-second.outputs.same == 'true' && 'same' || steps.env-second.outputs.changed && format('changed:{0}', steps.env-second.outputs.changed) || 'unchecked') || 'same' }}
         run: |
@@ -1035,7 +1057,8 @@ jobs:
               elif got != "same":
                   why.append(f"the {who} reviewer's environment could not be checked (a variable that loads code into any program, such as LD_PRELOAD, or DEVELOPER_DIR, which picks macOS's python3, was set, or the check failed)")
           if e["SCRIPTS_AFTER"] != "success":
-              why.append(f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
+              why.append(f"the review's scripts on {e['BASE']} are older than this workflow (they have no {e['MISSING']}): install the runner again" if e.get("MISSING")
+                         else f"the review's scripts could not be read again from {e['BASE']} after the reviews, so its holds could not run")
           drop = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"}
           env = {k: v for k, v in e.items() if k not in drop and not k.startswith(("LD_", "DYLD_", "BASH_FUNC_", "GIT_"))}
           env["PATH"] = e["PATH_BEFORE"] or "/usr/bin:/bin"
@@ -1399,7 +1422,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1407,14 +1431,16 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/update-result.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/update-result.sh"
+            > "$dir/update-result.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       - name: Check the result
         if: always()
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash "$RUNNER_TEMP/after-agent/update-result.sh"
+        run: bash "${AFTER_AGENT:?}/update-result.sh"
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
       - name: Report the usage
@@ -1427,10 +1453,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -1442,10 +1468,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -1543,10 +1569,10 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/agent-ran"; mkdir "$RUNNER_TEMP/agent-ran"
+          dir=$(mktemp -d "$RUNNER_TEMP/agent-ran.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-ran.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/agent-ran/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
-          bash "$RUNNER_TEMP/agent-ran/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
+            > "$dir/agent-ran.sh" || { echo "::error::agent-ran.sh cannot be read from $DEFAULT_BRANCH, so whether Claude ran is unknown"; exit 1; }
+          bash "$dir/agent-ran.sh" > "$RUNNER_TEMP/ran.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/ran.txt"
           sed -n "s/^why=/Claude did not run: /p" "$RUNNER_TEMP/ran.txt" >> "$GITHUB_STEP_SUMMARY"
 
@@ -1554,7 +1580,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1562,9 +1589,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/mention-not-run.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+            > "$dir/mention-not-run.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Claude did not answer: the run fails and says so where it was asked. A review on a pull
       # request whose branch predates a change to this workflow on the default branch runs the
       # older copy, which the action refuses (Kit #103): agent-update-branch merges the default
@@ -1574,6 +1602,7 @@ jobs:
       - name: Fail when Claude did not run
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
@@ -1585,7 +1614,7 @@ jobs:
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
           REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
           TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at }}
-        run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+        run: bash "${AFTER_AGENT:?}/mention-not-run.sh"
 
       # What the run cost, as an agent-usage annotation on the job; the Kit's pulse reads it.
       - name: Report the usage
@@ -1598,10 +1627,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -1613,10 +1642,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -1936,10 +1965,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -1951,10 +1980,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2031,10 +2060,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -2046,10 +2075,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2181,10 +2210,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -2196,10 +2225,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2310,10 +2339,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -2325,10 +2354,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2426,10 +2455,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -2441,10 +2470,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:
@@ -2642,10 +2671,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/usage-script"; mkdir "$RUNNER_TEMP/usage-script"
+          dir=$(mktemp -d "$RUNNER_TEMP/usage-script.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-usage.py?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/usage-script/agent-usage.py"
-          python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true
+            > "$dir/agent-usage.py"
+          python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true
       # The transcript, encrypted to the owner's age key; bin/agent-logs in the home repo reads it.
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
@@ -2657,10 +2686,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/transcript-scripts" "$RUNNER_TEMP/transcript.json.age"; mkdir "$RUNNER_TEMP/transcript-scripts"
+          rm -f "$RUNNER_TEMP/transcript.json.age"; dir=$(mktemp -d "$RUNNER_TEMP/transcript-scripts.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/save-transcript.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
-          bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"
+            > "$dir/save-transcript.sh"
+          bash "$dir/save-transcript.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.claude.outputs.execution_file != ''
         with:

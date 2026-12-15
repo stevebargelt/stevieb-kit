@@ -72,7 +72,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,9 +81,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/mention-not-run.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+            > "$dir/mention-not-run.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Claude did not answer: the run fails and says so where it was asked. A review on a pull
       # request whose branch predates a change to this workflow on the default branch runs the
       # older copy, which the action refuses (Kit #103): agent-update-branch merges the default
@@ -92,6 +94,7 @@ jobs:
       - name: Fail when Claude did not run
         if: always() && steps.ran.outputs.cause != 'ran'
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
@@ -103,6 +106,6 @@ jobs:
           UPDATE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/agent-update-branch.yml
           REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
           TRIGGER_AT: ${{ github.event.comment.created_at || github.event.review.submitted_at }}
-        run: bash "$RUNNER_TEMP/after-agent/mention-not-run.sh"
+        run: bash "${AFTER_AGENT:?}/mention-not-run.sh"
 
 @@TRANSCRIPT ${{ github.event.issue.number || github.event.pull_request.number }}-mention@@

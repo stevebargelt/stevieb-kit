@@ -544,8 +544,8 @@ if (( ! UPDATE )); then
   done
   bad="$(python3 - "$GOLDEN"/*.txt "$GOLDEN"/source-env/*.txt <<'PY'
 import sys, yaml
-want = {"Report the usage": ("agent-usage.py", 'python3 "$RUNNER_TEMP/usage-script/agent-usage.py" "$EXECUTION_FILE" || true'),
-        "Save the transcript": ("save-transcript.sh", 'bash "$RUNNER_TEMP/transcript-scripts/save-transcript.sh"')}
+want = {"Report the usage": ("agent-usage.py", 'python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true'),
+        "Save the transcript": ("save-transcript.sh", 'bash "$dir/save-transcript.sh"')}
 for g in sys.argv[1:]:
     docs, cur = {}, None
     for line in open(g):

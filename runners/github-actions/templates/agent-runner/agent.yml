@@ -289,7 +289,8 @@ jobs:
       # a folder of its own: the branch checked out may predate it, and the agent can change the
       # checkout, its .git and anything written before it ran. Needs no checkout, so it runs when the
       # checkout failed too.
-      - name: The runner's scripts after the agent
+      - id: after-agent
+        name: The runner's scripts after the agent
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -297,15 +298,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/after-agent"; mkdir "$RUNNER_TEMP/after-agent"
+          dir=$(mktemp -d "$RUNNER_TEMP/after-agent.XXXXXX")
           gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/agent-result.sh?ref=refs/heads/$DEFAULT_BRANCH" \
-            > "$RUNNER_TEMP/after-agent/agent-result.sh"
+            > "$dir/agent-result.sh"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # The prompt tells the agent to open a pull request or park the issue. This makes
       # sure one of the two happened, so a run never ends silently. A run in which Claude did
       # not run or did not finish (step ran) fails, whatever it finds.
       - name: Check the result
         if: always()
         env:
+          AFTER_AGENT: ${{ steps.after-agent.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE: ${{ needs.gate.outputs.issue }}
@@ -314,6 +317,6 @@ jobs:
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: bash "$RUNNER_TEMP/after-agent/agent-result.sh"
+        run: bash "${AFTER_AGENT:?}/agent-result.sh"
 
 @@TRANSCRIPT ${{ needs.gate.outputs.issue }}-agent@@

@@ -135,6 +135,16 @@ agent-verify-doctor.yml: macos-26"
   case="on: every agent job runs on macOS, for an issue and a pull request that name no iOS path"
   [[ "$got" == "$want" ]] && pass "$case" || fail "$case" "$(diff <(echo "$want") <(echo "$got"))"
 
+  case="review: a default branch with no pick-runner.sh holds the pull request and says to install the runner again"
+  mv "$T/ws/.github/agent-runner/pick-runner.sh" "$T/pick-runner.sh"
+  got=$(runner_of "$T/on.txt" agent-review.yml pick pick DEFAULT_BRANCH=main)
+  mv "$T/pick-runner.sh" "$T/ws/.github/agent-runner/pick-runner.sh"
+  [[ "$got" == "(the step failed:"* ]] && grep -q '^gh pr merge 5 --disable-auto --repo o/r' "$T/gh.log" \
+    && grep -q '^gh pr edit 5 --add-label needs-owner --repo o/r' "$T/gh.log" \
+    && grep -qF "Why: the review's scripts on main are older than this workflow (they have no pick-runner.sh): install the runner again. Nothing was reviewed." "$T/gh.log" \
+    && grep -qF "::error title=Not reviewed::the review's scripts on main are older than this workflow" "$T/step.log" \
+    && pass "$case" || fail "$case" "$got"$'\n'"$(cat "$T/gh.log")"
+
   # The jobs that only pick, plan or report stay on Linux: they run no app.
   case="on: the jobs that run Claude take the picked runner, and the pickers stay on Linux"
   got="$(wf "$T/on.txt" agent.yml jobs implement runs-on) $(wf "$T/on.txt" agent-review.yml jobs review runs-on) $(wf "$T/on.txt" agent-update-branch.yml jobs resolve runs-on) $(wf "$T/on.txt" agent.yml jobs gate runs-on) $(wf "$T/on.txt" agent-review.yml jobs pick runs-on) $(wf "$T/on.txt" agent-update-branch.yml jobs find runs-on)"
