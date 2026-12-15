@@ -17,7 +17,9 @@
 #     .github/agent-runner/refresh-generated the update is plain;
 #   - the wiring: the conflict agent never runs for an update, the update job takes the pull
 #     request's lock, the refresh job holds no secret, comments go out with the built-in token, and
-#     the Kit's generated-merge.py is the template's.
+#     the Kit's generated-merge.py is the template's;
+#   - a branch update, and agent-review (Kit #234), wait outside the pull request's lock while an
+#     @claude on it is queued or running, so neither takes the lock's one pending place from it.
 #
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
@@ -427,7 +429,43 @@ PY3
 )
 [[ -n "$mj" && "$mj" != *concurrency* && "$un" == *'"mention"'* && "$rn" == *'"mention"'* && "$ri" == '!cancelled() && needs.find.result == '"'success'"* &&
    "$name" == '@claude on #${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}' ]] &&
-  grep -qF 'title="@claude on #$PR"' "$RUNNER_DIR/templates/agent-runner/update-wait-mention.sh" \
+  grep -qF 'title="@claude on #$PR"' "$RUNNER_DIR/templates/agent-runner/wait-mention.sh" \
   && pass "$case" || fail "$case" "mention: $mj"$'\n'"update needs: $un"$'\n'"resolve needs: $rn"$'\n'"resolve if: $ri"$'\n'"run-name: $name"
+
+reviewstep() { export PR=9 WAIT_SECONDS="${WAIT_SECONDS:-60}" POLL_SECONDS=0; WF=agent-review.yml runstep mention "Wait for a queued or running @claude"; }
+
+reset; export RUNS_OPEN_CALLS=2; reviewstep
+case="mention: a review for a pull request with a queued mention waits for it before it queues for the lock, then goes ahead"
+[[ $code -eq 0 && $(grep -c 'actions/workflows/agent-mention.yml/runs' "$GH_LOG") -eq 3 ]] &&
+  grep -q 'Waiting for agent-mention on #9' "$T/out.log" && grep -q 'No agent-mention run for #9' "$T/out.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+reset; export RUNS_OPEN_CALLS=0; reviewstep
+case="mention: with no mention queued or running, the review does not wait"
+[[ $code -eq 0 && $(grep -c 'agent-mention.yml/runs' "$GH_LOG") -eq 1 ]] && ! grep -q Waiting "$T/out.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
+case="wiring: the review's wait runs after pick, outside the lock, for its own pull request, and the review takes the lock only after it"
+rm=$(WF=agent-review.yml wf jobs mention); rn=$(WF=agent-review.yml wf jobs review needs)
+rp=$(WF=agent-review.yml wf jobs mention env PR); rg=$(WF=agent-review.yml wf jobs review concurrency group)
+rmn=$(WF=agent-review.yml wf jobs mention needs)
+[[ -n "$rm" && "$rm" != *concurrency* && "$rmn" == pick && "$rn" == *'"pick"'* && "$rn" == *'"mention"'* &&
+   "$rp" == '${{ github.event.pull_request.number }}' && "$rg" == 'agent-pr-${{ github.event.pull_request.number }}' ]] \
+  && pass "$case" || fail "$case" "mention: $rm"$'\n'"mention needs: $rmn"$'\n'"review needs: $rn"$'\n'"PR: $rp"$'\n'"lock: $rg"
+
+case="kit: its own agent-review.yml waits for a mention as the template's does"
+own="$RUNNER_DIR/../../.github/staged-workflows/agent-review.yml"
+[[ -f "$own" ]] || own="$RUNNER_DIR/../../.github/workflows/agent-review.yml"
+same=$(python3 - "$GOLDEN" "$own" <<'PY'
+import sys, yaml
+text, on = [], False
+for line in open(sys.argv[1]):
+    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-review.yml"
+    elif on and not line.startswith("note: "): text.append(line)
+t, k = yaml.safe_load("".join(text)), yaml.safe_load(open(sys.argv[2]))
+print(t["jobs"]["mention"] == k["jobs"].get("mention"), t["jobs"]["review"]["needs"] == k["jobs"]["review"].get("needs"))
+PY
+)
+[[ "$same" == "True True" ]] && pass "$case" || fail "$case" "mention job, review needs the same: $same"
 
 exit $(( fails > 0 ))

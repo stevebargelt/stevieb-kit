@@ -117,7 +117,7 @@ jobs:
           sparse-checkout: .github/agent-runner
           persist-credentials: false
       - name: Wait for a queued or running @claude
-        run: .github/agent-runner/update-wait-mention.sh
+        run: .github/agent-runner/wait-mention.sh
 
   # A behind pull request, in a repository that regenerates files from its sources: merge the
   # default branch in on a runner that holds no secret and no write token, run the repository's

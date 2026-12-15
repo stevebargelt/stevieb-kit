@@ -548,7 +548,7 @@ k="$RUNNER_DIR/../../.github/agent-runner"
 [[ "$same" == "True True True True True True True True True True True" ]] &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/mention-not-run.sh" "$k/mention-not-run.sh" &&
   cmp -s "$RUNNER_DIR/templates/agent-runner/mention-retry.sh" "$k/mention-retry.sh" &&
-  cmp -s "$RUNNER_DIR/templates/agent-runner/update-wait-mention.sh" "$k/update-wait-mention.sh" \
+  cmp -s "$RUNNER_DIR/templates/agent-runner/wait-mention.sh" "$k/wait-mention.sh" \
   && pass "$case" || fail "$case" "parts the same: $same (update .github/agent-runner/ from the templates)"
 
 case="kit: its own agent-update-branch.yml waits for a mention as the template's does"
