@@ -25,8 +25,8 @@
 # What it swaps in comes from GitHub's API too, never the checkout's git, which a reviewer that
 # ran there can change (a remote URL, a url.*.insteadOf, a refs/replace object): the base
 # branch's tree and files (git/trees, git/blobs) and the pull request's changed files. A tree
-# GitHub cuts short, a pull request with more files than GitHub lists (3000) or a failed read
-# fails the step, and nothing is reviewed with the branch's instruction files. Its Python runs
+# GitHub cuts short, a pull request with more files than GitHub lists (3000), a pull request
+# whose head is no longer the checked-out commit, or a failed read fails the step, and nothing is reviewed with the branch's instruction files. Its Python runs
 # isolated (-I) outside the checkout, so a pull request's own module never loads in its place.
 # Installed beside the other runner scripts by the Kit's
 # runners/github-actions/bin/install-agent-action; change the template there.
@@ -42,12 +42,11 @@ exclude_pattern() { printf '/%s\n' "$(printf '%s' "$1" | sed 's/[][*?\\]/\\&/g; 
 case "$1" in
   use)
     store="$RUNNER_TEMP/base-docs.copies"; rm -rf "$store"; mkdir -p "$store"
-    # Isolated (-I) and outside the checkout: a pull request's own subprocess.py or json.py at its
-    # root is never imported in place of the standard module, with the job's token.
-    (cd "$RUNNER_TEMP" && python3 -I - "$REPO" "$BASE" "$PR" "$store") > "$list" <<'PY'
+    python_outside_the_checkout() { (cd "$RUNNER_TEMP" && python3 -I - "$@"); }
+    python_outside_the_checkout "$REPO" "$BASE" "$PR" "$store" "$(git rev-parse HEAD)" > "$list" <<'PY'
 import base64, json, os, posixpath, re, subprocess, sys
 from urllib.parse import quote
-repo, branch, pr, store = sys.argv[1:]
+repo, branch, pr, store, checked_out = sys.argv[1:]
 GITHUB_PULL_FILES_LIMIT = 3000
 def api(*args):
     return subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
@@ -89,6 +88,9 @@ files = [json.loads(line) for line in api(f"repos/{repo}/pulls/{pr}/files?per_pa
                                           "--jq", ".[] | [.filename, .previous_filename] | @json").splitlines() if line]
 if len(files) >= GITHUB_PULL_FILES_LIMIT:
     sys.exit(f"base-docs: GitHub lists at most {GITHUB_PULL_FILES_LIMIT} files of a pull request, and #{pr} has {len(files)}")
+listed_head = api(f"repos/{repo}/pulls/{pr}", "--jq", ".head.sha").strip()
+if listed_head != checked_out:
+    sys.exit(f"base-docs: GitHub listed #{pr}'s files at {listed_head}, not the checked-out {checked_out}")
 swapped = sorted({p for names in files for p in names if p and (instruction.search(p) or p in imports)})
 for p in swapped:
     if p in base:

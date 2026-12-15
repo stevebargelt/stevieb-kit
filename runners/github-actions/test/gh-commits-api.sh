@@ -51,6 +51,9 @@ case "$url" in
       '[split("\u0000")[:-1] | foreach .[] as $x ({}; if (.need // 0) > 0 then {f: (.f + [$x]), need: (.need - 1)} else {f: [$x], need: (if $x | test("^[RC]") then 2 else 1 end)} end; select(.need == 0) | .f)
         | if length == 3 then {status: "renamed", previous_filename: .[1], filename: .[2]} else {status: .[0], filename: .[1]} end][:$n]' \
       | jq -r "$jq_filter" ;;
+  repos/*/pulls/*)
+    head=$(origin_git rev-parse -q --verify "refs/heads/${PR_HEAD:-feat}^{commit}" 2>/dev/null) || not_found
+    jq -n --arg h "$head" '{head: {sha: $h}}' | jq -r "$jq_filter" ;;
   repos/*/compare/*)
     range=${url#repos/*/*/compare/}; range=${range%%\?*}
     per=$github_compare_commits_unpaged
