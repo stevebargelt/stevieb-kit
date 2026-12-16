@@ -484,8 +484,8 @@ def journey_review_merge(pr, timeout):
 
 
 def journey_needs_owner(timeout):
-    issue, pr = build("needs-owner", "append owner",
-                      "Append one line `owner` to the end of file.txt. The owner must read this change before it merges: "
+    issue, pr = build("needs-owner", "add owner",
+                      "Add one line `owner` right after the first line of file.txt. The owner must read this change before it merges: "
                       "add the `needs-owner` label to your pull request, with a one-line comment saying the owner must read it.",
                       timeout)
     n, branch = pr["number"], pr["head"]["ref"]
