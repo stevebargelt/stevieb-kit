@@ -346,7 +346,7 @@ PY
 }
 runstep() { bash --noprofile --norc -e "$T/step.sh" > "$T/out.log" 2>&1; code=$?; }   # GitHub's default bash: no pipefail
 after="The runner's scripts after the agent"
-for wjs in "agent.yml implement agent-result.sh" "agent-mention.yml respond mention-not-run.sh" "agent-update-branch.yml resolve update-result.sh" \
+for wjs in "agent.yml implement agent-result.sh" "agent-update-branch.yml resolve update-result.sh" \
            "agent-review.yml review not-reviewed.sh"; do
   read -r wf job script <<<"$wjs"
   reset; step_of "$wf" "$job" "$after"
@@ -406,7 +406,7 @@ code=0; [[ -z "$missing" ]]
 check "wiring: the installer copies every script a rendered step calls, and those they call${missing:+ (missing:$missing)}"
 
 missing=""
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh dependencies.sh agent-result.sh mention-not-run.sh mention-retry.sh update-wait-mention.sh \
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh dependencies.sh agent-result.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh; do
   [[ -x "$TEMPLATES/$f" ]] || missing+=" $f"
 done

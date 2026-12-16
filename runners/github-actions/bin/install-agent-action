@@ -871,7 +871,8 @@ mkdir -p "$WT/docs/agents"
 { echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
   cat "$RUNNER_DIR/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
 mkdir -p "$WT/.github/agent-runner"
-for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py; do
+for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py \
+         .github/agent-runner/mention-retry.sh .github/agent-runner/mention-not-run.sh .github/agent-runner/update-wait-mention.sh; do
   [[ ! -f "$WT/$f" ]] || git -C "$WT" rm -q "$f"
 done
 # The settings the weekly agent-settings-check.yml compares with the repository.
@@ -895,7 +896,7 @@ install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-
 install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
 # What the agent workflows' steps run, each read from the default branch. not-reviewed.sh is not a
 # review-*.sh script: review-rules.sh, which reads those, can be what failed.
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh mention-not-run.sh mention-retry.sh update-wait-mention.sh \
+for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh \
          update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh agent-ran.sh \
          redact-token.sh agent-usage.py save-transcript.sh; do
   install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"

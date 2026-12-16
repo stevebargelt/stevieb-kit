@@ -19,11 +19,7 @@ said="(no transcript)"
 if [[ -n "${EXECUTION_FILE:-}" && -f "$EXECUTION_FILE" ]]; then
   said=$(jq -r '[.[] | select(.type == "result")] | last | .result // "(no final message)"' "$EXECUTION_FILE" | head -c 3000)
 fi
-# GitHub computes mergeability lazily after a push; ask until it answers.
-for _ in $(seq 1 12); do
-  m=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable) || m=UNKNOWN
-  [[ "$m" != UNKNOWN ]] && break; sleep 10
-done
+m=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable) || m=UNKNOWN
 next="Add the \`agent-review\` label to run it again."
 # The base branch moved under the review: agent-update-branch (dispatched with this run's
 # token, which may start workflow_dispatch) resolves it and asks for the review again.
