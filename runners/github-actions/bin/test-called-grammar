@@ -222,6 +222,16 @@ REFUSED = [
     ("checkout-repository", "a later checkout of another repository",
      with_step({"uses": f"actions/checkout@{SHA}", "with": {"repository": "someone/else", "path": "x"}})),
     ("env-values", "two expressions in one value",with_step(run_step(SCRIPT, {"A": "${{ inputs.a }}${{ inputs.b }}"}))),
+    ("with-path", "download-artifact into the Kit under runner.temp, not the plans' folder",
+     with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"artifact-ids": "1", "path": "${{ runner.temp }}/kit"}})),
+    ("with-path", "download-artifact into a folder under the plans' folder",
+     with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"artifact-ids": "1", "path": "${{ runner.temp }}/plan-job/x"}})),
+    ("with-path", "upload-artifact of the plans' download folder, not the plans",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/plan-job"}})),
+    ("with-path", "upload-artifact of every file the plans' folder holds, not only its JSON",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/plans/*"}})),
+    ("with-listed", "restrict_untrusted_prs on an action other than claude-code-action",
+     with_step({"uses": f"actions/checkout@{SHA}", "with": {"restrict_untrusted_prs": "false"}})),
 ]
 
 missed = [f"{name} (want {rule}, got {sorted(rules_of(text))})" for rule, name, text in REFUSED if rule not in rules_of(text)]

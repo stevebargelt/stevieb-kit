@@ -6,7 +6,7 @@
 #
 #   bash "$REVIEW_SCRIPTS/review-enforce.sh"   as the merge job's step "Enforce the holds" (id enforce)
 #
-# Reads CLAUDE_OUTCOME, FIRST_CLEAN, REVIEW_RESULT, PR, REPO and what review-hold.sh reads.
+# Reads REVIEWER_OUTCOME, FIRST_CLEAN, REVIEW_RESULT, PR, REPO and what review-hold.sh reads.
 # Outputs (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when
 # nothing holds.
 #
@@ -30,8 +30,8 @@ held=$(HOLD_DIR=$hold bash "$here/review-hold.sh") || held="its hold rules faile
 # The first review's own word that it is clean: its "clean" file, from a review step that
 # finished. Going from draft to ready is no such word, since a pull request can be ready
 # before the review starts (a re-run by label, a branch update): findings left unfixed hold.
-if [[ "${CLAUDE_OUTCOME:-}" != success ]]; then
-  held="the review did not finish (${CLAUDE_OUTCOME:-not run})${held:+; $held}"
+if [[ "${REVIEWER_OUTCOME:-}" != success ]]; then
+  held="the review did not finish (${REVIEWER_OUTCOME:-not run})${held:+; $held}"
 elif [[ "${FIRST_CLEAN:-}" != clean ]]; then
   held="the review did not find it clean (its review says what is left)${held:+; $held}"
 fi

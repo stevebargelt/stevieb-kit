@@ -324,16 +324,7 @@ has '^tools/mutation/' && HOLD+='|^tools/mutation/'
 # With a mutation workflow, the review acts on its findings (step 1's last part).
 MUTATION=''
 if has '^\.github/workflows/mutation\.ya?ml$'; then
-  MUTATION="               Then the mutation findings. When AGENTS.md links a mutation testing doc, read it first: it says
-               where the findings are (the report comment, any findings file in the run's artifacts) and how to
-               suppress an equivalent mutant. Find the mutation run on this commit with
-               \`gh run list --repo \${{ github.repository }} --workflow mutation.yml --commit \"\$(git rev-parse HEAD)\" --json databaseId,status,conclusion\`.
-               None means the pull request changes no mutated source. Otherwise wait for it to finish, then read its
-               comment on the pull request (the one whose first line is an HTML comment ending in \`mutation-report -->\`).
-               Each uncovered or surviving mutant on a changed line is a finding: fix it with a test that fails on that
-               mutant or, only for an equivalent mutant, with the tool's disable comment and a reason. Name every
-               suppression in the diff, with its reason, in the review body. A failed mutation run is itself a finding.
-"
+  MUTATION="$(cat "$TEMPLATES/mutation-findings.txt")"$'\n'
 fi
 
 # Read-only Azure, for an app whose repository holds AZURE_READER_CLIENT_ID (the owner's

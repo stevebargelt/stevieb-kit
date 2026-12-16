@@ -19,3 +19,16 @@ jobs:
           persist-credentials: false
       - run: mv kit "$RUNNER_TEMP/kit"
       - run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-gate.sh"'
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          prompt: Review it.
+          restrict_untrusted_prs: "false"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-plans
+          path: ${{ runner.temp }}/plans/*.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ inputs.plans }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/plan-job

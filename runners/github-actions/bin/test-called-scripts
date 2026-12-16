@@ -18,9 +18,13 @@ run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY=
 KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 CALLED=("$KIT_DIR"/.github/workflows/called-*.yml)
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh agent-prompt.sh)
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh agent-prompt.sh
+        called-pick.sh called-review-rules.sh called-head.sh called-review-unready.sh not-reviewed.sh)
 for s in agent-release.sh agent-restart.sh agent-result.sh called-gate.sh; do
   grep -qE "(^| )run $s( |$)" "$RUNNER_DIR/bin/test-agent-scripts" && TESTED+=("$s")
+done
+for s in review-start.sh review-result.sh review-no-mention.sh review-merge.sh review-base-docs.sh review-hold.sh review-enforce.sh; do
+  grep -qF "$s" "$RUNNER_DIR/bin/test-review" "$RUNNER_DIR/bin/test-holds" "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=("$s")
 done
 
 CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
@@ -93,6 +97,128 @@ CASE="agent-prompt.sh fails, writing nothing, when the issue is not a number"
 ISSUE='42; rm' prompt_of "$T/noverify"; rc=$?
 [[ $rc != 0 && ! -s "$T/out" ]] && ok || no "rc $rc: $(cat "$T/out")"
 
+CASE="toolchain.sh reads the app facts it is given in FACTS, not the checkout"
+fresh; ( cd "$FIXTURES/neither" && FACTS="$(python3 -I "$TEMPLATES/app-facts.py" "$FIXTURES/go")" run "$TEMPLATES/toolchain.sh" > /dev/null )
+[[ "$(cat "$T/out")" == "go_version_file=go.mod" ]] && ok || no "$(cat "$T/out")"
+
+FACTS_NODE="$(python3 -I "$TEMPLATES/app-facts.py" "$FIXTURES/node" | python3 -I -c 'import json, sys; f = json.load(sys.stdin); f["mutation"] = True; print(json.dumps(f))')"
+review_prompt() { fresh; ( cd "$T/noverify" && FACTS="${FACTS:-$FACTS_NODE}" PR="${PR:-7}" BASE=main ISSUE=42 AUTOMERGE_HOLD=allowed \
+  GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=9 GITHUB_RUN_ATTEMPT=2 RUNNER_OS=Linux \
+  run "$TEMPLATES/agent-prompt.sh" --review > /dev/null ); }
+
+CASE="agent-prompt.sh --review writes the review's prompt from the app facts in FACTS, every value filled in"
+review_prompt; p="$(cat "$T/out")"
+[[ "$p" == *"You are reviewing pull request #7 in o/r,"* && "$p" == *"for issue #42."* \
+   && "$p" == *"the diff against \`origin/main\`"* && "$p" == *"Read the standards from \`$T/rules/\`"* \
+   && "$p" == *"Then the mutation findings."* && "$p" == *"gh run list --repo o/r --workflow mutation.yml"* \
+   && "$p" == *"auto-merge rule, which says \`allowed\`"* && "$p" == *"\`.github/agent-runner/wait-checks.sh 7\`"* \
+   && "$p" == *"This repository has no verify skill"* \
+   && "$p" != *'${{'* && "$p" != *"@@"* ]] && ok || no "$p"
+
+CASE="agent-prompt.sh --review names the verify skills the app facts list, and leaves out the mutation findings without a mutation workflow"
+FACTS="$(python3 -I "$TEMPLATES/app-facts.py" "$T/verify")" review_prompt; p="$(cat "$T/out")"
+[[ "$p" == *'`verify-web` (.claude/skills/verify-web/SKILL.md)'* && "$p" == *"\`agent-evidence-42-9-2\`"* \
+   && "$p" != *"no verify skill"* && "$p" != *"mutation findings"* && "$p" != *"@@"* ]] && ok || no "$p"
+
+CASE="agent-prompt.sh --review fails, writing nothing, without the app facts or with a pull request that is not a number"
+FACTS=" " review_prompt; a=$?; PR='7; rm' review_prompt; b=$?
+[[ $a != 0 && $b != 0 && ! -s "$T/out" ]] && ok || no "no facts: $a; bad pr: $b: $(cat "$T/out")"
+
+cat > "$T/bin/gh-contents" <<'GH'
+#!/bin/sh
+case "$*" in
+  *"contents/CODING_STANDARDS.md?ref=refs%2Fheads%2Fmain"*)
+    [ -z "${GH_FAILS:-}" ] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
+    [ -n "${APP_STANDARDS:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "$APP_STANDARDS" ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh-contents"
+mkdir -p "$T/kit/runners/github-actions/templates"
+cp -R "$TEMPLATES" "$T/kit/runners/github-actions/templates/"
+with_gh() { ( export PATH="$T/gh:$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T" T="$T"; "$@" ) 2>&1; }
+rules_of() { rm -rf "$T/rules"; mkdir -p "$T/gh"; cp "$T/bin/gh-contents" "$T/gh/gh"; REPO=o/r BASE=main with_gh "$T/kit/runners/github-actions/templates/agent-runner/called-review-rules.sh" > "$T/rules.log"; }
+
+CASE="called-review-rules.sh: with a stale kit-baseline block in the app's file, the rules hold the Kit's current baseline once, and the app's own section"
+printf 'stale baseline rule\n' > "$T/kit/runners/github-actions/coding-standards.md"
+printf '# Coding standards\n<!-- kit-baseline:begin. Written by setup-kit. -->\n# Coding standards\n\nan old baseline rule\n<!-- kit-baseline:end -->\n\n## This repository\n\n- the app keeps its own rule\n' > "$T/app.md"
+cp "$RUNNER_DIR/coding-standards.md" "$T/kit/runners/github-actions/coding-standards.md"
+APP_STANDARDS="$T/app.md" rules_of; rc=$?
+all="$(cat "$T/rules/"*)"
+first="$(head -1 "$RUNNER_DIR/coding-standards.md")"
+if [[ $rc == 0 ]] && cmp -s "$T/rules/coding-standards.md" "$RUNNER_DIR/coding-standards.md" \
+   && [[ "$(grep -cxF "$first" <<<"$all")" == 2 && "$(grep -cF "$(sed -n 3p "$RUNNER_DIR/coding-standards.md")" <<<"$all")" == 1 \
+         && "$all" == *"- the app keeps its own rule"* && "$all" != *"an old baseline rule"* && "$all" != *"kit-baseline"* ]]; then ok
+else no "exit $rc: $(cat "$T/rules.log")"$'\n'"$all"; fi
+
+CASE="called-review-rules.sh: an app without CODING_STANDARDS.md gets the Kit's baseline alone; a file with no block, or a block with no end, is the app's whole"
+APP_STANDARDS="" rules_of; a=$?; without="$(ls "$T/rules")"
+printf '## Mine\n- rule\n' > "$T/plain.md"; APP_STANDARDS="$T/plain.md" rules_of; b=$?; plain="$(cat "$T/rules/CODING_STANDARDS.md")"
+printf '<!-- kit-baseline:begin -->\nold\n## Mine\n' > "$T/broken.md"; APP_STANDARDS="$T/broken.md" rules_of; c=$?; broken="$(cat "$T/rules/CODING_STANDARDS.md")"
+[[ $a == 0 && "$without" == coding-standards.md && $b == 0 && "$plain" == $'## Mine\n- rule' \
+   && $c == 0 && "$broken" == "$(cat "$T/broken.md")" ]] && ok || no "$a [$without] $b [$plain] $c [$broken]"
+
+CASE="called-review-rules.sh: a CODING_STANDARDS.md GitHub cannot serve (a 500, not a 404) fails rather than review without it"
+APP_STANDARDS="$T/app.md" GH_FAILS=1 rules_of; rc=$?
+[[ $rc != 0 ]] && grep -q 'could not read CODING_STANDARDS.md from main' "$T/rules.log" && ok || no "exit $rc: $(cat "$T/rules.log")"
+
+cat > "$T/gh/gh" <<'GH'
+#!/bin/sh
+echo "gh $*" >> "$T/gh.log"
+case "$*" in
+  "pr diff"*) printf '%s\n' ${FILES:-README.md} ;;
+  "pr comment"*) while [ $# -gt 0 ]; do
+      [ "$1" != --body ] || printf '%s\n' "$2" > "$T/comment"
+      [ "$1" != --body-file ] || cp "$2" "$T/comment"
+      shift
+    done ;;
+  *) : ;;
+esac
+GH
+chmod +x "$T/gh/gh"
+mkdir -p "$T/tfapp/infra" && : > "$T/tfapp/infra/main.tf" && printf 'x\n' > "$T/tfapp/stryker.conf.js"
+pick_in() { fresh; : > "$T/gh.log"; ( cd "$1" && PR=7 REPO=o/r VISIBILITY="$2" VARS="$3" with_gh "$TEMPLATES/called-pick.sh" > /dev/null ); }
+out() { sed -n "s/^$1=//p" "$T/out"; }
+
+CASE="called-pick.sh writes the runner, the held paths and Terraform roots, and the app facts, read from the default branch's checkout"
+pick_in "$T/tfapp" public '{}'; rc=$?
+facts_ok="$(out facts | python3 -I -c 'import json, sys; f = json.load(sys.stdin); print(f["terraform_roots"] == ["infra"] and f["runner"]["default"] == "ubuntu-latest")')"
+[[ $rc == 0 && "$(out runner)" == ubuntu-latest && "$(out hold_paths)" == '^\.github/workflows/|(^|/)stryker\.' \
+   && "$(out tf_roots)" == infra && "$facts_ok" == True && "$(grep -c '^facts=' "$T/out")" == 1 \
+   && "$(cat "$T/summary")" == "Runner for #7: ubuntu-latest" ]] && ok || no "exit $rc: $(cat "$T/out" "$T/summary")"
+
+CASE="called-pick.sh puts a pull request that changes the iOS app's source on macOS, and fails without the repository's visibility"
+mkdir -p "$T/ios/App.xcodeproj" "$T/ios/App" && : > "$T/ios/App.xcodeproj/project.pbxproj" && : > "$T/ios/App/Main.swift"
+FILES="App/Main.swift" pick_in "$T/ios" public '{}'; a=$?; mac="$(out runner)"
+pick_in "$T/ios" "" '{}'; b=$?
+[[ $a == 0 && "$mac" == macos-26 && $b != 0 && -z "$(out runner)" ]] && ok || no "public: $a $mac; no visibility: $b $(cat "$T/out")"
+
+CASE="called-head.sh passes on the review's own clean file and the head it ended on, and nothing more"
+fresh; ( cd "$T/kit" && run "$TEMPLATES/called-head.sh" > /dev/null ); without="$(cat "$T/out")"
+echo clean > "$T/first-review-clean"; fresh; ( cd "$T/kit" && run "$TEMPLATES/called-head.sh" > /dev/null ); with="$(cat "$T/out")"
+echo dirty > "$T/first-review-clean"; fresh; ( cd "$T/kit" && run "$TEMPLATES/called-head.sh" > /dev/null ); other="$(cat "$T/out")"; rm -f "$T/first-review-clean"
+[[ "$without" == "head=$sha" && "$with" == $'first=clean\n'"head=$sha" && "$other" == "head=$sha" ]] && ok || no "[$without] [$with] [$other]"
+
+CASE="called-review-unready.sh holds the pull request: auto-merge off, needs-owner, a comment saying why, and the step fails"
+: > "$T/gh.log"; rm -f "$T/comment"
+PR=7 REPO=o/r RUN_URL=https://example.invalid/run/1 with_gh "$TEMPLATES/called-review-unready.sh" > "$T/unready.log"; rc=$?
+[[ $rc == 1 ]] && grep -qx 'gh pr merge 7 --repo o/r --disable-auto' "$T/gh.log" && grep -qx 'gh pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
+  && grep -qF "Why: the merge job could not check out the pull request, so the holds could not run. Auto-merge is off (https://example.invalid/run/1)." "$T/comment" \
+  && grep -qF '::error title=Held::' "$T/unready.log" && ok || no "exit $rc: $(cat "$T/gh.log" "$T/comment" "$T/unready.log" 2>&1)"
+
+CASE="not-reviewed.sh says on the pull request that nothing was reviewed and why, fails, and starts a branch update for a review that skipped as behind"
+: > "$T/gh.log"; rm -f "$T/comment"
+PR=7 REPO=o/r CAUSE=no-result WHY="Claude did not finish." HEAD_SHA=abc DEFAULT_BRANCH=main RUN_URL=https://example.invalid/run/1 \
+  with_gh "$TEMPLATES/not-reviewed.sh" > "$T/nr.log"; a=$?; said="$(cat "$T/comment" 2>/dev/null)"
+: > "$T/gh.log"
+PR=7 REPO=o/r CAUSE=behind WHY="behind." HEAD_SHA=abc DEFAULT_BRANCH=main RUN_URL=https://example.invalid/run/1 UPDATE_URL=https://example.invalid/u \
+  with_gh "$TEMPLATES/not-reviewed.sh" > "$T/nr.log"; b=$?
+[[ $a == 1 && "$said" == *"This review run reviewed nothing: Claude did not finish. (https://example.invalid/run/1)"* \
+   && "$said" == *"Add the \`agent-review\` label to run it again."* \
+   && $b == 1 ]] && grep -qx 'gh workflow run agent-update-branch.yml --repo o/r --ref main -f pr=7 -f review=true' "$T/gh.log" \
+  && ok || no "no-result: $a [$said]; behind: $b $(cat "$T/gh.log")"
+
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "${#CALLED[@]}" "${CALLED[@]}" "${TESTED[@]}" <<'PY'
 import os, re, sys
@@ -152,6 +278,48 @@ PY
 )"
 fresh; EXECUTION_FILE="" REPO=owner/app DEFAULT_BRANCH=main run "$TEMPLATES/claude-ran.sh" > /dev/null; skipped=$?
 [[ "$got" == ok && $skipped == 1 ]] && ok || no "$got (claude-ran.sh on a skip: $skipped)"
+
+CASE="the called review runs the copy's steps in the copy's order, each a Kit script, its holds read from the Kit with the app facts' paths and roots"
+got="$(python3 -I - "$KIT_DIR/.github/workflows/called-agent-review.yml" <<'PY'
+import re, sys
+import yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+problems = []
+
+
+def script(step):
+    m = re.search(r'/agent-runner/([a-z0-9-]+\.sh)"(.*)$', str(step.get("run", "")))
+    return (m.group(1) + m.group(2)) if m else step.get("id")
+
+
+review = jobs["review"]["steps"]
+want = ["called-review-rules.sh", "review-start.sh", "review-base-docs.sh use", "claude", "review-no-mention.sh",
+        "claude-ran.sh", "not-reviewed.sh", "save-transcript.sh", "review-base-docs.sh restore", "review-result.sh", "called-head.sh"]
+seen = [w for w in map(script, review) if w in want]
+if seen != want:
+    problems.append(f"the review job's steps run {seen}, not {want}")
+by = {script(st): st for st in review}
+for name, cond in [("review-no-mention.sh", "always() && steps.claude.outcome != 'skipped'"), ("claude-ran.sh", "always()"),
+                   ("not-reviewed.sh", "always() && steps.ran.outputs.cause != 'ran'"), ("review-base-docs.sh restore", "always()"),
+                   ("review-result.sh", "always() && steps.ran.outputs.cause == 'ran'"), ("called-head.sh", "always() && steps.ran.outputs.cause == 'ran'")]:
+    if by.get(name, {}).get("if") != cond:
+        problems.append(f"{name} runs if {by.get(name, {}).get('if')}, not {cond}")
+merge = {script(st): st for st in jobs["merge"]["steps"]}
+for steps, name in [(by, "review-start.sh"), (merge, "review-enforce.sh")]:
+    env = steps.get(name, {}).get("env", {})
+    if env.get("AUTOMERGE_RULE_FROM") != "kit" or env.get("HOLD_PATHS") != "${{ needs.pick.outputs.hold_paths }}" \
+            or env.get("TF_ROOTS") != "${{ needs.pick.outputs.tf_roots }}":
+        problems.append(f"{name} does not read the Kit's auto-merge rule with the app facts' paths and roots: {env}")
+if merge.get("review-merge.sh", {}).get("if") != "${{ !cancelled() && needs.review.outputs.claude == 'success' && steps.enforce.outputs.merge == 'true' }}":
+    problems.append(f"the merge step runs if {merge.get('review-merge.sh', {}).get('if')}")
+if "needs.pick.outputs.tf_roots != ''" not in jobs["plan"]["if"]:
+    problems.append("the plan job runs without Terraform roots")
+if ".github/agent-runner/" in open(sys.argv[1]).read().replace(".github/agent-runner/wait-checks.sh", ""):
+    problems.append("a step reads a script from the app's .github/agent-runner/")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
 
 running_while_paused() {
   python3 -I - "$@" <<'PY'
