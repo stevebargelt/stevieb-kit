@@ -480,15 +480,17 @@ if (( ! UPDATE )); then
   fi
   awk '/^for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
   WT="$T/stale-app"; mkdir -p "$WT/.github/workflows" "$WT/.github/agent-runner"
-  for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py .github/workflows/ci.yml .github/agent-runner/holds.py; do echo x > "$WT/$f"; done
+  for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py \
+           .github/agent-runner/mention-retry.sh .github/agent-runner/mention-not-run.sh .github/agent-runner/update-wait-mention.sh \
+           .github/workflows/ci.yml .github/agent-runner/holds.py; do echo x > "$WT/$f"; done
   git -C "$WT" init -q && git -C "$WT" add -A && git -C "$WT" -c user.name=t -c user.email=t@t commit -qm init
   WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
   WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
-  if [[ "$(git -C "$WT" status --porcelain | sort)" == $'D  .github/agent-runner/agent-checks.sh\nD  .github/agent-runner/owner-checks.py\nD  .github/workflows/agent-checks.yml' ]] \
+  if [[ "$(git -C "$WT" status --porcelain | sort)" == $'D  .github/agent-runner/agent-checks.sh\nD  .github/agent-runner/mention-not-run.sh\nD  .github/agent-runner/mention-retry.sh\nD  .github/agent-runner/owner-checks.py\nD  .github/agent-runner/update-wait-mention.sh\nD  .github/workflows/agent-checks.yml' ]] \
      && [[ -f "$WT/.github/workflows/ci.yml" && -f "$WT/.github/agent-runner/holds.py" ]]; then
-    echo "ok    install: removes the app's agent-checks.yml, agent-checks.sh and owner-checks.py, and nothing else, twice over"
+    echo "ok    install: removes the app's agent-checks.yml, agent-checks.sh, owner-checks.py, mention-retry.sh, mention-not-run.sh and update-wait-mention.sh, and nothing else, twice over"
   else
-    echo "FAIL  install: removes the app's agent-checks.yml, agent-checks.sh and owner-checks.py, and nothing else:"; git -C "$WT" status --porcelain | sed 's/^/        /'; FAILED=1
+    echo "FAIL  install: removes the app's agent-checks.yml, agent-checks.sh, owner-checks.py, mention-retry.sh, mention-not-run.sh and update-wait-mention.sh, and nothing else:"; git -C "$WT" status --porcelain | sed 's/^/        /'; FAILED=1
   fi
 fi
 

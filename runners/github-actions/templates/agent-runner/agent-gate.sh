@@ -6,18 +6,15 @@
 #
 #   .github/agent-runner/agent-gate.sh
 #
-# Environment: REPO, ISSUE, RUN_URL, DEFAULT_BRANCH, ATTEMPT, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY,
+# Environment: REPO, ISSUE, RUN_URL, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY,
 # pick-runner.sh's. Writes issue=, ready= and runner= to $GITHUB_OUTPUT. Exits 1 when ISSUE is not
-# a number or a read failed on the last try, else 0.
+# a number or a read failed, else 0.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 
 [[ "${ISSUE:-}" =~ ^[0-9]+$ ]] || { echo "::error::issue must be a number"; exit 1; }
 echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
-attempt="${ATTEMPT:-1}" max="${MAX_ATTEMPTS:-3}"
-[[ "$attempt" =~ ^[0-9]+$ ]] || attempt=1
-(( attempt > 1 )) && sleep "${RETRY_DELAY:-120}"
 skip() { echo "Not starting #$ISSUE: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
 deps() { "$(dirname "$0")/dependencies.sh" "$@"; }
@@ -36,19 +33,11 @@ fail_within_deadline() {
 }
 
 could_not_read() {
-  local what="$1" now last
+  local what="$1" now
   now=$(date -u '+%Y-%m-%d %H:%M UTC')
-  last="on the last of $max tries"
-  if (( attempt < max )); then
-    if gh workflow run agent.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f issue="$ISSUE" -f attempt="$((attempt + 1))"; then
-      gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not start: $what could not be read at $now (try $attempt of $max, $RUN_URL). It tries again by itself in a few minutes." >/dev/null
-      skip "$what could not be read (the log says which read failed): try $((attempt + 1)) of $max started"
-    fi
-    last="on try $attempt of $max, and try $((attempt + 1)) could not be started"
-  fi
   gh issue edit "$ISSUE" --repo "$REPO" --remove-label ready-for-agent --add-label ready-for-human >/dev/null
-  gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not start: $what could not be read at $now, $last ($RUN_URL says which read failed). It is now ready-for-human. When GitHub answers again, take ready-for-human off and add ready-for-agent to start it." >/dev/null
-  echo "Not starting #$ISSUE: $what could not be read $last: now ready-for-human" | tee -a "$GITHUB_STEP_SUMMARY"
+  gh issue comment "$ISSUE" --repo "$REPO" --body "The agent did not start: $what could not be read at $now ($RUN_URL says which read failed). It is now ready-for-human. When GitHub answers again, take ready-for-human off and add ready-for-agent to start it." >/dev/null
+  echo "Not starting #$ISSUE: $what could not be read: now ready-for-human" | tee -a "$GITHUB_STEP_SUMMARY"
   echo "ready=false" >> "$GITHUB_OUTPUT"
   echo "::error::could not read $what (#$ISSUE)"
   exit 1
