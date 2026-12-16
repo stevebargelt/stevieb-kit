@@ -291,6 +291,38 @@ case="refresh: a refresh that names a commit not on main is left out: main is me
   && grep -q 'did not name a commit of main' "$GH_LOG.comment" \
   && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$GH_LOG.comment" "$T/out.log" 2>&1)"
 
+KIT="$T/kit/runners/github-actions/templates/agent-runner"
+called_kit() {
+  rm -rf "$T/kit" "$T/kit-hook-ran"; mkdir -p "$(dirname "$KIT")" "$T/kit/.github/agent-runner"
+  cp -R "$RUNNER_DIR/templates/agent-runner" "$KIT"
+  printf '#!/usr/bin/env bash\ntouch "%s"\n' "$T/kit-hook-ran" | tee "$T/kit/.github/agent-runner/refresh-generated" > "$KIT/refresh-generated"
+  chmod +x "$T/kit/.github/agent-runner/refresh-generated" "$KIT/refresh-generated"
+}
+called_jobs() {
+  git clone -q https://github.com/o/r.git "$T/co" 2>/dev/null && git -C "$T/co" checkout -q pr
+  ( cd "$T/co" && PR=2 HOOK=.github/agent-runner/refresh-generated GH_TOKEN="" bash --noprofile --norc -eo pipefail "$KIT/update-refresh.sh" ) >> "$T/out.log" 2>&1; rcode=$?
+  mkdir -p "$T/refresh"; for f in refresh.patch refresh.main refresh.failed; do [[ -f "$T/$f" ]] && cp "$T/$f" "$T/refresh/"; done
+  ( cd "$T/ws" && PR=2 PR_BRANCH=pr INSTALL_TOKEN=owner GH_TOKEN=builtin bash --noprofile --norc -eo pipefail "$KIT/called-update-merge.sh" ) >> "$T/out.log" 2>&1; code=$?
+  git clone -q https://github.com/o/r.git "$T/check" 2>/dev/null && git -C "$T/check" checkout -q pr
+}
+
+reset; replay; called_kit
+( cd "$T/seed" && git checkout -q main && printf 'import sys\nsys.exit("the default branch copy of generated-merge.py ran")\n' > .github/agent-runner/generated-merge.py \
+  && git commit -qam "a generated-merge.py that refuses everything" && git push -q origin main ) >> "$T/out.log" 2>&1
+called_jobs
+case="called: the refresh runs the app's own hook from the app's checkout, never one in the Kit's checkout, and the update judges it with the Kit's generated-merge.py as the owner"
+[[ $rcode -eq 0 && $code -eq 0 && ! -e "$T/kit-hook-ran" ]] && grep -qF '+pr line' "$T/refresh.patch" \
+  && ( cd "$T/check" && git merge-base --is-ancestor origin/main HEAD && grep -qx 'pr line' g/vercel.txt && grep -qx 'app: vercel' g/vercel.txt ) \
+  && [[ "$(git -C "$T/check" log -1 --format=%s)" == "chore: refresh the generated files after merging main" ]] \
+  && ! grep -q '^gh pr update-branch' "$GH_LOG" && [[ ! -f "$GH_LOG.comment" ]] \
+  && pass "$case" || fail "$case" "refresh $rcode, update $code"$'\n'"$(cat "$GH_LOG" "$T/out.log"; git -C "$T/check" log --oneline -4 2>&1)"
+
+reset; export PR=2
+( PR=2 INSTALL_TOKEN="" GH_TOKEN=builtin bash --noprofile --norc -eo pipefail "$KIT/called-update-merge.sh" ) >> "$T/out.log" 2>&1; code=$?
+case="called: without WORKFLOW_INSTALL_TOKEN the update warns and updates nothing, never falling back to the built-in token"
+[[ $code -eq 0 ]] && grep -q '::warning::.*WORKFLOW_INSTALL_TOKEN' "$T/out.log" && ! grep -q 'update-branch' "$GH_LOG" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
+
 case="wiring: the refresh job, which runs the pull request's code, holds no secret and no write token, and keeps no credentials in its checkout"
 rjob=$(wf jobs refresh)
 [[ "$rjob" != *secrets.* && "$(wf jobs refresh permissions contents)" == read && "$(wf jobs refresh permissions)" != *write* ]] \

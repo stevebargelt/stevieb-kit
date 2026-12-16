@@ -68,6 +68,14 @@ def settled(runs):
     return bool(runs) and all(r["status"] == "completed" for r in runs)
 
 
+def answered(jobs):
+    return any(j["name"].split(" / ")[-1] == "respond" and j.get("conclusion") != "skipped" for j in jobs)
+
+
+def resolved(pull, head):
+    return pull["head"]["sha"] != head and pull.get("mergeable") is True
+
+
 def still_held(pr):
     problems = []
     if pr["state"] != "open" or pr.get("merged"):
@@ -203,6 +211,82 @@ jobs:
 """
 
 
+def mention_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent mention
+run-name: "@claude on #${{{{ github.event.issue.number || github.event.pull_request.number }}}}"
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  checks: read
+  statuses: read
+
+jobs:
+  mention:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-mention.yml@{sha}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
+"""
+
+
+def update_branch_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent update branch
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      review:
+        description: Add agent-review once the merge is pushed (its review skipped because the branch was behind)
+        required: false
+        default: 'false'
+      update:
+        description: Only merge the default branch in, with no agent (the pull request is behind, not conflicting)
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: write
+  checks: read
+  statuses: read
+
+jobs:
+  update-branch:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-update-branch.yml@{sha}
+    with:
+      pr: ${{{{ inputs.pr }}}}
+      review: ${{{{ inputs.review }}}}
+      update: ${{{{ inputs.update }}}}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
+      WORKFLOW_INSTALL_TOKEN: ${{{{ secrets.WORKFLOW_INSTALL_TOKEN }}}}
+"""
+
+
+CALLERS = {"agent.yml": caller, "agent-review.yml": review_caller, "agent-mention.yml": mention_caller,
+           "agent-update-branch.yml": update_branch_caller}
+
+
 def install(tmp):
     root = tmp / "clones"
     root.mkdir()
@@ -216,9 +300,9 @@ def install(tmp):
         sh("gh", "pr", "merge", found.group(1), "-R", repo(), "--admin", "--squash", "--delete-branch")
     sh("git", "-C", str(work), "fetch", "-q", "origin")
     sh("git", "-C", str(work), "reset", "-q", "--hard", "@{u}")
-    (work / ".github" / "workflows" / "agent.yml").write_text(caller(os.environ.get("KIT_SHA", "")))
-    (work / ".github" / "workflows" / "agent-review.yml").write_text(review_caller(os.environ.get("KIT_SHA", "")))
-    push(work, "harness: agent.yml and agent-review.yml call the Kit's called workflows")
+    for name, write in CALLERS.items():
+        (work / ".github" / "workflows" / name).write_text(write(os.environ.get("KIT_SHA", "")))
+    push(work, f"harness: {', '.join(CALLERS)} call the Kit's called workflows")
 
 
 def build(journey, title, body, timeout):
@@ -261,11 +345,16 @@ def journey_needs_owner(timeout):
 
     wait_for(reviewed, timeout)
     problems = still_held(api(f"repos/{repo()}/pulls/{n}"))
-    sh("gh", "pr", "close", str(n), "-R", repo(), "--delete-branch", check=False)
-    sh("gh", "issue", "close", str(issue), "-R", repo(), check=False)
+    if problems:
+        close(issue, n)
     assert not problems, f"needs-owner: PR #{n} after its review: {'; '.join(problems)}"
     print(f"needs-owner: PR #{n} reviewed, still open with needs-owner and auto-merge off")
-    return issue
+    return issue, n
+
+
+def close(issue, pr):
+    sh("gh", "pr", "close", str(pr), "-R", repo(), "--delete-branch", check=False)
+    sh("gh", "issue", "close", str(issue), "-R", repo(), check=False)
 
 
 def journey_mention(tmp, timeout):
@@ -281,8 +370,9 @@ def journey_mention(tmp, timeout):
     sh("gh", "pr", "comment", str(pr), "-R", repo(), "--body", "@claude append one line `mentioned` to mention.txt on this branch.")
 
     def done():
-        runs = runs_of(api(f"repos/{repo()}/actions/runs?event=issue_comment&per_page=50")["workflow_runs"],
-                       "agent-mention.yml", since)
+        runs = [r for r in runs_of(api(f"repos/{repo()}/actions/runs?event=issue_comment&per_page=50")["workflow_runs"],
+                                   "agent-mention.yml", since)
+                if answered(api(f"repos/{repo()}/actions/runs/{r['id']}/jobs")["jobs"])]
         return runs if settled(runs) else None
 
     runs = wait_for(done, timeout)
@@ -292,6 +382,31 @@ def journey_mention(tmp, timeout):
     assert runs[0]["conclusion"] == "success", f"mention: run {runs[0]['html_url']} {runs[0]['conclusion']}"
     assert moved, f"mention: PR #{pr} head did not move"
     print(f"mention: PR #{pr}, one run, branch moved")
+
+
+def journey_conflict(tmp, issue, pr, timeout):
+    work = clone(tmp / "conflict")
+    default = sh("git", "-C", str(work), "rev-parse", "--abbrev-ref", "HEAD").strip()
+    branch = api(f"repos/{repo()}/pulls/{pr}")["head"]["ref"]
+    sh("git", "-C", str(work), "checkout", "-q", "-b", branch, f"origin/{branch}")
+    (work / "conflict.txt").write_text("the pull request's line\n")
+    push(work, "harness: the pull request's side of a conflict")
+    head = sh("git", "-C", str(work), "rev-parse", "HEAD").strip()
+    sh("git", "-C", str(work), "checkout", "-q", default)
+    (work / "conflict.txt").write_text(f"{default}'s line\n")
+    since = now_iso()
+    push(work, f"harness: {default}'s side of a conflict")
+
+    def probe():
+        pull = api(f"repos/{repo()}/pulls/{pr}")
+        return pull if resolved(pull, head) else None
+
+    wait_for(probe, timeout)
+    dispatched = runs_of(api(f"repos/{repo()}/actions/runs?event=workflow_dispatch&per_page=50")["workflow_runs"],
+                         "agent-update-branch.yml", since)
+    close(issue, pr)
+    assert dispatched, f"conflict: PR #{pr} resolved, but no agent-update-branch.yml run was dispatched after the push"
+    print(f"conflict: PR #{pr} resolved by {dispatched[0]['html_url']}, head moved and mergeable")
 
 
 def side_effects(since, known):
@@ -322,8 +437,9 @@ def main():
         install(tmp)
         issue, pr = journey_build(step)
         journey_review_merge(pr, step)
-        held = journey_needs_owner(step)
+        held, owner_pr = journey_needs_owner(step)
         journey_mention(tmp, step)
+        journey_conflict(tmp, held, owner_pr, step)
     side_effects(since, {issue, held})
     total = tokens(since)
     if over_ceiling(total, os.environ.get("HARNESS_TOKEN_CEILING")):

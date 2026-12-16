@@ -39,6 +39,34 @@ class Runs(unittest.TestCase):
         self.assertTrue(h.settled([run("a.yml", "t")]))
 
 
+class Answered(unittest.TestCase):
+    def job(self, name, conclusion):
+        return {"name": name, "conclusion": conclusion}
+
+    def test_a_run_whose_respond_job_ran_or_is_running_answered(self):
+        self.assertTrue(h.answered([self.job("mention / pick", "success"), self.job("mention / respond", "success")]))
+        self.assertTrue(h.answered([self.job("mention / pick", "success"), self.job("mention / respond", None)]))
+        self.assertTrue(h.answered([self.job("respond", "failure")]))
+
+    def test_a_run_for_a_comment_without_claude_did_not(self):
+        self.assertFalse(h.answered([self.job("mention / pick", "skipped"), self.job("mention / respond", "skipped")]))
+        self.assertFalse(h.answered([]))
+        self.assertFalse(h.answered([self.job("mention / responder", "success")]))
+
+
+class Resolved(unittest.TestCase):
+    def pull(self, sha, mergeable):
+        return {"head": {"sha": sha}, "mergeable": mergeable}
+
+    def test_resolved_once_the_head_moved_and_it_merges(self):
+        self.assertTrue(h.resolved(self.pull("b", True), "a"))
+
+    def test_not_while_the_head_is_where_the_conflict_left_it_or_it_does_not_merge(self):
+        self.assertFalse(h.resolved(self.pull("a", True), "a"))
+        self.assertFalse(h.resolved(self.pull("b", False), "a"))
+        self.assertFalse(h.resolved(self.pull("b", None), "a"))
+
+
 class StillHeld(unittest.TestCase):
     def pull(self, state="open", merged=False, labels=("needs-owner",), auto=None):
         return {"state": state, "merged": merged, "labels": [{"name": l} for l in labels], "auto_merge": auto}
@@ -179,6 +207,78 @@ class ReviewCaller(CallerText, unittest.TestCase):
 
     def test_is_named_as_the_copy_is(self):
         self.assertEqual(self.load(h.review_caller(self.SHA))["name"], self.template()["name"])
+
+
+class CopiedCaller(CallerText):
+    def called(self):
+        with open(h.KIT / f".github/workflows/called-{self.NAME}", encoding="utf-8") as fh:
+            return self.load(fh.read())
+
+    def template(self):
+        with open(h.KIT / "runners/github-actions/test/golden/go.txt", encoding="utf-8") as fh:
+            copy = fh.read().split(f"===== .github/workflows/{self.NAME}\n", 1)[1].split("\n===== ", 1)[0]
+        return self.load(copy)
+
+    def written(self):
+        return self.load(self.WRITE(self.SHA))
+
+    def job(self):
+        return self.written()["jobs"][self.JOB]
+
+    def test_calls_the_kits_called_workflow_at_the_given_commit(self):
+        self.assertEqual(self.job()["uses"], f"stevebargelt/stevieb-kit/.github/workflows/called-{self.NAME}@{self.SHA}")
+
+    def test_passes_the_copys_triggers(self):
+        self.assertEqual(self.written()["on"], self.template()["on"])
+
+    def test_hands_on_every_input_and_secret_the_called_workflow_declares(self):
+        declared = self.called()["on"]["workflow_call"]
+        self.assertEqual(self.job().get("with", {}), {n: f"${{{{ inputs.{n} }}}}" for n in declared.get("inputs") or {}})
+        self.assertEqual(self.job()["secrets"], {n: f"${{{{ secrets.{n} }}}}" for n in declared["secrets"]})
+
+    def test_grants_every_permission_a_called_job_asks_for(self):
+        granted = self.written()["permissions"]
+        short = [f"{j}: {scope}: {level}" for j, job in self.called()["jobs"].items()
+                 for scope, level in job["permissions"].items()
+                 if self.LEVEL[granted.get(scope, "none")] < self.LEVEL[level]]
+        self.assertEqual(short, [])
+
+    def test_grants_what_the_copy_grants_and_no_more(self):
+        self.assertEqual(self.written()["permissions"], self.template()["permissions"])
+
+    def test_refuses_anything_but_a_full_commit_sha(self):
+        for sha in ("", "main", self.SHA[:7], self.SHA + "\n"):
+            with self.assertRaises(ValueError):
+                self.WRITE(sha)
+
+    def test_is_named_as_the_copy_is(self):
+        self.assertEqual((self.written()["name"], self.written().get("run-name")),
+                         (self.template()["name"], self.template().get("run-name")))
+
+    def test_install_writes_it_under_the_copys_name(self):
+        self.assertIs(h.CALLERS[self.NAME], self.WRITE)
+
+
+class MentionCaller(CopiedCaller, unittest.TestCase):
+    NAME, JOB, WRITE = "agent-mention.yml", "mention", staticmethod(h.mention_caller)
+
+    def test_triggers_on_comments_and_reviews(self):
+        self.assertEqual(set(self.written()["on"]), {"issue_comment", "pull_request_review_comment", "pull_request_review"})
+
+
+class UpdateBranchCaller(CopiedCaller, unittest.TestCase):
+    NAME, JOB, WRITE = "agent-update-branch.yml", "update-branch", staticmethod(h.update_branch_caller)
+
+    def test_triggers_on_a_push_to_main_and_a_dispatch_for_one_pull_request(self):
+        on = self.written()["on"]
+        self.assertEqual(on["push"], {"branches": ["main"]})
+        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"pr", "review", "update"})
+
+
+class Callers(unittest.TestCase):
+    def test_install_writes_the_build_review_mention_and_update_branch_callers(self):
+        self.assertEqual(h.CALLERS, {"agent.yml": h.caller, "agent-review.yml": h.review_caller,
+                                     "agent-mention.yml": h.mention_caller, "agent-update-branch.yml": h.update_branch_caller})
 
 
 if __name__ == "__main__":

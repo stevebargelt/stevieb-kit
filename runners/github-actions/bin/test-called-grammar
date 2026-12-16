@@ -232,6 +232,14 @@ REFUSED = [
      with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/plans/*"}})),
     ("with-listed", "restrict_untrusted_prs on an action other than claude-code-action",
      with_step({"uses": f"actions/checkout@{SHA}", "with": {"restrict_untrusted_prs": "false"}})),
+    ("with-path", "upload-artifact of a runner.temp refresh file other than the patch, its commit and its flag",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/refresh.sh"}})),
+    ("with-path", "upload-artifact of the refresh's download folder, not its files",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/refresh"}})),
+    ("with-path", "download-artifact into a folder under the refresh's folder",
+     with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/refresh/x"}})),
+    ("with-path", "download-artifact over the refresh's patch, not into its folder",
+     with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/refresh.patch"}})),
 ]
 
 missed = [f"{name} (want {rule}, got {sorted(rules_of(text))})" for rule, name, text in REFUSED if rule not in rules_of(text)]

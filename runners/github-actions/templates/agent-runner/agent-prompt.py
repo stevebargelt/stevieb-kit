@@ -27,6 +27,97 @@ REVIEW = {
     "numbers": ("PR",),
     "facts": "FACTS",
 }
+UPDATE = {
+    "template": "agent-update-branch.yml",
+    "values": {**COMMON, "matrix.pr": "PR", "github.event.repository.default_branch": "DEFAULT_BRANCH",
+               "github.event.inputs.review": "REVIEW", "steps.pr.outputs.draft": "DRAFT"},
+    "numbers": ("PR",),
+}
+MODES = {"--review": REVIEW, "--update": UPDATE}
+EXPRESSION = re.compile(r"\s*('(?:[^']|'')*'|&&|\|\||==|!=|\(|\)|,|[A-Za-z_][A-Za-z0-9_.-]*)")
+
+
+class Unknown(Exception):
+    pass
+
+
+class Expression:
+    def __init__(self, text, filled):
+        self.tokens, self.at, self.filled = [], 0, filled
+        pos = 0
+        while text[pos:].strip():
+            m = EXPRESSION.match(text, pos)
+            if not m:
+                raise Unknown(text)
+            self.tokens.append(m.group(1))
+            pos = m.end()
+
+    def peek(self):
+        return self.tokens[self.at] if self.at < len(self.tokens) else None
+
+    def take(self, want=None):
+        tok = self.peek()
+        if tok is None or (want is not None and tok != want):
+            raise Unknown(want)
+        self.at += 1
+        return tok
+
+    def value(self):
+        v = self.disjunction()
+        if self.peek() is not None:
+            raise Unknown(self.peek())
+        return v
+
+    def disjunction(self):
+        v = self.conjunction()
+        while self.peek() == "||":
+            self.take()
+            right = self.conjunction()
+            v = v or right
+        return v
+
+    def conjunction(self):
+        v = self.comparison()
+        while self.peek() == "&&":
+            self.take()
+            right = self.comparison()
+            v = v and right
+        return v
+
+    def comparison(self):
+        left = self.operand()
+        if self.peek() not in ("==", "!="):
+            return left
+        op = self.take()
+        same = left.lower() == self.operand().lower()
+        return "true" if same == (op == "==") else ""
+
+    def operand(self):
+        tok = self.take()
+        if tok == "(":
+            v = self.disjunction()
+            self.take(")")
+            return v
+        if tok.startswith("'"):
+            return tok[1:-1].replace("''", "'")
+        if tok == "format" and self.peek() == "(":
+            self.take("(")
+            args = [self.disjunction()]
+            while self.peek() == ",":
+                self.take()
+                args.append(self.disjunction())
+            self.take(")")
+            return re.sub(r"\{(\d+)\}", lambda m: args[1 + int(m.group(1))], args[0])
+        if tok in self.filled:
+            return self.filled[tok]
+        raise Unknown(tok)
+
+
+def evaluate(text, filled, unfilled):
+    try:
+        return Expression(text, filled).value()
+    except (Unknown, IndexError):
+        return unfilled
 
 
 def verify_block(text, skills):
@@ -63,7 +154,7 @@ def render(template, facts, env, values):
     skills = " and ".join(f"`{s['name']}` ({s['path']})" for s in facts["verify_skills"])
     text = prompt_block(verify_block(mutation_block(template, facts.get("mutation") is True), skills))
     filled = {expr: env[name] for expr, name in values.items()}
-    return re.sub(r"\$\{\{ ([a-z_.]+) \}\}", lambda m: filled.get(m.group(1), m.group(0)), text)
+    return re.sub(r"\$\{\{ (.*?) \}\}", lambda m: evaluate(m.group(1), filled, m.group(0)), text)
 
 
 def app_facts(mode, checkout):
@@ -74,10 +165,10 @@ def app_facts(mode, checkout):
 
 
 def main(argv):
-    mode = REVIEW if argv[1:2] == ["--review"] else BUILD
-    argv = [argv[0]] + ([a for a in argv[1:] if a != "--review"] or ["."])
+    mode = MODES.get(argv[1], BUILD) if len(argv) > 1 else BUILD
+    argv = [argv[0]] + ([a for a in argv[1:] if a not in MODES] or ["."])
     if len(argv) != 2:
-        print("usage: agent-prompt.py [--review] <checkout>", file=sys.stderr)
+        print("usage: agent-prompt.py [--review | --update] <checkout>", file=sys.stderr)
         return 2
     names = list(mode["values"].values()) + ([mode["facts"]] if "facts" in mode else [])
     env = {name: os.environ.get(name, "") for name in names}

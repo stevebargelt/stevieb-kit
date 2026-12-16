@@ -19,9 +19,13 @@ KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 CALLED=("$KIT_DIR"/.github/workflows/called-*.yml)
 
 TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh agent-prompt.sh
-        called-pick.sh called-review-rules.sh called-head.sh called-review-unready.sh not-reviewed.sh)
+        called-pick.sh called-review-rules.sh called-head.sh called-review-unready.sh not-reviewed.sh
+        called-runner.sh called-update-find.sh called-pr.sh update-result.sh)
 for s in agent-release.sh agent-restart.sh agent-result.sh called-gate.sh; do
   grep -qE "(^| )run $s( |$)" "$RUNNER_DIR/bin/test-agent-scripts" && TESTED+=("$s")
+done
+for s in update-refresh.sh called-update-merge.sh; do
+  grep -qF "\$KIT/$s" "$RUNNER_DIR/bin/test-update-branch" && TESTED+=("$s")
 done
 for s in review-start.sh review-result.sh review-no-mention.sh review-merge.sh review-base-docs.sh review-hold.sh review-enforce.sh; do
   grep -qF "$s" "$RUNNER_DIR/bin/test-review" "$RUNNER_DIR/bin/test-holds" "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=("$s")
@@ -218,6 +222,167 @@ PR=7 REPO=o/r CAUSE=behind WHY="behind." HEAD_SHA=abc DEFAULT_BRANCH=main RUN_UR
    && "$said" == *"Add the \`agent-review\` label to run it again."* \
    && $b == 1 ]] && grep -qx 'gh workflow run agent-update-branch.yml --repo o/r --ref main -f pr=7 -f review=true' "$T/gh.log" \
   && ok || no "no-result: $a [$said]; behind: $b $(cat "$T/gh.log")"
+
+runner_in() { fresh; ( cd "$1" && VISIBILITY="$2" VARS="$3" with_gh "$TEMPLATES/called-runner.sh" > /dev/null ); }
+
+CASE="called-runner.sh writes the app's default runner from the app facts, and fails without the repository's visibility"
+runner_in "$T/tfapp" public '{}'; a=$?; linux="$(out runner)"
+runner_in "$T/ios" public '{}'; b=$?; mac="$(out runner)"
+runner_in "$T/ios" "" '{}'; c=$?
+[[ $a == 0 && "$linux" == ubuntu-latest && $b == 0 && "$mac" == macos-26 && $c != 0 && -z "$(out runner)" ]] \
+  && ok || no "linux: $a $linux; mac: $b $mac; no visibility: $c $(cat "$T/out")"
+
+cat > "$T/gh/gh" <<'GH'
+#!/bin/sh
+echo "gh $*" >> "$T/gh.log"
+case "$*" in
+  "pr diff"*) printf '%s\n' ${FILES:-README.md} ;;
+  "pr list"*) printf '%s\n' "$PR_LIST" ;;
+  "pr view"*) printf '%s\n' "$PR_VIEW" ;;
+  "pr comment"*) while [ $# -gt 0 ]; do [ "$1" != --body ] || printf '%s\n' "$2" > "$T/comment"; shift; done ;;
+  *) : ;;
+esac
+GH
+find_in() { fresh; : > "$T/gh.log"; ( cd "$1" && REPO=o/r ONE="$2" DEFAULT_BRANCH=main VISIBILITY=public VARS='{}' UPDATE_FIND_WAIT_SECONDS=0 \
+  with_gh "$TEMPLATES/called-update-find.sh" > /dev/null ); }
+
+CASE="called-update-find.sh hands a dispatched pull request on with the runner the app facts pick for it"
+FILES="App/Main.swift" find_in "$T/ios" 7; a=$?; mac="$(out runner) $(out prs)"
+find_in "$T/tfapp" 8; b=$?; linux="$(out runner) $(out prs)"
+[[ $a == 0 && "$mac" == "macos-26 [7]" && $b == 0 && "$linux" == "ubuntu-latest [8]" ]] && ! grep -q 'workflow run' "$T/gh.log" \
+  && ok || no "ios: $a $mac; linux: $b $linux; $(cat "$T/gh.log")"
+
+CASE="called-update-find.sh, on a push, dispatches the caller agent-update-branch.yml: a conflicting pull request to the agent, a behind one to the plain update"
+PR_LIST='[{"number":1,"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"},{"number":2,"mergeable":"MERGEABLE","mergeStateStatus":"BEHIND"},{"number":3,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}]' \
+  find_in "$T/tfapp" ""; rc=$?
+[[ $rc == 0 && "$(out prs)" == "[]" && "$(grep '^gh workflow run' "$T/gh.log")" == "gh workflow run agent-update-branch.yml --repo o/r --ref main -f pr=1
+gh workflow run agent-update-branch.yml --repo o/r --ref main -f pr=2 -f update=true" ]] \
+  && grep -qF -- '--author app/claude' "$T/gh.log" && ok || no "exit $rc: $(cat "$T/out" "$T/gh.log")"
+
+CASE="called-pr.sh writes the pull request's branch, draft and state, and refuses a number that is not one"
+fresh; : > "$T/gh.log"; PR=7 REPO=o/r PR_VIEW=$'branch=feat/x\ndraft=false\nstate=OPEN' with_gh "$TEMPLATES/called-pr.sh" > /dev/null; a=$?
+got="$(out branch) $(out draft) $(out state)"; asked="$(cat "$T/gh.log")"
+fresh; : > "$T/gh.log"; PR='7; rm' REPO=o/r with_gh "$TEMPLATES/called-pr.sh" > "$T/pr.log"; b=$?
+[[ $a == 0 && "$got" == "feat/x false OPEN" && "$asked" == *"pr view 7 --repo o/r --json headRefName,isDraft,state"* \
+   && $b != 0 && ! -s "$T/gh.log" && ! -s "$T/out" ]] && grep -qF '::error::pr must be a number' "$T/pr.log" \
+  && ok || no "ok: $a $got [$asked]; bad: $b $(cat "$T/gh.log" "$T/pr.log")"
+
+CASE="update-result.sh comments on a pull request that still conflicts after the agent's attempt, and on none that merges"
+rm -f "$T/comment"; fresh; PR=7 REPO=o/r RUN_URL=https://example.invalid/run/1 PR_VIEW=CONFLICTING UPDATE_RESULT_WAIT_SECONDS=0 \
+  with_gh "$TEMPLATES/update-result.sh" > /dev/null; a=$?; said="$(cat "$T/comment" 2>/dev/null)"
+rm -f "$T/comment"; fresh; PR=7 REPO=o/r RUN_URL=https://example.invalid/run/1 PR_VIEW=MERGEABLE UPDATE_RESULT_WAIT_SECONDS=0 \
+  with_gh "$TEMPLATES/update-result.sh" > /dev/null; b=$?
+[[ $a == 0 && "$said" == *"still conflicts with the default branch after the agent's attempt: https://example.invalid/run/1"* \
+   && $b == 0 && ! -e "$T/comment" ]] && grep -qx '#7 mergeable: MERGEABLE' "$T/summary" && ok || no "$a [$said] $b $(cat "$T/summary")"
+
+CASE="the called mention runs the Kit's scripts, one run per pull request at a time, and fails red when Claude did not run"
+got="$(python3 -I - "$KIT_DIR/.github/workflows/called-agent-mention.yml" <<'PY'
+import sys
+import yaml
+text = open(sys.argv[1]).read()
+jobs = yaml.safe_load(text)["jobs"]
+respond = jobs["respond"]
+steps = respond["steps"]
+i = [s.get("id") for s in steps].index("claude")
+ran = steps[i + 1]
+problems = []
+if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') or ran.get("if") != "always()" or ran.get("continue-on-error"):
+    problems.append(f"the step after Claude is not claude-ran.sh, always, failing the job: {ran}")
+if ran.get("env", {}).get("EXECUTION_FILE") != "${{ steps.claude.outputs.execution_file }}":
+    problems.append("claude-ran.sh does not read the action's execution file")
+if respond["concurrency"] != {"group": "agent-pr-${{ github.event.issue.number || github.event.pull_request.number }}", "cancel-in-progress": False}:
+    problems.append(f"the respond job's lock is {respond['concurrency']}")
+if respond["runs-on"] != "${{ needs.pick.outputs.runner }}" or respond["needs"] != "pick":
+    problems.append("the respond job does not run on the runner the pick job read from the app facts")
+if "@claude" not in jobs["pick"]["if"]:
+    problems.append("the pick job runs without an @claude")
+if ".github/agent-runner/" in text.replace(".github/agent-runner/wait-checks.sh", ""):
+    problems.append("a step reads a script from the app's .github/agent-runner/")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
+CASE="the called branch update runs the copy's jobs with the Kit's scripts: the refresh holds no secret and runs the app's hook from the app's checkout, only the merge holds the owner's token, the agent runs only on a dispatch and fails red when it did not run"
+got="$(python3 -I - "$KIT_DIR/.github/workflows/called-agent-update-branch.yml" <<'PY'
+import re, sys
+import yaml
+text = open(sys.argv[1]).read()
+jobs = yaml.safe_load(text)["jobs"]
+problems = []
+
+
+def script(step):
+    m = re.search(r'/agent-runner/([a-z0-9-]+\.sh)"(.*)$', str(step.get("run", "")))
+    return (m.group(1) + m.group(2)) if m else step.get("id") or step.get("uses", "").split("@")[0]
+
+
+for job, want in [("find", ["called-update-find.sh"]),
+                  ("refresh", ["called-pr.sh", "actions/checkout", "update-refresh.sh", "actions/upload-artifact"]),
+                  ("update", ["actions/download-artifact", "called-update-merge.sh"]),
+                  ("resolve", ["called-pr.sh", "actions/checkout", "agent-prompt.sh --update", "claude", "claude-ran.sh", "update-result.sh"])]:
+    seen = [w for w in map(script, jobs[job]["steps"][2:]) if w in want]
+    if seen != want:
+        problems.append(f"the {job} job's steps run {seen}, not {want}")
+refresh = jobs["refresh"]
+if "secrets." in yaml.safe_dump(refresh) or "write" in refresh["permissions"].values():
+    problems.append(f"the refresh job, which runs the pull request's code, holds a secret or a write token: {refresh['permissions']}")
+co = [s for s in refresh["steps"][2:] if "actions/checkout" in s.get("uses", "")]
+if len(co) != 1 or co[0]["with"].get("persist-credentials") is not False or "path" in co[0]["with"] \
+        or co[0]["with"].get("ref") != "${{ steps.pr.outputs.branch }}":
+    problems.append(f"the refresh job does not check the pull request's branch out into the workspace, without credentials: {co}")
+hook = next(s for s in refresh["steps"] if script(s) == "update-refresh.sh")
+if not hook["run"].startswith('"$RUNNER_TEMP/kit/') or hook.get("env", {}).get("HOOK") != ".github/agent-runner/refresh-generated":
+    problems.append(f"the refresh does not run the Kit's update-refresh.sh on the app's own hook: {hook}")
+holders = [(j, script(s)) for j, job in jobs.items() for s in job["steps"] if "WORKFLOW_INSTALL_TOKEN" in yaml.safe_dump(s)]
+if holders != [("update", "called-update-merge.sh")]:
+    problems.append(f"the owner's token reaches {holders}, not only the update's merge")
+merge = next(s for s in jobs["update"]["steps"] if script(s) == "called-update-merge.sh")
+if merge["env"].get("INSTALL_TOKEN") != "${{ secrets.WORKFLOW_INSTALL_TOKEN }}" or merge["env"].get("COMMENT_TOKEN") != "${{ github.token }}":
+    problems.append(f"the merge's tokens are {merge['env']}")
+for job in ("update", "resolve"):
+    if jobs[job].get("concurrency") != {"group": "agent-pr-${{ inputs.pr }}", "cancel-in-progress": False}:
+        problems.append(f"the {job} job does not hold the pull request's lock: {jobs[job].get('concurrency')}")
+if "inputs.update == 'true'" not in jobs["update"]["if"] or "inputs.update == 'true'" not in jobs["refresh"]["if"]:
+    problems.append("the refresh and update run without update=true")
+if "github.event_name == 'workflow_dispatch'" not in jobs["resolve"]["if"] or "inputs.update != 'true'" not in jobs["resolve"]["if"]:
+    problems.append("the agent runs on a push, or for an update")
+if "claude-code-action" in yaml.safe_dump(jobs["update"]) + yaml.safe_dump(jobs["refresh"]):
+    problems.append("the update or the refresh runs an agent")
+steps = jobs["resolve"]["steps"]
+i = [s.get("id") for s in steps].index("claude")
+ran, result = steps[i + 1], steps[i + 2]
+if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') or ran.get("if") != "always()" or ran.get("continue-on-error") \
+        or ran.get("env", {}).get("EXECUTION_FILE") != "${{ steps.claude.outputs.execution_file }}":
+    problems.append(f"the step after Claude is not claude-ran.sh, always, failing the job: {ran}")
+if result.get("if") != "always()" or not result.get("run", "").endswith('/update-result.sh"'):
+    problems.append(f"the result check does not run always after the agent: {result}")
+if ".github/agent-runner/" in text.replace(".github/agent-runner/wait-checks.sh", "").replace("HOOK: .github/agent-runner/refresh-generated", ""):
+    problems.append("a step reads a script from the app's .github/agent-runner/")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
+prompt_update() { fresh; ( cd "$T/noverify" && PR="${PR:-7}" DEFAULT_BRANCH=main REVIEW="$1" DRAFT="$2" \
+  GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=9 GITHUB_RUN_ATTEMPT=2 RUNNER_OS=Linux \
+  run "$TEMPLATES/agent-prompt.sh" --update > /dev/null ); }
+
+CASE="agent-prompt.sh --update writes the branch update's prompt from the copy's, each of its choices made"
+prompt_update false false; ready="$(cat "$T/out")"
+prompt_update false true; draft="$(cat "$T/out")"
+prompt_update true false; review="$(cat "$T/out")"
+[[ "$ready" == *"Pull request #7 in o/r no longer merges cleanly with"*'`main`. This checkout is its branch.'* \
+   && "$ready" == *"5. It had already passed review, so send it back: run \`gh pr merge 7 --disable-auto\`"*"then \`.github/agent-runner/request-review.sh 7\`."* \
+   && "$draft" == *"5. It is a draft: run \`.github/agent-runner/request-review.sh 7\`."* \
+   && "$review" == *"Pull request #7 in o/r needs"*"merged in: its review skipped because the agent workflows changed there"* \
+   && "$review" == *"5. Its review is due again. Only once the merge is pushed, run \`gh pr merge 7 --disable-auto\`"* \
+   && "$ready$draft$review" != *'${{'* && "$ready$draft$review" != *"@@"* ]] && ok || no "$ready"$'\n'"$draft"$'\n'"$review"
+
+CASE="agent-prompt.sh --update fails, writing nothing, with a pull request that is not a number or a choice left unsaid"
+PR='7; rm' prompt_update false false; a=$?; a_out="$(cat "$T/out")"
+prompt_update "" false; b=$?
+[[ $a != 0 && -z "$a_out" && $b != 0 && ! -s "$T/out" ]] && ok || no "bad pr: $a; no review: $b $(cat "$T/out")"
 
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "${#CALLED[@]}" "${CALLED[@]}" "${TESTED[@]}" <<'PY'
