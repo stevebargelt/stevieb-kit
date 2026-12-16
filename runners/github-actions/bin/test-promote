@@ -280,7 +280,7 @@ pg record SHA=c3 SUITE=failure RUN_URL=https://run
 pcheck "promote.sh record: the standing suite failed records dev-proven failure" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=failure -f context=dev-proven -f description=The standing suite failed against dev -f target_url=https://run" ]]'
 pcheck "agent-promote.yml: the dev deploy's run starts the proof" \
-  'grep -qx "    workflows: \[\x27@@DEPLOY_WF@@\x27\]" "$WF" && grep -qx "    if: github.event_name == \x27workflow_run\x27" "$WF"'
+  'grep -qxF "    workflows: [\"@@DEPLOY_WF@@\"]" <(tr "\047" "\"" < "$WF") && grep -qxF "    if: github.event_name == \"workflow_run\"" <(tr "\047" "\"" < "$WF")'
 pcheck "agent-promote.yml's steps call promote.sh, and the installer copies it with promote.py" \
   '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in dev suite record approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
 pcheck "agent-promote.yml: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" <(sed "/Read promote.sh from the default branch/,+5d" "$WF")'
