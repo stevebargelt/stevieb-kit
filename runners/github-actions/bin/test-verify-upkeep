@@ -237,6 +237,11 @@ AGENT_OUTCOME=failure EXECUTION_FILE="" doctor result
   && grep -q 'actions/runs/7/attempts/1/jobs' "$T/gh.log" && grep -q 'check-runs/12/annotations' "$T/gh.log" \
   && ok || no "exit $RC, summary: $(cat "$T/summary")"
 
+CASE="the Doctor's result reads the action's error from the called doctor job, named after its caller's job"
+JOBS='{"jobs":[{"id":11,"name":"verify-doctor / pick"},{"id":13,"name":"verify-doctor / doctor"}]}' AGENT_OUTCOME=failure EXECUTION_FILE="" doctor result
+[[ $RC -ne 0 ]] && grep -qx 'Doctor: FAIL: the agent step failed before Claude started: Unsupported event type: push' "$T/summary" \
+  && grep -q 'check-runs/13/annotations' "$T/gh.log" && ok || no "exit $RC, summary: $(cat "$T/summary")"
+
 CASE="the Doctor's result still fails, saying the step failed, when the action's error cannot be read"
 API_FAILS=1 AGENT_OUTCOME=failure EXECUTION_FILE="" doctor result
 [[ $RC -ne 0 ]] && grep -qx "Doctor: FAIL: the agent step failed before Claude started: its error could not be read, see the log of the agent step" "$T/summary" \

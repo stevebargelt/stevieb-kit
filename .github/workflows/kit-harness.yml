@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Drive kit-harness through build, review and merge, a needs-owner hold, mention, and a conflict
+      - name: Drive kit-harness through build, review and merge, a needs-owner hold, mention, a conflict, and the scheduled workflows
         run: runners/github-actions/harness/harness.py
         env:
           GH_TOKEN: ${{ secrets.HARNESS_TOKEN }}
