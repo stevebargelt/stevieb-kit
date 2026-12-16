@@ -68,6 +68,10 @@ _Avoid_: release, deploy to prod, ship
 A rule that stops a pull request merging until a person, or a session agent with the owner's say-so, reads it. A hold stays only where no machine can stand in for the owner: their real accounts or hardware, a one-way door, judgement of taste, or a change to what checks the pull request (a runner's workflows, a loosened check). Anything a machine can prove is a proof the pull request needs, not a hold. An agent asks for one with the `needs-owner` or `one-way-door` label, never in the pull request's body.
 _Avoid_: block, gate, approval
 
+**Owner check**:
+A check after a merge that only the owner can do: real hardware, their accounts, taste. The pull request carries the `owner-check` label, with a one-line comment naming the check. It gates nothing; anything a machine can drive is a **proof** instead.
+_Avoid_: check by hand, owner step, checks after merge
+
 **Finding**:
 Something the review reports against a pull request: a defect, a rule broken, a claim the code does not bear out.
 _Avoid_: comment, nit, issue (an issue is a ticket)

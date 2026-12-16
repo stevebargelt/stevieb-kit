@@ -69,6 +69,11 @@ else fail "a missing label" "$out"; fi
 if grep -qF -- "--description \"Waits for the owner:" <<<"$out" && python3 -c 'import re,sys; sys.exit(any(len(d) > 100 for d in re.findall(r"\"[0-9a-f]{6}\", \"([^\"]*)\"", open(sys.argv[1]).read())))' "$RUNNER_DIR/templates/agent-runner/agent-settings.py"; then
   ok "needs-owner is created waiting for the owner, and no label description passes GitHub's 100 characters"
 else fail "needs-owner's description" "$out"; fi
+jq '.labels |= map(select(.name != "owner-check"))' "$F/in-step.json" > "$T/owner-check.json"
+out=$(check --have "$T/owner-check.json")
+if grep -q -- "- label owner-check is missing" <<<"$out" && grep -qF -- "gh label create owner-check --repo o/app --color c5def5 --description \"After the merge, a check only the owner can do" <<<"$out"; then
+  ok "owner-check is wanted, and created naming the check only the owner can do after the merge"
+else fail "owner-check" "$out"; fi
 jq '.branch.protected = false | del(.branch.protection)' "$F/in-step.json" > "$T/unprotected.json"
 out=$(check --have "$T/unprotected.json")
 if grep -q -- "- main has no branch protection (wanted: it requires check)" <<<"$out" \

@@ -19,7 +19,7 @@ import {
   type PipelineItem,
 } from './pipeline.js';
 import { KEEP_MS } from './history.js';
-import type { Holds, Prod, RepoRule } from './state.js';
+import type { Holds, OwnerCheck, Prod, RepoRule } from './state.js';
 import { holdsOf, HOLDS_DAYS, type HoldComment, type HoldPull } from './holds.js';
 import type { GhInteractionLimit, RepoLimit } from './lockdown.js';
 import { isAgentWorkflowRun, parseUsage, toAgentRuns, toStep, type AgentRun, type GhAnnotation, type GhJob, type GhRun, type Step, type Usage } from './runs.js';
@@ -136,6 +136,16 @@ interface GhRepo {
   pushed_at: string | null;
 }
 
+/** An issue or pull request from the issues list: a pull request has `pull_request`. */
+interface GhLabelled {
+  number: number;
+  title: string;
+  html_url: string;
+  state: string;
+  created_at: string;
+  pull_request?: { merged_at: string | null };
+}
+
 /** The floor for `created=>=`: the UTC date of now−24h, so the URL (and its ETag) is stable within a day. */
 export function createdFloor(now: Date): string {
   return new Date(now.getTime() - DAY).toISOString().slice(0, 10);
@@ -153,6 +163,7 @@ export class GitHubSource {
   private prod = new Map<string, Prod>();
   private holds = new Map<string, Holds>();
   private holdsReadAt = new Map<string, number>();
+  private ownerChecks = new Map<string, OwnerCheck[]>();
   private limits: RepoLimit[] = [];
   private limitsReadAt = -Infinity;
   private doneJobs = new Map<number, GhJob[]>();
@@ -178,7 +189,8 @@ export class GitHubSource {
     return this.repos.map((repo) => {
       const prod = this.promoting.has(repo) ? this.prod.get(repo) : undefined;
       const holds = this.holds.get(repo);
-      return { repo, rule: this.rules.get(repo) ?? 'old', ...(prod ? { prod } : {}), ...(holds ? { holds } : {}) };
+      const ownerChecks = this.ownerChecks.get(repo);
+      return { repo, rule: this.rules.get(repo) ?? 'old', ...(prod ? { prod } : {}), ...(holds ? { holds } : {}), ...(ownerChecks ? { ownerChecks } : {}) };
     });
   }
 
@@ -294,6 +306,32 @@ export class GitHubSource {
       if (!(g instanceof Error)) this.holds.set(repo, g);
     });
     for (const repo of this.holds.keys()) if (!this.repos.includes(repo)) this.holds.delete(repo);
+    const failed = got.filter((g): g is Error => g instanceof Error);
+    if (failed.length) throw new Error(failed.map((e) => e.message).join('; '));
+  }
+
+  /** Each repository's pull requests labelled `owner-check`, open or merged, newest first: its newest 100 issues and
+   * pull requests with the label. Call after `listRepos`; the answers rarely change, so most are 304s. A repository
+   * whose read fails keeps its last list, the others still update, and then it rejects with each failure's message
+   * (joined by `; `). */
+  async readOwnerChecks(): Promise<void> {
+    const repos = [...this.repos];
+    const got = await mapLimit(repos, PARALLEL, async (repo): Promise<OwnerCheck[] | Error> => {
+      try {
+        const body = (await this.gh.get<GhLabelled[]>(`/repos/${repo}/issues?labels=owner-check&state=all&sort=created&direction=desc&per_page=100`)).body ?? [];
+        return body
+          .filter((i) => i.pull_request && (i.state === 'open' || i.pull_request.merged_at))
+          .map((i) => ({ number: i.number, title: i.title, url: i.html_url, merged: Boolean(i.pull_request!.merged_at), created: i.created_at }));
+      } catch (e) {
+        return e instanceof Error ? e : new Error(String(e));
+      }
+    });
+    this.ownerChecks = new Map(repos.flatMap((repo, i): [string, OwnerCheck[]][] => {
+      const g = got[i];
+      if (!(g instanceof Error)) return [[repo, g]];
+      const last = this.ownerChecks.get(repo);
+      return last ? [[repo, last]] : [];
+    }));
     const failed = got.filter((g): g is Error => g instanceof Error);
     if (failed.length) throw new Error(failed.map((e) => e.message).join('; '));
   }

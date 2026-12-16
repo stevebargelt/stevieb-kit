@@ -34,7 +34,6 @@
     "bypass": {
       "secret": "VERCEL_AUTOMATION_BYPASS_SECRET",
       "workflows": [
-        "agent-checks.yml",
         "agent-mention.yml",
         "agent-review.yml",
         "agent-verify-doctor.yml",

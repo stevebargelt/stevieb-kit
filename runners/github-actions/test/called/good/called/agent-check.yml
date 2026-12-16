@@ -18,4 +18,4 @@ jobs:
           path: kit
           persist-credentials: false
       - run: mv kit "$RUNNER_TEMP/kit"
-      - run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-checks.sh"'
+      - run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-gate.sh"'

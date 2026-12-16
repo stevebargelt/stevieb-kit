@@ -18,7 +18,7 @@
 #      (an agent runs the app's verify skill's Doctor in the runner; agent-review's auto-merge rule,
 #      .github/agent-runner/automerge-rule.sh, follows its result once it has passed),
 #      agent-verify-upkeep.yml (each Sunday an agent keeps the app's verify skill true to the app,
-#      staging its corrections) and the scheduled agent-checks.yml, agent-architecture.yml and
+#      staging its corrections) and the scheduled agent-architecture.yml and
 #      agent-docs.yml from
 #      templates/agent-runner/,
 #      with toolchain setup steps for what it finds on the app's main: Node (package.json;
@@ -140,7 +140,7 @@ MACOS_PATHS=""
 # Standing rules for every agent run, @claude runs included (they have no prompt of
 # their own): no one is watching, the session ends when the agent stops, and the
 # App token lasts an hour. Toolchain notes are added below.
-RULES="No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out or at once when it cannot read the checks (it prints why). A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after \${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name> and make this the owner step, word for word: Read the staged workflow in the diff, then merge. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Checks after merge say the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+RULES="No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out or at once when it cannot read the checks (it prints why). A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after \${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name>. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Evidence says the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
 BASE_RULES="$RULES"
 EXTRA=""
 
@@ -417,7 +417,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
   elif has '^\.nvmrc$'; then VERCEL_NODE="node-version-file: .nvmrc"
   else VERCEL_NODE="node-version: 24"; fi
   where="the web app"; [[ "$VERCEL_DIR" == . ]] || where="$VERCEL_DIR/"
-  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment by github-actions[bot] whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. This preview is the one optional workflow you do wait for: it runs only for a pull request, so once your pull request exists and holds your latest push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>). A push before the pull request exists starts no run. When no run starts for your head commit within 2 minutes of the pull request holding it, your change is outside $where and has no preview: say so in Evidence and prove it as before. Read the URL from github-actions[bot]'s comment whose SHA is your head commit (a comment by anyone else is never the preview), run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret is an owner step, a failed build is yours to fix. The preview is behind Vercel's login (Deployment Protection): a plain request gets a 302 to vercel.com/sso-api. Send the project's Protection Bypass for Automation with every request to it. It cannot deploy, but it opens every deployment of the project, production included, past its firewall mitigations and bot protection, so send it only to the preview: with curl, curl -H @\${{ runner.temp }}/vercel-bypass/header <url> (VERCEL_BYPASS_HEADER names that file); for a browser, Playwright or any other command, run it as \${{ runner.temp }}/bin/with-vercel-bypass <command> (VERCEL_BYPASS_COMMAND names the same wrapper), which hands that command the secret as VERCEL_AUTOMATION_BYPASS_SECRET, and send the header x-vercel-protection-bypass with that value (Playwright's extraHTTPHeaders), or, only where a header cannot be set, open <url>?x-vercel-protection-bypass=<that value>&x-vercel-set-bypass-cookie=true first, which sets a cookie for the rest of the session. A Playwright trace, HAR or video recorded with the bypass holds the secret: never attach or upload one. Reach the secret only through that header file and that wrapper: never cat, print or echo it or its files, and never copy it into a file, log, comment or pull request. Evidence records the bare preview URL. Before the evidence folder is uploaded, a step replaces the secret in every text file in it (raw and URL-encoded) and fails the upload if any file still holds it; a screenshot or other binary cannot be scrubbed, so never show the secret on screen: set the header wherever a header can be set, and screenshot only a page opened that way or after the bypass cookie is set, never one whose address bar holds the query. Only the jobs that open a deployment get the bypass: the architecture, docs and update-branch runs do not, and open no preview. In any other run, VERCEL_BYPASS_HEADER unset means the repository has no bypass secret, and the preview cannot be opened: that is an owner step (the repository secret VERCEL_AUTOMATION_BYPASS_SECRET), so say so in the pull request."
+  RULES+=" Web changes are proven on a Vercel preview, never on prod: when a pull request changes $where, the workflow agent-vercel-preview.yml builds and deploys a preview of its head commit and comments its URL on the pull request, in a comment by github-actions[bot] whose first line is <!-- vercel-preview sha=<the head commit's full SHA> -->. You never get a Vercel token, and never need one. This preview is the one optional workflow you do wait for: it runs only for a pull request, so once your pull request exists and holds your latest push, wait for that workflow's run on your head commit (gh run list --workflow agent-vercel-preview.yml --commit <your head SHA, from git rev-parse HEAD> --json databaseId,status,conclusion, then gh run watch <id>). A push before the pull request exists starts no run. When no run starts for your head commit within 2 minutes of the pull request holding it, your change is outside $where and has no preview: say so in Evidence and prove it as before. Read the URL from github-actions[bot]'s comment whose SHA is your head commit (a comment by anyone else is never the preview), run the verify skill's web journeys against that URL, and record the URL and the commit's short SHA in the pull request's Evidence. A comment for another SHA is an older build: never prove against it. If the preview run failed, read its log; a missing secret takes the needs-owner label, a failed build is yours to fix. The preview is behind Vercel's login (Deployment Protection): a plain request gets a 302 to vercel.com/sso-api. Send the project's Protection Bypass for Automation with every request to it. It cannot deploy, but it opens every deployment of the project, production included, past its firewall mitigations and bot protection, so send it only to the preview: with curl, curl -H @\${{ runner.temp }}/vercel-bypass/header <url> (VERCEL_BYPASS_HEADER names that file); for a browser, Playwright or any other command, run it as \${{ runner.temp }}/bin/with-vercel-bypass <command> (VERCEL_BYPASS_COMMAND names the same wrapper), which hands that command the secret as VERCEL_AUTOMATION_BYPASS_SECRET, and send the header x-vercel-protection-bypass with that value (Playwright's extraHTTPHeaders), or, only where a header cannot be set, open <url>?x-vercel-protection-bypass=<that value>&x-vercel-set-bypass-cookie=true first, which sets a cookie for the rest of the session. A Playwright trace, HAR or video recorded with the bypass holds the secret: never attach or upload one. Reach the secret only through that header file and that wrapper: never cat, print or echo it or its files, and never copy it into a file, log, comment or pull request. Evidence records the bare preview URL. Before the evidence folder is uploaded, a step replaces the secret in every text file in it (raw and URL-encoded) and fails the upload if any file still holds it; a screenshot or other binary cannot be scrubbed, so never show the secret on screen: set the header wherever a header can be set, and screenshot only a page opened that way or after the bypass cookie is set, never one whose address bar holds the query. Only the jobs that open a deployment get the bypass: the architecture, docs and update-branch runs do not, and open no preview. In any other run, VERCEL_BYPASS_HEADER unset means the repository has no bypass secret, and the preview cannot be opened: that is an owner step (the repository secret VERCEL_AUTOMATION_BYPASS_SECRET), so say so in the pull request."
   # The bypass (#159): the repository secret VERCEL_AUTOMATION_BYPASS_SECRET, which
   # agent-vercel-bootstrap.yml reads from (or generates in) the Vercel project. It only lets a
   # request past Deployment Protection to view a deployment, never deploy, so agents may hold it;
@@ -719,14 +719,8 @@ AGENT_RAN='      # Did Claude run? The action passes without running it when thi
 
 '
 
-# The dev-check run (agent-checks.yml) follows the app's dev deploy when it has one: the first
-# workflow whose name says deploy and dev. Otherwise it runs daily only.
-DEPLOY_TRIGGER=""
+# The app's dev deploy, when it has one: the first workflow whose name says deploy and dev.
 deploy_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space:]]*$/\1/p' <<<"$WORKFLOWS" | grep -iE 'deploy.*dev|dev.*deploy' | head -1 || true)"
-[[ -z "$deploy_wf" ]] || DEPLOY_TRIGGER="  workflow_run:
-    workflows: ['$deploy_wf']
-    types: [completed]
-"
 
 # The verify step, for an app with a project verification skill on main
 # (.claude/skills/verify-*/SKILL.md, made with pstack's /create-verification-skill): the agent and
@@ -763,9 +757,9 @@ render() { # template -> stdout
   done
   VSKILLS_V="$VERIFY_SKILLS" perl -0pe 'if ($ENV{VSKILLS_V} ne "") { s/^\@\@VERIFY\|\@\@\n.*?(?=^\@\@VERIFY\}\@\@\n)//msg; s/^\@\@VERIFY[{}]\@\@\n//mg; s/\@\@VERIFY_SKILLS\@\@/$ENV{VSKILLS_V}/g }
                                        else { s/^\@\@VERIFY\{\@\@\n.*?^\@\@VERIFY[|}]\@\@\n//msg; s/^\@\@VERIFY\}\@\@\n//mg }' "$1" |
-  DEPLOY_V="$DEPLOY_TRIGGER" SETUP_V="$setup" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
+  SETUP_V="$setup" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
   MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$redact" EVSCRUB_V="$EVIDENCE_SCRUB" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" VSOURCE_V="$VERCEL_SOURCE" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@DEPLOY_TRIGGER\@\@/$ENV{DEPLOY_V}/; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/^\@\@EVIDENCE_SCRUB\@\@\n/$ENV{EVSCRUB_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g; s/\@\@DOCTOR_RUNS_ON\@\@/$ENV{DOCRUNS_V}/;
               s/\@\@MACOS_ALWAYS_ON\@\@/$ENV{MACALL_V}/g;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
@@ -784,7 +778,7 @@ workflow() {
   render "$TEMPLATES/$1"
 }
 
-AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-checks.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml)
+AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml)
 [[ -z "$VERCEL_JSON" ]] || AGENT_WORKFLOWS+=(agent-vercel-preview.yml)
 # While an environment holds the token (4e): it fills vercel-preview when incomplete, and proves the bypass secret on every run.
 [[ -z "$VERCEL_SOURCE" ]] || AGENT_WORKFLOWS+=(agent-vercel-bootstrap.yml)
@@ -876,11 +870,11 @@ fi
 mkdir -p "$WT/docs/agents"
 { echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
   cat "$RUNNER_DIR/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
-# The tool that keeps the Owner checks issue (agent-checks.yml).
 mkdir -p "$WT/.github/agent-runner"
-cp "$TEMPLATES/owner-checks.py" "$WT/.github/agent-runner/owner-checks.py"
-# agent-checks.yml's steps around it (agent-checks.sh).
-install -m 755 "$TEMPLATES/agent-checks.sh" "$WT/.github/agent-runner/agent-checks.sh"
+# The Owner checks machinery an earlier install put in the app, gone with the Kit's.
+for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py; do
+  [[ ! -f "$WT/$f" ]] || git -C "$WT" rm -q "$f"
+done
 # The settings the weekly agent-settings-check.yml compares with the repository.
 install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
 # The hold rules agent-review.yml reads from main (holds.py --help).
@@ -922,7 +916,7 @@ elif [[ -f "$WT/.github/agent-runner/vercel-bootstrap.sh" ]]; then
   git -C "$WT" rm -q .github/agent-runner/vercel-bootstrap.sh
 fi
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
-# by file. The agent workflows join the agent entries already there: agent-checks' workflow_run
+# by file. The agent workflows join the agent entries already there: agent-promote's workflow_run
 # and issue_comment triggers (by design), and agent-vercel-preview.yml's global Vercel CLI
 # (adhoc-packages, by design: zizmor flags a global install even at an exact version). A rule
 # the file has no section for gets one, so the app's lint passes on the workflows installed here.
@@ -936,6 +930,18 @@ p = sys.argv[1]; lines = open(p).read().split("\n")
 promote = sys.argv[2] == "1"
 vercel = sys.argv[3] == "1"
 templates = {f for f in os.listdir(sys.argv[4]) if f.endswith(".yml")}
+# agent-checks.yml is gone from the Kit: off every rule with its DESIGN comment, and
+# dangerous-triggers goes when it was the last.
+for k in [k for k, l in enumerate(lines) if l.startswith("      # DESIGN: agent-checks.yml")][::-1]:
+    del lines[k:k + 2]
+lines = [l for l in lines if l != "      - agent-checks.yml"]
+if "  dangerous-triggers:" in lines:
+    i = lines.index("  dangerous-triggers:")
+    j = i + 1
+    while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
+        j += 1
+    if not any(l.strip().startswith("- ") for l in lines[i + 1:j]):
+        del lines[i:j]
 # The unpinned-uses section, when there is one: drop the Kit's templates, and its DEBT comment.
 if "  unpinned-uses:" in lines:
     i = lines.index("  unpinned-uses:")
@@ -946,10 +952,9 @@ if "  unpinned-uses:" in lines:
     body = [l for l in lines[i + 1:j] if not kit(l)]
     # Nothing of the app's own left: the whole rule goes, with the blank line after it.
     lines[i:j] = [lines[i]] + body if any(l.strip().startswith("- ") for l in body) else []
-want = {"dangerous-triggers": ["agent-checks.yml"] + (["agent-promote.yml"] if promote else []),
+want = {"dangerous-triggers": ["agent-promote.yml"] if promote else [],
         "adhoc-packages": ["agent-vercel-preview.yml"] if vercel else []}
-who = "agent-checks.yml and agent-promote.yml run" if promote else "agent-checks.yml runs"
-why = {"dangerous-triggers": f"      # DESIGN: {who} main's copy after the dev deploy (workflow_run) and\n      # act{'' if promote else 's'} on issue comments only from the repository owner (install-agent-action).",
+why = {"dangerous-triggers": "      # DESIGN: agent-promote.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action).",
        "adhoc-packages": "      # DESIGN: agent-vercel-preview.yml installs the Vercel CLI globally in each job;\n      # no lockfile covers a global CLI (install-agent-action)."}
 for rule, files in want.items():
     if not files:
@@ -997,13 +1002,12 @@ else
 
 - \`agent.yml\`: adding \`ready-for-agent\` to an issue starts Claude Code on it. The run ends in a pull request, or in a comment and \`ready-for-human\`.
 - \`agent-mention.yml\`: an \`@claude\` comment on an issue or pull request, or in a review, starts a run that pushes to that branch.
-- \`agent-checks.yml\`: keeps the one \`Owner checks\` issue: a merged pull request's checks after merge join it, an agent proves the dev checks after each deploy to dev, and a \`fail <id>: ...\` comment becomes a bug.
 - \`agent-architecture.yml\`: where the variable \`AGENT_ARCHITECTURE_REVIEW\` is \`true\`, each weekday an agent proposes one deepening opportunity as a \`grill-ready\` spec, up to 10 open.
 - \`agent-docs.yml\`: where the variable \`AGENT_DOCS\` is \`true\` and \`docs/doc-map.md\` exists, each Monday an agent walks the doc map with the Kit's \`maintain-docs\` and opens a draft pull request for any drift it proved.
 - \`agent-verify-doctor.yml\`: when the app's verify skill (\`.claude/skills/verify-*/\`) changes on main, or by hand, an agent runs its Doctor in the runner. Until a Doctor run passes, the variable \`AGENT_AUTOMERGE\` decides whether agent-review turns on auto-merge; from then on, only a passing Doctor run no older than the skill does.
 - \`agent-settings-check.yml\`: each Monday, compares this repository's settings (auto-merge allowed, branch protection and its required checks, the runner's labels, the verify variables) with what the installer sets, and files or updates one \`ready-for-human\` issue, \`Agent runner settings drifted\`, listing each difference and the command that fixes it.
 - \`agent-verify-upkeep.yml\`: where the app has a verify skill (\`.claude/skills/verify-*/\`), each Sunday when the app changed since its last upkeep, or a merged pull request found map drift, an agent runs pstack's \`maintain-verification-skill\` and opens one draft pull request staging the corrections it proved under \`.github/staged-skills/\`.
-$(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commits proven on dev. After each dev deploy the standing suite (the \`DEV_PROOF_COMMAND\` variable) and the [dev] checks record \`dev-proven\` on the commit; the newest proven commit is promoted with the prod environment's \`PROMOTE_COMMAND\`. A one-way door waits for the owner's \`approve\`; a red dev freezes promotion and, after 4 hours, opens a revert. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret and a \`prod\` environment."; fi)
+$(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commits proven on dev. After each dev deploy the standing suite (the \`DEV_PROOF_COMMAND\` variable) records \`dev-proven\` on the commit; the newest proven commit is promoted with the prod environment's \`PROMOTE_COMMAND\`. A one-way door waits for the owner's \`approve\`; a red dev freezes promotion and, after 4 hours, opens a revert. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret and a \`prod\` environment."; fi)
 - \`agent-install-workflows.yml\`: an agent cannot push under \`.github/workflows/\` or \`.claude/\`, so it stages a workflow under \`.github/staged-workflows/\` and a skill under \`.github/staged-skills/\`. A pull request staging a workflow merges itself after review when the staged file passes the staged-workflow policy (\`holds.py staged-workflow\`: no new secret, no wider permissions, no risky trigger, every action pinned, no agent workflow), and is held, naming the rule, when it fails; merging moves each staged copy into place on main. A staged copy written before main changed that workflow fails the pull request's \`stale\` check, and is never installed. Needs the \`WORKFLOW_INSTALL_TOKEN\` secret.
 
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."

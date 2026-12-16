@@ -233,8 +233,8 @@ def installer_view(text):
     for j in yaml.safe_load(review)["jobs"].values():
         env.update(j.get("env") or {})
     prompt = next(st["with"]["claude_args"] for st in job["steps"] if "claude_args" in (st.get("with") or {}))
-    checks = yaml.safe_load(s[".github/workflows/agent-checks.yml"])
-    run_on = (checks[True].get("workflow_run") or {}).get("workflows") or [None]
+    promote = yaml.safe_load(s.get(".github/workflows/agent-promote.yml", "{}")) or {}
+    run_on = ((promote.get(True) or {}).get("workflow_run") or {}).get("workflows") or [None]
     skills = re.search(r"The repository's verify skill, (.+?), drives", review)
     doctor = yaml.safe_load(s[".github/workflows/agent-verify-doctor.yml"])
     vercel = None
@@ -270,7 +270,7 @@ def installer_view(text):
 
 
 BASE_WORKFLOWS = ["agent.yml", "agent-review.yml", "agent-update-branch.yml", "agent-mention.yml", "agent-install-workflows.yml",
-                  "agent-checks.yml", "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml",
+                  "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml",
                   "agent-settings-check.yml", "agent-verify-upkeep.yml"]
 
 

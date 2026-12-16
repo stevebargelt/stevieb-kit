@@ -444,7 +444,7 @@ if (( ! UPDATE )); then
   zizmor_edit() { python3 "$T/zizmor-edit.py" "$1" "$2" "$3" "$RUNNER_DIR/templates/agent-runner"; }
   printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
     '  unpinned-uses:' '    ignore:' '      # DEBT: the agent workflows that keep tag pins (install-agent-action).' \
-    '      - agent.yml' '      - agent-checks.yml' '      - app-legacy.yml' '' \
+    '      - agent.yml' '      - agent-mention.yml' '      - app-legacy.yml' '' \
     '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor.yml"
   section() { awk -v r="  $2:" '$0 == r {on = 1; next} /^  [a-z]/ {on = 0} on && /^      - / {print $2}' "$1"; }
   cp "$T/zizmor.yml" "$T/zizmor-vercel.yml"
@@ -463,6 +463,35 @@ if (( ! UPDATE )); then
     echo "FAIL  zizmor.yml: with only the Kit's templates on it, unpinned-uses is not dropped cleanly:"; sed 's/^/        /' "$T/zizmor-agents-only.yml"; FAILED=1
   else
     echo "ok    zizmor.yml: each reviewed exception once, adhoc-packages only for a Vercel app, no Kit template on unpinned-uses"
+  fi
+  # agent-checks.yml, gone from the Kit, comes off the app's zizmor.yml with its DESIGN comment:
+  # dangerous-triggers keeps the app's own entries, and goes when agent-checks.yml was the last.
+  printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' \
+    "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and" \
+    '      # acts on issue comments only from the repository owner (install-agent-action).' \
+    '      - agent-checks.yml' '' '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor-checks-only.yml"
+  awk '{print} $0 == "      - agent-checks.yml" {print "      - app-deploy.yml"}' "$T/zizmor-checks-only.yml" > "$T/zizmor-checks-app.yml"
+  zizmor_edit "$T/zizmor-checks-only.yml" 0 0; zizmor_edit "$T/zizmor-checks-app.yml" 0 0
+  if grep -q 'agent-checks' "$T/zizmor-checks-only.yml" "$T/zizmor-checks-app.yml" \
+     || grep -q '^  dangerous-triggers:' "$T/zizmor-checks-only.yml" \
+     || [[ "$(section "$T/zizmor-checks-app.yml" dangerous-triggers)" != app-deploy.yml ]] \
+     || [[ "$(section "$T/zizmor-checks-only.yml" template-injection)" != app-deploy.yml ]]; then
+    echo "FAIL  zizmor.yml: agent-checks.yml does not come off cleanly:"; sed 's/^/        /' "$T/zizmor-checks-only.yml" "$T/zizmor-checks-app.yml"; FAILED=1
+  else
+    echo "ok    zizmor.yml: agent-checks.yml comes off with its DESIGN comment, and an emptied dangerous-triggers goes"
+  fi
+  # The real run removes the Owner checks machinery an earlier install put in the app, and only that.
+  awk '/^for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
+  WT="$T/stale-app"; mkdir -p "$WT/.github/workflows" "$WT/.github/agent-runner"
+  for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py .github/workflows/ci.yml .github/agent-runner/holds.py; do echo x > "$WT/$f"; done
+  git -C "$WT" init -q && git -C "$WT" add -A && git -C "$WT" -c user.name=t -c user.email=t@t commit -qm init
+  WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
+  WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
+  if [[ "$(git -C "$WT" status --porcelain | sort)" == $'D  .github/agent-runner/agent-checks.sh\nD  .github/agent-runner/owner-checks.py\nD  .github/workflows/agent-checks.yml' ]] \
+     && [[ -f "$WT/.github/workflows/ci.yml" && -f "$WT/.github/agent-runner/holds.py" ]]; then
+    echo "ok    install: removes the app's agent-checks.yml, agent-checks.sh and owner-checks.py, and nothing else, twice over"
+  else
+    echo "FAIL  install: removes the app's agent-checks.yml, agent-checks.sh and owner-checks.py, and nothing else:"; git -C "$WT" status --porcelain | sed 's/^/        /'; FAILED=1
   fi
 fi
 
@@ -1436,6 +1465,11 @@ if (( ! UPDATE )); then
     echo "FAIL  go: prove does not read the commit dev runs from the dev deploy (Deploy to dev)"; FAILED=1
   else
     echo "ok    go: prove records the commit the dev deploy (Deploy to dev) deployed, not main's head"
+  fi
+  if [[ "$(python3 -c 'import sys, yaml; print(yaml.safe_load(sys.stdin.read().split("\n", 1)[1])[True]["workflow_run"]["workflows"])' <<<"$promote_wf")" != "['Deploy to dev']" ]]; then
+    echo "FAIL  go: agent-promote.yml does not start on the dev deploy (Deploy to dev)"; FAILED=1
+  else
+    echo "ok    go: agent-promote.yml starts on each run of the dev deploy (Deploy to dev)"
   fi
   approve_if="$(sed -n '/^  approve:$/,/^    runs-on:/p' <<<"$promote_wf")"
   if ! grep -qF "github.event.comment.user.login == github.repository_owner" <<<"$approve_if" || ! grep -qF "'promotion-hold')" <<<"$approve_if"; then

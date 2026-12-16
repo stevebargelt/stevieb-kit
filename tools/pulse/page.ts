@@ -319,6 +319,9 @@ export function renderBody(state: PulseState, nowMs: number, view?: TimelineView
           (r.holds.opened
             ? `held ${esc(r.holds.held)} of ${esc(r.holds.opened)} pull ${r.holds.opened === 1 ? 'request' : 'requests'} in ${esc(r.holds.days)} days (${esc(Math.round((100 * r.holds.held) / r.holds.opened))}%)`
             : `no pull requests in ${esc(r.holds.days)} days`) + `</span>`) +
+        // Its pull requests labelled owner-check, open or merged, newest first: a check only the owner can do.
+        (!r.ownerChecks?.length ? '' : ` · <span class="owner-checks">owner checks: ` +
+          r.ownerChecks.map((c) => `<a target="_blank" rel="noopener" href="${esc(c.url)}" data-tip="${esc(c.title)}">#${esc(c.number)}</a> ${c.merged ? 'merged' : 'open'}`).join(', ') + `</span>`) +
         `</li>`).join('') +
       `</ul></section>`
     : '';

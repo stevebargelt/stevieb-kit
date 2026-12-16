@@ -228,13 +228,12 @@ var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
 
 // runs.ts
-var AGENT_JOB_NAMES = ["docs", "doctor", "fail", "implement", "prove", "resolve", "respond", "review", "upkeep"];
+var AGENT_JOB_NAMES = ["docs", "doctor", "implement", "resolve", "respond", "review", "upkeep"];
 var CLAUDE_STEP = "claude-code-action";
 var JOB_LABELS = {
   Agent: "build",
   "Agent review": "review",
   "Agent mention": "@claude reply",
-  "Agent checks": "dev checks",
   "Agent docs pass": "docs pass",
   "Agent verify doctor": "verify doctor",
   "Agent architecture review": "architecture",
@@ -534,6 +533,7 @@ var GitHubSource = class {
   prod = /* @__PURE__ */ new Map();
   holds = /* @__PURE__ */ new Map();
   holdsReadAt = /* @__PURE__ */ new Map();
+  ownerChecks = /* @__PURE__ */ new Map();
   limits = [];
   limitsReadAt = -Infinity;
   doneJobs = /* @__PURE__ */ new Map();
@@ -555,7 +555,8 @@ var GitHubSource = class {
     return this.repos.map((repo) => {
       const prod = this.promoting.has(repo) ? this.prod.get(repo) : void 0;
       const holds = this.holds.get(repo);
-      return { repo, rule: this.rules.get(repo) ?? "old", ...prod ? { prod } : {}, ...holds ? { holds } : {} };
+      const ownerChecks = this.ownerChecks.get(repo);
+      return { repo, rule: this.rules.get(repo) ?? "old", ...prod ? { prod } : {}, ...holds ? { holds } : {}, ...ownerChecks ? { ownerChecks } : {} };
     });
   }
   /** Takes the usage of done runs that already carry it (the history store's), so their annotations are not
@@ -663,6 +664,29 @@ var GitHubSource = class {
       if (!(g instanceof Error)) this.holds.set(repo, g);
     });
     for (const repo of this.holds.keys()) if (!this.repos.includes(repo)) this.holds.delete(repo);
+    const failed = got.filter((g) => g instanceof Error);
+    if (failed.length) throw new Error(failed.map((e) => e.message).join("; "));
+  }
+  /** Each repository's pull requests labelled `owner-check`, open or merged, newest first: its newest 100 issues and
+   * pull requests with the label. Call after `listRepos`; the answers rarely change, so most are 304s. A repository
+   * whose read fails keeps its last list, the others still update, and then it rejects with each failure's message
+   * (joined by `; `). */
+  async readOwnerChecks() {
+    const repos = [...this.repos];
+    const got = await mapLimit(repos, PARALLEL, async (repo) => {
+      try {
+        const body = (await this.gh.get(`/repos/${repo}/issues?labels=owner-check&state=all&sort=created&direction=desc&per_page=100`)).body ?? [];
+        return body.filter((i) => i.pull_request && (i.state === "open" || i.pull_request.merged_at)).map((i) => ({ number: i.number, title: i.title, url: i.html_url, merged: Boolean(i.pull_request.merged_at), created: i.created_at }));
+      } catch (e) {
+        return e instanceof Error ? e : new Error(String(e));
+      }
+    });
+    this.ownerChecks = new Map(repos.flatMap((repo, i) => {
+      const g = got[i];
+      if (!(g instanceof Error)) return [[repo, g]];
+      const last = this.ownerChecks.get(repo);
+      return last ? [[repo, last]] : [];
+    }));
     const failed = got.filter((g) => g instanceof Error);
     if (failed.length) throw new Error(failed.map((e) => e.message).join("; "));
   }
@@ -1102,6 +1126,12 @@ var Pulse = class {
         } catch (e) {
           this.errors.set("holds", e instanceof Error ? e.message : String(e));
         }
+        try {
+          await gh.source.readOwnerChecks();
+          this.errors.delete("owner checks");
+        } catch (e) {
+          this.errors.set("owner checks", e instanceof Error ? e.message : String(e));
+        }
       }
     } finally {
       this.githubBusy = false;
@@ -1504,7 +1534,7 @@ var SessionSource = class {
 
 // sample.ts
 var PROJECTS = ["acorn", "birch-app", "cedar-api", "driftwood"];
-var JOBS = ["build", "review", "@claude reply", "dev checks", "docs pass"];
+var JOBS = ["build", "review", "@claude reply", "verify doctor", "docs pass"];
 var TITLES = ["Add CSV export to reports", "Retry failed webhook deliveries", "Dark mode for settings", "Speed up the search index", "Fix timezone on the weekly digest", "Paginate the audit log"];
 function rng(seed) {
   let a = seed >>> 0;
@@ -1608,7 +1638,17 @@ function sampleState(now2, seed = 4313) {
     { days: 14, opened: 3, held: 1, reasons: [{ kind: "owner-steps", reason: "other owner steps", held: 1, merged: 0, medianWaitHours: null }] },
     { days: 14, opened: 0, held: 0, reasons: [] }
   ];
-  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? "old" : "verification", ...prods[i] ? { prod: prods[i] } : {}, holds: holds[i] }));
+  const hoursAgo = (h) => new Date(now2.getTime() - h * 36e5).toISOString();
+  const ownerChecks = [
+    [
+      { number: 41, title: "Pair the thermometer over Bluetooth", url: "https://github.com/owner/acorn/pull/41", merged: false, created: hoursAgo(3) },
+      { number: 37, title: "Sign in with the new Apple ID flow", url: "https://github.com/owner/acorn/pull/37", merged: true, created: hoursAgo(30) }
+    ],
+    [],
+    [{ number: 12, title: "Tune the dashboard colours", url: "https://github.com/owner/cedar-api/pull/12", merged: true, created: hoursAgo(50) }],
+    []
+  ];
+  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? "old" : "verification", ...prods[i] ? { prod: prods[i] } : {}, holds: holds[i], ownerChecks: ownerChecks[i] }));
   return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, repos, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now2);
 }
 function sampleBeforePipeline(now2, seed = 4313) {
@@ -1658,7 +1698,7 @@ function sampleSteps(run, nowMs) {
   });
 }
 function sampleChecks(item) {
-  const names = ["lint", "typecheck", "test (node 20)", "test (node 22)", "agent-checks"];
+  const names = ["lint", "typecheck", "test (node 20)", "test (node 22)", "e2e"];
   return names.map((name, i) => {
     const state = item.failing.includes(name) ? "failed" : item.checks === "pending" && i >= 3 ? "working" : "done";
     return { name, state, durationMs: (1 + i) * 6e4 };
@@ -1953,7 +1993,8 @@ ${b.state}` + (b.failed ? "\n\u2715 failed" : "") + "\nclick for details";
   (!r.prod ? "" : ` \xB7 <span class="prod">` + (r.prod.sha === null ? `prod runs none of the newest ${esc(r.prod.behind)} ${commits(r.prod.behind)}` : `prod runs <code>${esc(r.prod.sha.slice(0, 7))}</code>, promoted ${esc(dur2(ago(r.prod.at)))} ago, ${esc(r.prod.behind)} ${commits(r.prod.behind)} behind`) + `</span>`) + // The holds line (#182): the share of its pull requests a hold stopped; the reasons in its tooltip.
   (!r.holds ? "" : ` \xB7 <span class="holds" data-tip="${esc(
     r.holds.reasons.length ? r.holds.reasons.map((h) => `${h.reason}: ${h.held} held, ` + (h.medianWaitHours === null ? "none merged yet" : `median ${dur2(h.medianWaitHours * 36e5)} to merge (${h.merged} merged)`)).join("\n") : "nothing held"
-  )}">` + (r.holds.opened ? `held ${esc(r.holds.held)} of ${esc(r.holds.opened)} pull ${r.holds.opened === 1 ? "request" : "requests"} in ${esc(r.holds.days)} days (${esc(Math.round(100 * r.holds.held / r.holds.opened))}%)` : `no pull requests in ${esc(r.holds.days)} days`) + `</span>`) + `</li>`).join("") + `</ul></section>` : "";
+  )}">` + (r.holds.opened ? `held ${esc(r.holds.held)} of ${esc(r.holds.opened)} pull ${r.holds.opened === 1 ? "request" : "requests"} in ${esc(r.holds.days)} days (${esc(Math.round(100 * r.holds.held / r.holds.opened))}%)` : `no pull requests in ${esc(r.holds.days)} days`) + `</span>`) + // Its pull requests labelled owner-check, open or merged, newest first: a check only the owner can do.
+  (!r.ownerChecks?.length ? "" : ` \xB7 <span class="owner-checks">owner checks: ` + r.ownerChecks.map((c) => `<a target="_blank" rel="noopener" href="${esc(c.url)}" data-tip="${esc(c.title)}">#${esc(c.number)}</a> ${c.merged ? "merged" : "open"}`).join(", ") + `</span>`) + `</li>`).join("") + `</ul></section>` : "";
   return header + hero + needs + pipeline + now2 + chart + repoRows;
 }
 function wire(win) {

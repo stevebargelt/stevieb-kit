@@ -171,13 +171,14 @@ jobs:
                Check claims in the pull request body against the code, not just the code against the issue.
                Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
                would notice, including the issue's Verification section when it has one, and find each one's proof
-               (a test in the diff, a step in the live or end-to-end proof, or a "Checks after merge" item). A
+               (a test in the diff, a step in the live or end-to-end proof, or a test added to the repository's
+               standing dev suite when only the deployed system can show it). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
-               registration or setting) with no test that reads the registration. So is a non-`[dev]` "Checks
-               after merge" item whose behaviour a machine could drive (a page, a screen, a dropped or restored
-               connection, the app in the background and back: Playwright, XCUITest or the post-deploy acceptance
-               suite can show it): add the automated step on this branch. When that does not fit in this run, say so
-               as a finding in your review.
+               registration or setting) with no test that reads the registration. So is an `owner-check` label
+               whose check a machine could drive (a page, a screen, a dropped or restored connection, the app in
+               the background and back: Playwright, XCUITest or the post-deploy acceptance suite can show it):
+               add the automated step on this branch. When that does not fit in this run, say so as a finding in
+               your review.
 @@VERIFY{@@
                The repository's verify skill, @@VERIFY_SKILLS@@, drives the real app.
                A behaviour a User would notice that the skill's feature map covers, with no `verify:` line in the Evidence, is a finding.
@@ -210,7 +211,7 @@ jobs:
                repository, so nothing secret), and replace the Evidence's `verify:` lines with yours: what was
                driven, what the resulting state showed as text inline, and which screenshots in that artifact
                show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). A journey
-               that cannot run here keeps a `verify: not run, <reason>` line and a "Checks after merge" item, such
+               that cannot run here keeps a `verify: not run, <reason>` line and a test in the standing dev suite, such
                as `verify: not run, iOS needs the macOS runner` for an iOS journey on Linux.
                iOS is required, not best-effort. This review runs on macOS (it is on ${{ runner.os }}) exactly when
                the diff changes iOS source, and then you must run the skill's iOS journeys for every screen the
@@ -223,17 +224,8 @@ jobs:
                people: nothing reads it to decide a merge. A workflow change is staged as the whole file under
                `.github/staged-workflows/`, never as a file the owner copies; the merge installs it on main. If the
                author asked the owner to move or paste a workflow by hand, stage it that way instead. Docs describe
-               the workflow as it will be once installed; the "Checks after merge" say the change first runs on main
-               once the merge installs it, never on the pull request. Sort the body's "## Checks after merge": proofs that can only happen after merging. These do not hold the merge.
-               (An older body's "Check by hand later" becomes this.) Each item is one `- ` line starting with
-               where it happens: `[dev]`, `[phone]`, `[browser]`, `[device]`, `[account]` or `[judgement]`. Retag as
-               `[dev]` any item an agent could show from dev's logs, metrics, API, web app or CI. A non-`[dev]`
-               item is only for what no machine can do, and carries a `**Why not automated:**` line saying what
-               (after the merge, an owner item without it is refused). Rewrite every
-               other item to the owner-check format in `python3 .github/agent-runner/owner-checks.py --help`,
-               looking up in the code and docs each command, value and click path it needs; never a bare name
-               or a pointer to a doc. Drop an item that only repeats what CI already proves. File nothing yourself: after
-               the merge, these items join the repository's Owner checks issue by themselves.
+               the workflow as it will be once installed: the change first runs on main once the merge installs
+               it, never on the pull request.
                Then the labels, which you may add and never remove:
                - `needs-owner` when merging needs the owner first: a missing step, a secret, a fix that needs the
                  owner's account, hardware or taste. Automate what you can on this branch first. Add the label with a
@@ -241,6 +233,8 @@ jobs:
                  checks, starting CI, re-running a job or merging; the runner does those.
                - `one-way-door` when a revert does not undo the change (a migration, deleted or rewritten data, a
                  destructive infrastructure change), whatever the author did.
+               - `owner-check` when, after the merge, a check remains that only the owner can do (real hardware,
+                 the owner's accounts, taste), with a one-line comment naming the check. It gates nothing.
             5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`,
                then `echo clean > ${{ runner.temp }}/first-review-clean`: without that file the workflow never merges it,
                and holds a ready pull request (`needs-owner`). When real findings are left, write no such file, even when

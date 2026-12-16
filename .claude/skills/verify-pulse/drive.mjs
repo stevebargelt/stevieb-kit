@@ -122,6 +122,14 @@ const journeys = {
     if (!reasons.some((r) => /: \d+ held, /.test(r))) throw new Error(`its tooltip says "${reasons.join('; ')}"`);
     return { handle: '#repos', showed: `owner/acorn's holds line says "${text}", its tooltip "${reasons[0]}" and ${reasons.length - 1} more` };
   },
+  async ownerchecks(page) {
+    const list = page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.owner-checks');
+    const text = one(await list.innerText());
+    if (!/^owner checks: #\d+ (open|merged)(, #\d+ (open|merged))*$/.test(text)) throw new Error(`acorn's owner checks say "${text}"`);
+    const href = await list.locator('a').first().getAttribute('href');
+    if (!href?.startsWith('https://github.com/owner/acorn/pull/')) throw new Error(`its first link is ${href}`);
+    return { handle: '#repos', showed: `owner/acorn's row says "${text}", the first linked to ${href}` };
+  },
 };
 
 const pulse = await startPulse().catch((e) => {

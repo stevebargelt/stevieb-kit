@@ -133,6 +133,13 @@ export class Pulse {
         } catch (e) {
           this.errors.set('holds', e instanceof Error ? e.message : String(e));
         }
+        // Each repository's pull requests labelled owner-check, on its Repositories row. It fails on its own line.
+        try {
+          await gh.source.readOwnerChecks();
+          this.errors.delete('owner checks');
+        } catch (e) {
+          this.errors.set('owner checks', e instanceof Error ? e.message : String(e));
+        }
       }
     } finally {
       this.githubBusy = false;

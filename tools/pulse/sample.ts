@@ -5,10 +5,10 @@ import { stuckOf, type Checks, type PipelineItem, type Stage } from './pipeline.
 import type { AgentRun, Step, Usage } from './runs.js';
 import { splitSegments, type Session } from './sessions.js';
 import type { Entry } from './transcripts.js';
-import { makeState, type Holds, type PulseState } from './state.js';
+import { makeState, type Holds, type OwnerCheck, type PulseState } from './state.js';
 
 const PROJECTS = ['acorn', 'birch-app', 'cedar-api', 'driftwood'];
-const JOBS = ['build', 'review', '@claude reply', 'dev checks', 'docs pass'];
+const JOBS = ['build', 'review', '@claude reply', 'verify doctor', 'docs pass'];
 const TITLES = ['Add CSV export to reports', 'Retry failed webhook deliveries', 'Dark mode for settings', 'Speed up the search index', 'Fix timezone on the weekly digest', 'Paginate the audit log'];
 
 /** mulberry32: a small seeded generator, so the sample is the same on every run. */
@@ -100,7 +100,18 @@ export function sampleState(now: Date, seed = 4313): PulseState {
     { days: 14, opened: 3, held: 1, reasons: [{ kind: 'owner-steps', reason: 'other owner steps', held: 1, merged: 0, medianWaitHours: null }] },
     { days: 14, opened: 0, held: 0, reasons: [] },
   ];
-  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? ('old' as const) : ('verification' as const), ...(prods[i] ? { prod: prods[i] } : {}), holds: holds[i] }));
+  // acorn has two pull requests labelled owner-check, the newer still open; cedar-api one, merged; the others none.
+  const hoursAgo = (h: number) => new Date(now.getTime() - h * 3600_000).toISOString();
+  const ownerChecks: OwnerCheck[][] = [
+    [
+      { number: 41, title: 'Pair the thermometer over Bluetooth', url: 'https://github.com/owner/acorn/pull/41', merged: false, created: hoursAgo(3) },
+      { number: 37, title: 'Sign in with the new Apple ID flow', url: 'https://github.com/owner/acorn/pull/37', merged: true, created: hoursAgo(30) },
+    ],
+    [],
+    [{ number: 12, title: 'Tune the dashboard colours', url: 'https://github.com/owner/cedar-api/pull/12', merged: true, created: hoursAgo(50) }],
+    [],
+  ];
+  const repos = PROJECTS.map((p, i) => ({ repo: `owner/${p}`, rule: i % 2 ? ('old' as const) : ('verification' as const), ...(prods[i] ? { prod: prods[i] } : {}), holds: holds[i], ownerChecks: ownerChecks[i] }));
   return makeState({ sample: true, ready: true, pipelineReady: true, repoCount: PROJECTS.length, repos, rateRemaining: 4987, errors: [], runs: [...older, ...runs], sessions, items, merged7d }, now);
 }
 
@@ -161,7 +172,7 @@ function sampleSteps(run: AgentRun, nowMs: number): Step[] {
 
 /** A sample item's check runs, agreeing with its rollup and failing checks. */
 function sampleChecks(item: PipelineItem): Step[] {
-  const names = ['lint', 'typecheck', 'test (node 20)', 'test (node 22)', 'agent-checks'];
+  const names = ['lint', 'typecheck', 'test (node 20)', 'test (node 22)', 'e2e'];
   return names.map((name, i) => {
     const state = item.failing.includes(name) ? 'failed' : item.checks === 'pending' && i >= 3 ? 'working' : 'done';
     return { name, state, durationMs: (1 + i) * 60_000 };

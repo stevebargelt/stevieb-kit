@@ -48,7 +48,7 @@ MACOS = "macos-26"
 LINUX = "ubuntu-latest"
 
 
-BYPASS_WORKFLOWS = ["agent-checks.yml", "agent-mention.yml", "agent-review.yml", "agent-verify-doctor.yml",
+BYPASS_WORKFLOWS = ["agent-mention.yml", "agent-review.yml", "agent-verify-doctor.yml",
                     "agent-verify-upkeep.yml", "agent.yml"]
 
 

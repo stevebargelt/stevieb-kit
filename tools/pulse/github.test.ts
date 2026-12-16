@@ -136,6 +136,24 @@ describe('GitHubSource', () => {
     expect(src.repoRules[0].holds).toBeUndefined();
   });
 
+  it('reads each repository’s pull requests labelled owner-check, open or merged, newest first, leaving out issues and closed ones, and keeps the last list when a read fails (#253)', async () => {
+    const r = routes() as Record<string, Reply>;
+    const item = (number: number, state: string, pr: { merged_at: string | null } | undefined) => ({ number, title: `t${number}`, html_url: `https://github.com/owner/acorn/pull/${number}`, state, created_at: `2026-03-0${number}T00:00:00Z`, ...(pr ? { pull_request: pr } : {}) });
+    r['/repos/owner/acorn/issues'] = { status: 200, body: [item(4, 'open', { merged_at: null }), item(3, 'closed', { merged_at: '2026-03-04T00:00:00Z' }), item(2, 'closed', { merged_at: null }), item(1, 'open', undefined)] };
+    const { fetchFn, calls } = fakeGitHub(r);
+    const src = new GitHubSource(new GitHubClient(fetchFn, 't'));
+    await src.listRepos(now);
+    await src.readOwnerChecks();
+    expect(src.repoRules.map((x) => x.ownerChecks)).toEqual([[
+      { number: 4, title: 't4', url: 'https://github.com/owner/acorn/pull/4', merged: false, created: '2026-03-04T00:00:00Z' },
+      { number: 3, title: 't3', url: 'https://github.com/owner/acorn/pull/3', merged: true, created: '2026-03-03T00:00:00Z' },
+    ]]);
+    expect(calls.find((c) => c.url.includes('/owner/acorn/issues?'))!.url).toContain('labels=owner-check&state=all&sort=created&direction=desc&per_page=100');
+    r['/repos/owner/acorn/issues'] = { status: 502 };
+    await expect(src.readOwnerChecks()).rejects.toThrow('GitHub 502 for /repos/owner/acorn/issues');
+    expect(src.repoRules[0].ownerChecks).toHaveLength(2);
+  });
+
   it('reads the last promoted commit of each repository with agent-promote.yml: the newest of main’s commits whose prod-promoted is success (#109)', async () => {
     const r = routes() as Record<string, Reply>;
     r['/user/repos'] = { status: 200, body: [
