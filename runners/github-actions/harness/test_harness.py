@@ -91,7 +91,7 @@ class Wait(unittest.TestCase):
             h.wait_for(lambda: None, 30, clock=lambda: next(t), sleep=lambda s: None)
 
 
-class Caller(unittest.TestCase):
+class CallerText:
     SHA = "0123456789abcdef0123456789abcdef01234567"
     LEVEL = {"none": 0, "read": 1, "write": 2}
 
@@ -100,6 +100,8 @@ class Caller(unittest.TestCase):
         data["on"] = data.pop(True)
         return data
 
+
+class Caller(CallerText, unittest.TestCase):
     def called(self):
         with open(h.KIT / ".github/workflows/called-agent.yml", encoding="utf-8") as fh:
             return self.load(fh.read())
@@ -131,6 +133,52 @@ class Caller(unittest.TestCase):
         for sha in ("", "main", self.SHA[:7], self.SHA + "\n"):
             with self.assertRaises(ValueError):
                 h.caller(sha)
+
+
+
+class ReviewCaller(CallerText, unittest.TestCase):
+    def called(self):
+        with open(h.KIT / ".github/workflows/called-agent-review.yml", encoding="utf-8") as fh:
+            return self.load(fh.read())
+
+    def template(self):
+        with open(h.KIT / "runners/github-actions/test/golden/go.txt", encoding="utf-8") as fh:
+            copy = fh.read().split("===== .github/workflows/agent-review.yml\n", 1)[1].split("\n===== ", 1)[0]
+        return self.load(copy)
+
+    def job(self):
+        return self.load(h.review_caller(self.SHA))["jobs"]["review"]
+
+    def test_calls_the_kits_called_review_at_the_given_commit(self):
+        self.assertEqual(self.job()["uses"], f"stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@{self.SHA}")
+
+    def test_passes_the_copys_triggers(self):
+        on = self.load(h.review_caller(self.SHA))["on"]
+        self.assertEqual(on, self.template()["on"])
+        self.assertEqual(on["pull_request"]["types"], ["opened", "labeled"])
+
+    def test_hands_on_every_input_and_secret_the_called_review_declares(self):
+        declared = self.called()["on"]["workflow_call"]
+        self.assertEqual(self.job().get("with", {}), {n: f"${{{{ inputs.{n} }}}}" for n in declared.get("inputs") or {}})
+        self.assertEqual(self.job()["secrets"], {n: f"${{{{ secrets.{n} }}}}" for n in declared["secrets"]})
+
+    def test_grants_every_permission_a_called_job_asks_for(self):
+        granted = self.load(h.review_caller(self.SHA))["permissions"]
+        short = [f"{j}: {scope}: {level}" for j, job in self.called()["jobs"].items()
+                 for scope, level in job["permissions"].items()
+                 if self.LEVEL[granted.get(scope, "none")] < self.LEVEL[level]]
+        self.assertEqual(short, [])
+
+    def test_grants_what_the_copy_grants_and_no_more(self):
+        self.assertEqual(self.load(h.review_caller(self.SHA))["permissions"], self.template()["permissions"])
+
+    def test_refuses_anything_but_a_full_commit_sha(self):
+        for sha in ("", "main", self.SHA[:7], self.SHA + "\n"):
+            with self.assertRaises(ValueError):
+                h.review_caller(sha)
+
+    def test_is_named_as_the_copy_is(self):
+        self.assertEqual(self.load(h.review_caller(self.SHA))["name"], self.template()["name"])
 
 
 if __name__ == "__main__":

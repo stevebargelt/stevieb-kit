@@ -22,8 +22,9 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     claude-code-action's claude_args only CLAUDE_ARGS_FLAGS, its plugin_marketplaces only
     PLUGIN_MARKETPLACES and its plugins only <name>@ one of theirs, its settings only
     CLAUDE_SETTINGS_KEYS with effortLevel one of EFFORT_LEVELS; upload-artifact's path may also be
-    ${{ runner.temp }}/transcript.json.age, the encrypted transcript, or ${{ runner.temp }}/agent-evidence/,
-    the verify skill's evidence), or a run: step of one line,
+    ${{ runner.temp }}/transcript.json.age, the encrypted transcript, ${{ runner.temp }}/agent-evidence/,
+    the verify skill's evidence, or ${{ runner.temp }}/plans/*.json, the review's Terraform plans, and
+    download-artifact's ${{ runner.temp }}/plan-job, where the merge job reads them), or a run: step of one line,
     "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
@@ -80,13 +81,14 @@ ACTIONS = {
     "actions/cache/save": ("key", "path"),
     "actions/upload-artifact": ("name", "path", "retention-days", "if-no-files-found", "overwrite",
                                 "include-hidden-files"),
-    "actions/download-artifact": ("name", "path", "pattern", "merge-multiple"),
+    "actions/download-artifact": ("name", "path", "pattern", "merge-multiple", "artifact-ids"),
     "anthropics/claude-code-action": ("prompt", "claude_args", "settings", "anthropic_api_key",
                                       "claude_code_oauth_token", "github_token", "use_bedrock",
                                       "allowed_bots", "track_progress", "additional_permissions",
                                       "use_sticky_comment", "trigger_phrase", "label_trigger",
                                       "base_branch", "branch_prefix", "show_full_output",
-                                      "display_report", "bot_id", "bot_name", "plugin_marketplaces", "plugins"),
+                                      "display_report", "bot_id", "bot_name", "plugin_marketplaces", "plugins",
+                                      "restrict_untrusted_prs"),
     "hashicorp/setup-terraform": ("terraform_version", "terraform_wrapper"),
 }
 CLAUDE_SETTINGS_KEYS = ("env", "permissions", "model", "enabledPlugins", "extraKnownMarketplaces", "effortLevel")
@@ -100,7 +102,8 @@ KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{
                      "path": "kit", "persist-credentials": False}
 KIT_MOVE = 'mv kit "$RUNNER_TEMP/kit"'
 GH_TOKEN_VALUE = "${{ github.token }}"
-RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/)")
+RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/|plans/\*\.json)")
+RUNNER_TEMP_DOWNLOAD = re.compile(r"\$\{\{ runner\.temp \}\}/plan-job")
 CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
                      "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose",
                      "--append-system-prompt")
@@ -406,8 +409,10 @@ def rule_with_path(c):
             continue
         lines = [l.strip() for l in str(s["with"]["path"]).splitlines() if l.strip()]
         upload = action_of(s["uses"]) == "actions/upload-artifact"
+        download = action_of(s["uses"]) == "actions/download-artifact"
         bad = [l for l in lines if ".." in l.split("/")
-               or not (WORKSPACE_PATH.fullmatch(l) or (upload and RUNNER_TEMP_FILE.fullmatch(l)))]
+               or not (WORKSPACE_PATH.fullmatch(l) or (upload and RUNNER_TEMP_FILE.fullmatch(l))
+                       or (download and RUNNER_TEMP_DOWNLOAD.fullmatch(l)))]
         if bad or not lines:
             out.append(f"{label} gives path {', '.join(bad) or 'nothing'}; a path is relative to the workspace, with no .., ~, $ or ${{{{ }}}}")
     return out

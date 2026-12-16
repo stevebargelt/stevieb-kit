@@ -62,6 +62,7 @@ case "$*" in
     git --git-dir="${GH_ORIGIN:-/nonexistent}" show "$(dec "$ref"):$(dec "$path")" 2>/dev/null \
       || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api repos/"*"/git/"*|"api repos/"*"/compare/"*|"api repos/"*"/commits/"*|"api repos/"*"/pulls/"*) source "$COMMITS_API" ;;
+  "run list"*) [[ -n "${RUNS:-}" ]] && printf '%s\n' "$RUNS" || { echo "gh stub: $*" >&2; exit 1; } ;;
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
@@ -129,6 +130,14 @@ done
 CASE="review-start fails when the hold rules cannot run, so the reviewer never starts"
 fresh; rm "$T/rt/review-hold.sh"; step review-start.sh; code=$?
 (( code != 0 )) && ! grep -q '^automerge=' "$T/out" && ok || no "exit $code; $(cat "$T/out")"
+
+CASE="the called review's review-start runs the Kit's auto-merge rule beside it, not the base branch's, which main does not have"
+fresh; (cd "$W" && jobenv AUTOMERGE_RULE_FROM=kit RUNS='[]' bash "$TPL/review-start.sh") >"$T/stdout" 2>"$T/stderr"
+kit=$(cat "$T/summary"); fresh; (cd "$W" && jobenv AUTOMERGE_RULE_FROM=kit bash "$TPL/review-start.sh") >"$T/stdout" 2>"$T/stderr"
+unread=$(cat "$T/summary")
+[[ "$kit" == "Auto-merge before review: allowed (decided by the old rule: the Verification setup's Doctor (agent-verify-doctor.yml) has never passed here, so AGENT_AUTOMERGE decides)" \
+   && "$unread" == "Auto-merge before review: the runs of agent-verify-doctor.yml could not be read, so it is not known which auto-merge rule applies"* ]] \
+  && ok || no "with runs: $kit; unread: $unread $(cat "$T/stderr")"
 
 # --- review-result.sh: "Check the result", after the reviews ---
 
@@ -246,7 +255,7 @@ for how in tag url replace; do
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" LABELS='[{"name": "one-way-door"}]' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" REVIEWER_OUTCOME=success REVIEW_RESULT=success FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" LABELS='[{"name": "one-way-door"}]' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \

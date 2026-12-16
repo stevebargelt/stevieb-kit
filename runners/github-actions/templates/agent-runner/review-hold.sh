@@ -6,7 +6,7 @@
 #   bash "$RUNNER_TEMP/review-hold.sh"
 #   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: Terraform plans only, no holds
 #
-# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, TF_ROOTS, and in the merge job TF_PLANS
+# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, AUTOMERGE_RULE_FROM, HOLD_PATHS, TF_ROOTS, and in the merge job TF_PLANS
 # and PLANNED_HEAD. Writes into HOLD_DIR, a folder its caller made with mktemp -d (one of its own
 # when none is given): rule.txt (the rule that decided), rule-hold.txt (that rule's hold, if any)
 # and every file it reads back (the diff, the staged and installed workflows, the plans).
@@ -92,7 +92,9 @@ fi
 # merge (ADR 0006). A base with no copy yet (a 404) keeps the old rule; a copy GitHub could
 # not serve (a 500, a rate limit) holds, or a failed read would fall back to the old rule.
 rule=$w/automerge-rule.sh
-rc=0; gh_file "$BASE" .github/agent-runner/automerge-rule.sh "$rule" || rc=$?
+rc=0
+if [[ "${AUTOMERGE_RULE_FROM:-}" == kit ]]; then cp "$here/automerge-rule.sh" "$rule"
+else gh_file "$BASE" .github/agent-runner/automerge-rule.sh "$rule" || rc=$?; fi
 if (( rc == 0 )); then
   decided=$(bash "$rule")
 elif (( rc == 2 )); then

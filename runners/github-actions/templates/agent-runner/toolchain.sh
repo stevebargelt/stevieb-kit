@@ -2,7 +2,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-python3 -I "$here/app-facts.py" "${1:-.}" | python3 -I -c '
+facts() { if [[ -n "${FACTS:-}" ]]; then printf '%s\n' "$FACTS"; else python3 -I "$here/app-facts.py" "${1:-.}"; fi; }
+facts "${1:-.}" | python3 -I -c '
 import json, sys
 t = json.load(sys.stdin)["toolchain"]
 out = []

@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { AGENT_JOB_NAMES, isAgentWorkflowRun, jobLabel, parseUsage, toAgentRuns, toStep, USAGE_TITLE, type GhJob, type GhRun } from './runs.js';
 
-const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../runners/github-actions/templates/agent-runner');
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const TEMPLATES = path.join(KIT, 'runners/github-actions/templates/agent-runner');
+const CALLED = path.join(KIT, '.github/workflows');
 
 const run = (over: Partial<GhRun> = {}): GhRun => ({
   id: 7,
@@ -29,10 +31,15 @@ const job = (over: Partial<GhJob> = {}): GhJob => ({
 });
 
 describe('the job names that hold the Claude step', () => {
-  it('match the agent-runner templates, so a new or renamed job cannot drift', () => {
+  it('match the agent-runner templates and the called workflows, so a new or renamed job cannot drift', () => {
     const found = new Set<string>();
-    for (const f of fs.readdirSync(TEMPLATES).filter((f) => f.endsWith('.yml'))) {
-      const text = fs.readFileSync(path.join(TEMPLATES, f), 'utf8');
+    const workflows = [
+      ...fs.readdirSync(TEMPLATES).filter((f) => f.endsWith('.yml')).map((f) => path.join(TEMPLATES, f)),
+      ...fs.readdirSync(CALLED).filter((f) => /^called-.*\.yml$/.test(f)).map((f) => path.join(CALLED, f)),
+    ];
+    expect(workflows.some((f) => f.endsWith('called-agent-review.yml'))).toBe(true);
+    for (const f of workflows) {
+      const text = fs.readFileSync(f, 'utf8');
       const jobsAt = text.indexOf('\njobs:\n');
       // Each job is a two-space key under `jobs:`; its body runs to the next one.
       const blocks = text.slice(jobsAt).split(/\n(?=  [A-Za-z0-9_-]+:\s*\n)/).slice(1);
@@ -119,6 +126,15 @@ describe('toAgentRuns', () => {
     expect(called).toMatchObject({ state: 'waiting', start: r.created_at, url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
     expect(toAgentRuns('example/acorn', r, [queued('agent / resolve (123)')])[0]).toMatchObject({ state: 'waiting', url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
     expect(toAgentRuns('example/acorn', r, [queued('agent / gate')])[0]).toMatchObject({ id: 'example/acorn#run7', url: r.html_url });
+  });
+
+  it('a queued review of the called review, `review / review`, counts, and its pick and merge jobs do not', () => {
+    const r = run({ name: 'Agent review', status: 'queued' });
+    const queued = (name: string) => job({ name, status: 'queued', started_at: null, steps: [] });
+    const done = (name: string) => job({ name, status: 'completed', conclusion: 'success', steps: [{ name: 'Set up job' }] });
+    expect(toAgentRuns('example/acorn', r, [done('review / pick'), queued('review / review')])[0]).toMatchObject({ state: 'waiting', url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
+    expect(toAgentRuns('example/acorn', r, [queued('review / pick')])[0]).toMatchObject({ id: 'example/acorn#run7', url: r.html_url });
+    expect(toAgentRuns('example/acorn', r, [done('review / pick'), queued('review / merge')])).toEqual([]);
   });
 
   it('a run not completed with no job started or completed is one waiting item, timed from its creation', () => {

@@ -134,9 +134,14 @@ def seed(tmp):
     sh("gh", "variable", "set", "AGENT_AUTOMERGE", "-R", repo(), "--body", "true")
 
 
-def caller(sha):
+def full_sha(sha):
     if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
         raise ValueError(f"KIT_SHA is not a full commit SHA: {sha!r}")
+    return sha
+
+
+def caller(sha):
+    sha = full_sha(sha)
     return f"""name: Agent
 
 on:
@@ -173,6 +178,31 @@ jobs:
 """
 
 
+def review_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent review
+
+on:
+  pull_request:
+    types: [opened, labeled]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  checks: read
+  statuses: read
+
+jobs:
+  review:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@{sha}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
+"""
+
+
 def install(tmp):
     root = tmp / "clones"
     root.mkdir()
@@ -187,7 +217,8 @@ def install(tmp):
     sh("git", "-C", str(work), "fetch", "-q", "origin")
     sh("git", "-C", str(work), "reset", "-q", "--hard", "@{u}")
     (work / ".github" / "workflows" / "agent.yml").write_text(caller(os.environ.get("KIT_SHA", "")))
-    push(work, "harness: agent.yml calls the Kit's called-agent.yml")
+    (work / ".github" / "workflows" / "agent-review.yml").write_text(review_caller(os.environ.get("KIT_SHA", "")))
+    push(work, "harness: agent.yml and agent-review.yml call the Kit's called workflows")
 
 
 def build(journey, title, body, timeout):
