@@ -23,8 +23,10 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     PLUGIN_MARKETPLACES and its plugins only <name>@ one of theirs, its settings only
     CLAUDE_SETTINGS_KEYS with effortLevel one of EFFORT_LEVELS; upload-artifact's path may also be
     ${{ runner.temp }}/transcript.json.age, the encrypted transcript, ${{ runner.temp }}/agent-evidence/,
-    the verify skill's evidence, or ${{ runner.temp }}/plans/*.json, the review's Terraform plans, and
-    download-artifact's ${{ runner.temp }}/plan-job, where the merge job reads them), or a run: step of one line,
+    the verify skill's evidence, ${{ runner.temp }}/plans/*.json, the review's Terraform plans, or
+    ${{ runner.temp }}/refresh.patch, .main and .failed, the branch update's refresh, and
+    download-artifact's ${{ runner.temp }}/plan-job or ${{ runner.temp }}/refresh, where the jobs after
+    them read them), or a run: step of one line,
     "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
@@ -102,8 +104,9 @@ KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{
                      "path": "kit", "persist-credentials": False}
 KIT_MOVE = 'mv kit "$RUNNER_TEMP/kit"'
 GH_TOKEN_VALUE = "${{ github.token }}"
-RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/|plans/\*\.json)")
-RUNNER_TEMP_DOWNLOAD = re.compile(r"\$\{\{ runner\.temp \}\}/plan-job")
+RUNNER_TEMP_FILE = re.compile(
+    r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/|plans/\*\.json|refresh\.(patch|main|failed))")
+RUNNER_TEMP_DOWNLOAD = re.compile(r"\$\{\{ runner\.temp \}\}/(plan-job|refresh)")
 CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
                      "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose",
                      "--append-system-prompt")

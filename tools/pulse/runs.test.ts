@@ -137,6 +137,16 @@ describe('toAgentRuns', () => {
     expect(toAgentRuns('example/acorn', r, [done('review / pick'), queued('review / merge')])).toEqual([]);
   });
 
+  it('a queued agent job of the called mention and branch update, `mention / respond` and `update-branch / resolve`, counts', () => {
+    const queued = (name: string) => job({ name, status: 'queued', started_at: null, steps: [] });
+    const done = (name: string) => job({ name, status: 'completed', conclusion: 'success', steps: [{ name: 'Set up job' }] });
+    const mention = run({ name: 'Agent mention', status: 'queued' });
+    expect(toAgentRuns('example/acorn', mention, [done('mention / pick'), queued('mention / respond')])[0]).toMatchObject({ state: 'waiting', url: 'https://github.com/example/acorn/actions/runs/7/job/70' });
+    const update = run({ name: 'Agent update branch', status: 'queued' });
+    expect(toAgentRuns('example/acorn', update, [done('update-branch / find'), queued('update-branch / resolve')])[0]).toMatchObject({ state: 'waiting' });
+    expect(toAgentRuns('example/acorn', update, [done('update-branch / find'), done('update-branch / refresh'), queued('update-branch / update')])).toEqual([]);
+  });
+
   it('a run not completed with no job started or completed is one waiting item, timed from its creation', () => {
     const r = run({ status: 'pending', created_at: '2026-01-02T05:00:00Z' });
     expect(toAgentRuns('example/acorn', r, [])).toEqual([

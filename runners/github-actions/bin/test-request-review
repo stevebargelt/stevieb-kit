@@ -92,6 +92,14 @@ run "$draft" "$(runs '{"id":13,"status":"in_progress","head_branch":"agent/7-thi
 if [[ $code -eq 0 && "$edits" == *"--add-label agent-review"* ]]; then pass "$case"
 else fail "$case" "exit $code: $out / edits: $edits"; fi
 
+case="a run of the called review, its jobs named review / pick: one whose pick skipped adds agent-review, one whose pick passed adds nothing"
+jobs 21 '{"name":"review / pick","status":"completed","conclusion":"skipped"},{"name":"review / review","status":"completed","conclusion":"skipped"}'
+run "$draft" "$(runs '{"id":21,"status":"in_progress","head_branch":"agent/7-thing"}')"; skipped="$code $edits"
+jobs 22 '{"name":"review / pick","status":"completed","conclusion":"success"},{"name":"review / review","status":"queued","conclusion":null}'
+run "$draft" "$(runs '{"id":22,"status":"in_progress","head_branch":"agent/7-thing"}')"
+if [[ "$skipped" == "0 "*"--add-label agent-review"* && $code -eq 0 && -z "$edits" ]]; then pass "$case"
+else fail "$case" "skipped: $skipped; passed: exit $code: $out / edits: $edits"; fi
+
 case="finished runs and another branch's runs do not count: adds agent-review"
 jobs 14 '{"name":"pick","status":"completed","conclusion":"success"}'
 run "$draft" "$(runs '{"id":14,"status":"completed","head_branch":"agent/7-thing"},{"id":15,"status":"in_progress","head_branch":"agent/8-other"}')"
