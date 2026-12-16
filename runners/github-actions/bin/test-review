@@ -10,8 +10,8 @@
 #   test-review        prints one line per case; exits 1 if any case fails
 #
 # Nothing leaves this machine. The stand-in `gh` logs every call to $T/gh.log, answers
-# `pr view` from $BODY, $DRAFT, $MERGEABLE, $STATE and $AUTO, the reviews from $REVIEWS, the
-# changed files from $FILES, saves each `pr comment --body-file` to $T/comment, and fails
+# `pr view` from $CLOSING, $LABELS, $DRAFT, $MERGEABLE, $STATE and $AUTO, the reviews from $REVIEWS, the
+# changed files from $FILES, saves each `pr comment` body to $T/comment, and fails
 # `workflow run` when $DISPATCH_FAILS is set. It answers the contents API (a file on a branch)
 # from the bare repository $GH_ORIGIN, read directly as GitHub would serve it: never through a
 # checkout's .git, which a stand-in reviewer rewrites Bar refs and commits (test/gh-commits-api.sh, which runs the filter), it does not run `--jq`: each answer is the value the
@@ -42,7 +42,8 @@ cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "gh $*" >> "$T/gh.log"
 case "$*" in
-  "pr view"*"--json body"*) printf '%s\n' "${BODY:-}" ;;
+  "pr view"*"--json closingIssuesReferences"*) jq -r "${!#}" <<<"{\"closingIssuesReferences\": ${CLOSING:-[]}}" ;;
+  "pr view"*"--json labels"*) jq -r "${!#}" <<<"{\"labels\": ${LABELS:-[]}}" ;;
   "pr view"*"--json isDraft"*) echo "${DRAFT:-true}" ;;
   "pr view"*"--json mergeable"*) echo "${MERGEABLE:-MERGEABLE}" ;;
   "pr view"*"--json headRefOid"*) echo "${HEAD_OID:-feedc0de}" ;;
@@ -64,7 +65,11 @@ case "$*" in
   "pr diff"*) : ;;
   "pr edit"*|"pr merge"*) : ;;
   "pr comment"*)
-    while (( $# )); do [[ "$1" == --body-file ]] && cp "$2" "$T/comment"; shift; done ;;
+    while (( $# )); do
+      [[ "$1" != --body-file ]] || cp "$2" "$T/comment"
+      [[ "$1" != --body ]] || printf '%s\n' "$2" > "$T/comment"
+      shift
+    done ;;
   "workflow run"*) [[ -z "${DISPATCH_FAILS:-}" ]] ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
@@ -89,7 +94,7 @@ jobenv() {
   env -u REVIEW_START -u REVIEW_SINCE -u REVIEW_SCRIPTS \
     RUNNER_TEMP="$T/rt" GITHUB_OUTPUT="$T/out" GITHUB_ENV="$T/env" GITHUB_STEP_SUMMARY="$T/summary" \
     PR=7 REPO=o/r BASE=main HEAD_REF=feat DEFAULT_BRANCH=main AUTOMERGE=true HOLD_PATHS='^\.github/workflows/' \
-    MACOS_PATHS= TF_ROOTS= RUN_URL=https://example.invalid/run/1 GH_ORIGIN="$O" "$@"
+    TF_ROOTS= RUN_URL=https://example.invalid/run/1 GH_ORIGIN="$O" "$@"
 }
 # step <script> [VAR=value...]: runs it as its step does, in the checkout, with the job's env.
 step() {
@@ -99,32 +104,30 @@ step() {
 
 # --- review-start.sh: the step with id `hold`, before the reviewer starts ---
 
-CASE="review-start names the issue a \"Part of\" pull request is for, clears an earlier hold's needs-owner, and allows auto-merge when nothing holds"
-fresh; step review-start.sh BODY=$'Part of #42\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n**Door:** two-way'
+CASE="review-start names the issue GitHub says the pull request closes, clears agent-review but keeps needs-owner, and allows auto-merge when nothing holds"
+fresh; step review-start.sh CLOSING='[{"number": 42}, {"number": 43}]'
 grep -qx 'issue=42' "$T/out" && grep -qx 'automerge=allowed' "$T/out" && grep -qx "REVIEW_START=$start" "$T/env" \
   && grep -qE '^REVIEW_SINCE=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$T/env" \
   && grep -q '^Auto-merge before review: allowed (decided by the old rule: main has no ' "$T/summary" \
-  && grep -q 'pr edit 7 --repo o/r --remove-label agent-review --remove-label needs-owner' "$T/gh.log" \
+  && grep -qx 'gh pr edit 7 --repo o/r --remove-label agent-review' "$T/gh.log" \
   && ok || no "$(cat "$T/out" "$T/env" "$T/summary" "$T/stderr")"
 
 CASE="review-start, in a repository that has not opted in, passes the rule's hold to the reviewer, and finds no issue"
-fresh; step review-start.sh BODY='No issue here.' AUTOMERGE=
+fresh; step review-start.sh AUTOMERGE=
 grep -qx 'issue=none' "$T/out" && grep -qx 'automerge=this repository has not opted in to auto-merge' "$T/out" \
   && grep -q '^Auto-merge before review: this repository has not opted in to auto-merge' "$T/summary" \
   && ok || no "$(cat "$T/out" "$T/summary" "$T/stderr")"
 
-CASE="review-start holds a pull request whose Merge Danger says one-way door, however the line is marked up"
+CASE="review-start holds a pull request labelled one-way-door or needs-owner"
 held=""
-for door in '**Door:** one-way' 'Door: `one-way`' '**Door**: one-way (drops a column)'; do
-  fresh; step review-start.sh BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n'"$door"
-  grep -q "^Auto-merge before review: its Merge Danger says one-way door " "$T/summary" || held+="not held: '$door'; "
+for label in one-way-door needs-owner; do
+  fresh; step review-start.sh LABELS="[{\"name\": \"agent-review\"}, {\"name\": \"$label\"}]"
+  grep -q "^Auto-merge before review: it carries $label " "$T/summary" || held+="not held: $label; "
 done
-fresh; step review-start.sh BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way (a one-way door was ruled out)'
-grep -q '^Auto-merge before review: allowed ' "$T/summary" || held+="two-way held; "
 [[ -z "$held" ]] && ok || no "$held"
 
 CASE="review-start fails when the hold rules cannot run, so the reviewer never starts"
-fresh; rm "$T/rt/review-hold.sh"; step review-start.sh BODY='Closes #1'; code=$?
+fresh; rm "$T/rt/review-hold.sh"; step review-start.sh; code=$?
 (( code != 0 )) && ! grep -q '^automerge=' "$T/out" && ok || no "exit $code; $(cat "$T/out")"
 
 # --- review-result.sh: "Check the result", after the reviews ---
@@ -243,11 +246,11 @@ for how in tag url replace; do
   else fooled=$(cd "$W2" && git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; git show "refs/remotes/origin/main:.github/agent-runner/review-hold.sh"); fi
   (cd "$W2" && jobenv GH_ORIGIN="$O2" bash "$T/read-again.sh") >"$T/stdout" 2>"$T/stderr"
   dir=$(sed -n 's/^dir=//p' "$T/out")
-  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** one-way' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
+  (cd "$W2" && jobenv GH_ORIGIN="$O2" REVIEW_SCRIPTS="$dir" CLAUDE_OUTCOME=success REVIEW_RESULT=success FIRST_CLEAN=clean REVIEW_SINCE=2026-12-10T10:00:00Z REVIEWS="$REVIEWS_OK" LABELS='[{"name": "one-way-door"}]' DRAFT=false bash "$T/enforce.sh") >>"$T/stdout" 2>>"$T/stderr"
   [[ "$fooled" == "exit 0" && -n "$dir" && "$dir" != "$T/rt" ]] && cmp -s "$dir/review-hold.sh" "$TPL/review-hold.sh" \
     && cmp -s "$dir/holds.py" "$TPL/holds.py" \
     && grep -q 'pr edit 7 --repo o/r --add-label needs-owner' "$T/gh.log" \
-    && grep -qx 'Why: its Merge Danger says one-way door.' "$T/comment" \
+    && grep -qx 'Why: it carries one-way-door.' "$T/comment" \
     && [[ "$(cat "$T/rt/review-hold.sh")" == "exit 0" ]] && ok || no "git read: '$fooled'; dir: '$dir'; $(cat "$T/stdout" "$T/stderr" "$T/gh.log")"
   undo
 done
@@ -368,7 +371,7 @@ mstep() {  # mstep <id or name>: one merge-job step, as the runner runs it on th
   jq -r --arg s "$1" '.merge.steps[] | select(.id == $s or .name == $s) | .run' <<<"$jobs" > "$T/mstep.sh"; shift
   (cd "$MH" && env -i HOME="$MH/home" PATH="$MH/home/.local/bin:$T/sysbin:/usr/bin:/bin" T="$T" COMMITS_API="$COMMITS_API" RUNNER_TEMP="$MH/temp" \
     GITHUB_OUTPUT="$T/merge.out" GITHUB_STEP_SUMMARY="$T/summary" "${menv[@]}" AUTOMERGE=true GH_TOKEN=tok REPO=o/r PR=7 BASE=main HEAD_REF=feat \
-    GH_ORIGIN="$O2" REVIEWS="$REVIEWS_OK" DRAFT=false BODY=$'Closes #1\n\n## 🙋 Owner: do this before merging\nNothing, merges itself when green.\n\n## Merge Danger\n\n**Door:** two-way' \
+    GH_ORIGIN="$O2" REVIEWS="$REVIEWS_OK" DRAFT=false \
     RUN_URL=https://run ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc/?v=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req "$@" bash -eo pipefail "$T/mstep.sh") >>"$T/merge.log" 2>&1
 }
 : > "$T/merge.log"

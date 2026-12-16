@@ -87,8 +87,8 @@ fi
 [[ -z "$open" ]] || skip "blocked by $(paste -sd ' ' - <<<"$open")"
 
 # Not --search: the search index lags new pull requests by seconds to minutes.
-pr=$(fail_within_deadline deps read "the open pull requests" pr list --repo "$REPO" --state open --limit 200 --json number,body \
-  --jq "[.[] | select(.body // \"\" | test(\"(?i)\\\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #$ISSUE\\\\b\"))][0].number // empty") \
+pr=$(fail_within_deadline deps read "the open pull requests" pr list --repo "$REPO" --state open --limit 200 --json number,closingIssuesReferences \
+  --jq "[.[] | select(any(.closingIssuesReferences[]; .number == $ISSUE))][0].number // empty") \
   || could_not_read "the open pull requests"
 [[ -z "$pr" ]] || skip "pull request #$pr already closes it"
 echo "#$ISSUE is ready" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -5,7 +5,7 @@
 #
 #   test-promote        prints one line per case; exits 1 if any case fails
 #
-# It also runs proof, tell_plan, thaw_plan, state, record, thaw and tell's revert against a stand-in `gh` and a
+# It also runs tell_plan, thaw_plan, state, thaw and tell's revert against a stand-in `gh` and a
 # local git origin. Nothing leaves this machine.
 
 set -uo pipefail
@@ -87,8 +87,7 @@ check "red with no green commit in reach: frozen, with no last green" "$NOW" \
   "[$(c c2 failure),$(c c1 null '"promoted":true')]" \
   'd["action"] == "freeze" and d["last_green"] is None'
 
-# fn <name> <python expression on m, promote.py as a module>: proof() and tell_plan(), the
-# dev-proven verdict and what a decision files.
+# fn <name> <python expression on m, promote.py as a module>: what a decision files.
 fn() {
   if python3 -c 'import importlib.util as u,sys; s=u.spec_from_file_location("m", sys.argv[1]); m=u.module_from_spec(s); s.loader.exec_module(m); sys.exit(0 if eval(sys.argv[2]) else 1)' "$SCRIPT" "$2"; then
     echo "ok    $1"
@@ -96,19 +95,6 @@ fn() {
     echo "FAIL  $1"; echo "        wanted: $2"; fails=$((fails + 1))
   fi
 }
-ITEMS='[{"id":"7.1","kind":"dev","state":"failed","pr":7},{"id":"8.1","kind":"dev","state":"done","pr":8},{"id":"9.1","kind":"phone","state":"failed","pr":9}]'
-
-fn "dev-proven: the suite passed and no [dev] item of the commit's pull requests failed" \
-  "m.proof('success', $ITEMS, {8, 9})[0] == 'success'"
-fn "dev-proven: a failed [dev] item of one of the commit's pull requests fails it, naming the item" \
-  "m.proof('success', $ITEMS, {7, 8}) == ('failure', '[dev] check failed: 7.1')"
-fn "dev-proven: a failed standing suite fails it" \
-  "m.proof('failure', [], {8})[0] == 'failure'"
-fn "dev-proven: an app with no standing suite is proven by its [dev] items" \
-  "m.proof('skipped', $ITEMS, {8})[0] == 'success'"
-fn "dev-proven: a [dev] item of the commit's pull requests still open leaves it pending, naming the item" \
-  "m.proof('success', [{'id':'8.1','kind':'dev','state':'open','pr':8},{'id':'8.2','kind':'dev','state':'waiting','pr':8}], {8}) == ('pending', '[dev] check not proven yet: 8.1')"
-
 S=0123456789abcdef0123456789abcdef01234567
 fn "freeze files one ready-for-agent issue naming the commits since the last green one" \
   "(lambda p: p[0] == 'issue' and p[3] == ['promotion-frozen', 'ready-for-agent'] and '- c9' in p[2] and 'Last green commit: c1' in p[2])(m.tell_plan({'action':'freeze','offending':'$S','pr':4,'since':['c9','$S'],'last_green':'c1'}, [], []))"
@@ -138,7 +124,7 @@ fn "thaw: a closed frozen issue, a hold issue and an offending commit out of rea
 fn "promote and nothing file nothing" \
   "m.tell_plan({'action':'promote','sha':'$S'}, [], []) is None and m.tell_plan({'action':'nothing'}, [], []) is None"
 
-# state and record against a stand-in `gh`: `gh api <path>` prints $T/<case>/<path without the
+# state against a stand-in `gh`: `gh api <path>` prints $T/<case>/<path without the
 # query, repos/example/app/ dropped, / as _>, or [] when there is none; with -f fields it appends
 # the call to $T/<case>/posted instead.
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -168,31 +154,11 @@ api state commits '[{"sha":"a3"},{"sha":"a2"},{"sha":"a1"}]'
 api state commits_a3_statuses "[$(st dev-proven pending 2026-12-11T11:00:00Z),$(st dev-proven failure 2026-12-11T10:00:00Z)]"
 api state commits_a2_statuses "[$(st dev-proven success 2026-12-11T09:00:00Z),$(st dev-proven failure 2026-12-11T08:00:00Z),$(st promotion-approved success 2026-12-11T08:00:00Z)]"
 api state commits_a1_statuses "[$(st prod-promoted success 2026-12-11T07:00:00Z)]"
-api state commits_a3_pulls "[$(pr 9 null '**Door:** `one-way`' ''),$(pr 3 '"2026-12-11"' '## Merge Danger\n\n**Door:** `one-way`' '')]"
-api state commits_a2_pulls "[$(pr 2 '"2026-12-11"' '**Door:** two-way' '{"name":"one-way-door"}')]"
-api state commits_a1_pulls "[$(pr 1 '"2026-12-11"' '**Door:** two-way' '')]"
-CASE="$T/state" fn "state: the newest status per context, the merged pull request, Door: one-way or its label" \
-  "(lambda s: [(c['sha'], c['proven'], c['promoted'], c['one_way'], c['approved'], c['pr']) for c in s] == [('a3', None, False, True, False, 3), ('a2', 'success', False, True, True, 2), ('a1', None, True, False, False, 1)] and s[1]['proven_at'] == '2026-12-11T09:00:00Z')(m.state('example/app', 'main'))"
-
-# record b3: every pull request since b0, the newest green proof, is judged: b2's pending proof
-# and b1c2d3e's failed one included, so b1c2d3e's failed item fails b3 too; b0's is not judged.
-# record-revert: the same, but b3 reverts b1c2d3e, so b1c2d3e's pull request no longer counts.
-for k in record record-revert; do
-  msg=""; [[ "$k" == record-revert ]] && msg='Revert \"b1c2d3e\"\n\nThis reverts commit b1c2d3e.'
-  api "$k" commits "[{\"sha\":\"b3\",\"commit\":{\"message\":\"$msg\"}},{\"sha\":\"b2\"},{\"sha\":\"b1c2d3e\"},{\"sha\":\"b0\"}]"
-  api "$k" commits_b2_statuses "[$(st dev-proven pending 2026-12-11T11:00:00Z)]"
-  api "$k" commits_b1c2d3e_statuses "[$(st dev-proven failure 2026-12-11T10:00:00Z)]"
-  api "$k" commits_b0_statuses "[$(st dev-proven success 2026-12-11T09:00:00Z)]"
-  api "$k" commits_b3_pulls "[$(pr 30 '"2026-12-11"' '' '')]"
-  api "$k" commits_b2_pulls "[$(pr 20 '"2026-12-11"' '' '')]"
-  api "$k" commits_b1c2d3e_pulls "[$(pr 10 '"2026-12-11"' '' '')]"
-  api "$k" commits_b0_pulls "[$(pr 5 '"2026-12-11"' '' '')]"
-  printf '%s\n' '{"id":"20.1","kind":"dev","state":"open","pr":20}' '{"id":"10.1","kind":"dev","state":"failed","pr":10}' '{"id":"30.1","kind":"dev","state":"done","pr":30}' '{"id":"5.1","kind":"dev","state":"failed","pr":5}' > "$T/$k/items.jsonl"
-done
-CASE="$T/record" fn "record: judges every pull request since the last green proof, so an earlier failed [dev] item fails the newer commit, and posts dev-proven" \
-  "m.record('example/app', 'b3', 'success', '$T/record/items.jsonl', 'https://run') is None and open('$T/record/posted').read() == 'repos/example/app/statuses/b3 -f state=failure -f context=dev-proven -f description=[dev] check failed: 10.1 -f target_url=https://run\n'"
-CASE="$T/record-revert" fn "record: a pull request a later commit reverts is not judged, so the merged revert lifts its failed item" \
-  "m.record('example/app', 'b3', 'success', '$T/record-revert/items.jsonl', 'https://run') is None and open('$T/record-revert/posted').read() == 'repos/example/app/statuses/b3 -f state=pending -f context=dev-proven -f description=[dev] check not proven yet: 20.1 -f target_url=https://run\n'"
+api state commits_a3_pulls "[$(pr 9 null '' '{"name":"one-way-door"}'),$(pr 3 '"2026-12-11"' '' '{"name":"one-way-door"}')]"
+api state commits_a2_pulls "[$(pr 2 '"2026-12-11"' '**Door:** `one-way`' '')]"
+api state commits_a1_pulls "[$(pr 1 '"2026-12-11"' '' '')]"
+CASE="$T/state" fn "state: the newest status per context, the merged pull request, one-way from its label alone" \
+  "(lambda s: [(c['sha'], c['proven'], c['promoted'], c['one_way'], c['approved'], c['pr']) for c in s] == [('a3', None, False, True, False, 3), ('a2', 'success', False, False, True, 2), ('a1', None, True, False, False, 1)] and s[1]['proven_at'] == '2026-12-11T09:00:00Z')(m.state('example/app', 'main'))"
 
 # thaw: `promote.py thaw` reads the state on stdin, lists the promotion issues and closes the
 # frozen one dev's green proof lifted, through the stand-in gh; the still-red one stays open.
@@ -244,7 +210,7 @@ pcheck() { # <name> <condition>
 }
 
 psh suite
-pcheck "promote.sh suite: no DEV_PROOF_COMMAND passes with a warning that only the [dev] items prove the commit" \
+pcheck "promote.sh suite: no DEV_PROOF_COMMAND passes with a warning that the deploy alone proves the commit" \
   '[[ $code -eq 0 && "$out" == *"::warning::no DEV_PROOF_COMMAND variable"* ]]'
 psh suite DEV_PROOF_COMMAND='echo "secret=$DEV_PROOF_SECRET"; exit 3' DEV_PROOF_SECRET=s3
 pcheck "promote.sh suite: runs DEV_PROOF_COMMAND with DEV_PROOF_SECRET, and fails as it fails" \
@@ -307,16 +273,14 @@ pcheck "promote.sh prod: runs PROMOTE_COMMAND with SHA and PROMOTE_SECRET, and f
 pg promoted SHA=c3 RUN_URL=https://run
 pcheck "promote.sh promoted: records prod-promoted on the commit, linking the run" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=success -f context=prod-promoted -f target_url=https://run -f description=Promoted to prod" ]]'
-# record runs from the checkout of the commit dev runs: its own owner-checks.py and promote.py.
-mkdir -p "$PS/app/.github/agent-runner"
-for f in owner-checks promote; do
-  printf 'import os, sys\nopen(os.path.join(os.environ["PS"], "calls"), "a").write("%s " + " ".join(sys.argv[1:]) + "\\n")\nprint("{}")\n' "$f" > "$PS/app/.github/agent-runner/$f.py"
-done
-pushd "$PS/app" > /dev/null || exit 1
 pg record SHA=c3 SUITE=success RUN_URL=https://run
-popd > /dev/null || exit 1
-pcheck "promote.sh record: lists the [dev] items and records dev-proven with the checkout's own scripts" \
-  '[[ $code -eq 0 && "$(paste -sd"|" "$PS/calls")" == "owner-checks list --kind dev|promote record c3 success $PS/tmp/items.jsonl https://run" ]]'
+pcheck "promote.sh record: the standing suite passed records dev-proven success, linking the run" \
+  '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=success -f context=dev-proven -f description=The standing suite passed on dev -f target_url=https://run" ]]'
+pg record SHA=c3 SUITE=failure RUN_URL=https://run
+pcheck "promote.sh record: the standing suite failed records dev-proven failure" \
+  '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=failure -f context=dev-proven -f description=The standing suite failed against dev -f target_url=https://run" ]]'
+pcheck "agent-promote.yml: the dev deploy's run starts the proof" \
+  'grep -qxF "    workflows: [\"@@DEPLOY_WF@@\"]" <(tr "\047" "\"" < "$WF") && grep -qxF "    if: github.event_name == \"workflow_run\"" <(tr "\047" "\"" < "$WF")'
 pcheck "agent-promote.yml's steps call promote.sh, and the installer copies it with promote.py" \
   '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in dev suite record approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
 pcheck "agent-promote.yml: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" <(sed "/Read promote.sh from the default branch/,+5d" "$WF")'

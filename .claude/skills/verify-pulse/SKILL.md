@@ -48,6 +48,7 @@ before driving.
 | timeline | `history.ts`: the 24h and 7d chart | `button[data-zoom="7d"]`, `#day text.tick` | `timeline` |
 | repos | `github.ts`, `lockdown.ts`: Repositories and promotion | `#repos li .prod` | `repos` |
 | holds | `holds.ts`: each repository's holds line and its tooltip | `#repos li .holds`, `#tip` | `holds` |
+| ownerchecks | `github.ts`, `page.ts`: each repository's pull requests labelled `owner-check` | `#repos li .owner-checks a` | `ownerchecks` |
 
 Drive only the features the diff touches. A behaviour the map has no row for, or a handle that no longer
 matches, is map drift: add the Evidence line `verify: map drift, <feature>`.

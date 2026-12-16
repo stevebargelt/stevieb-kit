@@ -42,21 +42,6 @@ must wait for a person, or a session agent with the owner's say-so, or nothing w
       (called-*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
-  holds.py owner-steps --body <file> --out <file>
-      reads every "🙋 Owner: do this before merging" section in the body, each from its heading
-      to the next heading at its level or above, or the end of the body (a heading inside a
-      fence or an HTML comment is no heading; as on GitHub, a fence or a comment opens only at
-      the start of a line indented at most three spaces; a heading with no text shown ends
-      nothing), writes them whole to --out (empty when the one
-      section is the single line "Nothing, merges itself when green.") and prints what it asks:
-        nothing   the nothing line, or only a staged workflow's own step, in a body with no other
-                  Owner heading, even one in a fence, a comment, a list item or a quote, read
-                  as GitHub shows it (markup, emoji, shortcodes and spacing aside);
-        steps     anything else;
-        many      more than one such section;
-        missing   no such section.
-
-
 The review loads this file from the base branch (main), never from the pull request's branch,
 so a pull request cannot change the rules that review it.
 """
@@ -66,7 +51,6 @@ import os
 import re
 import subprocess
 import sys
-import unicodedata
 
 # --- Migrations ---------------------------------------------------------------------------
 
@@ -589,115 +573,6 @@ def staged_workflow(args):
         print(r)
 
 
-OWNER_WORDS = re.compile(r"^(owner: do this before merging|left undone)")
-OWNER_HEADING_END = re.compile(r"m\W*e\W*r\W*g\W*i\W*n\W*g|l\W*e\W*f\W*t\W*u\W*n\W*d\W*o\W*n\W*e", re.I)
-SHORTCODE = re.compile(r":[a-z0-9_+-]+:", re.I)
-OWNER_LEAD = re.compile(r"^(?:[\s#*_~]|:[a-z0-9_+-]+:|[^\x00-\x7f\w])*", re.I)
-INVISIBLE = re.compile(r"<[^>]*>|&#?\w+;")
-HEADING = re.compile(r"^ {0,3}(#{1,6})([ \t]|$)")
-HEADING_CLOSE = re.compile(r"(^|[ \t]+)#+[ \t]*$")
-BELOW_EVERY_HEADING = 7
-FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
-LINE_LEAD = re.compile(r"^(\s|>|[-+*](\s|$)|[0-9]+[.)](\s|$))*")
-FOOTER = re.compile(r"^\s*🤖 Generated with \[Claude Code\]\(https://claude\.(com|ai)/(claude-)?code\)\s*$")
-NOTHING = re.compile(r"^\s*\**Nothing, merges itself when green\.?\**\s*$")
-STAGED_STEP = re.compile(r"^\s*([0-9]+[.)]|[-*])?\s*read the staged workflow in the diff, then merge\.?\s*$", re.I)
-
-
-def fence_close(line, mark):
-    stripped = line.strip()
-    indent = len(line) - len(line.lstrip(" "))
-    return indent <= 3 and len(stripped) >= len(mark) and set(stripped) == {mark[0]}
-
-
-def comment_opens(line):
-    return bool(COMMENT_OPEN.match(line)) and "-->" not in line.split("<!--", 1)[1]
-
-
-def fence_open(line):
-    m = FENCE_OPEN.match(line)
-    return m.group(1) if m and not (m.group(1)[0] == "`" and "`" in m.group(2)) else ""
-
-
-def words(text):
-    text = "".join(c for c in SHORTCODE.sub(" ", text) if unicodedata.category(c)[0] not in "CM" or c in "\t\n")
-    text = re.sub(r"[^\w:]|_", " ", text.casefold())
-    return re.sub(r"\s*:\s*", ": ", " ".join(text.split())).strip()
-
-
-def is_owner_heading(line):
-    return bool(OWNER_WORDS.match(words(line)))
-
-
-def heading_shown(line, m):
-    return bool(words(INVISIBLE.sub("", HEADING_CLOSE.sub("", line[m.end():]))).strip(": "))
-
-
-def is_only_nothing(section):
-    return len(section) == 1 and bool(NOTHING.match(section[0]))
-
-
-def owner_sections(body):
-    sections, level, mark, comment = [], None, "", False
-    for line in body.split("\n"):
-        line = line.rstrip("\r")
-        hidden = bool(mark or comment)
-        if comment:
-            comment = "-->" not in line
-        elif mark:
-            mark = "" if fence_close(line, mark) else mark
-        else:
-            mark = fence_open(line)
-            comment = not mark and comment_opens(line)
-        if not hidden and level is not None and (m := HEADING.match(line)) and len(m.group(1)) <= level and heading_shown(line, m):
-            level = None
-        if not hidden and level is None and (lead := line[OWNER_LEAD.match(line).end():])[:1].isalnum() and is_owner_heading(lead):
-            h = HEADING.match(line)
-            level = len(h.group(1)) if h else BELOW_EVERY_HEADING
-            rest = line[OWNER_HEADING_END.search(line).end():].lstrip("*_: ")
-            rest = HEADING_CLOSE.sub("", rest) if h else rest
-            sections.append([rest] if rest.strip() else [])
-        elif level is not None and (hidden or not FOOTER.match(line)):
-            sections[-1].append(line)
-    for section in sections:
-        while section and not section[0].strip():
-            section.pop(0)
-        while section and not section[-1].strip():
-            section.pop()
-    return sections
-
-
-def owner_headings(body):
-    return sum(1 for line in body.split("\n") if is_owner_heading(LINE_LEAD.sub("", line)))
-
-
-def owner_kind(section):
-    if section is None:
-        return "missing"
-    if is_only_nothing(section):
-        return "nothing"
-    rest = [line for line in section if not STAGED_STEP.match(line)]
-    if len(rest) < len(section) and not any(line.strip() for line in rest):
-        return "nothing"
-    return "steps"
-
-
-def owner_steps(args):
-    with open(args.body, encoding="utf-8") as f:
-        body = f.read()
-    sections = owner_sections(body)
-    if len(sections) > 1 or (owner_kind(sections[0] if sections else None) == "nothing" and owner_headings(body) > 1):
-        kind, shown = "many", [line for s in sections for line in s + [""]][:-1]
-    else:
-        section = sections[0] if sections else None
-        kind = owner_kind(section)
-        shown = [] if section is None or is_only_nothing(section) else section
-    with open(args.out, "w", encoding="utf-8") as f:
-        f.write("".join(line + "\n" for line in shown))
-    print(kind)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -716,10 +591,6 @@ def main():
     w.add_argument("--staged", required=True, help="the staged copy (.github/staged-workflows/<name>)")
     w.add_argument("--installed", default="", help="the installed copy on the base branch; empty for a new workflow")
     w.set_defaults(func=staged_workflow)
-    o = sub.add_parser("owner-steps", help="write the body's Owner section and print what it asks")
-    o.add_argument("--body", required=True, help="the pull request's body")
-    o.add_argument("--out", required=True, help="where the Owner section goes, whole")
-    o.set_defaults(func=owner_steps)
     args = ap.parse_args()
     return args.func(args)
 

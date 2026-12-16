@@ -33,7 +33,10 @@
       "name": "needs-owner"
     },
     {
-      "name": "owner-checks"
+      "name": "one-way-door"
+    },
+    {
+      "name": "owner-check"
     },
     {
       "name": "grill-ready"

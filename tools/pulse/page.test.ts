@@ -261,6 +261,22 @@ describe('renderBody', () => {
     expect(html).toContain('<span class="holds" data-tip="nothing held">no pull requests in 14 days</span>');
   });
 
+  it('lists each repository’s pull requests labelled owner-check, open or merged, newest first, each linked with its title in a tooltip (#253)', () => {
+    const s = makeState({ sample: false, ready: true, pipelineReady: true, repoCount: 2, rateRemaining: null, errors: [], runs: [], sessions: [], items: [], merged7d: [],
+      repos: [
+        { repo: 'owner/acorn', rule: 'old', ownerChecks: [
+          { number: 41, title: 'Pair the <thermometer>', url: 'https://github.com/owner/acorn/pull/41', merged: false, created: '2026-03-05T09:00:00Z' },
+          { number: 37, title: 'Sign in', url: 'https://github.com/owner/acorn/pull/37', merged: true, created: '2026-03-04T09:00:00Z' },
+        ] },
+        { repo: 'owner/birch', rule: 'old', ownerChecks: [] },
+      ] }, now);
+    const html = renderBody(s, now.getTime());
+    expect(html).toContain('<b>owner/acorn</b> old rule (AGENT_AUTOMERGE) · <span class="owner-checks">owner checks: ' +
+      '<a target="_blank" rel="noopener" href="https://github.com/owner/acorn/pull/41" data-tip="Pair the &#60;thermometer&#62;">#41</a> open, ' +
+      '<a target="_blank" rel="noopener" href="https://github.com/owner/acorn/pull/37" data-tip="Sign in">#37</a> merged</span></li>');
+    expect(html).toContain('<b>owner/birch</b> old rule (AGENT_AUTOMERGE)</li>');
+  });
+
   it('shows what prod runs on the row of a repository with promotion, and a frozen promotion in Needs you (#109)', () => {
     const frozen = {
       id: 'owner/acorn#120', project: 'acorn', repo: 'owner/acorn', issue: 120, title: 'Promotion frozen: dev proof failed after #118', pr: null, prs: [],

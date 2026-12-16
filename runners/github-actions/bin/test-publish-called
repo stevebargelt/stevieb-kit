@@ -35,7 +35,7 @@ KIT_STEPS='      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af6772
 '
 valid() {
   printf 'name: %s\non: workflow_call\npermissions: {}\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n%s      - run: %s\n' \
-    "$1" "$KIT_STEPS" "'\"\$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-checks.sh\"'"
+    "$1" "$KIT_STEPS" "'\"\$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-gate.sh\"'"
 }
 
 O="$T/origin.git"; W="$T/work"; J="$T/job"

@@ -121,10 +121,8 @@ jobs:
             - When you proved corrections: commit on a new branch `verify/upkeep-<date>` following AGENTS.md's
               conventions (`test(verify): <what drifted>`), push, and open at most one pull request:
               `gh pr create --draft --base ${{ github.event.repository.default_branch }} --title "<the commit subject>" --body-file <file>`.
-              The body starts with "## 🙋 Owner: do this before merging" and the line "Nothing, merges itself when
-              green.", then "## Summary" (what drifted, feature by feature), "## Evidence" (for each feature, what
-              you drove and what you saw, proving the correction), "## Merge Danger" (`**Door:** two-way`), and the
-              bug issues you filed.
+              The body has "## Summary" (what drifted, feature by feature), "## Evidence" (for each feature, what
+              you drove and what you saw, proving the correction), and the bug issues you filed.
             - When nothing drifted: open nothing; the run summary is the record.
 
             Write the outcome and one line per feature to "$GITHUB_STEP_SUMMARY" (a file path in the

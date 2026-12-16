@@ -187,10 +187,10 @@ run agent-gate.sh
 [[ $code -eq 0 && "$(out ready)" == true ]]
 check "gate: blockers all closed as completed: it starts"
 
-gate_reset; fix prs.json '[{"number":40,"body":"Part of #33"},{"number":41,"body":"Closes #33"}]'
+gate_reset; fix prs.json '[{"number":40,"body":"Part of #33","closingIssuesReferences":[]},{"number":41,"body":"Closes #33","closingIssuesReferences":[{"number":33}]}]'
 run agent-gate.sh
 [[ $code -eq 0 && "$(out ready)" == false ]] && grep -q 'pull request #41 already closes it' "$T/summary"
-check "gate: an open pull request that closes it means it is skipped; a partial one does not count"
+check "gate: an open pull request GitHub says closes it means it is skipped; a partial one does not count"
 
 gate_reset ready-for-agent 'Fix ios/App/Main.swift'; export MACOS_RUNNER=macos-26 MACOS_PATHS='^ios/'
 run agent-gate.sh
@@ -237,12 +237,12 @@ check "pick-runner: a pull request with MACOS_ALWAYS: macOS for any change"
 # --- agent-result.sh ---------------------------------------------------------------------
 printf '[{"type":"system"},{"type":"result","result":"I could not reach the API.","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"az login"}}]}]' > "$T/exec.json"
 result_reset() { reset; export ISSUE=5 CAUSE=ran EXECUTION_FILE="$T/exec.json"; issue 5 open "${1:-ready-for-agent,agent-working}"; fix run.json '{"run_started_at":"2026-12-01T10:00:00Z"}'; }
-result_reset; fix prs.json '[{"url":"https://pr/9","body":"Closes #5"}]'; run agent-result.sh
+result_reset; fix prs.json '[{"url":"https://pr/8","body":"Closes #5","closingIssuesReferences":[{"number":50}]},{"url":"https://pr/9","body":"Fixes the crash","closingIssuesReferences":[{"number":5}]}]'; run agent-result.sh
 [[ $code -eq 0 ]] && grep -qx 'issue edit 5 --repo o/r --remove-label agent-working' "$GH_LOG" && ! grep -q '^issue comment' "$GH_LOG" \
   && grep -q '#5: https://pr/9' "$T/summary"
-check "result: a pull request that closes the issue: the run ends green, agent-working off, no comment"
+check "result: a pull request GitHub says closes the issue, whatever its body says: the run ends green, agent-working off, no comment"
 
-result_reset; fix prs.json '[{"url":"https://pr/9","body":"Part of #5","state":"MERGED","mergedAt":"2026-12-01T10:30:00Z"},{"url":"https://pr/8","body":"Part of #5","state":"MERGED","mergedAt":"2026-11-01T10:30:00Z"}]'
+result_reset; fix prs.json '[{"url":"https://pr/9","body":"Part of #5","closingIssuesReferences":[],"state":"MERGED","mergedAt":"2026-12-01T10:30:00Z"},{"url":"https://pr/8","body":"Part of #5","closingIssuesReferences":[],"state":"MERGED","mergedAt":"2026-11-01T10:30:00Z"}]'
 run agent-result.sh
 [[ $code -eq 0 ]] && grep -q '#5: part of it in https://pr/9' "$T/summary" && ! grep -q '^issue comment' "$GH_LOG"
 check "result: a partial pull request merged during the run counts as its pull request"

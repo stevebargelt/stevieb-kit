@@ -6,11 +6,10 @@
 #   bash "$RUNNER_TEMP/review-hold.sh"
 #   bash "$REVIEW_SCRIPTS/review-hold.sh" plan   the plan job: Terraform plans only, no holds
 #
-# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, MACOS_PATHS, TF_ROOTS, and in the merge
-# job TF_PLANS and PLANNED_HEAD. Writes into HOLD_DIR, a folder its caller made with mktemp -d
-# (one of its own when none is given): owner-steps.md (the owner's steps, verbatim, for the hold
-# comment), rule.txt (the rule that decided), rule-hold.txt (that rule's hold, if any) and every
-# file it reads back (the diff, the staged and installed workflows, the plans).
+# Reads PR, REPO, BASE, HEAD_REF, AUTOMERGE, HOLD_PATHS, TF_ROOTS, and in the merge job TF_PLANS
+# and PLANNED_HEAD. Writes into HOLD_DIR, a folder its caller made with mktemp -d (one of its own
+# when none is given): rule.txt (the rule that decided), rule-hold.txt (that rule's hold, if any)
+# and every file it reads back (the diff, the staged and installed workflows, the plans).
 #
 # agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
 # pull request cannot change the script that reviews it. The files it compares and the diff
@@ -86,11 +85,6 @@ if [[ "${1:-}" == plan ]]; then
   plan_roots "$plan_files" "$RUNNER_TEMP/plans"
   exit
 fi
-body=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')
-# The owner's section holds: what the merge itself needs. "Checks after merge" does not.
-printf '%s\n' "$body" > "$w/body-read.md"
-owner=$(python3 "$here/holds.py" owner-steps --body "$w/body-read.md" --out "$w/owner-steps.md") \
-  || { : > "$w/owner-steps.md"; owner="unread"; }
 # Which rule decides (.github/agent-runner/automerge-rule.sh): the old AGENT_AUTOMERGE until
 # the app's Verification setup (its verify skill's Doctor) first passes here, then that setup.
 # Its first line names the rule, for the summary; its second is the hold, if any. It runs the
@@ -112,16 +106,12 @@ sed -n 1p <<<"$decided" > "$w/rule.txt"
 automerge_hold=$(sed -n 2p <<<"$decided")
 printf '%s\n' "$automerge_hold" > "$w/rule-hold.txt"
 [[ -z "$automerge_hold" ]] || { echo "$automerge_hold"; exit 0; }
-case "$owner" in
-  nothing) ;;
-  many) echo "its body has more than one \"🙋 Owner: do this before merging\" section"; exit 0 ;;
-  missing) echo "its body has no \"🙋 Owner: do this before merging\" section"; exit 0 ;;
-  steps) echo "the pull request has steps for the owner"; exit 0 ;;
-  *) echo "its owner steps could not be read"; exit 0 ;;
-esac
-! grep -qiE '^\**door:?\**:?[[:space:]]*`?one-way' <<<"$body" || { echo "its Merge Danger says one-way door"; exit 0; }
+labels=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name') \
+  || { echo "its labels could not be read"; exit 0; }
+! grep -qxF needs-owner <<<"$labels" || { echo "it carries needs-owner"; exit 0; }
+! grep -qxF one-way-door <<<"$labels" || { echo "it carries one-way-door"; exit 0; }
 # Every file, paged (GitHub lists up to 3000): `gh pr view --json files` stops at 100, and
-# a large pull request's iOS or held files past that would get through.
+# a large pull request's held files past that would get through.
 files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
 # All of grep's output is read (no head): head closing early would kill grep with SIGPIPE.
 held=$(found -E "$HOLD_PATHS" <<<"$files" | awk 'NR <= 5') \
@@ -150,30 +140,6 @@ if [[ -n "$staged" ]]; then
   policy=$(found . <<<"$policy" | awk 'NR <= 3' | paste -sd ';' - | sed 's/;/; /g') \
     || { echo "the staged-workflow policy's findings could not be read"; exit 0; }
   [[ -z "$policy" ]] || { echo "$policy"; exit 0; }
-fi
-# iOS is proven on a simulator, not best-effort: a change to iOS source (MACOS_PATHS, by pick's
-# filter) needs a passing iOS verify line in the Evidence, `verify: iOS <screen>: passed, ...`,
-# which the macOS reviewer writes. `verify: not run` is not one. The status is the word right
-# after the screen, so a passing line's evidence may say "failed" ("shows 2 failed attempts").
-# Only the Evidence section counts, and a screen is a name, not the format's `<screen>`: a
-# Summary that quotes the format proves nothing. A `#` line inside a fenced block (a shell
-# comment in pasted output) is not a heading, so it does not end the section, and nor does a
-# sub-heading inside it (`### iOS` under `## Evidence`): only one at its level or above.
-# A heading is `#`s then a space: a line such as `#85 fixed it` is text, not a heading.
-evidence=$(awk '/^[[:space:]]*(```|~~~)/ {fence = !fence} h = (!fence && /^#+([[:space:]]|$)/) {match($0, /^#+/); d = RLENGTH}
-                h && tolower($0) ~ /^#+[[:space:]]*evidence/ {on=1; level=d; next}
-                h && d <= level {on=0} on' <<<"$body")
-# The iOS files are read in full (no -q, no head): under pipefail, an early exit would kill the
-# grep before it with SIGPIPE. A grep that fails (an unreadable MACOS_PATHS) holds: read as "no
-# iOS change", an unverified one would merge.
-ios_files=""
-if [[ -n "${MACOS_PATHS:-}" ]]; then
-  ios_files=$(found -E "$MACOS_PATHS" <<<"$files" | found -vE '\.(ya?ml|json|md)$') \
-    || { echo "its iOS paths could not be checked, so nothing checked it was verified on a simulator"; exit 0; }
-fi
-if [[ -n "$ios_files" ]] \
-  && ! grep -qiE '^[-*>.0-9[:space:]]*`?verify:\**[[:space:]]*iOS[[:space:]]+[^:<]+:[[:space:]]*\**passed([^A-Za-z]|$)' <<<"$evidence"; then
-  echo "iOS change not verified on a simulator"; exit 0
 fi
 # What the diff itself does (holds.py, from the base branch): destructive migrations,
 # Terraform plans that destroy or replace stateful resources, loosened checks.

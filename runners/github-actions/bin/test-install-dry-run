@@ -235,9 +235,7 @@ fi
 # The verify step (agent.yml and agent-review.yml): an app with a verify skill on main
 # (.claude/skills/verify-*/SKILL.md) gets prompts that name it and an upload of its evidence; an
 # app without one gets neither, only the one Evidence line `verify: no verify skill in this
-# repository` in both prompts. Every app's review holds an unverified iOS change (its review job
-# has MACOS_PATHS and its hold step runs review-start.sh, whose hold rules, review-hold.sh, have the
-# iOS hold; bin/test-install-workflows runs them).
+# repository` in both prompts.
 if (( ! UPDATE )); then
   for g in "$GOLDEN"/*.txt; do
     app="$(basename "$g" .txt)"
@@ -247,14 +245,9 @@ if (( ! UPDATE )); then
       echo "FAIL  $app: a @@VERIFY marker was left in the rendered workflows"; FAILED=1; continue
     fi
     review="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g")"
-    if ! grep -qE "^      MACOS_PATHS: '" <<<"$(awk '/^  [a-z][a-z-]*:$/ {on = ($0 == "  review:")} on' <<<"$review")" \
-       || ! grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' <<<"$review" \
-       || ! grep -qF 'echo "iOS change not verified on a simulator"' "$RUNNER_DIR/templates/agent-runner/review-hold.sh"; then
-      echo "FAIL  $app: agent-review.yml's hold rules do not hold an unverified iOS change"; FAILED=1
-    fi
     if [[ -z "$skills" ]]; then
       bad=""
-      grep -qE 'agent-evidence|feature map|verify: iOS <screen>: passed, <what' "$g" && bad+=" its workflows have the verify step;"
+      grep -qE 'agent-evidence|feature map|iOS is required, not best-effort' "$g" && bad+=" its workflows have the verify step;"
       for wf in agent.yml agent-review.yml; do
         grep -qF '`verify: no verify skill in this repository`' <<<"$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")" \
           || bad+=" $wf lacks the no-verify-skill line;"
@@ -267,7 +260,7 @@ if (( ! UPDATE )); then
     grep -qF 'no verify skill in this repository' "$g" && bad+=" it says it has no verify skill;"
     # The review's own prompt, not the hold step's comment that quotes the same format.
     first="$(awk '/^      - id: claude$/ {on=1} /^      - name: Fail when Claude did not review/ {on=0} on' <<<"$review")"
-    grep -qF 'verify: iOS <screen>: passed' <<<"$first" || bad+=" agent-review.yml's review does not make the iOS journeys required;"
+    grep -qF 'iOS is required, not best-effort' <<<"$first" || bad+=" agent-review.yml's review does not make the iOS journeys required;"
     grep -qF 'on the final head (after your own fixes), run the verify skill' <<<"$first" \
       || bad+=" agent-review.yml's review does not verify its own fixes;"
     for s in $skills; do grep -qF "$s" <<<"$first" || bad+=" agent-review.yml's review does not name $s;"; done
@@ -295,14 +288,6 @@ if (( ! UPDATE )); then
       # agent-verify-upkeep.yml starts an upkeep on a merged pull request whose Evidence has this line.
       grep -qF '`verify: map drift, <feature>`' <<<"$(awk '/^      - id: claude$/ {on=1} /^      - (name|id|uses): / && !/id: claude$/ {on=0} on' <<<"$body")" \
         || bad+=" $wf's prompt does not write the map drift line;"
-    done
-    # The reviewer's evidence is named for the issue the hold step reads from the body, which
-    # for a pull request that finishes part of an issue says "Part of #<n>", not "Closes". The
-    # hold step runs review-start.sh, which reads it.
-    line="$(grep -m1 -E '^ *issue=\$\(grep ' "$RUNNER_DIR/templates/agent-runner/review-start.sh")"
-    for b in 'Part of #85' 'Closes #85' 'Part of  #85' 'Part  of #85'; do
-      got="$(body="$b"; eval "${line#"${line%%[! ]*}"}"; echo "${issue:-none}")"
-      [[ "$got" == 85 ]] || bad+=" agent-review.yml reads issue '$got' from '$b', not 85;"
     done
     if [[ -n "$bad" ]]; then echo "FAIL  $app: verify step:$bad"; FAILED=1
     else echo "ok    $app: verify step names $(paste -sd' ' - <<<"$skills")"; fi
@@ -459,7 +444,7 @@ if (( ! UPDATE )); then
   zizmor_edit() { python3 "$T/zizmor-edit.py" "$1" "$2" "$3" "$RUNNER_DIR/templates/agent-runner"; }
   printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
     '  unpinned-uses:' '    ignore:' '      # DEBT: the agent workflows that keep tag pins (install-agent-action).' \
-    '      - agent.yml' '      - agent-checks.yml' '      - app-legacy.yml' '' \
+    '      - agent.yml' '      - agent-mention.yml' '      - app-legacy.yml' '' \
     '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor.yml"
   section() { awk -v r="  $2:" '$0 == r {on = 1; next} /^  [a-z]/ {on = 0} on && /^      - / {print $2}' "$1"; }
   cp "$T/zizmor.yml" "$T/zizmor-vercel.yml"
@@ -478,6 +463,32 @@ if (( ! UPDATE )); then
     echo "FAIL  zizmor.yml: with only the Kit's templates on it, unpinned-uses is not dropped cleanly:"; sed 's/^/        /' "$T/zizmor-agents-only.yml"; FAILED=1
   else
     echo "ok    zizmor.yml: each reviewed exception once, adhoc-packages only for a Vercel app, no Kit template on unpinned-uses"
+  fi
+  printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' \
+    "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and" \
+    '      # acts on issue comments only from the repository owner (install-agent-action).' \
+    '      - agent-checks.yml' '' '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor-checks-only.yml"
+  awk '{print} $0 == "      - agent-checks.yml" {print "      - app-deploy.yml"}' "$T/zizmor-checks-only.yml" > "$T/zizmor-checks-app.yml"
+  zizmor_edit "$T/zizmor-checks-only.yml" 0 0; zizmor_edit "$T/zizmor-checks-app.yml" 0 0
+  if grep -q 'agent-checks' "$T/zizmor-checks-only.yml" "$T/zizmor-checks-app.yml" \
+     || grep -q '^  dangerous-triggers:' "$T/zizmor-checks-only.yml" \
+     || [[ "$(section "$T/zizmor-checks-app.yml" dangerous-triggers)" != app-deploy.yml ]] \
+     || [[ "$(section "$T/zizmor-checks-only.yml" template-injection)" != app-deploy.yml ]]; then
+    echo "FAIL  zizmor.yml: agent-checks.yml does not come off cleanly:"; sed 's/^/        /' "$T/zizmor-checks-only.yml" "$T/zizmor-checks-app.yml"; FAILED=1
+  else
+    echo "ok    zizmor.yml: agent-checks.yml comes off with its DESIGN comment, and an emptied dangerous-triggers goes"
+  fi
+  awk '/^for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
+  WT="$T/stale-app"; mkdir -p "$WT/.github/workflows" "$WT/.github/agent-runner"
+  for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py .github/workflows/ci.yml .github/agent-runner/holds.py; do echo x > "$WT/$f"; done
+  git -C "$WT" init -q && git -C "$WT" add -A && git -C "$WT" -c user.name=t -c user.email=t@t commit -qm init
+  WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
+  WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
+  if [[ "$(git -C "$WT" status --porcelain | sort)" == $'D  .github/agent-runner/agent-checks.sh\nD  .github/agent-runner/owner-checks.py\nD  .github/workflows/agent-checks.yml' ]] \
+     && [[ -f "$WT/.github/workflows/ci.yml" && -f "$WT/.github/agent-runner/holds.py" ]]; then
+    echo "ok    install: removes the app's agent-checks.yml, agent-checks.sh and owner-checks.py, and nothing else, twice over"
+  else
+    echo "FAIL  install: removes the app's agent-checks.yml, agent-checks.sh and owner-checks.py, and nothing else:"; git -C "$WT" status --porcelain | sed 's/^/        /'; FAILED=1
   fi
 fi
 
@@ -1451,6 +1462,11 @@ if (( ! UPDATE )); then
     echo "FAIL  go: prove does not read the commit dev runs from the dev deploy (Deploy to dev)"; FAILED=1
   else
     echo "ok    go: prove records the commit the dev deploy (Deploy to dev) deployed, not main's head"
+  fi
+  if [[ "$(python3 -c 'import sys, yaml; print(yaml.safe_load(sys.stdin.read().split("\n", 1)[1])[True]["workflow_run"]["workflows"])' <<<"$promote_wf")" != "['Deploy to dev']" ]]; then
+    echo "FAIL  go: agent-promote.yml does not start on the dev deploy (Deploy to dev)"; FAILED=1
+  else
+    echo "ok    go: agent-promote.yml starts on each run of the dev deploy (Deploy to dev)"
   fi
   approve_if="$(sed -n '/^  approve:$/,/^    runs-on:/p' <<<"$promote_wf")"
   if ! grep -qF "github.event.comment.user.login == github.repository_owner" <<<"$approve_if" || ! grep -qF "'promotion-hold')" <<<"$approve_if"; then

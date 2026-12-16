@@ -63,6 +63,11 @@ tools/pulse/uninstall-login-agent          # stop and remove (keeps the logs)
   and every comment since 14 days ago (`/repos/{repo}/issues/comments?since=…&per_page=100`, paged), at most 10
   pages of each (comments that fill all 10 are a failed read, not an undercount). A failed read is one `holds:` line in `errors`; that repository keeps its last line and is read
   again an hour later, and the others still update.
+- Each repository's **owner checks**, every 60 s with the pipeline: its newest 100 issues and pull requests labelled
+  `owner-check` (`/repos/{repo}/issues?labels=owner-check&state=all&sort=created&direction=desc&per_page=100`),
+  keeping the pull requests that are open or merged. The label says that after the merge a check remains that only
+  the owner can do; it gates nothing. A failed read is one `owner checks:` line in `errors`; that repository keeps
+  its last list, and the others still update.
 - Every 30 s per repository, 4 repositories at a time: the workflow runs created since the UTC date of 24 hours ago (up to 5 pages),
   keeping `Agent…` workflows that were not skipped, and their jobs (a completed run's jobs are cached for
   good). Every request sends `If-None-Match`, so an unchanged answer is a 304 that costs no rate limit.
@@ -194,8 +199,11 @@ that these keys are exactly the ones a reading has.
       "reasons": [{ "kind": "staged-workflow", "reason": "a staged workflow to read", // by reason, the most held first;
                                             // kind: staged-workflow, held-path, owner-steps, one-way, loosened, review
                                             // or other (then reason is the Why: line itself)
-        "held": 4, "merged": 4, "medianWaitHours": 26.5 }] } }], // merged: those of them merged; the median hours
+        "held": 4, "merged": 4, "medianWaitHours": 26.5 }] }, // merged: those of them merged; the median hours
                                             // from the hold to the merge over those, null when none
+    "ownerChecks": [{ "number": 41, "title": "Pair the thermometer", // once read: its pull requests labelled
+                                            // owner-check, open or merged, newest first
+      "url": "https://github.com/owner/acorn/pull/41", "merged": false, "created": "2026-01-02T09:00:00Z" }] }],
   "rateRemaining": 4987,                    // GitHub's x-ratelimit-remaining, or null
   "errors": ["github: GitHub 502 for /user/repos"], // one line per failing source
   "runs": [{
@@ -203,7 +211,7 @@ that these keys are exactly the ones a reading has.
     "id": "owner/acorn#job70",
     "project": "acorn",
     "repo": "owner/acorn",
-    "job": "build",                         // build, review, @claude reply, dev checks, docs pass, verify doctor, architecture, branch update
+    "job": "build",                         // build, review, @claude reply, docs pass, verify doctor, architecture, branch update
     "title": "Add CSV export",              // the run's display title
     "state": "working",                     // working | waiting | done
     "conclusion": null,                     // the job's conclusion when done (success, failure, cancelled...)
@@ -308,7 +316,9 @@ Top to bottom:
   repository with promotion adds what prod runs: `prod runs 3f9c2e1, promoted 1h 35m ago, 2 commits behind`,
   or `prod runs none of the newest 50 commits`. Every row adds its [holds line](#the-holds-line):
   `held 9 of 20 pull requests in 14 days (45%)`; hovering it lists the reasons, each with how many it held and its
-  median wait to the merge (`a staged workflow to read: 4 held, median 26h 30m to merge (4 merged)`).
+  median wait to the merge (`a staged workflow to read: 4 held, median 26h 30m to merge (4 merged)`). A row with
+  pull requests labelled `owner-check` lists them, newest first, each linked to its pull request with its title on
+  hover: `owner checks: #41 open, #37 merged`.
 
 ### The holds line
 
@@ -317,12 +327,13 @@ How much a repository's agent-review holds, and why: the check that the hold rul
 - **What it counts**: the pull requests opened in the last 14 days, and how many of them were held.
 - **Held**: a pull request with agent-review's hold comment (the one starting `## 🙋 Needs a person, or a
   session agent with the owner's say-so, before merging`, or `## 🙋 Needs the owner before merging`),
-  whether or not it still has the `needs-owner` label: a second review takes the label off. A pull
+  whether or not it still has the `needs-owner` label: the owner takes the label off. A pull
   request held more than once counts once, by its first hold comment.
 - **Why**: the comment's `Why:` line, grouped into a few kinds: **a staged workflow to read** (the staged-workflow
   policy's reasons, a held path under `.github/staged-workflows/`, or owner steps that are only "Read the staged
   workflow in the diff, then merge."), **a held path** (`it changes <paths>`), **other owner steps** (any other
-  step, even listed with the staged workflow's), **a one-way door** (the Merge Danger, a migration rewritten or
+  step, even listed with the staged workflow's, or `it carries needs-owner`), **a one-way door** (the `one-way-door`
+  label, the Merge Danger of an older pull request, a migration rewritten or
   destroying data, or a Terraform plan that destroys or replaces a stateful resource), **a loosened check** (a lowered threshold, a removed or skipped test, journeys
   that assert less, the review's own rules), **a review that did not finish or whose fixes were too large**
   (including one that skipped the code-review skill), and anything else, shown as the `Why:` line itself (a

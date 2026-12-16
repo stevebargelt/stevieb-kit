@@ -17,10 +17,6 @@ name: CI
 #   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
 #     protection can't be read, still uses the required checks it can read, and its installed
 #     copy matches the template (runners/github-actions/bin/test-wait-checks);
-#   - the runner's owner-checks.py, against a stand-in `gh`, refuses an owner check with no
-#     `Why not automated:` line (adds it failed, says why, prints it), adds one with the line as
-#     before, its --help puts the automate-first rule first, and its installed copy matches the
-#     template (runners/github-actions/bin/test-owner-checks);
 #   - the review's hold rules (holds.py) hold only where no machine can stand in for the owner:
 #     a 60-line reviewer fix gets a second review, not a hold; a Terraform plan holds only when it
 #     destroys or replaces a stateful resource; a migration only when destructive; a deleted or
@@ -53,9 +49,9 @@ name: CI
 #     drifted setting and the command that fixes it (runners/github-actions/bin/test-agent-settings);
 #   - the runner's promote.py decides promotion as ADR 0006 says, with a fake clock: the newest
 #     dev-proven commit is promoted, a red one freezes it, a one-way door waits for the owner, 4 hours
-#     of red opens the revert; and it reads the state, records dev-proven (pending while a [dev]
-#     item is open), files each decision once and pushes the revert pull request, against a stand-in
-#     gh and a local git origin
+#     of red opens the revert; and it reads the state, records dev-proven from the standing suite,
+#     files each decision once and pushes the revert pull request, against a stand-in gh and a
+#     local git origin
 #     (runners/github-actions/bin/test-promote);
 #   - setup-kit's script passes its test (skills/setup-kit/scripts/test-setup-kit);
 #   - create-home's proof runs write every file it promises, alias-only, without touching what
@@ -131,8 +127,6 @@ jobs:
         run: runners/github-actions/bin/test-verify-upkeep
       - name: wait-checks test
         run: runners/github-actions/bin/test-wait-checks
-      - name: owner-checks test
-        run: runners/github-actions/bin/test-owner-checks
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
       - name: Called workflows' policy against main

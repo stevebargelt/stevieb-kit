@@ -68,6 +68,17 @@ def settled(runs):
     return bool(runs) and all(r["status"] == "completed" for r in runs)
 
 
+def still_held(pr):
+    problems = []
+    if pr["state"] != "open" or pr.get("merged"):
+        problems.append(f"it is {'merged' if pr.get('merged') else pr['state']}")
+    if "needs-owner" not in {l["name"] for l in pr["labels"]}:
+        problems.append("needs-owner is gone")
+    if pr.get("auto_merge"):
+        problems.append("auto-merge is on")
+    return problems
+
+
 def usage_totals(annotations):
     total = {"input": 0, "output": 0, "costUsd": 0.0, "runs": 0}
     for a in annotations:
@@ -136,17 +147,22 @@ def install(tmp):
         sh("gh", "pr", "merge", found.group(1), "-R", repo(), "--admin", "--squash", "--delete-branch")
 
 
-def journey_build(timeout):
-    issue = int(sh("gh", "issue", "create", "-R", repo(), "--title", f"harness {run_id()}: append ok",
-                   "--body", "Append one line `ok` to the end of file.txt.").rsplit("/", 1)[1])
+def build(journey, title, body, timeout):
+    issue = int(sh("gh", "issue", "create", "-R", repo(), "--title", f"harness {run_id()}: {title}",
+                   "--body", body).rsplit("/", 1)[1])
     sh("gh", "issue", "edit", str(issue), "-R", repo(), "--add-label", "ready-for-agent")
     def probe():
         labels = [l["name"] for l in api(f"repos/{repo()}/issues/{issue}")["labels"]]
-        assert "ready-for-human" not in labels, f"build: issue #{issue} went to ready-for-human"
+        assert "ready-for-human" not in labels, f"{journey}: issue #{issue} went to ready-for-human"
         return agent_pr_for(paged(f"repos/{repo()}/pulls?state=all&per_page=100"), issue)
 
     pr = wait_for(probe, timeout)
-    print(f"build: issue #{issue} -> PR #{pr['number']}")
+    print(f"{journey}: issue #{issue} -> PR #{pr['number']}")
+    return issue, pr
+
+
+def journey_build(timeout):
+    issue, pr = build("build", "append ok", "Append one line `ok` to the end of file.txt.", timeout)
     return issue, pr["number"]
 
 
@@ -155,6 +171,27 @@ def journey_review_merge(pr, timeout):
     reviews = api(f"repos/{repo()}/pulls/{pr}/reviews")
     assert merged and reviews, f"PR #{pr}: merged={merged} reviews={len(reviews or [])}"
     print(f"review -> merge: PR #{pr} merged after {len(reviews)} review(s)")
+
+
+def journey_needs_owner(timeout):
+    issue, pr = build("needs-owner", "append owner",
+                      "Append one line `owner` to the end of file.txt. The owner must read this change before it merges: "
+                      "add the `needs-owner` label to your pull request, with a one-line comment saying the owner must read it.",
+                      timeout)
+    n, branch = pr["number"], pr["head"]["ref"]
+
+    def reviewed():
+        runs = runs_of(api(f"repos/{repo()}/actions/runs?event=pull_request&branch={branch}&per_page=50")["workflow_runs"],
+                       "agent-review.yml", pr["created_at"])
+        return runs if settled(runs) else None
+
+    wait_for(reviewed, timeout)
+    problems = still_held(api(f"repos/{repo()}/pulls/{n}"))
+    sh("gh", "pr", "close", str(n), "-R", repo(), "--delete-branch", check=False)
+    sh("gh", "issue", "close", str(issue), "-R", repo(), check=False)
+    assert not problems, f"needs-owner: PR #{n} after its review: {'; '.join(problems)}"
+    print(f"needs-owner: PR #{n} reviewed, still open with needs-owner and auto-merge off")
+    return issue
 
 
 def journey_mention(tmp, timeout):
@@ -211,8 +248,9 @@ def main():
         install(tmp)
         issue, pr = journey_build(step)
         journey_review_merge(pr, step)
+        held = journey_needs_owner(step)
         journey_mention(tmp, step)
-    side_effects(since, {issue})
+    side_effects(since, {issue, held})
     total = tokens(since)
     if over_ceiling(total, os.environ.get("HARNESS_TOKEN_CEILING")):
         sys.exit(f"tokens over the ceiling {os.environ['HARNESS_TOKEN_CEILING']}")

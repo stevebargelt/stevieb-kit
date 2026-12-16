@@ -43,6 +43,18 @@ export interface RepoRule {
   /** How many of its pull requests a hold stopped over the last 14 days, and why (holds.ts); absent before it is read,
    * which is at most once an hour. */
   holds?: Holds;
+  /** Its pull requests labelled `owner-check`, open or merged, newest first: after the merge, a check only the owner can
+   * do remains. Absent before it is read. */
+  ownerChecks?: OwnerCheck[];
+}
+
+/** A pull request labelled `owner-check`, its one-line comment naming the check. */
+export interface OwnerCheck {
+  number: number;
+  title: string;
+  url: string;
+  merged: boolean;
+  created: string;
 }
 
 /** What a hold's reason is grouped as: a staged workflow to read, a held path, other owner steps, a one-way door, a

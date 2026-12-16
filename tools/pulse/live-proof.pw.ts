@@ -209,6 +209,17 @@ test('109.1: a promoting repository’s row says what prod runs', async ({ page 
   ok('109.1 acorn’s Repositories row shows prod runs 3f9c2e1, 2 commits behind; a repository without promotion shows no prod');
 });
 
+test('253.1: a repository’s row lists its pull requests labelled owner-check, newest first, each linked', async ({ page }) => {
+  await open(page);
+  const acorn = page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.owner-checks');
+  await expect(acorn).toHaveText('owner checks: #41 open, #37 merged');
+  await expect(acorn.locator('a').first()).toHaveAttribute('href', 'https://github.com/owner/acorn/pull/41');
+  await expect(page.locator('#repos li', { hasText: 'owner/birch-app' }).locator('.owner-checks')).toHaveCount(0);
+  await acorn.locator('a').first().hover();
+  await expect(page.locator('#tip')).toContainText('Pair the thermometer over Bluetooth');
+  ok('253.1 acorn’s row says owner checks: #41 open, #37 merged, linked, with the title on hover; birch-app has none');
+});
+
 test('182.1: each repository’s row has its holds line, and hovering it shows the reasons and their waits', async ({ page }) => {
   await open(page);
   const acorn = page.locator('#repos li', { hasText: 'owner/acorn' }).locator('.holds');

@@ -9,7 +9,7 @@ if [[ "$HEAD_SHA" != "${REVIEWED_HEAD:-}" ]]; then
   echo "::error title=Not merged::#$PR: $why"
   echo "Merge: #$PR held, $why" >> "$GITHUB_STEP_SUMMARY"
   gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null || true
-  gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $why ($RUN_URL). Add the \`agent-review\` label to review it again, or merge it." >/dev/null || true
+  gh pr comment "$PR" --repo "$REPO" --body "## 🙋 Needs a person, or a session agent with the owner's say-so, before merging"$'\n\n'"Why: $why ($RUN_URL). Remove \`needs-owner\` and add \`agent-review\` to review it again, or merge it." >/dev/null || true
   exit 1
 fi
 app=""
@@ -27,5 +27,5 @@ why="turning on auto-merge failed"; [[ -n "$app" ]] || why="the Claude App's tok
 echo "::error title=Not merged::Nothing holds #$PR, but $why"
 echo "Merge: nothing holds #$PR, but $why" >> "$GITHUB_STEP_SUMMARY"
 gh pr edit "$PR" --repo "$REPO" --add-label needs-owner >/dev/null || true
-gh pr comment "$PR" --repo "$REPO" --body "Nothing holds this pull request, but $why ($RUN_URL). Merge it yourself once the checks pass, or add the \`agent-review\` label to run the review again." >/dev/null || true
+gh pr comment "$PR" --repo "$REPO" --body "Nothing holds this pull request, but $why ($RUN_URL). Merge it yourself once the checks pass, or remove \`needs-owner\` and add \`agent-review\` to run the review again." >/dev/null || true
 exit 1

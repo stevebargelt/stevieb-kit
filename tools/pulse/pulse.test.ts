@@ -73,14 +73,14 @@ describe('Pulse', () => {
       if (p.endsWith('/actions/runs')) return json({ workflow_runs: [{ id: 1, name: 'Agent', display_title: 'x', status: 'in_progress', conclusion: null, created_at: now.toISOString(), html_url: '' }] });
       if (p.endsWith('/jobs')) return json({ jobs: [] });
       if (p.endsWith('/interaction-limits')) return json({ limit: 'collaborators_only', origin: 'repository', expires_at: '2026-06-01T00:00:00Z' });
-      if (p.endsWith('/pulls') || p.endsWith('/issues/comments')) return json([]);
+      if (p.endsWith('/pulls') || p.endsWith('/issues/comments') || url.includes('labels=owner-check')) return json([]);
       return new Response(null, { status: 502 });
     }, 't');
     const p = new Pulse({ github: { client, source: new GitHubSource(client) }, githubError: null, sessions });
     await p.tick(now);
     expect(p.state(now)).toMatchObject({ ready: true, pipelineReady: true, items: [], errors: ['pipeline: GitHub 502 for /repos/o/acorn/issues'] });
     expect(p.state(now).runs).toHaveLength(1);
-    const pipelineReads = () => urls.filter((u) => u.includes('/issues?')).length;
+    const pipelineReads = () => urls.filter((u) => u.includes('/issues?') && !u.includes('labels=owner-check')).length;
     await p.tick(new Date(now.getTime() + 30_000));
     expect(pipelineReads()).toBe(1);
     await p.tick(new Date(now.getTime() + 60_000));
@@ -221,6 +221,7 @@ describe('Pulse with the history store', () => {
       readLimits: async () => [],
       readProd: async () => {},
       readHolds: async () => {},
+      readOwnerChecks: async () => {},
       job: (id: string) => (id === 'live-done' ? job(7) : undefined),
       steps: () => [],
       checkRuns: () => [],

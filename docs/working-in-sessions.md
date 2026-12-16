@@ -50,7 +50,7 @@ finding stands. `/implement` itself has no stop: its last step commits. The rule
 step, so the agent stops after `/code-review`, says which change is the one-way door and why, and
 leaves the work uncommitted on the ticket's branch. The owner reads the change (and makes
 the backup, or writes the expand-then-contract plan, the change needs) and only then tells the
-session to go ahead. The agent runner keeps the same hold through `**Door:** one-way` on a pull
+session to go ahead. The agent runner keeps the same hold through the `one-way-door` label on a pull
 request.
 
 The rule lives in the baseline (`runners/github-actions/coding-standards.md`), so every repository
