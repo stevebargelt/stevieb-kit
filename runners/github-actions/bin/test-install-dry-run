@@ -680,17 +680,27 @@ fi
 if (( ! UPDATE )); then
   token_leaks() { # golden file -> one line per way the Vercel token could reach an agent
     awk '
-      /^===== / {wf = $2; job = ""; injobs = 0; stepenv = 0; next}
+      function step_done() {
+        if (stepuses != "" && !stepkit) {
+          if (stepuses ~ /uses: actions\/checkout/) prcode[stepat] = 1
+          if (stepwf == ".github/workflows/agent-vercel-bootstrap.yml") print "the bootstrap runs an action: " stepjob ": " stepuses
+        }
+        stepuses = ""; stepkit = 0
+      }
+      /^===== / {step_done(); wf = $2; job = ""; injobs = 0; stepenv = 0; next}
       /^jobs:$/ {injobs = 1; next}
-      injobs && /^  [A-Za-z0-9_-]+:$/ {job = $1; sub(/:$/, "", job); stepenv = 0; next}
-      /^      - / {stepenv = 0}
+      injobs && /^  [A-Za-z0-9_-]+:$/ {step_done(); job = $1; sub(/:$/, "", job); stepenv = 0; next}
+      /^      - / {step_done(); stepenv = 0}
+      /^      - uses: |^        uses: / {stepuses = $0; stepat = wf " " job; stepwf = wf; stepjob = job}
+      /^          repository: \$\{\{ job\.workflow_repository \}\}$/ {stepkit = 1}
       /^        env:$/ {stepenv = 1; next}
       /^        [A-Za-z_-]+:/ {stepenv = 0}
       /^    environment: vercel-preview$/ {envjob[wf " " job] = 1}
       /^    environment: / {anyenv[wf " " job] = 1}
       /uses: anthropics\/claude-code-action|claude-code|claude -p/ {claude[wf " " job] = 1}
-      /uses: actions\/checkout|vercel build/ {prcode[wf " " job] = 1}
-      wf == ".github/workflows/agent-vercel-bootstrap.yml" && /^ *(- )?uses: / {print "the bootstrap runs an action: " job ": " $0}
+      /vercel build/ {prcode[wf " " job] = 1}
+      /uses: actions\/checkout/ && !/^      - uses: |^        uses: / {prcode[wf " " job] = 1}
+      wf == ".github/workflows/agent-vercel-bootstrap.yml" && /^ *(- )?uses: / && !/^      - uses: |^        uses: / {print "the bootstrap runs an action: " job ": " $0}
       /secrets: inherit|toJSON\(secrets\)|secrets\[/ {print "every secret is handed on: " wf " job " job ": " $0}
       /secrets\.VERCEL_TOKEN/ {
         preview = wf == ".github/workflows/agent-vercel-preview.yml" && (job == "settings" || job == "deploy")
@@ -700,6 +710,7 @@ if (( ! UPDATE )); then
         if (boot) bootjob[wf " " job] = 1; else tokjob[wf " " job] = 1
       }
       END {
+        step_done()
         for (j in tokjob) if (!envjob[j]) print "the token is in a job without environment vercel-preview: " j
         for (j in bootjob) if (!anyenv[j]) print "the bootstrap reads the token outside its source environment: " j
         for (j in envjob) if (claude[j]) print "a job in environment vercel-preview runs Claude: " j
@@ -785,6 +796,70 @@ jobs:
       - run: vercel deploy
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "the pull request checked out after the Kit in the preview environment" '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    environment: vercel-preview
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ job.workflow_repository }}
+          path: kit
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: vercel deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "a checkout of the pull request's repository in the preview environment" '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    environment: vercel-preview
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+      - run: vercel deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  leak_case "an action beside the Kit's checkout in the bootstrap" '===== .github/workflows/agent-vercel-bootstrap.yml
+jobs:
+  fill:
+    environment: Vercel-production
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ job.workflow_repository }}
+      - uses: actions/setup-node@v5
+      - run: true
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}'
+  printf '%s\n' '===== .github/workflows/agent-vercel-preview.yml
+jobs:
+  deploy:
+    environment: vercel-preview
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ job.workflow_repository }}
+          path: kit
+      - run: vercel deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+===== .github/workflows/agent-vercel-bootstrap.yml
+jobs:
+  fill:
+    environment: ${{ inputs.vercel-source-env }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ job.workflow_repository }}
+          path: kit
+      - run: true
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}' > "$T/leak.txt"
+  if [[ -z "$(token_leaks "$T/leak.txt")" ]]; then echo "ok    token check: passes the Kit's own checkout in a token job, a called workflow's first step"
+  else echo "FAIL  token check: refuses the Kit's own checkout: $(token_leaks "$T/leak.txt")"; FAILED=1; fi
 
   # vercel.json at the root: every pull request gets a preview (no paths filter), built from
   # the root with the root's .nvmrc. No fixture takes this branch, so it is built here.

@@ -1,0 +1,114 @@
+name: Agent Vercel bootstrap
+
+on:
+  workflow_call:
+    inputs:
+      vercel-source-env:
+        type: string
+        required: true
+    secrets:
+      WORKFLOW_INSTALL_TOKEN:
+        required: false
+      VERCEL_TOKEN:
+        required: false
+      VERCEL_ORG_ID:
+        required: false
+      VERCEL_PROJECT_ID:
+        required: false
+      VERCEL_AUTOMATION_BYPASS_SECRET:
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: vercel-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  vercel-bootstrap-read:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      complete: ${{ steps.read.outputs.complete }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - name: Read the vercel-preview environment
+        id: read
+        env:
+          INSTALL_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-vercel-bootstrap.sh" read'
+
+  fill:
+    needs: vercel-bootstrap-read
+    if: needs.vercel-bootstrap-read.outputs.complete != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.vercel-source-env }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - name: Fill vercel-preview from the source environment
+        env:
+          INSTALL_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          REPO: ${{ github.repository }}
+          SOURCE: ${{ inputs.vercel-source-env }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID || vars.VERCEL_PROJECT_ID }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-vercel-bootstrap.sh" fill'
+
+      - name: Store the Vercel preview bypass secret
+        env:
+          INSTALL_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          REPO: ${{ github.repository }}
+          SOURCE: ${{ inputs.vercel-source-env }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID || vars.VERCEL_PROJECT_ID }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-vercel-bootstrap.sh" bypass'
+
+  preview:
+    needs: [vercel-bootstrap-read, fill]
+    if: ${{ !cancelled() && needs.vercel-bootstrap-read.result == 'success' && needs.fill.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: vercel-preview
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - name: Open the newest preview with the bypass secret
+        env:
+          REPO: ${{ github.repository }}
+          SOURCE: vercel-preview
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/vercel-bootstrap.sh" preview'

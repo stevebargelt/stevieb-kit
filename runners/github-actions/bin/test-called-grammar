@@ -38,7 +38,8 @@ def case(name, good):
 
 
 def rules_of(text):
-    return {rule for rule, _ in cc.check_text(text, SOURCES)}
+    text, name = text if isinstance(text, tuple) else (text, "called-agent-docs.yml")
+    return {rule for rule, _ in cc.check_text(text, SOURCES, name)}
 
 
 def good_text():
@@ -103,6 +104,41 @@ def source(**changes):
     return dump(data)
 
 
+def secret_in(job_name, secret, workflow, environment=None):
+    data = good_data()
+    data["on"]["workflow_call"]["secrets"][secret] = {"required": False}
+    job = data["jobs"].pop("docs")
+    if environment:
+        job["environment"] = environment
+    job["steps"].append(run_step(SCRIPT, {"T": "${{ secrets.%s }}" % secret}))
+    data["jobs"][job_name] = job
+    return dump(data), workflow
+
+
+def environment_input(value, declared=True):
+    data = good_data()
+    if declared:
+        data["on"]["workflow_call"]["inputs"]["vercel-source-env"] = {"type": "string", "required": True}
+    data["jobs"]["docs"]["environment"] = value
+    return dump(data)
+
+
+ALLOWED = [
+    ("the Vercel token in the preview's settings job",
+     secret_in("settings", "VERCEL_TOKEN", "called-agent-vercel-preview.yml", "vercel-preview")),
+    ("the Vercel token in the preview's deploy job", secret_in("deploy", "VERCEL_TOKEN", "called-agent-vercel-preview.yml")),
+    ("the Vercel token in the bootstrap's fill job", secret_in("fill", "VERCEL_TOKEN", "called-agent-vercel-bootstrap.yml")),
+    ("the Vercel token in the bootstrap's preview job", secret_in("preview", "VERCEL_TOKEN", "called-agent-vercel-bootstrap.yml")),
+    ("the Vercel IDs as secrets in the bootstrap's fill job", secret_in("fill", "VERCEL_ORG_ID", "called-agent-vercel-bootstrap.yml")),
+    ("DEV_PROOF_SECRET in promote's prove job", secret_in("prove", "DEV_PROOF_SECRET", "called-agent-promote.yml", "dev")),
+    ("PROMOTE_SECRET in promote's promote job", secret_in("promote", "PROMOTE_SECRET", "called-agent-promote.yml", "prod")),
+    ("the bootstrap's source environment from its declared input", environment_input("${{ inputs.vercel-source-env }}")),
+    ("setup-node with package-manager-cache", with_step({"uses": f"actions/setup-node@{SHA}", "with": {"node-version": 24, "package-manager-cache": False}})),
+    ("upload-artifact of the Vercel preview's settings", with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/settings/.vercel/"}})),
+    ("upload-artifact of the Vercel preview's build", with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "b", "path": "${{ runner.temp }}/vercel-build/"}})),
+    ("download-artifact of the Vercel preview's settings", with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/vercel-settings"}})),
+]
+
 ISSUE_SOURCE = f"""name: x
 on: workflow_call
 permissions: write-all
@@ -119,11 +155,42 @@ with open(os.path.join(GOOD, "called-agent-check.yml"), encoding="utf-8") as fh:
     case("every shape the grammar allows passes: the good fixture's two called workflows",
          rules_of(good_text()) == set() and rules_of(fh.read()) == set())
 
+let_through = [f"{n}: {sorted(rules_of(t))}" for n, t in ALLOWED if rules_of(t)]
+case(f"each of {len(ALLOWED)} shapes the Vercel and promotion workflows need passes", not let_through)
+for l in let_through:
+    print("        " + l)
+
 got = rules_of(ISSUE_SOURCE)
 case(f"the issue's source is refused, naming each rule it breaks ({', '.join(sorted(got))})",
      {"top-keys", "workflow-permissions", "run-line", "secrets"} <= got)
 
 REFUSED = [
+    ("secret-jobs", "the Vercel token in the preview's build job, which runs the pull request's code",
+     secret_in("vercel-preview-build", "VERCEL_TOKEN", "called-agent-vercel-preview.yml")),
+    ("secret-jobs", "the Vercel token in the preview's clean job", secret_in("clean", "VERCEL_TOKEN", "called-agent-vercel-preview.yml")),
+    ("secret-jobs", "the Vercel token in the bootstrap's read job",
+     secret_in("vercel-bootstrap-read", "VERCEL_TOKEN", "called-agent-vercel-bootstrap.yml")),
+    ("secret-jobs", "the Vercel token in an agent's workflow", secret_in("settings", "VERCEL_TOKEN", "called-agent.yml", "vercel-preview")),
+    ("secret-jobs", "a Vercel ID as a secret in the bootstrap's preview job",
+     secret_in("preview", "VERCEL_PROJECT_ID", "called-agent-vercel-bootstrap.yml")),
+    ("secret-jobs", "PROMOTE_SECRET in promote's decide job", secret_in("decide", "PROMOTE_SECRET", "called-agent-promote.yml")),
+    ("secret-jobs", "PROMOTE_SECRET in prove", secret_in("prove", "PROMOTE_SECRET", "called-agent-promote.yml", "dev")),
+    ("secret-jobs", "DEV_PROOF_SECRET in promote's promote job", secret_in("promote", "DEV_PROOF_SECRET", "called-agent-promote.yml", "prod")),
+    ("secret-jobs", "PROMOTE_SECRET in a job named promote of another workflow", secret_in("promote", "PROMOTE_SECRET", "called-agent-docs.yml")),
+    ("environment", "an environment from another input", environment_input("${{ inputs.other }}")),
+    ("environment", "the source environment input not declared", environment_input("${{ inputs.vercel-source-env }}", declared=False)),
+    ("environment", "an environment from a job's output", environment_input("${{ needs.read.outputs.source }}")),
+    ("environment", "an environment from a variable", environment_input("${{ vars.VERCEL_SOURCE_ENV }}")),
+    ("with-listed", "package-manager-cache on setup-go, not setup-node",
+     with_step({"uses": f"actions/setup-go@{SHA}", "with": {"go-version-file": "go.mod", "package-manager-cache": False}})),
+    ("with-path", "upload-artifact of all the preview settings' folder, not its .vercel",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/settings/"}})),
+    ("with-path", "upload-artifact of a file under the build folder, not the folder",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "b", "path": "${{ runner.temp }}/vercel-build/x"}})),
+    ("with-path", "download-artifact into a folder under the preview settings' folder",
+     with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/vercel-settings/x"}})),
+    ("with-path", "upload-artifact of the preview settings' download folder",
+     with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/vercel-settings"}})),
     ("run-line", "an assignment prefix before a command",
      with_step(run_step(f"A=b/c {SCRIPT}"))),
     ("run-line", "a script call ending in \\, a comment line, then a second command",

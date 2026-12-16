@@ -25,7 +25,10 @@ def run_id():
 
 
 def sh(*args, cwd=None, env=None, check=True):
-    return subprocess.run(args, cwd=cwd, env=env, check=check, capture_output=True, text=True).stdout
+    p = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
+    if check and p.returncode:
+        raise RuntimeError(f"{' '.join(args)} exited {p.returncode}: {p.stderr.strip()}")
+    return p.stdout
 
 
 def api(path, *flags):

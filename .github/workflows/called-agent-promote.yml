@@ -1,0 +1,196 @@
+name: Agent promote
+
+on:
+  workflow_call:
+    secrets:
+      WORKFLOW_INSTALL_TOKEN:
+        required: false
+      DEV_PROOF_SECRET:
+        required: false
+      PROMOTE_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  prove:
+    if: github.event_name == 'workflow_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+    concurrency:
+      group: agent-promote-prove
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: The commit dev runs
+        id: dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-promote.sh" dev'
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ steps.dev.outputs.sha || github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - id: toolchain
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/toolchain.sh"'
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: steps.toolchain.outputs.go_version_file != ''
+        with:
+          go-version-file: ${{ steps.toolchain.outputs.go_version_file }}
+          cache: false
+
+      - name: Standing suite against dev
+        id: suite
+        if: steps.dev.outputs.sha != ''
+        continue-on-error: true
+        env:
+          DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
+          DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" suite'
+
+      - name: Record dev-proven
+        if: steps.dev.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.dev.outputs.sha }}
+          SUITE: ${{ steps.suite.outcome }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" record'
+
+  approve:
+    if: >-
+      github.event_name == 'issue_comment' && contains(github.event.issue.labels.*.name, 'promotion-hold') &&
+      github.event.comment.user.login == github.repository_owner && startsWith(github.event.comment.body, 'approve')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - name: Record the owner's approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ github.event.issue.body }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" approve'
+
+  decide:
+    needs: [prove, approve]
+    if: >-
+      always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      (github.event_name != 'issue_comment' || needs.approve.result == 'success') &&
+      (github.event_name != 'workflow_run' || needs.prove.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+    outputs:
+      action: ${{ steps.next.outputs.action }}
+      sha: ${{ steps.next.outputs.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" next'
+
+      - name: Close frozen issues dev's green proof lifted
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-promote.sh" thaw'
+
+      - name: Tell the owner and the agent
+        if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait' || steps.next.outputs.action == 'revert'
+        env:
+          INSTALL_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          DECISION: ${{ steps.next.outputs.decision }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-promote.sh" tell'
+
+  promote:
+    needs: decide
+    if: needs.decide.outputs.action == 'promote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod
+    concurrency:
+      group: agent-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      statuses: write
+      deployments: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - name: Promote the commit dev proved
+        env:
+          SHA: ${{ needs.decide.outputs.sha }}
+          PROMOTE_COMMAND: ${{ vars.PROMOTE_COMMAND }}
+          PROMOTE_SECRET: ${{ secrets.PROMOTE_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" prod'
+
+      - name: Record prod-promoted
+        env:
+          SHA: ${{ needs.decide.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" promoted'
