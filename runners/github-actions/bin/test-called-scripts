@@ -15,7 +15,13 @@ no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fa
 fresh() { : > "$T/out"; : > "$T/summary"; }
 run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T"; "$@" ) 2>&1; }
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh)
+KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
+CALLED=("$KIT_DIR"/.github/workflows/called-*.yml)
+
+TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh agent-prompt.sh)
+for s in agent-release.sh agent-restart.sh agent-result.sh called-gate.sh; do
+  grep -qE "(^| )run $s( |$)" "$RUNNER_DIR/bin/test-agent-scripts" && TESTED+=("$s")
+done
 
 CASE="kit-at.sh prints the Kit's commit and the baseline coding standards it read"
 mkdir -p "$T/kit/runners/github-actions"
@@ -61,12 +67,39 @@ CASE="run-start.sh writes the time the run started"
 fresh; run "$TEMPLATES/run-start.sh" > /dev/null
 grep -qE '^at=[0-9]{2}:[0-9]{2} UTC$' "$T/out" && ok || no "$(cat "$T/out")"
 
+prompt_of() { fresh; ( cd "$1" && ISSUE="${ISSUE:-42}" DEFAULT_BRANCH=main GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL=https://github.com \
+  GITHUB_RUN_ID=9 GITHUB_RUN_ATTEMPT=2 RUNNER_OS=Linux run "$TEMPLATES/agent-prompt.sh" > /dev/null ); }
+mkdir -p "$T/verify/.claude/skills/verify-web" "$T/noverify"
+printf -- '---\nname: verify-web\n---\n' > "$T/verify/.claude/skills/verify-web/SKILL.md"
+: > "$T/noverify/README.md"
+
+CASE="agent-prompt.sh writes the build's prompt for an app with a verify skill, every value filled in"
+prompt_of "$T/verify"; p="$(cat "$T/out")"
+[[ "$(head -1 <<<"$p")" == "text<<PROMPT_"* && "$(tail -1 <<<"$p")" == "$(head -1 <<<"$p" | sed 's/^text<<//')" \
+   && "$p" == *"You are working on issue #42 in o/r, with no one watching."* \
+   && "$p" == *'`verify-web` (.claude/skills/verify-web/SKILL.md)'* \
+   && "$p" == *"\`$T/agent-evidence/\`"* && "$p" == *"\`agent-evidence-42-9-2\`"* \
+   && "$p" == *"(https://github.com/o/r/actions/runs/9)"* && "$p" == *"this run is on Linux"* \
+   && "$p" == *"gh pr create --draft --base main --fill-first"* && "$p" == *"Closes #42"* \
+   && "$p" == *"gh issue edit 42 --remove-label ready-for-agent --add-label ready-for-human"* \
+   && "$p" != *'${{'* && "$p" != *"@@"* && "$p" != *"no verify skill"* ]] && ok || no "$p"
+
+CASE="agent-prompt.sh says, for an app without a verify skill, that it has none"
+prompt_of "$T/noverify"; p="$(cat "$T/out")"
+[[ "$p" == *'Evidence says so in one line, `verify: no verify skill in this repository`'* && "$p" != *"Load it with the Skill tool"* \
+   && "$p" != *"agent-evidence"* && "$p" != *"@@"* ]] && ok || no "$p"
+
+CASE="agent-prompt.sh fails, writing nothing, when the issue is not a number"
+ISSUE='42; rm' prompt_of "$T/noverify"; rc=$?
+[[ $rc != 0 && ! -s "$T/out" ]] && ok || no "rc $rc: $(cat "$T/out")"
+
 CASE="every run: step of every called workflow calls a script this test runs"
-missed="$(python3 -I - "$RUNNER_DIR/called" "${TESTED[@]}" <<'PY'
-import glob, os, re, sys
+missed="$(python3 -I - "${#CALLED[@]}" "${CALLED[@]}" "${TESTED[@]}" <<'PY'
+import os, re, sys
 import yaml
-folder, tested = sys.argv[1], set(sys.argv[2:])
-for f in sorted(glob.glob(os.path.join(folder, "*.yml"))):
+n = int(sys.argv[1])
+files, tested = sys.argv[2:2 + n], set(sys.argv[2 + n:])
+for f in sorted(files):
     for job in (yaml.safe_load(open(f)).get("jobs") or {}).values():
         for s in job.get("steps") or []:
             m = re.search(r"/agent-runner/([a-z0-9-]+\.sh)", str(s.get("run", "")))
@@ -74,7 +107,7 @@ for f in sorted(glob.glob(os.path.join(folder, "*.yml"))):
                 print(f"{os.path.basename(f)}: {m.group(1)}")
 PY
 )"
-[[ -z "$missed" && -n "$(ls "$RUNNER_DIR"/called/*.yml 2>/dev/null)" ]] && ok || no "untested: $missed"
+[[ -z "$missed" && -f "${CALLED[0]}" ]] && ok || no "untested: $missed"
 
 runs_with() {
   python3 -I - "$1" "$2" <<'PY'
@@ -93,16 +126,89 @@ PY
 }
 
 CASE="the called docs pass runs only where AGENT_DOCS is true, and AGENT_PAUSED stops it"
-docs="$RUNNER_DIR/called/agent-docs.yml"
+docs="$KIT_DIR/.github/workflows/called-agent-docs.yml"
 got="$(runs_with "$docs" '{"AGENT_DOCS": "true"}') $(runs_with "$docs" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}') $(runs_with "$docs" '{}') $(runs_with "$docs" '{"AGENT_DOCS": "false"}')"
 [[ "$got" == "docs=run docs=skip docs=skip docs=skip" ]] && ok || no "$got"
 
-CASE="AGENT_PAUSED stops every job of every called workflow"
-running=""
-for f in "$RUNNER_DIR"/called/*.yml; do
-  r="$(runs_with "$f" '{"AGENT_DOCS": "true", "AGENT_PAUSED": "true"}' 2>&1)"
-  [[ "$r" == *"=run"* || "$r" != *"=skip"* ]] && running+=" $(basename "$f"): $r;"
-done
-[[ -z "$running" ]] && ok || no "runs while paused:$running"
+CASE="the called build fails when the action skips: claude-ran.sh runs right after it, always, and the result check reads its cause"
+got="$(python3 -I - "$KIT_DIR/.github/workflows/called-agent.yml" <<'PY'
+import sys
+import yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["implement"]["steps"]
+i = [s.get("id") for s in steps].index("claude")
+after = [s for s in steps[i + 1:] if "upload-artifact" not in str(s.get("uses", ""))]
+ran, result = after[0], after[1]
+problems = []
+if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') or ran.get("if") != "always()" or ran.get("continue-on-error"):
+    problems.append(f"the step after Claude is not claude-ran.sh, always, failing the job: {ran}")
+if ran.get("env", {}).get("EXECUTION_FILE") != "${{ steps.claude.outputs.execution_file }}":
+    problems.append("claude-ran.sh does not read the action's execution file")
+env = result.get("env", {})
+if not result.get("run", "").endswith('/agent-result.sh"') or result.get("if") != "always()" or result.get("continue-on-error") \
+        or env.get("CAUSE") != "${{ steps.ran.outputs.cause }}" or env.get("WHY") != "${{ steps.ran.outputs.why }}":
+    problems.append(f"the result check does not read the cause: {result}")
+print("\n".join(problems) or "ok")
+PY
+)"
+fresh; EXECUTION_FILE="" REPO=owner/app DEFAULT_BRANCH=main run "$TEMPLATES/claude-ran.sh" > /dev/null; skipped=$?
+[[ "$got" == ok && $skipped == 1 ]] && ok || no "$got (claude-ran.sh on a skip: $skipped)"
+
+running_while_paused() {
+  python3 -I - "$@" <<'PY'
+import os, re, sys
+import yaml
+
+
+def top_level(cond, op):
+    parts, depth, quoted, start, i = [], 0, False, 0, 0
+    while i < len(cond):
+        c = cond[i]
+        if c == "'":
+            quoted = not quoted
+        elif not quoted and c == "(":
+            depth += 1
+        elif not quoted and c == ")":
+            depth -= 1
+        elif not quoted and depth == 0 and cond.startswith(op, i):
+            parts.append(cond[start:i])
+            start = i + len(op)
+            i += len(op)
+            continue
+        i += 1
+    return parts + [cond[start:]]
+
+
+def paused_stops(cond):
+    if len(top_level(cond, "||")) > 1:
+        return False
+    return any(re.fullmatch(r"\s*vars\.AGENT_PAUSED\s*!=\s*'true'\s*", p) for p in top_level(cond, "&&"))
+
+
+for path in sys.argv[1:]:
+    jobs = yaml.safe_load(open(path)).get("jobs") or {}
+    stopped = set()
+    for _ in jobs:
+        for name, job in jobs.items():
+            cond = str(job.get("if", ""))
+            needs = job.get("needs") or []
+            needs = [needs] if isinstance(needs, str) else needs
+            by_needs = bool(needs) and all(n in stopped for n in needs) and not re.search(r"always\(|failure\(|cancelled\(", cond)
+            if paused_stops(cond) or by_needs:
+                stopped.add(name)
+    for name in jobs:
+        if name not in stopped:
+            print(f"{os.path.basename(path)}: {name}")
+PY
+}
+
+CASE="AGENT_PAUSED stops every job of every called workflow, by its own if: or by the job it needs"
+running="$(running_while_paused "${CALLED[@]}" 2>&1)"
+[[ -z "$running" ]] && ok || no "runs while paused: $running"
+
+CASE="a job whose if: lets it run while paused is found"
+printf 'jobs:\n  a:\n    if: github.event_name == %s\n  b:\n    needs: a\n    if: always()\n' "'push'" > "$T/unpaused.yml"
+printf 'jobs:\n  c:\n    if: vars.AGENT_PAUSED != %s || true\n  d:\n    if: vars.AGENT_PAUSED != %s && (x) || (y)\n' "'true'" "'true'" > "$T/orpaused.yml"
+got="$(running_while_paused "$T/unpaused.yml" "$T/orpaused.yml" 2>&1)"
+[[ "$got" == $'unpaused.yml: a\nunpaused.yml: b\norpaused.yml: c\norpaused.yml: d' ]] && ok || no "$got"
 
 exit $(( fails > 0 ))

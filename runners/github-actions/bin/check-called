@@ -4,8 +4,8 @@
   check-called [--called DIR] [--callers DIR] [--workflows DIR] [--called-only]
 
 prints one line per rule broken, each naming its rule in brackets, and exits 1, or prints what it
-read and exits 0. A called workflow (DIR/*.yml under --called, default
-runners/github-actions/called) matches a grammar, and anything outside it is refused: RULES below
+read and exits 0. A called workflow (DIR/called-*.yml under --called, default
+.github/workflows, where a pull request edits it and GitHub runs it) matches a grammar, and anything outside it is refused: RULES below
 are the grammar, one named rule each, and bin/test-called-grammar removes each in turn.
 
   - top level: name, on (workflow_call alone, with its inputs and secrets), permissions
@@ -22,20 +22,21 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     claude-code-action's claude_args only CLAUDE_ARGS_FLAGS, its plugin_marketplaces only
     PLUGIN_MARKETPLACES and its plugins only <name>@ one of theirs, its settings only
     CLAUDE_SETTINGS_KEYS with effortLevel one of EFFORT_LEVELS; upload-artifact's path may also be
-    ${{ runner.temp }}/transcript.json.age, the encrypted transcript), or a run: step of one line,
+    ${{ runner.temp }}/transcript.json.age, the encrypted transcript, or ${{ runner.temp }}/agent-evidence/,
+    the verify skill's evidence), or a run: step of one line,
     "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
   - a step's env: names matching ENV_NAME and not ENV_NEVER, each value a literal or one
     ${{ }} expression; GH_TOKEN only as ${{ github.token }}; secrets only as secrets.NAME, NAME in on.workflow_call.secrets or
     KIT_SECRETS;
-  - its source is a file named <name>.yml, not a symlink.
+  - it is a file named called-<name>.yml, not a symlink.
 
 A caller (--callers, default runners/github-actions/callers) holds only calls, every uses: at a
 full commit SHA but its job running the Kit's called workflow at main (holds.KIT_CALLED), and
 every caller in the Kit (--workflows, default .github/workflows) is byte for byte the one the
-installer writes. --called-only runs only the rules on the called workflows (the publish job's
-check). Run from the Kit's root.
+installer writes. --called-only runs only the rules on the called workflows. Run from the Kit's
+root.
 """
 import argparse
 import json
@@ -49,7 +50,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "templates", "agent-runner"))
 import holds  # noqa: E402
 
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
-SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\.yml")
+SOURCE_NAME = re.compile(r"called-[a-z0-9][a-z0-9-]*\.yml")
 
 SCRIPTS_FOLDER = "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner"
 SCRIPTS_DIR = os.path.join(HERE, "..", "templates", "agent-runner")
@@ -62,7 +63,7 @@ WORKFLOW_CALL_KEYS = ("inputs", "secrets")
 STEPS_JOB_KEYS = ("name", "runs-on", "needs", "if", "permissions", "timeout-minutes", "concurrency",
                   "environment", "outputs", "steps")
 CALL_JOB_KEYS = ("name", "uses", "with", "secrets", "needs", "if", "permissions", "concurrency")
-KIT_CALL = re.compile(r"\./\.github/workflows/called-(?P<name>[a-z0-9][a-z0-9-]*\.yml)")
+KIT_CALL = re.compile(r"\./\.github/workflows/(?P<name>called-[a-z0-9][a-z0-9-]*\.yml)")
 STEP_KEYS = ("name", "id", "if", "env", "timeout-minutes", "continue-on-error")
 USES_STEP_KEYS = STEP_KEYS + ("uses", "with")
 RUN_STEP_KEYS = STEP_KEYS + ("run",)
@@ -99,7 +100,7 @@ KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{
                      "path": "kit", "persist-credentials": False}
 KIT_MOVE = 'mv kit "$RUNNER_TEMP/kit"'
 GH_TOKEN_VALUE = "${{ github.token }}"
-RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/transcript\.json\.age")
+RUNNER_TEMP_FILE = re.compile(r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/)")
 CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
                      "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose",
                      "--append-system-prompt")
@@ -125,6 +126,10 @@ def workflows(folder):
     if not os.path.isdir(folder):
         return []
     return sorted(os.path.join(folder, f) for f in os.listdir(folder) if f.endswith((".yml", ".yaml")))
+
+
+def called_workflows(folder):
+    return [p for p in workflows(folder) if os.path.basename(p).startswith("called-")]
 
 
 def read(path):
@@ -540,15 +545,15 @@ def check_text(text, sources):
 def check_called(path, sources=()):
     name = os.path.relpath(path)
     if os.path.islink(path):
-        return [f"{name}: [source-file] a called workflow's source is a symlink; the publish job would publish its target"]
+        return [f"{name}: [source-file] a called workflow is a symlink; a caller would run its target"]
     out = []
     if not SOURCE_NAME.fullmatch(os.path.basename(path)):
-        out.append(f"{name}: [source-name] a called workflow's source is named <name>.yml, <name> of a-z, 0-9 and -; the publish job publishes only those, and a caller may call only those")
+        out.append(f"{name}: [source-name] a called workflow is named called-<name>.yml, <name> of a-z, 0-9 and -; a caller may call only those")
     return out + [f"{name}: [{rule}] {line}" for rule, line in check_text(read(path), set(sources))]
 
 
 def check_all_called(folder):
-    paths = workflows(folder)
+    paths = called_workflows(folder)
     sources = {os.path.basename(p) for p in paths}
     return paths, [l for p in paths for l in check_called(p, sources)]
 
@@ -595,7 +600,7 @@ def check_kit_callers(workflows_dir, callers_dir):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--called", default="runners/github-actions/called")
+    p.add_argument("--called", default=".github/workflows")
     p.add_argument("--callers", default="runners/github-actions/callers")
     p.add_argument("--workflows", default=".github/workflows")
     p.add_argument("--called-only", action="store_true", help="only the rules on the called workflows")
