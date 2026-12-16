@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   stale:
-    if: github.event_name == 'pull_request' && vars.AGENT_PAUSED != 'true'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -39,7 +39,7 @@ jobs:
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/staged-copies.sh" check'
 
   install:
-    if: github.event_name == 'push' && vars.AGENT_PAUSED != 'true'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

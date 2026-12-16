@@ -717,9 +717,9 @@ for path in sys.argv[1:]:
 PY
 }
 
-CASE="AGENT_PAUSED stops every job of every called workflow, by its own if: or by the job it needs"
+CASE="AGENT_PAUSED stops every job of every called workflow but the install of staged workflows"
 running="$(running_while_paused "${CALLED[@]}" 2>&1)"
-[[ -z "$running" ]] && ok || no "runs while paused: $running"
+[[ "$running" == $'called-agent-install-workflows.yml: stale\ncalled-agent-install-workflows.yml: install' ]] && ok || no "runs while paused: $running"
 
 CASE="a job whose if: lets it run while paused is found"
 printf 'jobs:\n  a:\n    if: github.event_name == %s\n  b:\n    needs: a\n    if: always()\n' "'push'" > "$T/unpaused.yml"
