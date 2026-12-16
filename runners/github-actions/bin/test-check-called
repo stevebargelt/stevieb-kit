@@ -21,7 +21,7 @@ ok() { echo "ok    $CASE"; }
 no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
 
 # check <dir>: check-called on a copy of the good fixture laid out under <dir>.
-check() { ( cd "$1" && "$CHECK" --called called --callers callers --workflows workflows 2>&1 ); }
+check() { ( cd "$1" && "$CHECK" --called workflows --callers callers --workflows workflows 2>&1 ); }
 # broken <name>: a fresh copy of the good fixture to break, at $T/<name>.
 broken() { rm -rf "${T:?}/$1"; cp -R "$GOOD" "$T/$1"; }
 # fails_with <dir> <text>: check-called exits 1 and prints a line holding <text>.
@@ -43,10 +43,10 @@ open(p, "w").write(s.replace(a, b, 1))
 PY2
 }
 
-CASE="a called workflow's source not named <name>.yml fails: the publish job would not publish it"
+CASE="a called workflow not named called-<name>.yml fails: a caller could not call it"
 broken yaml
-mv "$T/yaml/called/agent-docs.yml" "$T/yaml/called/agent-docs.yaml"
-fails_with "$T/yaml" "called/agent-docs.yaml: [source-name] a called workflow's source is named <name>.yml"
+mv "$T/yaml/workflows/called-agent-docs.yml" "$T/yaml/workflows/called-agent-docs.yaml"
+fails_with "$T/yaml" "workflows/called-agent-docs.yaml: [source-name] a called workflow is named called-<name>.yml"
 
 CASE="a caller's uses: that only looks like the Kit's called workflow at main fails"
 missed=""
@@ -74,33 +74,33 @@ broken missing
 cp "$T/missing/workflows/agent-docs.yml" "$T/missing/workflows/agent-review.yml"
 fails_with "$T/missing" "workflows/agent-review.yml: calls the Kit's called workflow, but the installer writes no caller of that name"
 
-CASE="a called workflow's source that is a symlink fails: its target would be published"
+CASE="a called workflow that is a symlink fails: a caller would run its target"
 broken link
-mv "$T/link/called/agent-docs.yml" "$T/link/elsewhere.yml"; ln -s ../elsewhere.yml "$T/link/called/agent-docs.yml"
-fails_with "$T/link" "called/agent-docs.yml: [source-file] a called workflow's source is a symlink"
+mv "$T/link/workflows/called-agent-docs.yml" "$T/link/elsewhere.yml"; ln -s ../elsewhere.yml "$T/link/workflows/called-agent-docs.yml"
+fails_with "$T/link" "workflows/called-agent-docs.yml: [source-file] a called workflow is a symlink"
 
 CASE="--called-only reads only the called workflows, and fails on one"
-out=$( cd "$T/link" && "$CHECK" --called-only --called called 2>&1 ); rc=$?
+out=$( cd "$T/link" && "$CHECK" --called-only --called workflows 2>&1 ); rc=$?
 (( rc == 1 )) && [[ "$out" == *"is a symlink"* ]] && ok || no "exit $rc: $out"
 
-CASE="a called workflow's source a caller could not call fails: agent_docs.yml"
+CASE="a called workflow a caller could not call fails: called-agent_docs.yml"
 broken under
-mv "$T/under/called/agent-docs.yml" "$T/under/called/agent_docs.yml"
-fails_with "$T/under" "called/agent_docs.yml: [source-name] a called workflow's source is named <name>.yml, <name> of a-z, 0-9 and -"
+mv "$T/under/workflows/called-agent-docs.yml" "$T/under/workflows/called-agent_docs.yml"
+fails_with "$T/under" "workflows/called-agent_docs.yml: [source-name] a called workflow is named called-<name>.yml, <name> of a-z, 0-9 and -"
 
 CASE="a called workflows' folder that is a symlink fails"
 broken dirlink
-mv "$T/dirlink/called" "$T/dirlink/elsewhere"; ln -s elsewhere "$T/dirlink/called"
-fails_with "$T/dirlink" "called: the called workflows' folder is a symlink"
+mv "$T/dirlink/workflows" "$T/dirlink/elsewhere"; ln -s elsewhere "$T/dirlink/workflows"
+fails_with "$T/dirlink" "workflows: the called workflows' folder is a symlink"
 
 CASE="a caller's uses: on a tag fails: only the Kit's called workflow at main is exempt"
 broken callertag; replace "$T/callertag/callers/agent-docs.yml" "    secrets: inherit" $'    secrets: inherit\n  other:\n    uses: someone/else/.github/workflows/x.yml@v1'
 fails_with "$T/callertag" "callers/agent-docs.yml: uses someone/else/.github/workflows/x.yml@v1, not pinned"
 
 CASE="a called workflow outside the grammar fails, naming the rule, and --called-only fails on it too"
-broken grammar; replace "$T/grammar/called/agent-docs.yml" "permissions:"$'\n'"  contents: write"$'\n'"  pull-requests: read" "permissions: write-all"
-out=$( cd "$T/grammar" && "$CHECK" --called-only --called called 2>&1 ); rc=$?
-(( rc == 1 )) && [[ "$out" == *"called/agent-docs.yml: [workflow-permissions] the workflow's permissions are write-all"* ]] && ok || no "exit $rc: $out"
+broken grammar; replace "$T/grammar/workflows/called-agent-docs.yml" "permissions:"$'\n'"  contents: write"$'\n'"  pull-requests: read" "permissions: write-all"
+out=$( cd "$T/grammar" && "$CHECK" --called-only --called workflows 2>&1 ); rc=$?
+(( rc == 1 )) && [[ "$out" == *"workflows/called-agent-docs.yml: [workflow-permissions] the workflow's permissions are write-all"* ]] && ok || no "exit $rc: $out"
 
 # The grammar itself: every shape it allows, a case per rule, each rule removed in turn, and
 # 500 generated sources outside it.

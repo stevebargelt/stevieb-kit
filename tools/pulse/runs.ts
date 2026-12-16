@@ -155,11 +155,15 @@ export function jobLabel(workflowName: string): string {
   return JOB_LABELS[workflowName] ?? (workflowName.replace(/^Agent\s*/, '').toLowerCase() || 'agent');
 }
 
+function calledJobName(name: string): string {
+  return name.replace(/^[^/]* \/ /, '').replace(/ \(.*\)$/, '');
+}
+
 function isAgentJob(job: GhJob): boolean {
   if (job.conclusion === 'skipped') return false;
   const steps = job.steps ?? [];
   if (steps.some((s) => s.name.includes(CLAUDE_STEP))) return true;
-  return job.status !== 'in_progress' && job.status !== 'completed' && steps.length === 0 && AGENT_JOB_NAMES.includes(job.name.replace(/ \(.*\)$/, ''));
+  return job.status !== 'in_progress' && job.status !== 'completed' && steps.length === 0 && AGENT_JOB_NAMES.includes(calledJobName(job.name));
 }
 
 /** One run and its jobs → its agent runs. A run that is not completed and has no job started or completed

@@ -134,10 +134,49 @@ def seed(tmp):
     sh("gh", "variable", "set", "AGENT_AUTOMERGE", "-R", repo(), "--body", "true")
 
 
+def caller(sha):
+    if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        raise ValueError(f"KIT_SHA is not a full commit SHA: {sha!r}")
+    return f"""name: Agent
+
+on:
+  issues:
+    types: [labeled, closed]
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number
+        required: false
+      release:
+        description: Start the agent on the issues this closed issue blocks
+        required: false
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  checks: read
+  statuses: read
+
+jobs:
+  agent:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@{sha}
+    with:
+      issue: ${{{{ inputs.issue }}}}
+      release: ${{{{ inputs.release }}}}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
+"""
+
+
 def install(tmp):
     root = tmp / "clones"
     root.mkdir()
-    clone(root / repo().split("/")[1])
+    work = clone(root / repo().split("/")[1])
     env = {**os.environ, "AGENT_CLONE_ROOT": str(root)}
     out = subprocess.run([str(KIT / "runners/github-actions/bin/install-agent-action"), repo().split("/")[1]],
                          env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -145,6 +184,10 @@ def install(tmp):
     found = re.search(rf"https://github.com/{re.escape(repo())}/pull/(\d+)", out.stdout)
     if found:
         sh("gh", "pr", "merge", found.group(1), "-R", repo(), "--admin", "--squash", "--delete-branch")
+    sh("git", "-C", str(work), "fetch", "-q", "origin")
+    sh("git", "-C", str(work), "reset", "-q", "--hard", "@{u}")
+    (work / ".github" / "workflows" / "agent.yml").write_text(caller(os.environ.get("KIT_SHA", "")))
+    push(work, "harness: agent.yml calls the Kit's called-agent.yml")
 
 
 def build(journey, title, body, timeout):

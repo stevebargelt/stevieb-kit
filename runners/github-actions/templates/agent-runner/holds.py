@@ -16,18 +16,18 @@ must wait for a person, or a session agent with the owner's say-so, or nothing w
       - checks loosened: a test file deleted, a test removed or skipped, a coverage, mutation or
         other threshold lowered or removed, an assertion removed from a verify skill's journeys, or
         the review's own rules changed (.github/agent-runner/: this file and the scripts the
-        review runs; the review workflow; the coding standards; in the Kit, the publishing of
-        its called workflows and the checks on their text, with this file's template and their
-        fixtures, the called workflows' and callers' sources, and the tests that run those
-        checks: the installer's dry-run test and the staged-workflow move test);
-      - in the Kit, a called workflow's source (runners/github-actions/called/<name>.yml, read
-        from the checkout at --root, default .) that fails the staged-workflow policy against
-        its published copy read from git at --base (.github/workflows/called-<name>.yml on the
-        default branch), or adds any trigger or job; a source with no published copy yet, one
-        that is a symlink, or a --base git cannot read, holds.
+        review runs; the review workflow; the coding standards; in the Kit, the checks on the
+        text of its called workflows, with this file's template and their fixtures, the called
+        workflows and the callers' sources, and the tests that run those checks: the
+        installer's dry-run test and the staged-workflow move test);
+      - in the Kit, a called workflow (.github/workflows/called-<name>.yml, read from the
+        checkout at --root, default .) that fails the staged-workflow policy against the same
+        file read from git at --base (the default branch), or adds any trigger or job; a called
+        workflow new to the default branch, one that is a symlink, or a --base git cannot read,
+        holds.
 
   holds.py called --base <ref> [--root <dir>]
-      the last rule alone, on what the checkout changes under runners/github-actions/called/
+      the last rule alone, on what the checkout changes in .github/workflows/called-*.yml
       against <ref>: Kit CI's check, which prints the reasons (or "no hold") and exits 0, or 1
       when git cannot read <ref>.
 
@@ -38,7 +38,7 @@ must wait for a person, or a session agent with the owner's say-so, or nothing w
       that job already had on main), no new
       pull_request_target, workflow_run, issue_comment or repository_dispatch trigger, every
       uses: pinned to a tag or SHA (but a caller's job running the Kit's called workflow at
-      main, matched whole), no agent workflow (agent*.yml) and no published called workflow
+      main, matched whole), no agent workflow (agent*.yml) and no called workflow
       (called-*.yml). One line per rule it
       fails; a file that cannot be read as a workflow fails too.
 
@@ -158,14 +158,12 @@ THRESHOLD_KEY = re.compile(
     r"minimum\w*|min[_-]?(?:lines|branches|functions|statements|score|percent)\w*|mutation\w*|\w*score", re.I)
 VERIFY_SKILL = re.compile(r"(^|/)skills/verify[^/]*/")
 ASSERTION = re.compile(r"\b(expect|assert\w*|toHave\w*|toBe\w*|toContain|toEqual|must|should|passes if|PASS)\b", re.I)
-# The review's own rules. In the Kit also the publishing of its called workflows and the checks
-# on their text (ADR 0008): a change to either is a change to the review's rules (#139's gate 3).
 REVIEW_RULES = re.compile(
     r"(^|/)\.github/agent-runner/|(^|/)agent-review\.ya?ml$|(^|/)docs/agents/coding-standards\.md$|(^|/)CODING_STANDARDS\.md$"
-    r"|^runners/github-actions/bin/(publish-called|check-called|test-publish-called|test-check-called|test-called-grammar|test-install-workflows)$"
+    r"|^runners/github-actions/bin/(check-called|test-check-called|test-called-grammar|test-install-workflows)$"
     r"|^runners/github-actions/templates/agent-runner/holds\.py$|^runners/github-actions/test/called/"
-    r"|^runners/github-actions/(called|callers)/|^runners/github-actions/bin/test-install-dry-run$"
-    r"|^\.github/(staged-)?workflows/kit-publish-called\.ya?ml$")
+    r"|^runners/github-actions/callers/|^runners/github-actions/bin/test-install-dry-run$"
+    r"|^\.github/workflows/called-[^/]*\.ya?ml$")
 CONFIG = re.compile(r"(^|/)([^/]*\.(json|ya?ml|toml|ini|cfg|config\.[a-z]+|conf\.[a-z]+)|\.[a-z]+rc(\.[a-z]+)?|Makefile|[^/]*\.mk)$")
 
 
@@ -297,11 +295,8 @@ EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # A tag (v4, v1.2.3, 1.2) or a full commit SHA. A branch name (main, master, a feature branch) is neither.
 PINNED = re.compile(r"^(v?\d+(\.\d+)*([-+][\w.]+)?|[0-9a-f]{40})$")
 AGENT_WORKFLOW = re.compile(r"^agent[^/]*\.ya?ml$", re.I)
-# The Kit's called workflows at main: what every caller runs (the Kit's ADR 0008). Published
-# under .github/workflows/ as called-<name>.yml only by the Kit's publish job, from
-# runners/github-actions/called/.
 KIT_CALLED = re.compile(r"stevebargelt/stevieb-kit/\.github/workflows/called-[a-z0-9][a-z0-9-]*\.yml@main")
-PUBLISHED_CALLED = re.compile(r"^called-[^/]*\.ya?ml$", re.I)
+CALLED_WORKFLOW = re.compile(r"^called-[^/]*\.ya?ml$", re.I)
 
 
 def load_workflow(text):
@@ -448,8 +443,8 @@ def workflow_policy(name, staged, installed):
     workflow), one line each. No line: the staged workflow may merge without the owner."""
     if AGENT_WORKFLOW.match(name):
         return [f"it changes an agent workflow ({name}), which runs the agents and their review"]
-    if PUBLISHED_CALLED.match(name):
-        return [f"it writes a published called workflow ({name}); change its source in the Kit's runners/github-actions/called/ instead"]
+    if CALLED_WORKFLOW.match(name):
+        return [f"it writes a called workflow ({name}); only a pull request in the Kit changes one, in .github/workflows/"]
     return text_policy(name, staged, installed)
 
 
@@ -492,17 +487,15 @@ def text_policy(name, staged, installed):
     return reasons
 
 
-# A called workflow's source in the Kit (ADR 0008): what the publish job copies to
-# .github/workflows/called-<name>.yml on the merge, with no owner's read in between.
-CALLED_SOURCE = re.compile(r"^runners/github-actions/called/([^/]+\.ya?ml)$")
+CALLED_SOURCE = re.compile(r"^\.github/workflows/(called-[^/]+\.ya?ml)$")
 
 
 def called_policy(name, source, published):
-    """The rules a called workflow's source fails against its published copy (None: none yet).
-    A staged workflow's policy, plus any trigger added; a source with no published copy holds."""
-    label = f"called/{name}"
+    """The rules a called workflow fails against the default branch's copy (None: none yet).
+    A staged workflow's policy, plus any trigger added; a called workflow new to the default branch holds."""
+    label = name
     if published is None:
-        return [f"it adds a called workflow ({label}) with no published copy yet; the owner reads it before the merge publishes it"]
+        return [f"it adds a called workflow ({label}); the owner reads it before it merges"]
     reasons = text_policy(label, source, published)
     new, old = load_workflow(source), load_workflow(published)
     if new is not None and old is not None:
@@ -521,8 +514,8 @@ def git(root, *args):
 
 
 def called_holds(files, root, base):
-    """Each called workflow's source the diff changes, read from the checkout at <root>, judged
-    against its published copy on <base> (the default branch, read from git, not the checkout)."""
+    """Each called workflow the diff changes, read from the checkout at <root>, judged
+    against its copy on <base> (the default branch, read from git, not the checkout)."""
     changed = [(m.group(1), f["path"]) for f in files for m in [CALLED_SOURCE.match(f["path"])] if m and not f["deleted"]]
     if not changed:
         return []
@@ -532,33 +525,33 @@ def called_holds(files, root, base):
     for name, rel in changed:
         path = os.path.join(root, rel)
         if os.path.islink(path):
-            reasons.append(f"its called workflow's source is a symlink (called/{name})")
+            reasons.append(f"its called workflow is a symlink ({name})")
             continue
         if not os.path.isfile(path):
-            reasons.append(f"its called workflow's source could not be read (called/{name}), so the policy could not decide")
+            reasons.append(f"its called workflow could not be read ({name}), so the policy could not decide")
             continue
         with open(path, encoding="utf-8") as fh:
             source = fh.read()
-        published = f"{base}:.github/workflows/called-{name}"
+        published = f"{base}:.github/workflows/{name}"
         shown = git(root, "show", published) if git(root, "cat-file", "-e", published).returncode == 0 else None
         if shown is not None and shown.returncode != 0:
-            reasons.append(f"its called workflow's published copy on {base} could not be read (called/{name}), so the policy could not decide")
+            reasons.append(f"its called workflow's copy on {base} could not be read ({name}), so the policy could not decide")
             continue
         reasons += called_policy(name, source, shown.stdout if shown is not None else None)
     return reasons
 
 
 def called(args):
-    names = git(args.root, "diff", "--no-renames", "--name-only", args.base, "--", "runners/github-actions/called/")
+    names = git(args.root, "diff", "--no-renames", "--name-only", args.base, "--", ".github/workflows/")
     if names.returncode != 0:
         print(f"the default branch ({args.base}) could not be read, so the called workflows' policy could not decide")
         return 1
-    files = [{"path": p, "deleted": not os.path.lexists(os.path.join(args.root, p))} for p in names.stdout.split()]
+    files = [{"path": p, "deleted": not os.path.lexists(os.path.join(args.root, p))} for p in names.stdout.split() if CALLED_SOURCE.match(p)]
     reasons = called_holds(files, args.root, args.base)
     for r in reasons:
         print(r)
     if not reasons:
-        print(f"no hold: {len(files)} called workflow sources changed against {args.base}")
+        print(f"no hold: {len(files)} called workflows changed against {args.base}")
     return 0
 
 
@@ -579,8 +572,8 @@ def main():
     c = sub.add_parser("check", help="print one line per hold reason")
     c.add_argument("--diff", required=True, help="the pull request's unified diff against its base")
     c.add_argument("--plans", required=True, help="folder of <root>.json Terraform plans and <root>.failed markers")
-    c.add_argument("--root", default=".", help="the pull request's checkout, where a called workflow's source is read (the Kit)")
-    c.add_argument("--base", required=True, help="the default branch's ref (origin/main), where a called workflow's published copy is read")
+    c.add_argument("--root", default=".", help="the pull request's checkout, where a called workflow is read (the Kit)")
+    c.add_argument("--base", required=True, help="the default branch's ref (origin/main), where a called workflow's copy on main is read")
     c.set_defaults(func=check)
     k = sub.add_parser("called", help="print the called workflows' policy on the checkout's changes against --base (Kit CI)")
     k.add_argument("--base", required=True, help="the default branch's commit (origin/main)")

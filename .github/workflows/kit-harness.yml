@@ -27,4 +27,5 @@ jobs:
         run: runners/github-actions/harness/harness.py
         env:
           GH_TOKEN: ${{ secrets.HARNESS_TOKEN }}
+          KIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HARNESS_TOKEN_CEILING: ${{ vars.HARNESS_TOKEN_CEILING }}

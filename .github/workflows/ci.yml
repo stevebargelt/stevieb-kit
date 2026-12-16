@@ -24,9 +24,9 @@ name: CI
 #     review reads its rules, its own scripts and the instruction files the pull request
 #     changes from main (runners/github-actions/bin/test-holds);
 #   - on a pull request, the called workflows' policy (holds.py called) prints its hold reasons
-#     for each called workflow source the pull request changes, read against main's published
+#     for each .github/workflows/called-*.yml the pull request changes, read against main's
 #     copy (main is the merge commit's first parent): a new secret, a wider permission, a new
-#     trigger, job or source. It prints and does not fail: the hold is the owner's to read, until
+#     trigger, job or called workflow. It prints and does not fail: the hold is the owner's to read, until
 #     the Kit's review is the called one (#171) and holds on it;
 #   - the same hold rules, and the automerge rule, pass on macOS too (the `macos` job below): an app's
 #     review runs there for iOS work, under BSD sed, grep and awk, and a hold rule those tools refuse
