@@ -464,8 +464,6 @@ if (( ! UPDATE )); then
   else
     echo "ok    zizmor.yml: each reviewed exception once, adhoc-packages only for a Vercel app, no Kit template on unpinned-uses"
   fi
-  # agent-checks.yml, gone from the Kit, comes off the app's zizmor.yml with its DESIGN comment:
-  # dangerous-triggers keeps the app's own entries, and goes when agent-checks.yml was the last.
   printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' \
     "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and" \
     '      # acts on issue comments only from the repository owner (install-agent-action).' \
@@ -480,7 +478,6 @@ if (( ! UPDATE )); then
   else
     echo "ok    zizmor.yml: agent-checks.yml comes off with its DESIGN comment, and an emptied dangerous-triggers goes"
   fi
-  # The real run removes the Owner checks machinery an earlier install put in the app, and only that.
   awk '/^for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
   WT="$T/stale-app"; mkdir -p "$WT/.github/workflows" "$WT/.github/agent-runner"
   for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py .github/workflows/ci.yml .github/agent-runner/holds.py; do echo x > "$WT/$f"; done

@@ -871,7 +871,6 @@ mkdir -p "$WT/docs/agents"
 { echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
   cat "$RUNNER_DIR/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
 mkdir -p "$WT/.github/agent-runner"
-# The Owner checks machinery an earlier install put in the app, gone with the Kit's.
 for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py; do
   [[ ! -f "$WT/$f" ]] || git -C "$WT" rm -q "$f"
 done
@@ -930,8 +929,6 @@ p = sys.argv[1]; lines = open(p).read().split("\n")
 promote = sys.argv[2] == "1"
 vercel = sys.argv[3] == "1"
 templates = {f for f in os.listdir(sys.argv[4]) if f.endswith(".yml")}
-# agent-checks.yml is gone from the Kit: off every rule with its DESIGN comment, and
-# dangerous-triggers goes when it was the last.
 for k in [k for k, l in enumerate(lines) if l.startswith("      # DESIGN: agent-checks.yml")][::-1]:
     del lines[k:k + 2]
 lines = [l for l in lines if l != "      - agent-checks.yml"]
