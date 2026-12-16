@@ -66,9 +66,11 @@ jobs:
           plugin_marketplaces: |
             https://github.com/anthropics/claude-plugins-official.git
             https://github.com/stevebargelt/stevieb-kit.git
+            https://github.com/cursor/plugins.git
           plugins: |
             mattpocock-skills@claude-plugins-official
             stevieb-kit@stevieb-kit
+            pstack@cursor-plugins
           settings: '{"effortLevel": "medium", "env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "sonnet", "DOCS": "1", "BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}, "permissions": {"allow": ["Read"]}}'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:

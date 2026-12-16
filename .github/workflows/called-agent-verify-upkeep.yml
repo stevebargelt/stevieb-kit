@@ -1,0 +1,173 @@
+name: Agent verify upkeep
+
+on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: agent-verify-upkeep
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      runner: ${{ steps.plan.outputs.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          VARS: ${{ toJSON(vars) }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-upkeep-plan.sh"'
+
+  upkeep:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && vars.AGENT_PAUSED != 'true'
+    runs-on: ${{ needs.plan.outputs.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - name: Kit at the called commit
+        env:
+          KIT_REPOSITORY: ${{ job.workflow_repository }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/kit-at.sh"'
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: toolchain
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/toolchain.sh"'
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: steps.toolchain.outputs.node_version_file != '' || steps.toolchain.outputs.node_version != ''
+        with:
+          node-version-file: ${{ steps.toolchain.outputs.node_version_file }}
+          node-version: ${{ steps.toolchain.outputs.node_version }}
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: steps.toolchain.outputs.go_version_file != ''
+        with:
+          go-version-file: ${{ steps.toolchain.outputs.go_version_file }}
+          cache: false
+
+      - id: start
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/run-start.sh"'
+
+      - id: claude
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: |
+            https://github.com/anthropics/claude-plugins-official.git
+            https://github.com/cursor/plugins.git
+          plugins: |
+            mattpocock-skills@claude-plugins-official
+            pstack@cursor-plugins
+          settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
+          claude_args: |
+            --model ${{ vars.AGENT_MODEL || 'opus' }}
+            --permission-mode acceptEdits
+            --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,WebSearch,Bash"
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out or at once when it cannot read the checks (it prints why). A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name>. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Evidence says the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+          prompt: |
+            You are the weekly verify upkeep of ${{ github.repository }}. No one is here to answer questions: make
+            the call. Run /pstack:maintain-verification-skill on the verify skill under .claude/skills/verify-*/.
+            Set the app up as the skill's Launch and Doctor sections say (on Linux, Playwright's Chromium for a web
+            app and `xvfb-run` for an Electron app; for the dev API, this run's own agent identity). Never run `az`
+            itself, `terraform apply` or `supabase`, and never deploy.
+
+            - When VERIFY_TOKEN_COMMAND is not set, this run has no verify identity: drive only the journeys the
+              skill can drive without one, change no map entry you could not drive, and list each of the rest as
+              `not run, no verify identity` in the pull request's Evidence and in the run summary.
+
+            - You may not write under .claude/. Write the corrected skill to .github/staged-skills/<the skill's
+              folder name>/: a full copy of the skill's folder with your edits made to it, never a partial one.
+              Merging the pull request installs it in place of .claude/skills/<that name>/.
+            - Never change the app's code. When a feature does not do what the map says because the app is wrong,
+              not the map, file a `ready-for-agent` issue for the bug (`gh issue create --label ready-for-agent`)
+              with what you drove and what you saw, and leave that feature's map entry as it is.
+            - When you proved corrections: commit on a new branch `verify/upkeep-<date>` following AGENTS.md's
+              conventions (`test(verify): <what drifted>`), push, and open at most one pull request:
+              `gh pr create --draft --base ${{ github.event.repository.default_branch }} --title "<the commit subject>" --body-file <file>`.
+              The body has "## Summary" (what drifted, feature by feature), "## Evidence" (for each feature, what
+              you drove and what you saw, proving the correction), and the bug issues you filed.
+            - When nothing drifted: open nothing; the run summary is the record.
+
+            Write the outcome and one line per feature to "$GITHUB_STEP_SUMMARY" (a file path in the
+            environment), and say the same in your reply.
+
+      - name: Check that Claude ran
+        id: ran
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR: ''
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-ran.sh"'
+
+      - name: Report the usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        continue-on-error: true
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/report-usage.sh"'
+
+      - name: Save the transcript
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          KEY: ${{ vars.AGENT_LOG_KEY }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/save-transcript.sh"'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.claude.outputs.execution_file != ''
+        with:
+          name: agent-transcript-${{ github.run_number }}-verify-upkeep-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transcript.json.age
+          retention-days: 30
+          if-no-files-found: ignore

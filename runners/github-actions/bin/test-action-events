@@ -253,10 +253,8 @@ for f in sorted(yml(os.path.join(runner_dir, "callers"))):
     docs.append((os.path.relpath(f, kit_dir), open(f).read()))
 sys.path.insert(0, os.path.join(runner_dir, "harness"))
 import harness  # noqa: E402
-docs.append(("runners/github-actions/harness/harness.py caller", harness.caller("0" * 40)))
-docs.append(("runners/github-actions/harness/harness.py review_caller", harness.review_caller("0" * 40)))
-docs.append(("runners/github-actions/harness/harness.py mention_caller", harness.mention_caller("0" * 40)))
-docs.append(("runners/github-actions/harness/harness.py update_branch_caller", harness.update_branch_caller("0" * 40)))
+for write in harness.CALLERS.values():
+    docs.append((f"runners/github-actions/harness/harness.py {write.__name__}", write("0" * 40)))
 
 templates = sorted(glob.glob(os.path.join(runner_dir, "templates/agent-runner/*.yml")))
 rendered = {wf.rsplit("/", 1)[-1] for g in goldens for wf, _ in golden_workflows(g)}

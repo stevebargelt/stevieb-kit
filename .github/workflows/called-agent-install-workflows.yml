@@ -1,0 +1,71 @@
+name: Agent install workflows
+
+on:
+  workflow_call:
+    secrets:
+      WORKFLOW_INSTALL_TOKEN:
+        required: false
+
+permissions: {}
+
+jobs:
+  stale:
+    if: github.event_name == 'pull_request' && vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the staged workflows are not stale
+        id: check
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/staged-copies.sh" check'
+
+  install:
+    if: github.event_name == 'push' && vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    concurrency:
+      group: agent-install-workflows
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Move the staged workflows into place
+        id: move
+        env:
+          INSTALL_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-install.sh"'

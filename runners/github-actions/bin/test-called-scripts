@@ -20,13 +20,16 @@ CALLED=("$KIT_DIR"/.github/workflows/called-*.yml)
 
 TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh agent-prompt.sh
         called-pick.sh called-review-rules.sh called-head.sh called-review-unready.sh not-reviewed.sh
-        called-runner.sh called-update-find.sh called-pr.sh update-result.sh)
+        called-runner.sh called-update-find.sh called-pr.sh update-result.sh
+        architecture-backlog.sh settings-check.sh called-upkeep-plan.sh called-install.sh)
 for s in agent-release.sh agent-restart.sh agent-result.sh called-gate.sh; do
   grep -qE "(^| )run $s( |$)" "$RUNNER_DIR/bin/test-agent-scripts" && TESTED+=("$s")
 done
 for s in update-refresh.sh called-update-merge.sh; do
   grep -qF "\$KIT/$s" "$RUNNER_DIR/bin/test-update-branch" && TESTED+=("$s")
 done
+grep -qF 'verify-doctor.sh' "$RUNNER_DIR/bin/test-verify-upkeep" && TESTED+=(verify-doctor.sh)
+grep -qF 'staged-copies.sh' "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=(staged-copies.sh)
 for s in review-start.sh review-result.sh review-no-mention.sh review-merge.sh review-base-docs.sh review-hold.sh review-enforce.sh; do
   grep -qF "$s" "$RUNNER_DIR/bin/test-review" "$RUNNER_DIR/bin/test-holds" "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=("$s")
 done
@@ -231,6 +234,186 @@ runner_in "$T/ios" public '{}'; b=$?; mac="$(out runner)"
 runner_in "$T/ios" "" '{}'; c=$?
 [[ $a == 0 && "$linux" == ubuntu-latest && $b == 0 && "$mac" == macos-26 && $c != 0 && -z "$(out runner)" ]] \
   && ok || no "linux: $a $linux; mac: $b $mac; no visibility: $c $(cat "$T/out")"
+
+CASE="called-runner.sh doctor writes the verify Doctor's runner from the app facts: macOS only for AGENT_RUNNER=macos, and refuses another fact"
+runner_in "$T/ios" public '{}'; a=$?; ios="$(out runner)"
+fresh; ( cd "$T/ios" && VISIBILITY=public VARS='{}' with_gh "$TEMPLATES/called-runner.sh" doctor > /dev/null ); b=$?; ios_doctor="$(out runner)"
+fresh; ( cd "$T/tfapp" && VISIBILITY=public VARS='{"AGENT_RUNNER": "macos"}' with_gh "$TEMPLATES/called-runner.sh" doctor > /dev/null ); c=$?; all_mac="$(out runner)"
+fresh; ( cd "$T/tfapp" && VISIBILITY=public VARS='{}' with_gh "$TEMPLATES/called-runner.sh" macos > /dev/null 2>&1 ); d=$?
+[[ $a == 0 && "$ios" == macos-26 && $b == 0 && "$ios_doctor" == ubuntu-latest && $c == 0 && "$all_mac" == macos-26 && $d == 2 && ! -s "$T/out" ]] \
+  && ok || no "default: $a $ios; doctor: $b $ios_doctor; AGENT_RUNNER=macos: $c $all_mac; another fact: $d $(cat "$T/out")"
+
+CASE="architecture-backlog.sh proceeds under 10 open proposals, and not at 10"
+mkdir -p "$T/backlog"
+printf '#!/bin/sh\necho "$*" > "%s/backlog/args"\necho "$OPEN"\n' "$T" > "$T/backlog/gh"; chmod +x "$T/backlog/gh"
+fresh; under="$(PATH="$T/backlog:$PATH" OPEN=9 REPO=owner/app GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" "$TEMPLATES/architecture-backlog.sh" 2>&1)|$(cat "$T/out")|$(cat "$T/backlog/args")"
+fresh; full="$(PATH="$T/backlog:$PATH" OPEN=10 REPO=owner/app GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" "$TEMPLATES/architecture-backlog.sh" 2>&1)|$(cat "$T/out")|$(cat "$T/summary")"
+[[ "$under" == "Open architecture-review proposals: 9 (counted up to 10)|proceed=true|issue list -R owner/app --state open --label source:architecture-review --limit 10 --json number --jq length" \
+   && "$full" == "Open architecture-review proposals: 10 (counted up to 10)||Open architecture-review proposals: 10 (counted up to 10)" ]] && ok || no "under: $under; full: $full"
+
+cat > "$T/settings-gh" <<'GH'
+#!/bin/sh
+echo "gh $*" >> "$T/gh.log"
+case "$*" in
+  "label list"*|"issue list"*) echo '[]' ;;
+  "label create"*) : ;;
+  "issue create"*) echo "https://github.com/owner/app/issues/1" ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/settings-gh"
+settings_in() { fresh; : > "$T/gh.log"; mkdir -p "$T/gh"; cp "$T/settings-gh" "$T/gh/gh"
+  ( cd "$1" && REPO=owner/app VARS='{"AZURE_AGENT_VERIFY_CLIENT_ID": "x"}' with_gh "$TEMPLATES/settings-check.sh" ); }
+
+CASE="settings-check.sh compares the settings with the app's ci.yml and variables, files the drift, and writes it to the summary"
+mkdir -p "$T/settings/.github/workflows"
+printf 'jobs:\n  check:\n    runs-on: x\n' > "$T/settings/.github/workflows/ci.yml"
+said="$(settings_in "$T/settings")"; rc=$?
+[[ $rc == 0 && "$said" == *"drift  variable AZURE_AGENT_VERIFY_TENANT_ID is not set"* && "$(cat "$T/summary")" == *"drift  variable AZURE_AGENT_VERIFY_SCOPE is not set"* \
+   && "$said" == *"filed https://github.com/owner/app/issues/1"* && "$said" != *"promotion-hold"* \
+   && "$(cat "$T/gh.log")" == *"api repos/owner/app/branches/main"* ]] && ok || no "rc $rc: $said; gh: $(cat "$T/gh.log")"
+
+CASE="settings-check.sh wants promotion's labels where the app holds agent-promote.yml as a caller"
+printf 'name: Agent promote\non:\n  workflow_dispatch:\njobs:\n  promote:\n    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-promote.yml@main\n    secrets: inherit\n' \
+  > "$T/settings/.github/workflows/agent-promote.yml"
+said="$(settings_in "$T/settings")"; rc=$?
+rm "$T/settings/.github/workflows/agent-promote.yml"
+[[ $rc == 0 && "$said" == *"drift  label promotion-hold is missing"* && "$said" == *"drift  label promotion-frozen is missing"* ]] && ok || no "rc $rc: $said"
+
+mkdir -p "$T/upkeep-gh"
+printf '#!/bin/sh\necho "gh $*" >> "%s/gh.log"\n' "$T" > "$T/upkeep-gh/gh"; chmod +x "$T/upkeep-gh/gh"
+git_t() { git -c user.name=t -c user.email=t@example.invalid "$@"; }
+upkeep_app() { # <dir> <skill text, or nothing>
+  rm -rf "$1"; mkdir -p "$1/src"
+  ( cd "$1" && git init -q && printf 'app\n' > src/app.ts && git add -A && git_t commit -qm app )
+  if [[ -n "$2" ]]; then
+    mkdir -p "$1/.claude/skills/verify-app"; printf '%s\n' "$2" > "$1/.claude/skills/verify-app/SKILL.md"
+    ( cd "$1" && git add -A && git_t commit -qm skill && printf 'x\n' >> src/app.ts && git_t commit -qam change )
+  fi
+}
+upkeep_plan() { fresh; : > "$T/gh.log"; ( cd "$1" && PATH="$T/upkeep-gh:$PATH" REPO=o/r BRANCH=main VISIBILITY=public VARS='{}' \
+  GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T" "$TEMPLATES/called-upkeep-plan.sh" > /dev/null 2>&1 ); }
+
+CASE="called-upkeep-plan.sh plans the upkeep on the macOS runner the app facts name: macOS for an iOS skill in an Xcode app, Linux otherwise, and no run without a skill"
+upkeep_app "$T/up-web" "# verify-app: drives the web app"; upkeep_plan "$T/up-web"; a=$?; web="$(out run) $(out runner)"
+upkeep_app "$T/up-ios" "# verify-app: drives the iOS app with simctl"
+mkdir -p "$T/up-ios/App.xcodeproj" && : > "$T/up-ios/App.xcodeproj/project.pbxproj" && : > "$T/up-ios/src/Main.swift"
+( cd "$T/up-ios" && git add -A && git_t commit -qm xcode )
+upkeep_plan "$T/up-ios"; b=$?; ios="$(out run) $(out runner)"
+upkeep_app "$T/up-none" ""; upkeep_plan "$T/up-none"; c=$?; none="$(out run)"
+[[ $a == 0 && "$web" == "true ubuntu-latest" && $b == 0 && "$ios" == "true macos-26" && $c == 0 && "$none" == false ]] \
+  && ok || no "web: $a $web; ios: $b $ios; none: $c $none $(cat "$T/summary")"
+
+CASE="called-install.sh runs the Kit's staged-copies.sh install with the owner's token as GH_TOKEN, and installs nothing when nothing is staged"
+mkdir -p "$T/fake-install"
+cp "$TEMPLATES/called-install.sh" "$T/fake-install/"
+printf '#!/bin/sh\necho "$1 token=$GH_TOKEN"\n' > "$T/fake-install/staged-copies.sh"; chmod +x "$T/fake-install/staged-copies.sh"
+handed="$(INSTALL_TOKEN=owner-token GH_TOKEN=github-token "$T/fake-install/called-install.sh")"
+upkeep_app "$T/nothing-staged" ""
+nothing="$(cd "$T/nothing-staged" && INSTALL_TOKEN="" GITHUB_OUTPUT="$T/out" REPO=o/r BRANCH=main OWNER=o "$TEMPLATES/called-install.sh" 2>&1)"; rc=$?
+[[ "$handed" == "install token=owner-token" && $rc == 0 && "$nothing" == "nothing staged on main: nothing to install" ]] \
+  && ok || no "handed: $handed; nothing staged: $rc $nothing"
+
+CASE="the called scheduled and upkeep workflows run the copies' jobs and prompts with the Kit's scripts, read nothing from the app's .github/agent-runner/, and run the agent only where the copy does"
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$RUNNER_DIR/test/golden/go.txt" <<'PY'
+import os, re, sys
+import yaml
+called, golden = sys.argv[1:]
+problems = []
+
+
+def load(name):
+    text = open(golden).read().split(f"===== .github/workflows/{name}\n", 1)[1].split("\n===== ", 1)[0]
+    return yaml.safe_load(text)
+
+
+def script(step):
+    m = re.search(r'/agent-runner/([a-z0-9-]+\.sh)"(.*)$', str(step.get("run", "")))
+    return (m.group(1) + m.group(2)) if m else step.get("id") or step.get("uses", "").split("@")[0]
+
+
+def prompt(job):
+    return next((s["with"]["prompt"] for s in job["steps"] if s.get("id") == "claude"), None)
+
+
+want = {
+    "agent-architecture.yml": {"backlog": ["architecture-backlog.sh"],
+                               "review": ["kit-at.sh", "actions/checkout", "toolchain.sh", "claude", "claude-ran.sh", "report-usage.sh", "save-transcript.sh"]},
+    "agent-settings-check.yml": {"settings": ["actions/checkout", "settings-check.sh"]},
+    "agent-verify-doctor.yml": {"pick": ["actions/checkout", "called-runner.sh doctor"],
+                                "doctor": ["kit-at.sh", "actions/checkout", "verify-doctor.sh skills", "toolchain.sh", "claude",
+                                           "verify-doctor.sh result", "report-usage.sh", "save-transcript.sh"],
+                                "dispatch": ["verify-doctor.sh dispatch"]},
+    "agent-verify-upkeep.yml": {"plan": ["actions/checkout", "called-upkeep-plan.sh"],
+                                "upkeep": ["kit-at.sh", "actions/checkout", "toolchain.sh", "claude", "claude-ran.sh", "report-usage.sh", "save-transcript.sh"]},
+    "agent-install-workflows.yml": {"stale": ["actions/checkout", "staged-copies.sh check"], "install": ["actions/checkout", "called-install.sh"]},
+}
+for name, jobs_want in want.items():
+    text = open(os.path.join(called, f"called-{name}")).read()
+    mine, copy = yaml.safe_load(text)["jobs"], load(name)["jobs"]
+    if not set(copy) <= set(mine) or set(jobs_want) != set(mine):
+        problems.append(f"{name}: jobs {sorted(mine)}, the copy's {sorted(copy)}")
+        continue
+    for job, steps in jobs_want.items():
+        seen = [w for w in map(script, mine[job]["steps"][2:]) if w in steps]
+        if seen != steps:
+            problems.append(f"{name}: the {job} job's steps run {seen}, not {steps}")
+        if job not in copy:
+            continue
+        if prompt(copy[job]) != prompt(mine[job]):
+            problems.append(f"{name}: the {job} job's prompt is not the copy's")
+        for key in ("concurrency", "timeout-minutes", "outputs"):
+            if mine[job].get(key) != copy[job].get(key):
+                problems.append(f"{name}: the {job} job's {key} {mine[job].get(key)} is not the copy's {copy[job].get(key)}")
+        if "claude-code-action" in yaml.safe_dump(mine[job]) and not str(mine[job].get("if")).startswith(str(copy[job].get("if"))):
+            problems.append(f"{name}: the agent job {job} runs if {mine[job].get('if')}, not the copy's {copy[job].get('if')}")
+        for i, s in enumerate(mine[job]["steps"]):
+            if s.get("id") == "claude" and job != "doctor":
+                ran = mine[job]["steps"][i + 1]
+                if script(ran) != "claude-ran.sh" or ran.get("if") != "always()" or ran.get("continue-on-error") \
+                        or ran.get("env", {}).get("EXECUTION_FILE") != "${{ steps.claude.outputs.execution_file }}":
+                    problems.append(f"{name}: the step after Claude in {job} is not claude-ran.sh, always, failing the job: {ran}")
+    if ".github/agent-runner/" in text.replace(".github/agent-runner/wait-checks.sh", ""):
+        problems.append(f"{name}: a step reads a script from the app's .github/agent-runner/")
+
+upkeep = yaml.safe_load(open(os.path.join(called, "called-agent-verify-upkeep.yml")))
+if upkeep.get("concurrency") != {"group": "agent-verify-upkeep", "cancel-in-progress": False}:
+    problems.append(f"the upkeep's whole-run lock is {upkeep.get('concurrency')}")
+if upkeep["jobs"]["upkeep"]["runs-on"] != "${{ needs.plan.outputs.runner }}" or "needs.plan.outputs.run == 'true'" not in upkeep["jobs"]["upkeep"]["if"]:
+    problems.append("the upkeep does not run on the plan's runner, only when the plan says run")
+
+doctor = yaml.safe_load(open(os.path.join(called, "called-agent-verify-doctor.yml")))["jobs"]
+if doctor["doctor"]["runs-on"] != "${{ needs.pick.outputs.runner }}" or doctor["doctor"]["needs"] != "pick":
+    problems.append("the Doctor does not run on the runner the pick job read from the app facts")
+for job in ("pick", "doctor"):
+    if "github.event_name == 'workflow_dispatch'" not in doctor[job]["if"]:
+        problems.append(f"the Doctor's {job} job runs on a push")
+if "github.event_name == 'push'" not in doctor["dispatch"]["if"] or "claude-code-action" in yaml.safe_dump(doctor["dispatch"]):
+    problems.append("the dispatch runs other than on a push, or runs an agent")
+result = next(s for s in doctor["doctor"]["steps"] if script(s) == "verify-doctor.sh result")
+if result.get("if") != "always() && steps.skill.outputs.path != ''" or result.get("env", {}).get("AGENT_OUTCOME") != "${{ steps.claude.outcome }}":
+    problems.append(f"the Doctor's result does not run always after the agent, reading its outcome: {result}")
+
+arch = yaml.safe_load(open(os.path.join(called, "called-agent-architecture.yml")))["jobs"]
+if "vars.AGENT_ARCHITECTURE_REVIEW == 'true'" not in arch["backlog"]["if"] or "needs.backlog.outputs.proceed == 'true'" not in arch["review"]["if"]:
+    problems.append("the architecture review runs without AGENT_ARCHITECTURE_REVIEW or past a full backlog")
+
+install = yaml.safe_load(open(os.path.join(called, "called-agent-install-workflows.yml")))["jobs"]
+holders = [(j, script(s)) for j, job in install.items() for s in job["steps"] if "WORKFLOW_INSTALL_TOKEN" in yaml.safe_dump(s)]
+if holders != [("install", "called-install.sh")]:
+    problems.append(f"the owner's token reaches {holders}, not only the install's move")
+if "github.event_name == 'pull_request'" not in install["stale"]["if"] or "github.event_name == 'push'" not in install["install"]["if"]:
+    problems.append("the stale check runs other than on a pull request, or the install other than on a push")
+co = [s for s in install["stale"]["steps"][2:] if "actions/checkout" in s.get("uses", "")]
+if len(co) != 1 or co[0]["with"].get("ref") != "${{ github.event.pull_request.head.sha }}" or co[0]["with"].get("persist-credentials") is not False \
+        or co[0]["with"].get("fetch-depth") != 0:
+    problems.append(f"the stale check does not read the pull request's whole history without credentials: {co}")
+if any(job.get("permissions") != {"contents": "read"} for job in install.values()):
+    problems.append("an install-workflows job's own token can write: only the owner's token pushes")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
 
 cat > "$T/gh/gh" <<'GH'
 #!/bin/sh

@@ -60,6 +60,33 @@ def agent_pr_for(prs, issue):
     return None
 
 
+def flat_runs(pages):
+    return [r for page in pages for r in page["workflow_runs"]]
+
+
+def workflow_runs(path):
+    return flat_runs(json.loads(sh("gh", "api", "--paginate", "--slurp", path)))
+
+
+def called_at(run, workflow, sha):
+    want = f"stevebargelt/stevieb-kit/.github/workflows/called-{workflow}@{sha}"
+    return any(w["path"] == want for w in run.get("referenced_workflows") or [])
+
+
+def ended_as(run, jobs, conclusion, want):
+    got = {j["name"].split(" / ")[-1]: j.get("conclusion") for j in jobs}
+    problems = []
+    if run["conclusion"] != conclusion:
+        problems.append(f"run {run['html_url']} ended {run['conclusion']}, want {conclusion}")
+    if got != want:
+        problems.append(f"run {run['html_url']} jobs {got}, want {want}")
+    return problems
+
+
+def dispatched(runs, workflow, since):
+    return [r for r in runs if r["path"].endswith(f"/{workflow}") and r["created_at"] >= since and r["event"] == "workflow_dispatch"]
+
+
 def runs_of(runs, workflow, since):
     return [r for r in runs if r["path"].endswith(f"/{workflow}") and r["created_at"] >= since and r.get("conclusion") != "skipped"]
 
@@ -283,8 +310,130 @@ jobs:
 """
 
 
+def architecture_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent architecture review
+
+on:
+  schedule:
+    - cron: '0 9 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write
+  actions: read
+
+jobs:
+  architecture:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-architecture.yml@{sha}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
+"""
+
+
+def settings_check_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent settings check
+
+on:
+  schedule:
+    - cron: '23 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  settings-check:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-settings-check.yml@{sha}
+"""
+
+
+def verify_doctor_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent verify doctor
+
+on:
+  push:
+    branches: [main]
+    paths: ['.claude/skills/verify-*/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  actions: write
+  checks: read
+
+jobs:
+  verify-doctor:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-verify-doctor.yml@{sha}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
+"""
+
+
+def verify_upkeep_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent verify upkeep
+
+on:
+  schedule:
+    - cron: '0 9 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+
+jobs:
+  verify-upkeep:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-verify-upkeep.yml@{sha}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
+"""
+
+
+def install_workflows_caller(sha):
+    sha = full_sha(sha)
+    return f"""name: Agent install workflows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  install-workflows:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-install-workflows.yml@{sha}
+    secrets:
+      WORKFLOW_INSTALL_TOKEN: ${{{{ secrets.WORKFLOW_INSTALL_TOKEN }}}}
+"""
+
+
 CALLERS = {"agent.yml": caller, "agent-review.yml": review_caller, "agent-mention.yml": mention_caller,
-           "agent-update-branch.yml": update_branch_caller}
+           "agent-update-branch.yml": update_branch_caller, "agent-architecture.yml": architecture_caller,
+           "agent-settings-check.yml": settings_check_caller, "agent-verify-doctor.yml": verify_doctor_caller,
+           "agent-verify-upkeep.yml": verify_upkeep_caller, "agent-install-workflows.yml": install_workflows_caller}
+
+SCHEDULED = {
+    "agent-architecture.yml": ("skipped", {"backlog": "skipped", "review": "skipped"}),
+    "agent-settings-check.yml": ("success", {"settings": "success"}),
+    "agent-verify-doctor.yml": ("failure", {"pick": "success", "doctor": "failure", "dispatch": "skipped"}),
+    "agent-verify-upkeep.yml": ("success", {"plan": "success", "upkeep": "skipped"}),
+}
+
+INSTALL_ON = {"pull_request": {"stale": "success", "install": "skipped"},
+              "push": {"stale": "skipped", "install": "success"}}
 
 
 def install(tmp):
@@ -409,6 +558,46 @@ def journey_conflict(tmp, issue, pr, timeout):
     print(f"conflict: PR #{pr} resolved by {dispatched[0]['html_url']}, head moved and mergeable")
 
 
+def journey_scheduled(sha, timeout):
+    since = now_iso()
+    for name in SCHEDULED:
+        sh("gh", "workflow", "run", name, "-R", repo())
+
+    def probe():
+        runs = workflow_runs(f"repos/{repo()}/actions/runs?event=workflow_dispatch&created=>={since}&per_page=100")
+        found = {name: dispatched(runs, name, since) for name in SCHEDULED}
+        return found if all(settled(r) for r in found.values()) else None
+
+    found = wait_for(probe, timeout)
+    problems = []
+    for name, runs in found.items():
+        if len(runs) != 1:
+            problems.append(f"{name}: {len(runs)} dispatched runs, want 1")
+            continue
+        run = runs[0]
+        if not called_at(run, name, sha):
+            problems.append(f"{name}: run {run['html_url']} did not call called-{name} at {sha}")
+        jobs = api(f"repos/{repo()}/actions/runs/{run['id']}/jobs")["jobs"]
+        problems += [f"{name}: {p}" for p in ended_as(run, jobs, *SCHEDULED[name])]
+    assert not problems, "scheduled: " + "; ".join(problems)
+    print(f"scheduled: {', '.join(f'{n} {c}' for n, (c, _) in SCHEDULED.items())}, each as its copy ends")
+
+
+def journey_install_workflows(sha, since, timeout):
+    def probe():
+        runs = [r for r in workflow_runs(f"repos/{repo()}/actions/workflows/agent-install-workflows.yml/runs?created=>={since}&per_page=100")
+                if called_at(r, "agent-install-workflows.yml", sha)]
+        return runs if settled(runs) and {r["event"] for r in runs} >= set(INSTALL_ON) else None
+
+    runs = wait_for(probe, timeout)
+    problems = []
+    for run in runs:
+        jobs = api(f"repos/{repo()}/actions/runs/{run['id']}/jobs")["jobs"]
+        problems += ended_as(run, jobs, "success", INSTALL_ON.get(run["event"], {}))
+    assert not problems, "install-workflows: " + "; ".join(problems)
+    print(f"install-workflows: {len(runs)} runs on pull requests and pushes, all green")
+
+
 def side_effects(since, known):
     issues = [i for i in paged(f"repos/{repo()}/issues?state=all&since={since}&per_page=100") if "pull_request" not in i]
     comments = paged(f"repos/{repo()}/issues/comments?since={since}&per_page=100")
@@ -418,7 +607,7 @@ def side_effects(since, known):
 
 
 def tokens(since):
-    runs = api(f"repos/{repo()}/actions/runs?created=>={since}&per_page=100")["workflow_runs"]
+    runs = workflow_runs(f"repos/{repo()}/actions/runs?created=>={since}&per_page=100")
     annotations = []
     for r in runs:
         for job in api(f"repos/{repo()}/actions/runs/{r['id']}/jobs")["jobs"]:
@@ -440,6 +629,8 @@ def main():
         held, owner_pr = journey_needs_owner(step)
         journey_mention(tmp, step)
         journey_conflict(tmp, held, owner_pr, step)
+    journey_scheduled(os.environ.get("KIT_SHA", ""), step)
+    journey_install_workflows(os.environ.get("KIT_SHA", ""), since, step)
     side_effects(since, {issue, held})
     total = tokens(since)
     if over_ceiling(total, os.environ.get("HARNESS_TOKEN_CEILING")):

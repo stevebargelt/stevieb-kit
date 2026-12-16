@@ -231,10 +231,14 @@ class CopiedCaller(CallerText):
     def test_passes_the_copys_triggers(self):
         self.assertEqual(self.written()["on"], self.template()["on"])
 
+    def declared(self):
+        on = self.called()["on"]
+        return (on.get("workflow_call") if isinstance(on, dict) else None) or {}
+
     def test_hands_on_every_input_and_secret_the_called_workflow_declares(self):
-        declared = self.called()["on"]["workflow_call"]
+        declared = self.declared()
         self.assertEqual(self.job().get("with", {}), {n: f"${{{{ inputs.{n} }}}}" for n in declared.get("inputs") or {}})
-        self.assertEqual(self.job()["secrets"], {n: f"${{{{ secrets.{n} }}}}" for n in declared["secrets"]})
+        self.assertEqual(self.job().get("secrets", {}), {n: f"${{{{ secrets.{n} }}}}" for n in declared.get("secrets") or {}})
 
     def test_grants_every_permission_a_called_job_asks_for(self):
         granted = self.written()["permissions"]
@@ -244,7 +248,17 @@ class CopiedCaller(CallerText):
         self.assertEqual(short, [])
 
     def test_grants_what_the_copy_grants_and_no_more(self):
-        self.assertEqual(self.written()["permissions"], self.template()["permissions"])
+        copy = self.template()
+        wanted = dict(copy["permissions"])
+        if not wanted:
+            for job in copy["jobs"].values():
+                for scope, level in job.get("permissions", {}).items():
+                    if self.LEVEL[level] > self.LEVEL[wanted.get(scope, "none")]:
+                        wanted[scope] = level
+        self.assertEqual(self.written()["permissions"], wanted)
+
+    def test_called_workflow_runs_the_copys_jobs(self):
+        self.assertLessEqual(set(self.template()["jobs"]), set(self.called()["jobs"]))
 
     def test_refuses_anything_but_a_full_commit_sha(self):
         for sha in ("", "main", self.SHA[:7], self.SHA + "\n"):
@@ -275,10 +289,105 @@ class UpdateBranchCaller(CopiedCaller, unittest.TestCase):
         self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"pr", "review", "update"})
 
 
+class ArchitectureCaller(CopiedCaller, unittest.TestCase):
+    NAME, JOB, WRITE = "agent-architecture.yml", "architecture", staticmethod(h.architecture_caller)
+
+
+class SettingsCheckCaller(CopiedCaller, unittest.TestCase):
+    NAME, JOB, WRITE = "agent-settings-check.yml", "settings-check", staticmethod(h.settings_check_caller)
+
+    def test_hands_on_no_secret(self):
+        self.assertNotIn("secrets", self.job())
+
+
+class VerifyDoctorCaller(CopiedCaller, unittest.TestCase):
+    NAME, JOB, WRITE = "agent-verify-doctor.yml", "verify-doctor", staticmethod(h.verify_doctor_caller)
+
+    def test_triggers_on_a_skill_change_on_main_and_a_dispatch(self):
+        on = self.written()["on"]
+        self.assertEqual(on["push"], {"branches": ["main"], "paths": [".claude/skills/verify-*/**"]})
+        self.assertIn("workflow_dispatch", on)
+
+
+class VerifyUpkeepCaller(CopiedCaller, unittest.TestCase):
+    NAME, JOB, WRITE = "agent-verify-upkeep.yml", "verify-upkeep", staticmethod(h.verify_upkeep_caller)
+
+
+class InstallWorkflowsCaller(CopiedCaller, unittest.TestCase):
+    NAME, JOB, WRITE = "agent-install-workflows.yml", "install-workflows", staticmethod(h.install_workflows_caller)
+
+    def test_hands_on_only_the_owners_install_token(self):
+        self.assertEqual(self.job()["secrets"], {"WORKFLOW_INSTALL_TOKEN": "${{ secrets.WORKFLOW_INSTALL_TOKEN }}"})
+
+    def test_triggers_on_a_push_to_main_and_a_pull_request(self):
+        self.assertEqual(self.written()["on"], {"push": {"branches": ["main"]}, "pull_request": None})
+
+
 class Callers(unittest.TestCase):
-    def test_install_writes_the_build_review_mention_and_update_branch_callers(self):
+    def test_install_writes_a_caller_for_every_called_workflow_but_the_docs_pass(self):
         self.assertEqual(h.CALLERS, {"agent.yml": h.caller, "agent-review.yml": h.review_caller,
-                                     "agent-mention.yml": h.mention_caller, "agent-update-branch.yml": h.update_branch_caller})
+                                     "agent-mention.yml": h.mention_caller, "agent-update-branch.yml": h.update_branch_caller,
+                                     "agent-architecture.yml": h.architecture_caller,
+                                     "agent-settings-check.yml": h.settings_check_caller,
+                                     "agent-verify-doctor.yml": h.verify_doctor_caller,
+                                     "agent-verify-upkeep.yml": h.verify_upkeep_caller,
+                                     "agent-install-workflows.yml": h.install_workflows_caller})
+        called = {p.name[len("called-"):] for p in (h.KIT / ".github/workflows").glob("called-*.yml")}
+        self.assertEqual(called - set(h.CALLERS), {"agent-docs.yml"})
+
+
+def gh_run(path, event="workflow_dispatch", created="2026-12-16T10:00:00Z", conclusion="success", called=None):
+    return {"path": f".github/workflows/{path}", "event": event, "created_at": created, "status": "completed",
+            "conclusion": conclusion, "html_url": "u", "referenced_workflows": [{"path": called}] if called else []}
+
+
+class Scheduled(unittest.TestCase):
+    SHA = CallerText.SHA
+
+    def test_dispatches_the_architecture_settings_check_doctor_and_upkeep(self):
+        self.assertEqual(set(h.SCHEDULED), {"agent-architecture.yml", "agent-settings-check.yml",
+                                            "agent-verify-doctor.yml", "agent-verify-upkeep.yml"})
+
+    def test_each_wants_every_job_of_its_called_workflow(self):
+        for name, (_, jobs) in h.SCHEDULED.items():
+            with open(h.KIT / f".github/workflows/called-{name}", encoding="utf-8") as fh:
+                self.assertEqual(set(jobs), set(yaml.safe_load(fh)["jobs"]), name)
+
+    def test_a_dispatched_run_is_found_skipped_or_not_and_only_after_since(self):
+        runs = [gh_run("agent-architecture.yml", conclusion="skipped"), gh_run("agent-architecture.yml", created="2026-12-16T09:00:00Z"),
+                gh_run("agent-architecture.yml", event="schedule"), gh_run("agent-verify-doctor.yml")]
+        self.assertEqual(h.dispatched(runs, "agent-architecture.yml", "2026-12-16T09:30:00Z"), [runs[0]])
+
+    def test_called_at_reads_the_called_workflow_and_commit(self):
+        at = f"stevebargelt/stevieb-kit/.github/workflows/called-agent-verify-doctor.yml@{self.SHA}"
+        self.assertTrue(h.called_at(gh_run("agent-verify-doctor.yml", called=at), "agent-verify-doctor.yml", self.SHA))
+        self.assertFalse(h.called_at(gh_run("agent-verify-doctor.yml", called=at.replace(self.SHA, "0" * 40)), "agent-verify-doctor.yml", self.SHA))
+        self.assertFalse(h.called_at(gh_run("agent-verify-doctor.yml"), "agent-verify-doctor.yml", self.SHA))
+
+    def test_ended_as_compares_the_run_and_each_called_job(self):
+        run = gh_run("agent-verify-doctor.yml", conclusion="failure")
+        jobs = [{"name": "verify-doctor / pick", "conclusion": "success"}, {"name": "verify-doctor / doctor", "conclusion": "failure"},
+                {"name": "verify-doctor / dispatch", "conclusion": "skipped"}]
+        self.assertEqual(h.ended_as(run, jobs, *h.SCHEDULED["agent-verify-doctor.yml"]), [])
+        self.assertEqual(len(h.ended_as(run, jobs[:2], *h.SCHEDULED["agent-verify-doctor.yml"])), 1)
+        self.assertEqual(len(h.ended_as({**run, "conclusion": "success"}, jobs, *h.SCHEDULED["agent-verify-doctor.yml"])), 1)
+
+
+class InstallWorkflows(unittest.TestCase):
+    def test_a_pull_request_runs_the_stale_check_and_a_push_the_install(self):
+        pr = [{"name": "install-workflows / stale", "conclusion": "success"}, {"name": "install-workflows / install", "conclusion": "skipped"}]
+        push = [{"name": "install-workflows / stale", "conclusion": "skipped"}, {"name": "install-workflows / install", "conclusion": "success"}]
+        self.assertEqual(h.ended_as(gh_run("x", event="pull_request"), pr, "success", h.INSTALL_ON["pull_request"]), [])
+        self.assertEqual(h.ended_as(gh_run("x", event="push"), push, "success", h.INSTALL_ON["push"]), [])
+        self.assertNotEqual(h.ended_as(gh_run("x", event="push"), pr, "success", h.INSTALL_ON["push"]), [])
+
+    def test_installs_on_each_event_its_caller_triggers_on(self):
+        self.assertEqual(set(h.INSTALL_ON), set(yaml.safe_load(h.install_workflows_caller(CallerText.SHA))[True]))
+
+
+class FlatRuns(unittest.TestCase):
+    def test_every_page_of_runs(self):
+        self.assertEqual(h.flat_runs([{"workflow_runs": [1, 2]}, {"workflow_runs": [3]}, {"workflow_runs": []}]), [1, 2, 3])
 
 
 if __name__ == "__main__":

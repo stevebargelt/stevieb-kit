@@ -25,7 +25,7 @@ skills() {
 action_error() {
   local job
   job=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
-    --jq '.jobs[] | select(.name == "doctor") | .id' 2>/dev/null | head -1) || return 0
+    --jq '.jobs[] | select(.name == "doctor" or (.name | endswith(" / doctor"))) | .id' 2>/dev/null | head -1) || return 0
   [[ -n "$job" ]] || return 0
   gh api "repos/$REPO/check-runs/$job/annotations" \
     --jq '.[] | select(.annotation_level == "failure") | .message | select(startswith("Action failed with error: ")) | ltrimstr("Action failed with error: ")' \

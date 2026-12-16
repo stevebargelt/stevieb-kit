@@ -98,6 +98,7 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 PLUGIN_MARKETPLACES = {
     "https://github.com/anthropics/claude-plugins-official.git": "claude-plugins-official",
     "https://github.com/stevebargelt/stevieb-kit.git": "stevieb-kit",
+    "https://github.com/cursor/plugins.git": "cursor-plugins",
 }
 PLUGIN = re.compile(r"[a-z0-9][a-z0-9-]*@(?P<marketplace>[a-z0-9][a-z0-9-]*)")
 KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{ job.workflow_sha }}",
