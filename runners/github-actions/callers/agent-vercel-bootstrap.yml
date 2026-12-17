@@ -1,0 +1,16 @@
+name: Agent Vercel bootstrap
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vercel-bootstrap:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-vercel-bootstrap.yml@@@KIT_REF@@
+    with:
+      vercel-source-env: "@@VERCEL_SOURCE_ENV@@"
+    secrets: inherit

@@ -2,8 +2,8 @@
 # install-agent-action — set an app up for the agent runner (the Kit's docs/adr/0001).
 #
 #   install-agent-action <app>             e.g. install-agent-action pixtron
-#   install-agent-action <app> --dry-run   print the workflows it would write, and the
-#                                          verification skill issue it would file; change nothing
+#   install-agent-action <app> --dry-run   print what it would write and file; change nothing
+#   install-agent-action <app> --callers [--ref main|stable|<sha>]   callers at that ref, default stable
 #
 # <app> is the directory under the clone root: AGENT_CLONE_ROOT, default ~/code. The script:
 #   1. writes .github/workflows/agent.yml (a ready-for-agent label starts a run; it ends in
@@ -107,15 +107,23 @@ HELPERS="${AGENT_HELPERS:-}"
 APP="${1:-}"
 DRY=0
 CALLERS=0
-usage() { echo "usage: install-agent-action <app> [--dry-run] [--callers]" >&2; exit 2; }
+KIT_REF=""
+usage() { echo "usage: install-agent-action <app> [--dry-run] [--callers [--ref main|stable|<full commit SHA>]]" >&2; exit 2; }
 [[ -n "$APP" && "$APP" != -* ]] || usage
-for arg in "${@:2}"; do
-  case "$arg" in
+set -- "${@:2}"
+while (( $# )); do
+  case "$1" in
     --dry-run) DRY=1 ;;
     --callers) CALLERS=1 ;;
+    --ref) (( $# > 1 )) || usage; KIT_REF="$2"; shift ;;
     *) usage ;;
   esac
+  shift
 done
+if [[ -n "$KIT_REF" ]]; then
+  (( CALLERS )) && [[ "$KIT_REF" =~ ^(main|stable|[0-9a-f]{40})$ ]] || usage
+fi
+KIT_REF="${KIT_REF:-stable}"
 
 CLONE="$CLONE_ROOT/$APP"
 [[ -d "$CLONE/.git" ]] || { echo "no clone at $CLONE; clone it from its pointer in AGENTS.md first" >&2; exit 1; }
@@ -141,8 +149,8 @@ MACOS_PATHS=""
 # their own): no one is watching, the session ends when the agent stops, and the
 # App token lasts an hour. Toolchain notes are added below.
 RULES="No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with .github/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out or at once when it cannot read the checks (it prints why). A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after \${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name>. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Evidence says the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
-BASE_RULES="$RULES"
 EXTRA=""
+LACKS=()
 
 # --- toolchain setup steps and the Bash tools the agent may use -----------------
 SETUP=""
@@ -204,6 +212,7 @@ if has '\.xcodeproj/'; then
 
 "
     EXTRA=" \${{ steps.notes.outputs.text }}"
+    LACKS+=("Xcode steps and runner notes")
   else
     NOTES+=("Swift/Xcode found in a private repo: macOS runners cost 10x minutes there, so the agent runs on Linux and cannot build Swift.")
   fi
@@ -227,6 +236,7 @@ case "$agent_runner" in
       MACOS_RUNNER="macos-26"
       DOCTOR_RUNS_ON="macos-26"
       MACOS_ALWAYS=true
+      LACKS+=("the macOS rules (AGENT_RUNNER=macos)")
       RULES+=" This runner is macOS (AGENT_RUNNER=macos) when this is a build, review, branch update, @claude or verify Doctor run; the scheduled check, docs and architecture runs are Linux. On macOS, where the app ships, run the app end to end as its verify skill says. There is no timeout command, sed is BSD sed (sed -i needs a suffix argument: sed -i ''), and stat, date, readlink and xargs take BSD flags."
     else
       NOTES+=("AGENT_RUNNER is macos but the repository is private: macOS runners cost 10x minutes there, so every agent job stays on Linux. Make the repository public, or unset AGENT_RUNNER.")
@@ -263,6 +273,7 @@ if has '^package\.json$'; then
       if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
       else install="npm install"; fi ;;
   esac
+  LACKS+=("a package install ($install)")
   SETUP+="${pmsetup}      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           $nodever
@@ -352,6 +363,7 @@ if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || tru
           echo "Resource groups the agent can read:"; "$RUNNER_TEMP/bin/azread" --granted
 YAML
   SETUP+="${azure_step/@@AZREAD_BODY@@/"$azread_body"}"$'\n\n'
+  LACKS+=("the Azure reader (azread)")
   RULES+=" Read Azure (logs, Application Insights, metrics, resource settings) with \${{ runner.temp }}/bin/azread <az arguments>, read-only: --granted lists the resource groups you can read, resource list -g <group> -o table their resources, and monitor app-insights query -g <group> --app <name> --offset 24h --analytics-query '<kusto>' queries logs (without --offset it searches only the last hour, whatever the query says). When an issue asks what the logs or metrics show, query them."
 fi
 
@@ -387,6 +399,7 @@ if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null 
           "$RUNNER_TEMP/bin/agent-verify-token" >/dev/null && echo "agent verify identity: token OK"
 YAML
   SETUP+="${verify_step/@@AVT_BODY@@/"$avt_body"}"$'\n\n'
+  LACKS+=("the agent verify identity (agent-verify-token)")
   RULES+=" You can drive the real app against dev as your own test user: VERIFY_TOKEN_COMMAND (\${{ runner.temp }}/bin/agent-verify-token) prints a fresh API token for it, and AGENT_VERIFY_KIT_DIR (\${{ runner.temp }}/agent-verify/kit) holds its test kit. When the repository has a verify skill under .claude/skills, use it to prove a user-facing change in the real app and put its evidence in the pull request. Never print the token or copy it into a file, log, comment or pull request."
 fi
 
@@ -438,6 +451,7 @@ if [[ -n "$VERCEL_JSON" ]]; then
 YAML
 )"$'\n\n'
   SETUP+="$VERCEL_BYPASS_STEP"
+  LACKS+=("the Vercel preview bypass")
 fi
 
 # --- 4e. Vercel preview environment, read before the workflows are rendered ---------------
@@ -522,6 +536,7 @@ if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == 
           echo "Claude login for the app: $RUNNER_TEMP/bin/with-claude-login <command>"
 YAML
   SETUP+="$login_step"$'\n\n'
+  LACKS+=("a Claude login")
   REDACT=""
   heredoc REDACT <<'YAML'
       # The token the app was handed must not leave the runner: it is replaced with *** in the
@@ -749,24 +764,50 @@ render() { # template -> stdout
   VSKILLS_V="$VERIFY_SKILLS" perl -0pe 'if ($ENV{VSKILLS_V} ne "") { s/^\@\@VERIFY\|\@\@\n.*?(?=^\@\@VERIFY\}\@\@\n)//msg; s/^\@\@VERIFY[{}]\@\@\n//mg; s/\@\@VERIFY_SKILLS\@\@/$ENV{VSKILLS_V}/g }
                                        else { s/^\@\@VERIFY\{\@\@\n.*?^\@\@VERIFY[|}]\@\@\n//msg; s/^\@\@VERIFY\}\@\@\n//mg }' "$1" |
   SETUP_V="$setup" RUNS_V="$RUNS_ON" APPEND_V="$APPEND" HOLD_V="$HOLD" TFROOTS_V="$TF_ROOTS" MUTATION_V="$MUTATION" TRANSCRIPT_V="$TRANSCRIPT" RAN_V="$AGENT_RAN" \
-  MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$redact" EVSCRUB_V="$EVIDENCE_SCRUB" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" VSOURCE_V="$VERCEL_SOURCE" \
-    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
+  KITREF_V="$KIT_REF" MACRUN_V="$MACOS_RUNNER" MACPATHS_V="$MACOS_PATHS" REDACT_V="$redact" EVSCRUB_V="$EVIDENCE_SCRUB" PLACED_V="$placed" MACALL_V="$MACOS_ALWAYS" DOCRUNS_V="$DOCTOR_RUNS_ON" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VDIR_V="$VERCEL_DIR" VNODE_V="$VERCEL_NODE" VSOURCE_V="$VERCEL_SOURCE" \
+    perl -pe 's/^\@\@SETUP\@\@\n/$ENV{SETUP_V}/; s/\@\@KIT_REF\@\@/$ENV{KITREF_V}/g; s/\@\@RUNNER_SCRIPTS\@\@/.github\/agent-runner/g; s/\@\@BASELINE\@\@/docs\/agents\/coding-standards.md/g; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/; s/\@\@VERCEL_DIR\@\@/$ENV{VDIR_V}/g; s/\@\@VERCEL_NODE\@\@/$ENV{VNODE_V}/g; s/^\@\@APPEND\@\@/$ENV{APPEND_V}/; s/\@\@RUNS_ON\@\@/$ENV{RUNS_V}/; s/\@\@HOLD\@\@/$ENV{HOLD_V}/; s/\@\@TF_ROOTS\@\@/$ENV{TFROOTS_V}/; s/^\@\@MUTATION\@\@/$ENV{MUTATION_V}/;
               s/^\@\@REDACT\@\@\n/$ENV{REDACT_V}/; s/^\@\@EVIDENCE_SCRUB\@\@\n/$ENV{EVSCRUB_V}/; s/\@\@MACOS_RUNNER\@\@/$ENV{MACRUN_V}/g; s/\@\@MACOS_PATHS\@\@/$ENV{MACPATHS_V}/g; s/\@\@DOCTOR_RUNS_ON\@\@/$ENV{DOCRUNS_V}/;
               s/\@\@MACOS_ALWAYS_ON\@\@/$ENV{MACALL_V}/g;
               s/^\@\@AGENT_RAN (.+?)\@\@\n/my $p = $1; (my $t = $ENV{RAN_V}) =~ s#\@PR\@#$p#g; $t/e;
               s/^\@\@TRANSCRIPT(?:\@(\w+))? (.+?)\@\@\n/my $s = $1; my $l = $2; my $t = (($s || !$ENV{PLACED_V}) ? $ENV{REDACT_V} : "") . $ENV{TRANSCRIPT_V}; $t =~ s#\@LABEL\@#$l#g; $t =~ s#steps\.(scrub-)?claude\.#"steps.$1$s."#ge if $s; $t =~ s#id: scrub-claude#id: scrub-$s#g if $s; $t/e'
 }
 
-CALLED_LACKS=""
-[[ -z "$SETUP" || "$SETUP" == "${GO_SETUP:-}" ]] || CALLED_LACKS+=" its toolchain setup (a package install, Xcode or Azure steps)"
-[[ -z "$EXTRA" ]] || CALLED_LACKS+=" its runner notes"
-[[ -z "$REDACT" && "$RULES" == "$BASE_RULES" ]] || CALLED_LACKS+=" its Claude login"
-workflow() {
-  if (( CALLERS )) && [[ -f "$RUNNER_DIR/callers/$1" ]]; then
-    if [[ -z "$CALLED_LACKS" ]]; then cat "$RUNNER_DIR/callers/$1"; return; fi
-    echo "$1: the copy, not the caller: the called workflow does not yet carry$CALLED_LACKS" >&2
+ON_CALLERS=0
+if (( CALLERS )); then
+  if (( ${#LACKS[@]} )); then
+    lacks="$(printf '%s, ' "${LACKS[@]}")"
+    echo "copies, not callers: the called workflows do not yet carry ${lacks%, }" >&2
+  else
+    ON_CALLERS=1
   fi
-  render "$TEMPLATES/$1"
+fi
+workflow() {
+  if (( ON_CALLERS )); then render "$RUNNER_DIR/callers/$1"; else render "$TEMPLATES/$1"; fi
+}
+removed_paths() {
+  { grep -E '^\.github/agent-runner/' <<<"$FILES" | grep -vxF .github/agent-runner/refresh-generated
+    grep -xF -e docs/agents/coding-standards.md -e .github/workflows/agent-checks.yml <<<"$FILES"
+    [[ -n "$VERCEL_JSON" ]] || grep -xF .github/workflows/agent-vercel-bootstrap.yml <<<"$FILES"; } || true
+}
+callers_plan() {
+  local t want have changed=0 p
+  echo "ref: $KIT_REF"
+  for t in "${AGENT_WORKFLOWS[@]}"; do
+    want="$(workflow "$t")"
+    if ! have="$(git -C "$CLONE" show "$BASE:.github/workflows/$t" 2>/dev/null)"; then
+      echo "caller .github/workflows/$t: new"; changed=1
+    elif [[ "$have" == "$want" ]]; then
+      echo "caller .github/workflows/$t: unchanged"
+    else
+      echo "caller .github/workflows/$t: differs"; changed=1
+      diff -u --label "$BASE" --label caller <(printf '%s\n' "$have") <(printf '%s\n' "$want") | sed 's/^/  /' || true
+    fi
+  done
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    echo "remove $p"; changed=1
+  done < <(removed_paths)
+  (( changed )) || echo "callers: up to date on $BASE, nothing to change"
 }
 
 AGENT_WORKFLOWS=(agent.yml agent-review.yml agent-update-branch.yml agent-mention.yml agent-install-workflows.yml agent-architecture.yml agent-docs.yml agent-verify-doctor.yml agent-settings-check.yml agent-verify-upkeep.yml)
@@ -825,7 +866,8 @@ grep -Eq '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" && HAS_VERIFY=1
 VERIFY_WARNING="warning: no verification skill (.claude/skills/verify-*/SKILL.md) on $BASE. Make one with /create-verification-skill in a session in the app, and prove it end to end before merging it."
 
 if (( DRY )); then
-  for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; workflow "$t"; done
+  if (( ON_CALLERS )); then callers_plan
+  else for t in "${AGENT_WORKFLOWS[@]}"; do echo "===== .github/workflows/$t"; workflow "$t"; done; fi
   echo "===== settings"; settings want
   "$RUNNER_DIR/bin/repo-lockdown" "$REPO" --dry-run
   vercel_env_check
@@ -851,60 +893,66 @@ else
 fi
 mkdir -p "$WT/.github/workflows"
 for t in "${AGENT_WORKFLOWS[@]}"; do workflow "$t" > "$WT/.github/workflows/$t"; done
-# The bootstrap goes only when the app has no vercel.json: once set, it proves the bypass. Not
-# merely because no source was found: a gh that cannot list environment secrets (an agent's
-# token) reads every environment as empty, and dropping the bootstrap then would undo it unrun.
-if [[ -z "$VERCEL_JSON" && -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then
-  git -C "$WT" rm -q .github/workflows/agent-vercel-bootstrap.yml
-fi
-# The Kit's baseline coding standards, copied so every run can read them in the app.
-mkdir -p "$WT/docs/agents"
-{ echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
-  cat "$RUNNER_DIR/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
-mkdir -p "$WT/.github/agent-runner"
-for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py \
-         .github/agent-runner/mention-retry.sh .github/agent-runner/mention-not-run.sh .github/agent-runner/update-wait-mention.sh; do
-  [[ ! -f "$WT/$f" ]] || git -C "$WT" rm -q "$f"
-done
-# The settings the weekly agent-settings-check.yml compares with the repository.
-install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
-# The hold rules agent-review.yml reads from main (holds.py --help).
-cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
-# agent-review.yml's steps, each a script it reads from main (review-rules.sh puts them in place).
-for s in "$TEMPLATES"/review-*.sh; do install -m 755 "$s" "$WT/.github/agent-runner/${s##*/}"; done
-# The stale check and the install agent-install-workflows.yml runs (staged-copies.sh).
-install -m 755 "$TEMPLATES/staged-copies.sh" "$WT/.github/agent-runner/staged-copies.sh"
-# The weekly upkeep's plan (agent-verify-upkeep.yml) and the Doctor's steps (agent-verify-doctor.yml).
-install -m 755 "$TEMPLATES/verify-upkeep.sh" "$WT/.github/agent-runner/verify-upkeep.sh"
-install -m 755 "$TEMPLATES/verify-doctor.sh" "$WT/.github/agent-runner/verify-doctor.sh"
-install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runner/dependencies.sh"
-# The wait for a pull request's required checks that every agent run uses (RULES).
-install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
-# What an agent run calls after merging the default branch into a pull request, so it gets
-# the review GitHub skipped while it conflicted (agent.yml, agent-update-branch.yml).
-install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
-# Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
-install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
-# What the agent workflows' steps run, each read from the default branch. not-reviewed.sh is not a
-# review-*.sh script: review-rules.sh, which reads those, can be what failed.
-for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh \
-         update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh agent-ran.sh \
-         redact-token.sh agent-usage.py save-transcript.sh; do
-  install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
-done
-# Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
-install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generated-merge.py"
-# The promotion decision agent-promote.yml runs.
-(( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
-# Its steps around promote.py (promote.sh).
-(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"
-# The Vercel preview's steps (vercel-preview.sh), for an app with vercel.json.
-[[ -z "$VERCEL_JSON" ]] || install -m 755 "$TEMPLATES/vercel-preview.sh" "$WT/.github/agent-runner/vercel-preview.sh"
-# The bootstrap's steps (vercel-bootstrap.sh), while the app keeps the bootstrap, and gone with it.
-if [[ -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then
-  install -m 755 "$TEMPLATES/vercel-bootstrap.sh" "$WT/.github/agent-runner/vercel-bootstrap.sh"
-elif [[ -f "$WT/.github/agent-runner/vercel-bootstrap.sh" ]]; then
-  git -C "$WT" rm -q .github/agent-runner/vercel-bootstrap.sh
+if (( ON_CALLERS )); then
+  while IFS= read -r p; do
+    [[ -z "$p" ]] || git -C "$WT" rm -q -- "$p"
+  done < <(removed_paths)
+else
+  # The bootstrap goes only when the app has no vercel.json: once set, it proves the bypass. Not
+  # merely because no source was found: a gh that cannot list environment secrets (an agent's
+  # token) reads every environment as empty, and dropping the bootstrap then would undo it unrun.
+  if [[ -z "$VERCEL_JSON" && -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then
+    git -C "$WT" rm -q .github/workflows/agent-vercel-bootstrap.yml
+  fi
+  # The Kit's baseline coding standards, copied so every run can read them in the app.
+  mkdir -p "$WT/docs/agents"
+  { echo "<!-- Copied from the Kit's runners/github-actions/coding-standards.md by install-agent-action. Change it there, not here. -->"; echo
+    cat "$RUNNER_DIR/coding-standards.md"; } > "$WT/docs/agents/coding-standards.md"
+  mkdir -p "$WT/.github/agent-runner"
+  for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py \
+           .github/agent-runner/mention-retry.sh .github/agent-runner/mention-not-run.sh .github/agent-runner/update-wait-mention.sh; do
+    [[ ! -f "$WT/$f" ]] || git -C "$WT" rm -q "$f"
+  done
+  # The settings the weekly agent-settings-check.yml compares with the repository.
+  install -m 755 "$TEMPLATES/agent-settings.py" "$WT/.github/agent-runner/agent-settings.py"
+  # The hold rules agent-review.yml reads from main (holds.py --help).
+  cp "$TEMPLATES/holds.py" "$WT/.github/agent-runner/holds.py"
+  # agent-review.yml's steps, each a script it reads from main (review-rules.sh puts them in place).
+  for s in "$TEMPLATES"/review-*.sh; do install -m 755 "$s" "$WT/.github/agent-runner/${s##*/}"; done
+  # The stale check and the install agent-install-workflows.yml runs (staged-copies.sh).
+  install -m 755 "$TEMPLATES/staged-copies.sh" "$WT/.github/agent-runner/staged-copies.sh"
+  # The weekly upkeep's plan (agent-verify-upkeep.yml) and the Doctor's steps (agent-verify-doctor.yml).
+  install -m 755 "$TEMPLATES/verify-upkeep.sh" "$WT/.github/agent-runner/verify-upkeep.sh"
+  install -m 755 "$TEMPLATES/verify-doctor.sh" "$WT/.github/agent-runner/verify-doctor.sh"
+  install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runner/dependencies.sh"
+  # The wait for a pull request's required checks that every agent run uses (RULES).
+  install -m 755 "$TEMPLATES/wait-checks.sh" "$WT/.github/agent-runner/wait-checks.sh"
+  # What an agent run calls after merging the default branch into a pull request, so it gets
+  # the review GitHub skipped while it conflicted (agent.yml, agent-update-branch.yml).
+  install -m 755 "$TEMPLATES/request-review.sh" "$WT/.github/agent-runner/request-review.sh"
+  # Which rule lets agent-review turn on auto-merge: AGENT_AUTOMERGE, or the Verification setup.
+  install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"
+  # What the agent workflows' steps run, each read from the default branch. not-reviewed.sh is not a
+  # review-*.sh script: review-rules.sh, which reads those, can be what failed.
+  for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh agent-result.sh \
+           update-find.sh update-refresh.sh update-merge.sh update-result.sh not-reviewed.sh agent-ran.sh \
+           redact-token.sh agent-usage.py save-transcript.sh; do
+    install -m 755 "$TEMPLATES/$f" "$WT/.github/agent-runner/$f"
+  done
+  # Whether agent-update-branch may take a refresh of generated files (generated-merge.py --help).
+  install -m 755 "$TEMPLATES/generated-merge.py" "$WT/.github/agent-runner/generated-merge.py"
+  # The promotion decision agent-promote.yml runs.
+  (( PROMOTE )) && cp "$TEMPLATES/promote.py" "$WT/.github/agent-runner/promote.py"
+  # Its steps around promote.py (promote.sh).
+  (( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"
+  # The Vercel preview's steps (vercel-preview.sh), for an app with vercel.json.
+  [[ -z "$VERCEL_JSON" ]] || install -m 755 "$TEMPLATES/vercel-preview.sh" "$WT/.github/agent-runner/vercel-preview.sh"
+  # The bootstrap's steps (vercel-bootstrap.sh), while the app keeps the bootstrap, and gone with it.
+  if [[ -f "$WT/.github/workflows/agent-vercel-bootstrap.yml" ]]; then
+    install -m 755 "$TEMPLATES/vercel-bootstrap.sh" "$WT/.github/agent-runner/vercel-bootstrap.sh"
+  elif [[ -f "$WT/.github/agent-runner/vercel-bootstrap.sh" ]]; then
+    git -C "$WT" rm -q .github/agent-runner/vercel-bootstrap.sh
+  fi
 fi
 # An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
 # by file. The agent workflows join the agent entries already there: agent-promote's workflow_run
@@ -973,11 +1021,18 @@ PY
 fi
 
 if [[ -z "$(git -C "$WT" status --porcelain .github/workflows .github/agent-runner .github/zizmor.yml docs/agents/coding-standards.md)" ]]; then
-  echo "workflows: up to date on $BASE"
+  if (( ON_CALLERS )); then echo "callers: up to date on $BASE, nothing to change"; else echo "workflows: up to date on $BASE"; fi
 else
-  git -C "$WT" add "${AGENT_WORKFLOWS[@]/#/.github/workflows/}" docs/agents/coding-standards.md .github/agent-runner
+  if (( ON_CALLERS )); then
+    git -C "$WT" add "${AGENT_WORKFLOWS[@]/#/.github/workflows/}"
+    title="ci: call the Kit's agent runner workflows at $KIT_REF"
+  else
+    git -C "$WT" add "${AGENT_WORKFLOWS[@]/#/.github/workflows/}" docs/agents/coding-standards.md .github/agent-runner
+    title="ci: run Claude Code on ready-for-agent issues and @claude comments"
+  fi
   [[ -f "$WT/.github/zizmor.yml" ]] && git -C "$WT" add .github/zizmor.yml
-  git -C "$WT" commit -q -m "ci: agent runner workflows and shared coding standards from the Kit"
+  if (( ON_CALLERS )); then git -C "$WT" commit -q -m "$title"
+  else git -C "$WT" commit -q -m "ci: agent runner workflows and shared coding standards from the Kit"; fi
   # Push with gh's credentials: the keychain helper is not always reachable.
   git -C "$WT" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
     push -q -f -u origin "$BRANCH" 2>&1 | grep -v '^remote' || true
@@ -1002,9 +1057,16 @@ $(if (( PROMOTE )); then echo "- \`agent-promote.yml\`: prod receives only commi
 The first two need the \`CLAUDE_CODE_OAUTH_TOKEN\` secret and the Claude GitHub App."
     [[ -z "$VERCEL_JSON" ]] || body+=$'\n\n'"- \`agent-vercel-preview.yml\`: a pull request that changes the web app gets a Vercel preview, deployed by a job in the \`vercel-preview\` environment, which alone holds the Vercel token. The job comments the preview's URL on the pull request, and the agent proves web changes against it. Needs that environment's secret and variables, and the repository secret \`VERCEL_AUTOMATION_BYPASS_SECRET\` for agents to open the preview past Vercel's login: see the note below."
     [[ -z "$VERCEL_SOURCE" ]] || body+=$'\n'"- \`agent-vercel-bootstrap.yml\`: On main, in the \`$VERCEL_SOURCE\` environment, it copies the Vercel token there into \`vercel-preview\` as the secret \`VERCEL_TOKEN\`, and the project's IDs as the variables \`VERCEL_ORG_ID\` and \`VERCEL_PROJECT_ID\`, setting only what is missing, and stores the Vercel project's Protection Bypass for Automation (read, or generated through Vercel's API) as the repository secret \`VERCEL_AUTOMATION_BYPASS_SECRET\`, which agents send to open the preview past Vercel's login. It runs when this pull request merges, on each push to \`main\`, and by hand; once all are set it fills nothing, and each run opens the project's newest preview with that secret, failing on Vercel's login (a 302 to \`vercel.com/sso-api\`). Needs \`WORKFLOW_INSTALL_TOKEN\` with Read and write for Secrets and Environments (and Administration to create the environment)."
+    if (( ON_CALLERS )); then
+      body="Moves this repository onto the Kit's called workflows at \`$KIT_REF\` (the Kit's \`docs/adr/0008-apps-call-the-kits-workflows.md\`), written by its \`runners/github-actions/bin/install-agent-action --callers\`. Each workflow below is now a caller: its triggers, its permissions, and one job that runs the Kit's \`called-<name>.yml\` at \`$KIT_REF\` with \`secrets: inherit\`.
+
+$(printf -- '- `%s`\n' "${AGENT_WORKFLOWS[@]}")
+
+Each run reads the runner's scripts and the baseline coding standards from the Kit, so the copies go: the Kit's scripts under \`.github/agent-runner/\` (the app's own \`refresh-generated\` stays) and \`docs/agents/coding-standards.md\`."
+    fi
     for n in "${NOTES[@]+"${NOTES[@]}"}"; do body+=$'\n\n'"Note: $n"; done
     echo "workflows: $(gh pr create --repo "$REPO" --base "${BASE#origin/}" --head "$BRANCH" \
-      --title "ci: run Claude Code on ready-for-agent issues and @claude comments" --body "$body" 2>&1 | grep -E 'github.com/.*/pull/' || echo 'PR not created')"
+      --title "$title" --body "$body" 2>&1 | grep -E 'github.com/.*/pull/' || echo 'PR not created')"
   fi
 fi
 

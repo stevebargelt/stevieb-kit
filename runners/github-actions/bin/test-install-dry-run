@@ -8,7 +8,7 @@
 # A template change that is meant shows up as a golden file change in the same pull request:
 # run it with --update and read the diff. Nothing leaves this machine but the download of the
 # pinned actionlint, which then lints every rendered workflow in the golden files and the
-# --callers dry run: each fixture becomes a
+# callers: each fixture becomes a
 # clone of a bare repository in a temp directory, and `gh` is a stand-in that says every
 # repository is private and has no variables. It also runs the real install against a gh
 # stand-in that logs its calls, to show when the verification skill issue is filed. A last case
@@ -73,32 +73,67 @@ for dir in "$FIXTURES"/*/; do
 done
 
 section() { awk -v f="===== $2" '$0 == f {on = 1; next} /^===== / {on = 0} on' "$1"; }
-if (( ! UPDATE )); then
-  if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" go --dry-run --callers > "$T/callers.txt" 2> "$T/callers.err"; then
-    missed=""
-    for c in "$RUNNER_DIR"/callers/*.yml; do
-      w=".github/workflows/$(basename "$c")"
-      [[ "$(section "$T/callers.txt" "$w")" == "$(cat "$c")" ]] || missed+=" [$w is not the Kit's caller]"
-    done
-    for w in .github/workflows/agent.yml .github/workflows/agent-review.yml; do
-      [[ "$(section "$T/callers.txt" "$w")" == "$(section "$T/go.txt" "$w")" ]] || missed+=" [$w is not the copy]"
-    done
-    [[ -n "$(ls "$RUNNER_DIR"/callers/*.yml 2>/dev/null)" ]] || missed+=" [the Kit has no caller]"
-    for c in "$RUNNER_DIR"/callers/*.yml; do
-      w=".github/workflows/$(basename "$c")"
-      [[ "$(grep -- '--append-system-prompt' "$RUNNER_DIR/../../.github/workflows/called-$(basename "$c")")" == "$(section "$T/go.txt" "$w" | grep -- '--append-system-prompt')" ]] \
-        || missed+=" [called-$(basename "$c") does not give Claude the rules the copy does]"
-    done
-    if [[ -z "$missed" ]]; then echo "ok    --callers: each workflow with a caller in callers/ is that caller, byte for byte, and the rest are the copies"
-    else echo "FAIL  --callers:$missed"; FAILED=1; fi
-  else
-    echo "FAIL  --callers: the dry run failed"; sed 's/^/        /' "$T/callers.err"; FAILED=1
+CALLERS_DIR="$RUNNER_DIR/test/callers"
+for dir in "$FIXTURES"/*/; do
+  app="$(basename "$dir")"
+  if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" "$app" --dry-run --callers > "$T/$app.callers" 2> "$T/$app.callers.err"; then
+    echo "FAIL  --callers $app: the dry run failed"; sed 's/^/        /' "$T/$app.callers.err"; FAILED=1; continue
   fi
-  if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run --callers > "$T/callers-node.txt" 2> "$T/callers-node.err" \
-     && cmp -s "$T/callers-node.txt" "$T/node.txt" \
-     && grep -qx 'agent-docs.yml: the copy, not the caller: the called workflow does not yet carry its toolchain setup (a package install, Xcode or Azure steps)' "$T/callers-node.err"; then
-    echo "ok    --callers: an app whose copy installs its packages keeps the copy, and the installer says why"
-  else echo "FAIL  --callers: the node app got the caller, or no reason"; sed 's/^/        /' "$T/callers-node.err"; FAILED=1; fi
+  if (( UPDATE )); then
+    mkdir -p "$CALLERS_DIR"; rm -f "$CALLERS_DIR/$app.txt" "$CALLERS_DIR/$app.err"
+    if [[ -s "$T/$app.callers.err" ]]; then cp "$T/$app.callers.err" "$CALLERS_DIR/$app.err"; else cp "$T/$app.callers" "$CALLERS_DIR/$app.txt"; fi
+    echo "wrote callers/$app"; continue
+  fi
+  if [[ -f "$CALLERS_DIR/$app.txt" ]]; then
+    if [[ -s "$T/$app.callers.err" ]]; then
+      echo "FAIL  --callers $app: says it keeps the copies"; sed 's/^/        /' "$T/$app.callers.err"; FAILED=1
+    elif diff -u "$CALLERS_DIR/$app.txt" "$T/$app.callers" > "$T/$app.callers.diff"; then
+      echo "ok    --callers $app: the callers, what it removes and the setup calls"
+    else
+      echo "FAIL  --callers $app: differs from test/callers/$app.txt (run bin/test-install-dry-run --update if the change is meant)"
+      sed 's/^/        /' "$T/$app.callers.diff"; FAILED=1
+    fi
+  elif [[ -f "$CALLERS_DIR/$app.err" ]]; then
+    if cmp -s "$T/$app.callers" "$T/$app.txt" && diff -u "$CALLERS_DIR/$app.err" "$T/$app.callers.err" > "$T/$app.callers.diff"; then
+      echo "ok    --callers $app: keeps the copies, and says what the called workflows lack: $(cat "$T/$app.callers.err")"
+    else
+      echo "FAIL  --callers $app: not the copies, or not the reason in test/callers/$app.err"; sed 's/^/        /' "$T/$app.callers.diff"; FAILED=1
+    fi
+  else
+    echo "FAIL  --callers $app: there is no test/callers/$app.txt or .err (run bin/test-install-dry-run --update to write it)"; FAILED=1
+  fi
+done
+
+if (( ! UPDATE )); then
+  kit_wait='${{ runner.temp }}/kit/runners/github-actions/templates/agent-runner/wait-checks.sh'
+  missed=""
+  for c in "$RUNNER_DIR"/callers/*.yml; do
+    w=".github/workflows/$(basename "$c")"
+    copy="$(section "$T/go.txt" "$w" | grep -- '--append-system-prompt' || true)"
+    [[ -n "$copy" ]] || continue
+    [[ "$(grep -- '--append-system-prompt' "$RUNNER_DIR/../../.github/workflows/called-$(basename "$c")")" == "${copy//.github\/agent-runner\/wait-checks.sh/$kit_wait}" ]] \
+      || missed+=" [called-$(basename "$c") does not give Claude the rules the copy does, with the Kit's wait-checks.sh]"
+  done
+  if [[ -z "$missed" ]]; then echo "ok    --callers: each called workflow gives Claude the copy's rules, naming the Kit's wait-checks.sh"
+  else echo "FAIL  --callers:$missed"; FAILED=1; fi
+
+  refs=""
+  for ref in main 0123456789abcdef0123456789abcdef01234567; do
+    PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --callers --ref "$ref" > "$T/ref.txt" 2>&1 \
+      && grep -qxF "ref: $ref" "$T/ref.txt" || refs+=" [$ref is not taken]"
+  done
+  for args in "--ref dev" "--ref 0123456" "--ref"; do
+    read -ra refused <<<"$args"
+    if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --callers "${refused[@]}" > /dev/null 2>&1; then
+      refs+=" [$args is taken]"
+    fi
+  done
+  if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --ref main > /dev/null 2>&1; then
+    refs+=" [--ref without --callers is taken]"
+  fi
+  if [[ -z "$refs" ]]; then echo "ok    --ref: main, stable or a full commit SHA, only with --callers"
+  else echo "FAIL  --ref:$refs"; FAILED=1; fi
+
   if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run --caller > /dev/null 2>&1; then
     echo "FAIL  an option the installer does not know is refused"; FAILED=1
   else echo "ok    an option the installer does not know is refused"; fi
@@ -208,6 +243,64 @@ if (( ! UPDATE )); then
   real_case "a skill files nothing" node "" "" skips "verification skill: on origin/main"
   real_case "a failed lookup files nothing" neither "" list skips "$V: not created, could not list the open issues (gh issue list failed)"
   real_case "a failed create says why and carries on" neither "" create files "$V: not created: could not add label: 'ready-for-human' not found"
+fi
+
+if (( ! UPDATE )); then
+  git init -q --bare "$T/origins/moving.git"
+  git clone -q https://github.com/owner/moving.git "$T/code/moving" 2>/dev/null
+  ( cd "$T/code/moving" && mkdir -p .github/agent-runner .github/workflows .github/staged-workflows .github/staged-skills/x docs/agents \
+    && printf '#!/bin/sh\n' > .github/agent-runner/refresh-generated && printf 'x\n' > .github/agent-runner/wait-checks.sh \
+    && printf 'x\n' > .github/agent-runner/review-skill.sh && printf 'x\n' > .github/agent-runner/holds.py \
+    && printf 'baseline\n' > docs/agents/coding-standards.md && printf 'domain\n' > docs/agents/domain.md \
+    && printf 'mine\n' > CODING_STANDARDS.md && printf 'on: push\n' > .github/staged-workflows/ci.yml \
+    && printf 'skill\n' > .github/staged-skills/x/SKILL.md && printf 'name: Agent checks\n' > .github/workflows/agent-checks.yml \
+    && printf 'name: Agent\n' > .github/workflows/agent.yml && printf 'readme\n' > README.md \
+    && git add -A && git commit -q -m fixture && git push -q origin main )
+  move() { HOME="$T/home" GH_LOG="$T/gh-moving.log" PATH="$T/bin-real:$PATH" AGENT_CLONE_ROOT="$T/code" \
+    "$RUNNER_DIR/bin/install-agent-action" moving "$@" </dev/null 2>&1; }
+  out="$(move --callers)"
+  tree="$(git -C "$T/origins/moving.git" ls-tree -r --name-only ci/agent-runner 2>/dev/null)"
+  missed=""
+  for gone in .github/agent-runner/wait-checks.sh .github/agent-runner/review-skill.sh .github/agent-runner/holds.py \
+              docs/agents/coding-standards.md .github/workflows/agent-checks.yml; do
+    grep -qxF "$gone" <<<"$tree" && missed+=" [$gone is kept]"
+  done
+  for kept in .github/agent-runner/refresh-generated CODING_STANDARDS.md docs/agents/domain.md .github/staged-workflows/ci.yml \
+              .github/staged-skills/x/SKILL.md README.md; do
+    grep -qxF "$kept" <<<"$tree" || missed+=" [$kept is gone]"
+  done
+  for c in "$RUNNER_DIR"/callers/*.yml; do
+    name="$(basename "$c")"
+    case "$name" in agent-vercel-*|agent-promote.yml) continue ;; esac
+    got="$(git -C "$T/origins/moving.git" show "ci/agent-runner:.github/workflows/$name" 2>/dev/null)"
+    [[ "$got" == "$(sed 's/@@KIT_REF@@/stable/' "$c")" ]] || missed+=" [$name is not the caller at stable]"
+  done
+  [[ "$(git -C "$T/origins/moving.git" ls-tree --name-only ci/agent-runner .github/workflows/ | grep -c '/agent')" == 10 ]] || missed+=" [not ten agent workflows]"
+  if [[ -z "$missed" ]]; then echo "ok    --callers install: writes the callers at stable, drops the Kit's copies, keeps the app's own files"
+  else echo "FAIL  --callers install:$missed"; sed 's/^/        /' <<<"$out"; FAILED=1; fi
+
+  mkdir -p "$T/lint/moved/.github/workflows"
+  for f in $(grep -E '^\.github/workflows/agent' <<<"$tree"); do
+    git -C "$T/origins/moving.git" show "ci/agent-runner:$f" > "$T/lint/moved/$f"
+  done
+
+  git -C "$T/origins/moving.git" update-ref refs/heads/main refs/heads/ci/agent-runner
+  dry="$(move --dry-run --callers)"
+  again="$(move --callers)"
+  if grep -qxF "callers: up to date on origin/main, nothing to change" <<<"$dry" && ! grep -qE '^(remove |caller .*: (new|differs))' <<<"$dry" \
+     && grep -qxF "callers: up to date on origin/main, nothing to change" <<<"$again"; then
+    echo "ok    --callers: on an app already on callers, the dry run and the install change nothing and say so"
+  else
+    echo "FAIL  --callers: an app already on callers"; sed 's/^/        /' <<<"$dry"$'\n'"$again"; FAILED=1
+  fi
+  dry="$(move --dry-run --callers --ref main)"
+  differs="$(grep -c '^caller .*: differs$' <<<"$dry")"
+  if [[ "$differs" == 10 ]] && grep -qxF '  -    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@stable' <<<"$dry" \
+     && grep -qxF '  +    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@main' <<<"$dry"; then
+    echo "ok    --callers: on an app whose callers differ, the dry run names each difference"
+  else
+    echo "FAIL  --callers: $differs callers differ at main, want 10 with their diffs"; sed 's/^/        /' <<<"$dry"; FAILED=1
+  fi
 fi
 
 # An app with the Azure reader variable needs the home's azread: with AGENT_HELPERS unset the
@@ -478,7 +571,7 @@ if (( ! UPDATE )); then
   else
     echo "ok    zizmor.yml: agent-checks.yml comes off with its DESIGN comment, and an emptied dangerous-triggers goes"
   fi
-  awk '/^for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
+  awk '/^ *for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^ *done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
   WT="$T/stale-app"; mkdir -p "$WT/.github/workflows" "$WT/.github/agent-runner"
   for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py \
            .github/agent-runner/mention-retry.sh .github/agent-runner/mention-not-run.sh .github/agent-runner/update-wait-mention.sh \
@@ -2045,7 +2138,7 @@ if (( ! UPDATE )); then
       ( cd "$1" && shopt -s nullglob && SHELLCHECK_OPTS="--severity=warning" "$AL" -oneline .github/workflows/*.yml .github/workflows/*.yaml 2>&1 )
     }
     bad="" count=0
-    for g in "$GOLDEN"/*.txt "$GOLDEN"/*/*.txt "$T/callers.txt"; do
+    for g in "$GOLDEN"/*.txt "$GOLDEN"/*/*.txt; do
       [[ -f "$g" ]] || continue
       name="${g#"$GOLDEN/"}"; name="${name#"$T/"}"; dir="$T/lint/${name%.txt}"
       mkdir -p "$dir/.github/workflows"
@@ -2053,12 +2146,19 @@ if (( ! UPDATE )); then
       count=$((count + $(find "$dir/.github/workflows" -name '*.y*ml' | wc -l)))
       out="$(actionlint_workflows_in "$dir")" || bad+="$(sed "s|^|$name: |" <<<"$out")"$'\n'
     done
+    mkdir -p "$T/lint/moved/.github/workflows"
+    for c in "$RUNNER_DIR"/callers/agent-vercel-*.yml "$RUNNER_DIR"/callers/agent-promote.yml; do
+      sed -e 's/@@KIT_REF@@/stable/' -e 's/@@VERCEL_SOURCE_ENV@@/production/' -e 's/@@DEPLOY_WF@@/Deploy to dev/' \
+        -e "s#^@@VERCEL_PATHS@@\$#    paths: ['web/**']#" "$c" > "$T/lint/moved/.github/workflows/$(basename "$c")"
+    done
+    count=$((count + $(find "$T/lint/moved/.github/workflows" -name '*.y*ml' | wc -l)))
+    out="$(actionlint_workflows_in "$T/lint/moved")" || bad+="$(sed "s|^|callers: |" <<<"$out")"$'\n'
     if (( count == 0 )); then
       echo "FAIL  actionlint: found no rendered workflow in the golden files"; FAILED=1
     elif [[ -n "$bad" ]]; then
       echo "FAIL  actionlint $ACTIONLINT_VERSION rejects a rendered workflow (an app's workflow lint would fail):"; sed 's/^/        /' <<<"${bad%$'\n'}"; FAILED=1
     else
-      echo "ok    actionlint $ACTIONLINT_VERSION: all $count rendered workflows in the golden files and the --callers dry run pass"
+      echo "ok    actionlint $ACTIONLINT_VERSION: all $count rendered workflows in the golden files and the callers pass"
     fi
     mkdir -p "$T/lint-bad/.github/workflows"
     printf '%s\n' 'on: push' 'jobs:' '  j:' '    runs-on: ubuntu-latest' '    steps:' \

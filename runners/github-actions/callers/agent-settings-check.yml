@@ -1,0 +1,15 @@
+name: Agent settings check
+
+on:
+  schedule:
+    - cron: '23 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  settings-check:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-settings-check.yml@@@KIT_REF@@
+    secrets: inherit

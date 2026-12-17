@@ -1,0 +1,19 @@
+name: Agent review
+
+on:
+  pull_request:
+    types: [opened, labeled]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  checks: read
+  statuses: read
+
+jobs:
+  review:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@@@KIT_REF@@
+    secrets: inherit

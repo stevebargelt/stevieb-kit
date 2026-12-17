@@ -1,0 +1,17 @@
+name: Agent architecture review
+
+on:
+  schedule:
+    - cron: '0 9 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write
+  actions: read
+
+jobs:
+  architecture:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-architecture.yml@@@KIT_REF@@
+    secrets: inherit

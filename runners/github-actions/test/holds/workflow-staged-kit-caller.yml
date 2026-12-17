@@ -9,3 +9,5 @@ permissions:
 jobs:
   docs:
     uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@main
+  docs-stable:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@stable

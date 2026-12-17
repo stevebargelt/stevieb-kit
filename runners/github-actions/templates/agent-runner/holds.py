@@ -295,7 +295,7 @@ EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # A tag (v4, v1.2.3, 1.2) or a full commit SHA. A branch name (main, master, a feature branch) is neither.
 PINNED = re.compile(r"^(v?\d+(\.\d+)*([-+][\w.]+)?|[0-9a-f]{40})$")
 AGENT_WORKFLOW = re.compile(r"^agent[^/]*\.ya?ml$", re.I)
-KIT_CALLED = re.compile(r"stevebargelt/stevieb-kit/\.github/workflows/called-[a-z0-9][a-z0-9-]*\.yml@main")
+KIT_CALLED = re.compile(r"stevebargelt/stevieb-kit/\.github/workflows/called-[a-z0-9][a-z0-9-]*\.yml@(main|stable)")
 CALLED_WORKFLOW = re.compile(r"^called-[^/]*\.ya?ml$", re.I)
 
 
@@ -418,7 +418,7 @@ def uses_refs(data):
 
 def loose_uses(data):
     """The `uses:` not pinned to a tag or SHA. The one exception (the Kit's ADR 0008): a caller's
-    job that runs one of the Kit's own called workflows at main, matched whole. A step's `uses:`
+    job that runs one of the Kit's own called workflows at main or stable, matched whole. A step's `uses:`
     of the same text is not a caller's and is held to the rule."""
     return [ref for ref, is_job in uses_refs(data)
             if unpinned(ref) and not (is_job and KIT_CALLED.fullmatch(ref))]

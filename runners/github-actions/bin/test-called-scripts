@@ -99,6 +99,9 @@ prompt_of "$T/verify"; p="$(cat "$T/out")"
    && "$p" == *"\`$T/agent-evidence/\`"* && "$p" == *"\`agent-evidence-42-9-2\`"* \
    && "$p" == *"(https://github.com/o/r/actions/runs/9)"* && "$p" == *"this run is on Linux"* \
    && "$p" == *"gh pr create --draft --base main --fill-first"* && "$p" == *"Closes #42"* \
+   && "$p" == *"review your own diff against $T/kit/runners/github-actions/coding-standards.md and,"* \
+   && "$p" == *"then run \`$T/kit/runners/github-actions/templates/agent-runner/request-review.sh <the pull request's number>\`."* \
+   && "$p" != *".github/agent-runner/"* && "$p" != *"docs/agents/coding-standards.md"* \
    && "$p" == *"gh issue edit 42 --remove-label ready-for-agent --add-label ready-for-human"* \
    && "$p" != *'${{'* && "$p" != *"@@"* && "$p" != *"no verify skill"* ]] && ok || no "$p"
 
@@ -125,7 +128,7 @@ review_prompt; p="$(cat "$T/out")"
 [[ "$p" == *"You are reviewing pull request #7 in o/r,"* && "$p" == *"for issue #42."* \
    && "$p" == *"the diff against \`origin/main\`"* && "$p" == *"Read the standards from \`$T/rules/\`"* \
    && "$p" == *"Then the mutation findings."* && "$p" == *"gh run list --repo o/r --workflow mutation.yml"* \
-   && "$p" == *"auto-merge rule, which says \`allowed\`"* && "$p" == *"\`.github/agent-runner/wait-checks.sh 7\`"* \
+   && "$p" == *"auto-merge rule, which says \`allowed\`"* && "$p" == *"\`$T/kit/runners/github-actions/templates/agent-runner/wait-checks.sh 7\`"* \
    && "$p" == *"This repository has no verify skill"* \
    && "$p" != *'${{'* && "$p" != *"@@"* ]] && ok || no "$p"
 
@@ -323,7 +326,7 @@ nothing="$(cd "$T/nothing-staged" && INSTALL_TOKEN="" GITHUB_OUTPUT="$T/out" REP
 
 CASE="the called scheduled and upkeep workflows run the copies' jobs and prompts with the Kit's scripts, read nothing from the app's .github/agent-runner/, and run the agent only where the copy does"
 got="$(python3 -I - "$KIT_DIR/.github/workflows" "$RUNNER_DIR/test/golden/go.txt" <<'PY'
-import os, re, sys
+import glob, os, re, sys
 import yaml
 called, golden = sys.argv[1:]
 problems = []
@@ -380,8 +383,17 @@ for name, jobs_want in want.items():
                 if script(ran) != "claude-ran.sh" or ran.get("if") != "always()" or ran.get("continue-on-error") \
                         or ran.get("env", {}).get("EXECUTION_FILE") != "${{ steps.claude.outputs.execution_file }}":
                     problems.append(f"{name}: the step after Claude in {job} is not claude-ran.sh, always, failing the job: {ran}")
-    if ".github/agent-runner/" in text.replace(".github/agent-runner/wait-checks.sh", ""):
+    if ".github/agent-runner/" in text:
         problems.append(f"{name}: a step reads a script from the app's .github/agent-runner/")
+
+for path in sorted(glob.glob(os.path.join(called, "called-*.yml"))):
+    text = open(path).read()
+    if ".github/agent-runner/" in text.replace("HOOK: .github/agent-runner/refresh-generated", ""):
+        problems.append(f"{os.path.basename(path)}: names the app's .github/agent-runner/, not the Kit's checkout")
+    for n, line in enumerate(text.split("\n"), 1):
+        if "--append-system-prompt" in line and "wait-checks.sh" in line \
+                and "${{ runner.temp }}/kit/runners/github-actions/templates/agent-runner/wait-checks.sh <n>" not in line:
+            problems.append(f"{os.path.basename(path)}:{n}: the rules name a wait-checks.sh that is not the Kit's checkout's")
 
 upkeep = yaml.safe_load(open(os.path.join(called, "called-agent-verify-upkeep.yml")))
 if upkeep.get("concurrency") != {"group": "agent-verify-upkeep", "cancel-in-progress": False}:
@@ -486,7 +498,7 @@ if respond["runs-on"] != "${{ needs.pick.outputs.runner }}" or respond["needs"] 
     problems.append("the respond job does not run on the runner the pick job read from the app facts")
 if "@claude" not in jobs["pick"]["if"]:
     problems.append("the pick job runs without an @claude")
-if ".github/agent-runner/" in text.replace(".github/agent-runner/wait-checks.sh", ""):
+if ".github/agent-runner/" in text:
     problems.append("a step reads a script from the app's .github/agent-runner/")
 print("\n".join(problems) or "ok")
 PY
@@ -547,7 +559,7 @@ if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') 
     problems.append(f"the step after Claude is not claude-ran.sh, always, failing the job: {ran}")
 if result.get("if") != "always()" or not result.get("run", "").endswith('/update-result.sh"'):
     problems.append(f"the result check does not run always after the agent: {result}")
-if ".github/agent-runner/" in text.replace(".github/agent-runner/wait-checks.sh", "").replace("HOOK: .github/agent-runner/refresh-generated", ""):
+if ".github/agent-runner/" in text.replace("HOOK: .github/agent-runner/refresh-generated", ""):
     problems.append("a step reads a script from the app's .github/agent-runner/")
 print("\n".join(problems) or "ok")
 PY
@@ -563,10 +575,11 @@ prompt_update false false; ready="$(cat "$T/out")"
 prompt_update false true; draft="$(cat "$T/out")"
 prompt_update true false; review="$(cat "$T/out")"
 [[ "$ready" == *"Pull request #7 in o/r no longer merges cleanly with"*'`main`. This checkout is its branch.'* \
-   && "$ready" == *"5. It had already passed review, so send it back: run \`gh pr merge 7 --disable-auto\`"*"then \`.github/agent-runner/request-review.sh 7\`."* \
-   && "$draft" == *"5. It is a draft: run \`.github/agent-runner/request-review.sh 7\`."* \
+   && "$ready" == *"5. It had already passed review, so send it back: run \`gh pr merge 7 --disable-auto\`"*"then \`$T/kit/runners/github-actions/templates/agent-runner/request-review.sh 7\`."* \
+   && "$draft" == *"5. It is a draft: run \`$T/kit/runners/github-actions/templates/agent-runner/request-review.sh 7\`."* \
    && "$review" == *"Pull request #7 in o/r needs"*"merged in: its review skipped because the agent workflows changed there"* \
    && "$review" == *"5. Its review is due again. Only once the merge is pushed, run \`gh pr merge 7 --disable-auto\`"* \
+   && "$ready$draft$review" != *".github/agent-runner/request-review.sh"* && "$ready$draft$review" == *"When \`.github/agent-runner/refresh-generated\` exists"* \
    && "$ready$draft$review" != *'${{'* && "$ready$draft$review" != *"@@"* ]] && ok || no "$ready"$'\n'"$draft"$'\n'"$review"
 
 CASE="agent-prompt.sh --update fails, writing nothing, with a pull request that is not a number or a choice left unsaid"
@@ -923,7 +936,7 @@ if merge.get("review-merge.sh", {}).get("if") != "${{ !cancelled() && needs.revi
     problems.append(f"the merge step runs if {merge.get('review-merge.sh', {}).get('if')}")
 if "needs.pick.outputs.tf_roots != ''" not in jobs["plan"]["if"]:
     problems.append("the plan job runs without Terraform roots")
-if ".github/agent-runner/" in open(sys.argv[1]).read().replace(".github/agent-runner/wait-checks.sh", ""):
+if ".github/agent-runner/" in open(sys.argv[1]).read():
     problems.append("a step reads a script from the app's .github/agent-runner/")
 print("\n".join(problems) or "ok")
 PY

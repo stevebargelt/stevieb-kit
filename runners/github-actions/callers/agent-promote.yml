@@ -1,0 +1,24 @@
+name: Agent promote
+
+on:
+  workflow_run:
+    workflows: ['@@DEPLOY_WF@@']
+    types: [completed]
+  schedule:
+    - cron: '17 * * * *'
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+  issues: write
+  pull-requests: read
+  deployments: read
+
+jobs:
+  promote:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-promote.yml@@@KIT_REF@@
+    secrets: inherit

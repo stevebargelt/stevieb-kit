@@ -1,0 +1,42 @@
+ref: stable
+caller .github/workflows/agent.yml: new
+caller .github/workflows/agent-review.yml: new
+caller .github/workflows/agent-update-branch.yml: new
+caller .github/workflows/agent-mention.yml: new
+caller .github/workflows/agent-install-workflows.yml: new
+caller .github/workflows/agent-architecture.yml: new
+caller .github/workflows/agent-docs.yml: new
+caller .github/workflows/agent-verify-doctor.yml: new
+caller .github/workflows/agent-settings-check.yml: new
+caller .github/workflows/agent-verify-upkeep.yml: new
+caller .github/workflows/agent-promote.yml: new
+===== settings
+{
+  "allow_auto_merge": true,
+  "branch_protected": true,
+  "required_checks": [],
+  "labels": [
+    "ready-for-agent",
+    "ready-for-human",
+    "agent-working",
+    "agent-review",
+    "needs-owner",
+    "one-way-door",
+    "owner-check",
+    "grill-ready",
+    "source:architecture-review",
+    "promotion-hold",
+    "promotion-frozen"
+  ],
+  "variables": []
+}
+lockdown: owner/go is private, so it needs none: only a public repository takes issues, pull requests and comments from anyone
+warning: no verification skill (.claude/skills/verify-*/SKILL.md) on origin/main. Make one with /create-verification-skill in a session in the app, and prove it end to end before merging it.
+issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:
+  | This repository has no verification skill (`.claude/skills/verify-<app>/SKILL.md`).
+  |
+  | - **Why:** the agent runner proves a user-facing change in the real app with it, and puts that evidence in its pull request (stevebargelt/stevieb-kit#85). A runner agent cannot write under `.claude/`, so it cannot make one itself: this is owner-session work.
+  | - **How:** run `/create-verification-skill` (pstack) in a Claude Code session in this repository.
+  | - **Before merging:** prove the new skill end to end, as the skill's own step 4 says: run it against the real app and see it pass.
+  |
+  | Close this issue when the skill is on `main`.

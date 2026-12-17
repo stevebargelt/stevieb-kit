@@ -1,0 +1,18 @@
+name: Agent verify upkeep
+
+on:
+  schedule:
+    - cron: '0 9 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+
+jobs:
+  verify-upkeep:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-verify-upkeep.yml@@@KIT_REF@@
+    secrets: inherit

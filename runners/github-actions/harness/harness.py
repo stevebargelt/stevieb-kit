@@ -178,256 +178,6 @@ def full_sha(sha):
     return sha
 
 
-def caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent
-
-on:
-  issues:
-    types: [labeled, closed]
-  pull_request:
-    types: [closed]
-  workflow_dispatch:
-    inputs:
-      issue:
-        description: Issue number
-        required: false
-      release:
-        description: Start the agent on the issues this closed issue blocks
-        required: false
-
-permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-  issues: write
-  id-token: write
-  checks: read
-  statuses: read
-
-jobs:
-  agent:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@{sha}
-    with:
-      issue: ${{{{ inputs.issue }}}}
-      release: ${{{{ inputs.release }}}}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
-"""
-
-
-def review_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent review
-
-on:
-  pull_request:
-    types: [opened, labeled]
-
-permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-  issues: write
-  id-token: write
-  checks: read
-  statuses: read
-
-jobs:
-  review:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-review.yml@{sha}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
-"""
-
-
-def mention_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent mention
-run-name: "@claude on #${{{{ github.event.issue.number || github.event.pull_request.number }}}}"
-
-on:
-  issue_comment:
-    types: [created]
-  pull_request_review_comment:
-    types: [created]
-  pull_request_review:
-    types: [submitted]
-
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  id-token: write
-  checks: read
-  statuses: read
-
-jobs:
-  mention:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-mention.yml@{sha}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
-"""
-
-
-def update_branch_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent update branch
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      pr:
-        description: Pull request number
-        required: true
-      review:
-        description: Add agent-review once the merge is pushed (its review skipped because the branch was behind)
-        required: false
-        default: 'false'
-      update:
-        description: Only merge the default branch in, with no agent (the pull request is behind, not conflicting)
-        required: false
-        default: 'false'
-
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  id-token: write
-  actions: write
-  checks: read
-  statuses: read
-
-jobs:
-  update-branch:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-update-branch.yml@{sha}
-    with:
-      pr: ${{{{ inputs.pr }}}}
-      review: ${{{{ inputs.review }}}}
-      update: ${{{{ inputs.update }}}}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
-      WORKFLOW_INSTALL_TOKEN: ${{{{ secrets.WORKFLOW_INSTALL_TOKEN }}}}
-"""
-
-
-def architecture_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent architecture review
-
-on:
-  schedule:
-    - cron: '0 9 * * 1-5'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  issues: write
-  id-token: write
-  actions: read
-
-jobs:
-  architecture:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-architecture.yml@{sha}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
-"""
-
-
-def settings_check_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent settings check
-
-on:
-  schedule:
-    - cron: '23 8 * * 1'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  issues: write
-
-jobs:
-  settings-check:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-settings-check.yml@{sha}
-"""
-
-
-def verify_doctor_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent verify doctor
-
-on:
-  push:
-    branches: [main]
-    paths: ['.claude/skills/verify-*/**']
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  id-token: write
-  actions: write
-  checks: read
-
-jobs:
-  verify-doctor:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-verify-doctor.yml@{sha}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
-"""
-
-
-def verify_upkeep_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent verify upkeep
-
-on:
-  schedule:
-    - cron: '0 9 * * 0'
-  workflow_dispatch:
-
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  id-token: write
-  actions: read
-
-jobs:
-  verify-upkeep:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-verify-upkeep.yml@{sha}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}
-"""
-
-
-def install_workflows_caller(sha):
-    sha = full_sha(sha)
-    return f"""name: Agent install workflows
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-
-permissions:
-  contents: read
-
-jobs:
-  install-workflows:
-    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-install-workflows.yml@{sha}
-    secrets:
-      WORKFLOW_INSTALL_TOKEN: ${{{{ secrets.WORKFLOW_INSTALL_TOKEN }}}}
-"""
-
-
-CALLERS = {"agent.yml": caller, "agent-review.yml": review_caller, "agent-mention.yml": mention_caller,
-           "agent-update-branch.yml": update_branch_caller, "agent-architecture.yml": architecture_caller,
-           "agent-settings-check.yml": settings_check_caller, "agent-verify-doctor.yml": verify_doctor_caller,
-           "agent-verify-upkeep.yml": verify_upkeep_caller, "agent-install-workflows.yml": install_workflows_caller}
-
 SCHEDULED = {
     "agent-architecture.yml": ("skipped", {"backlog": "skipped", "review": "skipped"}),
     "agent-settings-check.yml": ("success", {"settings": "success"}),
@@ -439,22 +189,29 @@ INSTALL_ON = {"pull_request": {"stale": "success", "install": "skipped"},
               "push": {"stale": "skipped", "install": "success"}}
 
 
-def install(tmp):
+def install_args(sha):
+    return [str(KIT / "runners/github-actions/bin/install-agent-action"), repo().split("/")[1], "--callers", "--ref", full_sha(sha)]
+
+
+def not_called_at(workflows, sha):
+    return sorted(p.name for p in workflows.glob("agent*.yml")
+                  if f"/.github/workflows/called-{p.name}@{sha}\n" not in p.read_text())
+
+
+def install(tmp, sha):
     root = tmp / "clones"
     root.mkdir()
     work = clone(root / repo().split("/")[1])
     env = {**os.environ, "AGENT_CLONE_ROOT": str(root)}
-    out = subprocess.run([str(KIT / "runners/github-actions/bin/install-agent-action"), repo().split("/")[1]],
-                         env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    out = subprocess.run(install_args(sha), env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     print(out.stdout + out.stderr)
     found = re.search(rf"https://github.com/{re.escape(repo())}/pull/(\d+)", out.stdout)
     if found:
         sh("gh", "pr", "merge", found.group(1), "-R", repo(), "--admin", "--squash", "--delete-branch")
     sh("git", "-C", str(work), "fetch", "-q", "origin")
     sh("git", "-C", str(work), "reset", "-q", "--hard", "@{u}")
-    for name, write in CALLERS.items():
-        (work / ".github" / "workflows" / name).write_text(write(os.environ.get("KIT_SHA", "")))
-    push(work, f"harness: {', '.join(CALLERS)} call the Kit's called workflows")
+    left = not_called_at(work / ".github" / "workflows", sha)
+    assert not left, f"install: {', '.join(left)} do not call the Kit at {sha}"
 
 
 def build(journey, title, body, timeout):
@@ -626,7 +383,7 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         seed(tmp)
-        install(tmp)
+        install(tmp, os.environ.get("KIT_SHA", ""))
         issue, pr = journey_build(step)
         journey_review_merge(pr, step)
         held, owner_pr = journey_needs_owner(step)

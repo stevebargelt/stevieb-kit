@@ -1,0 +1,36 @@
+name: Agent update branch
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      review:
+        description: Add agent-review once the merge is pushed (its review skipped because the branch was behind)
+        required: false
+        default: 'false'
+      update:
+        description: Only merge the default branch in, with no agent (the pull request is behind, not conflicting)
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: write
+  checks: read
+  statuses: read
+
+jobs:
+  update-branch:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-update-branch.yml@@@KIT_REF@@
+    with:
+      pr: ${{ inputs.pr }}
+      review: ${{ inputs.review }}
+      update: ${{ inputs.update }}
+    secrets: inherit
