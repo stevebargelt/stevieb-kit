@@ -421,7 +421,7 @@ check "refresh: a failed git archive fails the copy step, whatever tar makes of 
 missing=""
 # Every script a rendered step calls, and the scripts those call; redact-token.sh only with the login on.
 for f in $({ grep -ohE 'agent-runner/[a-z-]+\.(sh|py)' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; echo redact-token.sh; } | sort -u); do
-  { sed -n '/^for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
+  { sed -n '/^ *for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
     || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" \
     || { [[ "$f" == review-*.sh ]] && grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install' "$RUNNER_DIR/bin/install-agent-action"; }; } \
     && [[ -f "$TEMPLATES/$f" ]] || missing+=" $f"

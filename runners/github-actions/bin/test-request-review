@@ -148,7 +148,7 @@ if grep -q 'already up to date (another run merged it first), go straight to ste
 else fail "$case" "agent-update-branch.yml skips the agent, or its step 1 does not send an up-to-date branch to step 5"; fi
 
 case="the builder asks for a review after merging the default branch into its draft"
-if grep -q 'push, then run `.github/agent-runner/request-review.sh' "$TEMPLATES/agent.yml"; then pass "$case"
+if grep -qF 'push, then run `@@RUNNER_SCRIPTS@@/request-review.sh' "$TEMPLATES/agent.yml"; then pass "$case"
 else fail "$case" "agent.yml's prompt does not tell the builder to run request-review.sh after the merge"; fi
 
 case="a review that ends a draft on a conflict starts agent-update-branch, and is allowed to"

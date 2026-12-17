@@ -194,7 +194,7 @@ jobs:
                lack them does not count as a review, and the pull request waits for a person, or a session agent with the owner's say-so.
             3. Fix every real finding on this branch. Run the checks AGENTS.md lists for CI; they must pass.
                Commit following AGENTS.md's conventions and push. Wait for checks only with
-               `.github/agent-runner/wait-checks.sh ${{ github.event.pull_request.number }}` (see the rules on waiting): never
+               `@@RUNNER_SCRIPTS@@/wait-checks.sh ${{ github.event.pull_request.number }}` (see the rules on waiting): never
                for an optional workflow such as an iOS build, and never after the pull request merged. When you pushed
                nothing, the author's checks stand; don't run the repository's full pre-push check again. Reply to each inline comment with what you
                changed, or why it needs no change. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.

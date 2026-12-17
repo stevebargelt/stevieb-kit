@@ -7,6 +7,8 @@ KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 
 exec python3 -I - "$RUNNER_DIR" "$KIT_DIR" <<'PY'
 import glob
+import importlib.machinery
+import importlib.util
 import os
 import re
 import sys
@@ -249,12 +251,11 @@ staged = {os.path.basename(f): f for f in yml(os.path.join(kit_dir, ".github/sta
 installed = {os.path.basename(f): f for f in yml(os.path.join(kit_dir, ".github/workflows"))}
 for f in sorted({**installed, **staged}.values()):
     docs.append((os.path.relpath(f, kit_dir), open(f).read()))
+loader = importlib.machinery.SourceFileLoader("check_called", os.path.join(runner_dir, "bin", "check-called"))
+check_called = importlib.util.module_from_spec(importlib.util.spec_from_loader("check_called", loader))
+loader.exec_module(check_called)
 for f in sorted(yml(os.path.join(runner_dir, "callers"))):
-    docs.append((os.path.relpath(f, kit_dir), open(f).read()))
-sys.path.insert(0, os.path.join(runner_dir, "harness"))
-import harness  # noqa: E402
-for write in harness.CALLERS.values():
-    docs.append((f"runners/github-actions/harness/harness.py {write.__name__}", write("0" * 40)))
+    docs.append((os.path.relpath(f, kit_dir), check_called.rendered(open(f).read())))
 
 templates = sorted(glob.glob(os.path.join(runner_dir, "templates/agent-runner/*.yml")))
 rendered = {wf.rsplit("/", 1)[-1] for g in goldens for wf, _ in golden_workflows(g)}

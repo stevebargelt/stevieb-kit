@@ -1,0 +1,14 @@
+name: Agent install workflows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  install-workflows:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent-install-workflows.yml@@@KIT_REF@@
+    secrets: inherit

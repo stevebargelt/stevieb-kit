@@ -153,6 +153,8 @@ def prompt_block(text):
 def render(template, facts, env, values):
     skills = " and ".join(f"`{s['name']}` ({s['path']})" for s in facts["verify_skills"])
     text = prompt_block(verify_block(mutation_block(template, facts.get("mutation") is True), skills))
+    kit = env["RUNNER_TEMP"] + "/kit/runners/github-actions"
+    text = text.replace("@@RUNNER_SCRIPTS@@", kit + "/templates/agent-runner").replace("@@BASELINE@@", kit + "/coding-standards.md")
     filled = {expr: env[name] for expr, name in values.items()}
     return re.sub(r"\$\{\{ (.*?) \}\}", lambda m: evaluate(m.group(1), filled, m.group(0)), text)
 

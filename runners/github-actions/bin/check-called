@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check-called: the rules on the text of the Kit's called workflows and callers (ADR 0008).
 
-  check-called [--called DIR] [--callers DIR] [--workflows DIR] [--called-only]
+  check-called [--called DIR] [--callers DIR] [--called-only]
 
 prints one line per rule broken, each naming its rule in brackets, and exits 1, or prints what it
 read and exits 0. A called workflow (DIR/called-*.yml under --called, default
@@ -38,11 +38,10 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     jobs that call Vercel, prod's and dev's proof secrets only in promote and prove);
   - it is a file named called-<name>.yml, not a symlink.
 
-A caller (--callers, default runners/github-actions/callers) holds only calls, every uses: at a
-full commit SHA but its job running the Kit's called workflow at main (holds.KIT_CALLED), and
-every caller in the Kit (--workflows, default .github/workflows) is byte for byte the one the
-installer writes. --called-only runs only the rules on the called workflows. Run from the Kit's
-root.
+A caller (--callers, default runners/github-actions/callers), rendered with SAMPLES for the
+placeholders the installer fills, holds only calls, every uses: at a full commit SHA but its job
+running the Kit's called workflow at main or stable (holds.KIT_CALLED). --called-only runs only the
+rules on the called workflows. Run from the Kit's root.
 """
 import argparse
 import json
@@ -603,11 +602,26 @@ def check_all_called(folder):
     return paths, [l for p in paths for l in check_called(p, sources)]
 
 
+SAMPLES = {"@@KIT_REF@@": "main", "@@VERCEL_PATHS@@\n": "    paths:\n      - 'web/**'\n",
+           "@@VERCEL_SOURCE_ENV@@": "production", "@@DEPLOY_WF@@": "Deploy to dev"}
+PLACEHOLDER = re.compile(r"@@[A-Z_]+@@")
+
+
+def rendered(text):
+    for placeholder, value in SAMPLES.items():
+        text = text.replace(placeholder, value)
+    return text
+
+
 def check_caller(path):
     name = os.path.relpath(path)
     if os.path.islink(path):
         return [f"{name}: a caller is a symlink; the installer would write its target"]
-    data = holds.load_workflow(read(path))
+    text = rendered(read(path))
+    left = sorted(set(PLACEHOLDER.findall(text)))
+    if left:
+        return [f"{name}: holds {', '.join(left)}, which the installer does not fill"]
+    data = holds.load_workflow(text)
     if data is None or not isinstance(data.get("jobs"), dict):
         return [f"{name}: cannot be read as a workflow"]
     out = []
@@ -618,36 +632,14 @@ def check_caller(path):
         if is_job and holds.KIT_CALLED.fullmatch(ref):
             continue
         if not FULL_SHA.search(ref) or ref.startswith(("./", "docker://")):
-            out.append(f"{name}: uses {ref}, not pinned to a full commit SHA (only a caller's job running the Kit's called workflow at main is exempt)")
+            out.append(f"{name}: uses {ref}, not pinned to a full commit SHA (only a caller's job running the Kit's called workflow at main or stable is exempt)")
     return out
-
-
-def calls_the_kit(path):
-    data = holds.load_workflow(read(path))
-    if data is None:
-        return False
-    return any(is_job and holds.KIT_CALLED.fullmatch(ref) for ref, is_job in holds.uses_refs(data))
-
-
-def check_kit_callers(workflows_dir, callers_dir):
-    out, seen = [], []
-    for path in workflows(workflows_dir):
-        if os.path.basename(path).startswith("called-") or not calls_the_kit(path):
-            continue
-        seen.append(path)
-        written = os.path.join(callers_dir, os.path.basename(path))
-        if not os.path.isfile(written):
-            out.append(f"{os.path.relpath(path)}: calls the Kit's called workflow, but the installer writes no caller of that name ({os.path.relpath(written)})")
-        elif read(path) != read(written):
-            out.append(f"{os.path.relpath(path)}: differs from the caller the installer writes ({os.path.relpath(written)})")
-    return out, seen
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--called", default=".github/workflows")
     p.add_argument("--callers", default="runners/github-actions/callers")
-    p.add_argument("--workflows", default=".github/workflows")
     p.add_argument("--called-only", action="store_true", help="only the rules on the called workflows")
     a = p.parse_args()
     if os.path.islink(a.called):
@@ -663,13 +655,11 @@ def main():
         return 0
     callers = workflows(a.callers)
     problems += [l for f in callers for l in check_caller(f)]
-    kit, seen = check_kit_callers(a.workflows, a.callers)
-    problems += kit
     for l in problems:
         print(l)
     if problems:
         return 1
-    print(f"ok: {len(called)} called workflows, {len(callers)} callers, {len(seen)} callers in the Kit")
+    print(f"ok: {len(called)} called workflows, {len(callers)} callers")
     return 0
 
 

@@ -21,7 +21,7 @@ ok() { echo "ok    $CASE"; }
 no() { echo "FAIL  $CASE"; echo "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
 
 # check <dir>: check-called on a copy of the good fixture laid out under <dir>.
-check() { ( cd "$1" && "$CHECK" --called workflows --callers callers --workflows workflows 2>&1 ); }
+check() { ( cd "$1" && "$CHECK" --called workflows --callers callers 2>&1 ); }
 # broken <name>: a fresh copy of the good fixture to break, at $T/<name>.
 broken() { rm -rf "${T:?}/$1"; cp -R "$GOOD" "$T/$1"; }
 # fails_with <dir> <text>: check-called exits 1 and prints a line holding <text>.
@@ -30,8 +30,8 @@ fails_with() {
   if (( rc == 1 )) && [[ "$out" == *"$2"* ]]; then ok; else no "exit $rc: $out"; fi
 }
 
-CASE="a called workflow that only calls scripts, and a caller the same as the installer's, pass"
-out=$(check "$GOOD"); [[ $? == 0 && "$out" == "ok: 2 called workflows, 1 callers, 1 callers in the Kit" ]] && ok || no "$out"
+CASE="a called workflow that only calls scripts, and a caller with the Kit's ref as a placeholder, pass"
+out=$(check "$GOOD"); [[ $? == 0 && "$out" == "ok: 2 called workflows, 1 callers" ]] && ok || no "$out"
 
 # replace <file> <from> <to>: <from> in <file>, once, becomes <to> (no sed: BSD sed reads no \n).
 replace() { python3 - "$@" <<'PY2'
@@ -48,10 +48,23 @@ broken yaml
 mv "$T/yaml/workflows/called-agent-docs.yml" "$T/yaml/workflows/called-agent-docs.yaml"
 fails_with "$T/yaml" "workflows/called-agent-docs.yaml: [source-name] a called workflow is named called-<name>.yml"
 
-CASE="a caller's uses: that only looks like the Kit's called workflow at main fails"
+CASE="a caller's uses: at main or stable passes"
+missed=""
+for ref in main stable; do
+  broken atref; sed -i.bak "s#@@@KIT_REF@@#@$ref#" "$T/atref/callers/agent-docs.yml"
+  out=$(check "$T/atref"); [[ $? == 0 ]] || missed+=" [$ref: $out]"
+done
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="a caller holding a placeholder the installer does not fill fails"
+broken unfilled; replace "$T/unfilled/callers/agent-docs.yml" "  workflow_dispatch:" $'  workflow_run:\n    workflows: [\'@@DEPLOY_WORKFLOW@@\']'
+fails_with "$T/unfilled" "callers/agent-docs.yml: holds @@DEPLOY_WORKFLOW@@, which the installer does not fill"
+
+CASE="a caller's uses: that only looks like the Kit's called workflow at main or stable fails"
 missed=""
 for ref in stevebargelt/stevieb-kit-fork/.github/workflows/called-agent-docs.yml@main \
            stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@dev \
+           stevebargelt/stevieb-kit/.github/workflows/called-agent-docs.yml@stable-next \
            stevebargelt/stevieb-kit/.github/workflows/agent-docs.yml@main; do
   broken look; sed -i.bak "s#    uses: .*#    uses: $ref#" "$T/look/callers/agent-docs.yml"
   out=$(check "$T/look"); rc=$?
@@ -63,16 +76,6 @@ CASE="a caller with a job of steps fails: a caller holds triggers, permissions a
 broken steps
 printf '  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./x.sh\n' >> "$T/steps/callers/agent-docs.yml"
 fails_with "$T/steps" "callers/agent-docs.yml: job extra is not a call to a workflow"
-
-CASE="a caller in the Kit that differs from the caller the installer writes fails"
-broken differs
-replace "$T/differs/workflows/agent-docs.yml" "  id-token: write" $'  id-token: write\n  contents: write'
-fails_with "$T/differs" "workflows/agent-docs.yml: differs from the caller the installer writes (callers/agent-docs.yml)"
-
-CASE="a caller in the Kit the installer does not write fails"
-broken missing
-cp "$T/missing/workflows/agent-docs.yml" "$T/missing/workflows/agent-review.yml"
-fails_with "$T/missing" "workflows/agent-review.yml: calls the Kit's called workflow, but the installer writes no caller of that name"
 
 CASE="a called workflow that is a symlink fails: a caller would run its target"
 broken link
@@ -93,7 +96,7 @@ broken dirlink
 mv "$T/dirlink/workflows" "$T/dirlink/elsewhere"; ln -s elsewhere "$T/dirlink/workflows"
 fails_with "$T/dirlink" "workflows: the called workflows' folder is a symlink"
 
-CASE="a caller's uses: on a tag fails: only the Kit's called workflow at main is exempt"
+CASE="a caller's uses: on a tag fails: only the Kit's called workflow at main or stable is exempt"
 broken callertag; replace "$T/callertag/callers/agent-docs.yml" "    secrets: inherit" $'    secrets: inherit\n  other:\n    uses: someone/else/.github/workflows/x.yml@v1'
 fails_with "$T/callertag" "callers/agent-docs.yml: uses someone/else/.github/workflows/x.yml@v1, not pinned"
 

@@ -179,7 +179,7 @@ jobs:
                never a section of the pull request. Wiring a unit test cannot see (a
                route, binding, registration or setting) gets a test that reads the registration. The issue's
                Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
-               names, when it names one, and review your own diff against docs/agents/coding-standards.md and,
+               names, when it names one, and review your own diff against @@BASELINE@@ and,
                when the repository has one, CODING_STANDARDS.md. Never run `az` itself, `terraform apply`
                or `supabase`, and never deploy: a step that needs the owner's account or device is left undone,
                with `needs-owner` on the pull request (step 4).
@@ -221,7 +221,7 @@ jobs:
                ends its body with a `## Left for the next run` list of what remains; comment the same list on the
                issue. When it merges, the agent starts on the issue again from that list. (If you merge
                `${{ github.event.repository.default_branch }}` into your branch after the draft exists, to fix a
-               conflict, push, then run `.github/agent-runner/request-review.sh <the pull request's number>`.
+               conflict, push, then run `@@RUNNER_SCRIPTS@@/request-review.sh <the pull request's number>`.
                GitHub starts no review while a pull request conflicts, and the script starts one unless one is
                already queued or in progress.) The body's layout:
 
