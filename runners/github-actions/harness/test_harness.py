@@ -333,7 +333,21 @@ class Callers(unittest.TestCase):
                                      "agent-verify-upkeep.yml": h.verify_upkeep_caller,
                                      "agent-install-workflows.yml": h.install_workflows_caller})
         called = {p.name[len("called-"):] for p in (h.KIT / ".github/workflows").glob("called-*.yml")}
-        self.assertEqual(called - set(h.CALLERS), {"agent-docs.yml"})
+        self.assertEqual(called - set(h.CALLERS), {"agent-docs.yml", "agent-vercel-preview.yml", "agent-vercel-bootstrap.yml",
+                                                   "agent-promote.yml"})
+
+    def test_the_vercel_and_promotion_workflows_have_no_caller_in_the_harness_which_has_neither(self):
+        self.assertFalse({"agent-vercel-preview.yml", "agent-vercel-bootstrap.yml", "agent-promote.yml"} & set(h.CALLERS))
+
+
+class Sh(unittest.TestCase):
+    def test_a_failing_command_raises_with_its_stderr(self):
+        with self.assertRaisesRegex(RuntimeError, r"exited 3: gh: Resource not accessible \(HTTP 403\)"):
+            h.sh("sh", "-c", "echo out; echo 'gh: Resource not accessible (HTTP 403)' >&2; exit 3")
+
+    def test_returns_stdout_and_leaves_an_unchecked_failure_alone(self):
+        self.assertEqual(h.sh("sh", "-c", "echo out"), "out\n")
+        self.assertEqual(h.sh("sh", "-c", "echo out; exit 1", check=False), "out\n")
 
 
 def gh_run(path, event="workflow_dispatch", created="2026-12-16T10:00:00Z", conclusion="success", called=None):

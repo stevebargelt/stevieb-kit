@@ -30,6 +30,13 @@ for s in update-refresh.sh called-update-merge.sh; do
 done
 grep -qF 'verify-doctor.sh' "$RUNNER_DIR/bin/test-verify-upkeep" && TESTED+=(verify-doctor.sh)
 grep -qF 'staged-copies.sh' "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=(staged-copies.sh)
+TESTED+=(called-vercel-preview.sh called-vercel-bootstrap.sh called-promote.sh)
+grep -qF 'PREVIEW_SH="$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-preview.sh)
+grep -qF 'vercel-bootstrap.sh" preview' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-bootstrap.sh)
+for s in suite record approve prod promoted next; do
+  grep -qF "promote.sh\" $s" "$RUNNER_DIR/bin/test-promote" || continue
+  [[ " ${TESTED[*]} " == *" promote.sh "* ]] || TESTED+=(promote.sh)
+done
 for s in review-start.sh review-result.sh review-no-mention.sh review-merge.sh review-base-docs.sh review-hold.sh review-enforce.sh; do
   grep -qF "$s" "$RUNNER_DIR/bin/test-review" "$RUNNER_DIR/bin/test-holds" "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=("$s")
 done
@@ -567,6 +574,260 @@ PR='7; rm' prompt_update false false; a=$?; a_out="$(cat "$T/out")"
 prompt_update "" false; b=$?
 [[ $a != 0 && -z "$a_out" && $b != 0 && ! -s "$T/out" ]] && ok || no "bad pr: $a; no review: $b $(cat "$T/out")"
 
+mkdir -p "$T/vbin"
+cat > "$T/vbin/npm" <<'SH'
+#!/bin/sh
+echo "npm $*" >> "$T/tools.log"
+SH
+cat > "$T/vbin/vercel" <<'SH'
+#!/bin/sh
+echo "vercel $* in $(basename "$PWD") with $(ls -A .vercel | tr '\n' ' ')" >> "$T/tools.log"
+mkdir -p .vercel/output/static && echo built > .vercel/output/static/index.html && echo cfg > .vercel/output/.hidden
+SH
+cat > "$T/vbin/gh" <<'SH'
+#!/bin/sh
+echo "${GH_TOKEN:-none} $*" >> "$T/gh.log"
+case "$*" in
+  "api repos/o/r/actions/runs/9/artifacts --jq .artifacts[].id") printf '11\n12\n' ;;
+  "api repos/o/r/environments/vercel-preview") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "issue list"*) echo '[]' ;;
+  "run list"*) echo '' ;;
+  "issue create"*) echo "https://github.com/o/r/issues/5" ;;
+esac
+SH
+chmod +x "$T/vbin/npm" "$T/vbin/vercel" "$T/vbin/gh"
+vrun() { : > "$T/tools.log"; : > "$T/gh.log"; fresh; ( export PATH="$T/vbin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" RUNNER_TEMP="$T" T="$T"; "$@" ) 2>&1; }
+
+CASE="called-vercel-preview.sh web writes the web app's folder and Node from the app facts, as the copy's @@VERCEL_DIR@@ and @@VERCEL_NODE@@"
+( cd "$FIXTURES/vercel" && vrun "$TEMPLATES/called-vercel-preview.sh" web > /dev/null ); sub="$(cat "$T/out")"
+mkdir -p "$T/rootweb" && echo '{}' > "$T/rootweb/vercel.json" && echo '{}' > "$T/rootweb/package.json"
+( cd "$T/rootweb" && vrun "$TEMPLATES/called-vercel-preview.sh" web > /dev/null ); root="$(cat "$T/out")"
+[[ "$sub" == $'dir=web\nnode_version_file=web/.nvmrc' && "$root" == $'dir=.\nnode_version=24' ]] && ok || no "sub: $sub; root: $root"
+
+CASE="called-vercel-preview.sh web fails, writing no outputs, for an app with no vercel.json"
+got="$( cd "$FIXTURES/neither" && vrun "$TEMPLATES/called-vercel-preview.sh" web )"; rc=$?
+[[ $rc != 0 && ! -s "$T/out" && "$got" == *"no vercel.json"* ]] && ok || no "exit $rc, out: $(cat "$T/out"), $got"
+
+CASE="called-vercel-preview.sh cli installs the latest Vercel CLI, as the copy's inline step"
+vrun "$TEMPLATES/called-vercel-preview.sh" cli > /dev/null
+[[ "$(cat "$T/tools.log")" == "npm install --global vercel@latest" ]] && ok || no "$(cat "$T/tools.log")"
+
+CASE="called-vercel-preview.sh build puts the settings in the web app's .vercel, builds there, and leaves the output, hidden files too, for upload"
+rm -rf "$T/app" "$T/vercel-settings" "$T/vercel-build"; mkdir -p "$T/app/web" "$T/vercel-settings"
+echo '{"projectId":"p"}' > "$T/vercel-settings/project.json"; echo X=1 > "$T/vercel-settings/.env.preview.local"
+( cd "$T/app" && DIR=web vrun "$TEMPLATES/called-vercel-preview.sh" build > /dev/null ); rc=$?
+[[ $rc == 0 && "$(cat "$T/tools.log")" == "vercel build in web with .env.preview.local project.json " \
+   && -f "$T/vercel-build/static/index.html" && -f "$T/vercel-build/.hidden" ]] && ok || no "exit $rc: $(cat "$T/tools.log"); $(ls -AR "$T/vercel-build" 2>&1)"
+
+CASE="called-vercel-preview.sh build refuses a folder outside the checkout, and builds nothing"
+missed=""
+for d in "" /tmp ../x web/../../x; do
+  ( cd "$T/app" && DIR="$d" vrun "$TEMPLATES/called-vercel-preview.sh" build > /dev/null ) && missed+=" [$d built]"
+  [[ ! -s "$T/tools.log" ]] || missed+=" [$d ran vercel]"
+done
+[[ -z "$missed" ]] && ok || no "$missed"
+
+CASE="called-vercel-preview.sh clean deletes every artifact of the run, as the copy's inline step"
+REPO=o/r RUN=9 GH_TOKEN=gt vrun "$TEMPLATES/called-vercel-preview.sh" clean > /dev/null; rc=$?
+[[ $rc == 0 && "$(cat "$T/gh.log")" == $'gt api repos/o/r/actions/runs/9/artifacts --jq .artifacts[].id\ngt api -X DELETE repos/o/r/actions/artifacts/11\ngt api -X DELETE repos/o/r/actions/artifacts/12' ]] \
+  && ok || no "exit $rc: $(cat "$T/gh.log")"
+
+CASE="called-vercel-bootstrap.sh reads with the owner's install token as GH_TOKEN, and fails, naming it, without one"
+got="$(REPO=o/r vrun "$TEMPLATES/called-vercel-bootstrap.sh" read)"; none=$?
+REPO=o/r INSTALL_TOKEN=it GH_TOKEN=gt vrun "$TEMPLATES/called-vercel-bootstrap.sh" read > /dev/null; rc=$?
+[[ $none != 0 && "$got" == *"WORKFLOW_INSTALL_TOKEN secret is not set"* && $rc == 0 && "$(cat "$T/out")" == "complete=false" \
+   && "$(cat "$T/gh.log")" == "it api repos/o/r/environments/vercel-preview" ]] && ok || no "none: $none $got; with: $rc $(cat "$T/out") $(cat "$T/gh.log")"
+
+CASE="called-vercel-bootstrap.sh fill and bypass run vercel-bootstrap.sh's own with the install token; anything else is refused"
+got="$(SOURCE=Vercel-production INSTALL_TOKEN=it vrun "$TEMPLATES/called-vercel-bootstrap.sh" fill)"; fill=$?
+vrun "$TEMPLATES/called-vercel-bootstrap.sh" preview > /dev/null; other=$?
+[[ $fill != 0 && "$got" == *"the Vercel-production environment has no VERCEL_TOKEN"* && $other == 2 ]] && ok || no "fill: $fill $got; preview: $other"
+
+CASE="called-promote.sh dev finds dev's commit through the deploy workflow the app facts name, as the copy's @@DEPLOY_WF@@"
+got="$( cd "$FIXTURES/go" && GITHUB_REPOSITORY=o/r BRANCH=main GH_TOKEN=gt vrun "$TEMPLATES/called-promote.sh" dev )"; rc=$?
+wf="$(sed -n 's/^name: *//p' "$FIXTURES/go/.github/workflows/deploy-dev.yml" | tr -d "'\"")"
+[[ $rc == 0 && "$(head -1 "$T/gh.log")" == "gt run list -R o/r --workflow $wf --branch main --status success"* && "$got" == *"nothing to prove"* ]] \
+  && ok || no "exit $rc: $got; $(cat "$T/gh.log")"
+
+CASE="called-promote.sh dev fails, proving nothing, when the app facts name no dev deploy"
+got="$( cd "$FIXTURES/neither" && GITHUB_REPOSITORY=o/r BRANCH=main vrun "$TEMPLATES/called-promote.sh" dev )"; rc=$?
+[[ $rc != 0 && ! -s "$T/gh.log" && "$got" == *"no dev deploy workflow"* ]] && ok || no "exit $rc: $got; $(cat "$T/gh.log")"
+
+CASE="called-promote.sh thaw runs promote.py thaw on decide's state, as the copy's inline step"
+echo '[]' > "$T/state.json"
+GITHUB_REPOSITORY=o/r GH_TOKEN=gt vrun "$TEMPLATES/called-promote.sh" thaw > /dev/null; rc=$?
+log="$(cat "$T/gh.log")"
+rm "$T/state.json"; GITHUB_REPOSITORY=o/r vrun "$TEMPLATES/called-promote.sh" thaw > /dev/null 2>&1; nostate=$?
+[[ $rc == 0 && "$log" == "gt issue list -R o/r --state all --limit 100 --search Promotion in:title --json number,body,state" && $nostate != 0 ]] \
+  && ok || no "exit $rc: $log; without state: $nostate"
+
+CASE="called-promote.sh tell files the decision with the owner's install token, and fails, naming it, without one"
+d='{"action":"wait","sha":"0123456789abcdef0123456789abcdef01234567","pr":3}'
+got="$(GITHUB_REPOSITORY=o/r DECISION="$d" GH_TOKEN=gt vrun "$TEMPLATES/called-promote.sh" tell)"; none=$?
+none_log="$(cat "$T/gh.log")"
+GITHUB_REPOSITORY=o/r DECISION="$d" INSTALL_TOKEN=it GH_TOKEN=gt vrun "$TEMPLATES/called-promote.sh" tell > /dev/null; rc=$?
+[[ $none != 0 && "$got" == *"WORKFLOW_INSTALL_TOKEN secret is not set"* && -z "$none_log" && $rc == 0 \
+   && "$(grep -c '^it issue' "$T/gh.log")" == 2 && "$(grep -cE '^(gt|none) ' "$T/gh.log")" == 0 ]] && ok || no "none: $none $got $none_log; with: $rc $(cat "$T/gh.log")"
+
+CASE="the called Vercel preview, Vercel bootstrap and promotion run their copies' jobs and steps, with the copies' conditions, environments, permissions and secrets"
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$RUNNER_DIR/test/golden" <<'PY2'
+import re, sys
+import yaml
+
+called_dir, golden = sys.argv[1:]
+
+
+def copy_of(golden_file, name):
+    text = open(f"{golden}/{golden_file}").read()
+    body = text.split(f"===== .github/workflows/{name}\n", 1)[1].split("\n===== ", 1)[0]
+    return yaml.safe_load(body)
+
+
+INSTALL = "${{ secrets.WORKFLOW_INSTALL_TOKEN }}"
+INLINE = [("npm install --global vercel@latest", "called-vercel-preview.sh cli"),
+          ("vercel build", "called-vercel-preview.sh build"),
+          ("actions/artifacts/$id", "called-vercel-preview.sh clean"),
+          ("promote.py thaw", "called-promote.sh thaw")]
+CALLED_AS = {"called-vercel-bootstrap.sh read": "vercel-bootstrap.sh read", "called-vercel-bootstrap.sh fill": "vercel-bootstrap.sh fill",
+             "called-vercel-bootstrap.sh bypass": "vercel-bootstrap.sh bypass", "called-promote.sh dev": "promote.sh dev",
+             "called-promote.sh tell": "promote.sh tell"}
+EXTRA = {("agent-vercel-preview.yml", "vercel-preview-build"): ["checkout", "called-vercel-preview.sh web"],
+         ("agent-promote.yml", "prove"): ["checkout", "toolchain.sh"]}
+WITH_FROM_FACTS = {"path", "node-version", "node-version-file", "go-version-file"}
+FROM_FACTS = {("agent-vercel-preview.yml", "vercel-preview-build", "called-vercel-preview.sh build", "env"): {"DIR": "${{ steps.web.outputs.dir }}"},
+              ("agent-promote.yml", "prove", "actions/setup-go", "if"): "steps.toolchain.outputs.go_version_file != ''"}
+
+
+def action(uses):
+    a = uses.split("@")[0]
+    return "checkout" if a == "actions/checkout" else a
+
+
+def copy_key(step):
+    if "uses" in step:
+        return action(step["uses"])
+    run = step["run"]
+    if "contents/.github/agent-runner/" in run:
+        return None
+    m = re.fullmatch(r'bash (?:"\$RUNNER_TEMP/|\.github/agent-runner/)([a-z-]+\.sh)"? (\w+)\s*', run)
+    if m:
+        return f"{m.group(1)} {m.group(2)}"
+    return next((k for text, k in INLINE if text in run), f"inline: {run}")
+
+
+def called_key(step):
+    if "uses" in step:
+        if (step.get("with") or {}).get("repository") == "${{ job.workflow_repository }}":
+            return None
+        return action(step["uses"])
+    if step["run"] == 'mv kit "$RUNNER_TEMP/kit"':
+        return None
+    m = re.fullmatch(r'"\$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/([a-z-]+\.sh)"( \w+)?', step["run"])
+    key = m.group(1) + (m.group(2) or "")
+    return CALLED_AS.get(key, key)
+
+
+def norm_env(env):
+    out = {}
+    for k, v in (env or {}).items():
+        if k == "GH_TOKEN" and v == INSTALL:
+            k = "INSTALL_TOKEN"
+        if k == "RUN_URL":
+            v = "run url"
+        out[k] = v
+    return out
+
+
+def secrets_in(node):
+    return sorted(set(re.findall(r"secrets\.([A-Z_]+)", yaml.safe_dump(node))))
+
+
+problems = []
+for golden_file, name in [("source-env/vercel.txt", "agent-vercel-preview.yml"), ("source-env/vercel.txt", "agent-vercel-bootstrap.yml"),
+                          ("go.txt", "agent-promote.yml")]:
+    copy = copy_of(golden_file, name)
+    called = yaml.safe_load(open(f"{called_dir}/called-{name}"))
+    if copy.get("concurrency") != called.get("concurrency"):
+        problems.append(f"{name}: the workflow's concurrency differs")
+    if list(copy["jobs"]) != list(called["jobs"]):
+        problems.append(f"{name}: jobs {list(called['jobs'])}, the copy's {list(copy['jobs'])}")
+        continue
+    for j, cj in copy["jobs"].items():
+        kj = called["jobs"][j]
+        for key in ("if", "needs", "runs-on", "timeout-minutes", "permissions", "concurrency", "outputs", "environment"):
+            want, have = cj.get(key), kj.get(key)
+            if key == "environment" and want not in (None, "dev", "prod", "vercel-preview"):
+                want = "${{ inputs.vercel-source-env }}"
+            if want != have:
+                problems.append(f"{name} {j}: {key} {have!r}, the copy's {want!r}")
+        if secrets_in(cj) != secrets_in(kj):
+            problems.append(f"{name} {j}: secrets {secrets_in(kj)}, the copy's {secrets_in(cj)}")
+        csteps = [(copy_key(s), s) for s in cj["steps"]]
+        csteps = [(k, s) for k, s in csteps if k]
+        ksteps = [(called_key(s), s) for s in kj["steps"]]
+        ksteps = [(k, s) for k, s in ksteps if k]
+        for extra in EXTRA.get((name, j), []):
+            i = [k for k, _ in ksteps].index(extra) if extra in [k for k, _ in ksteps] else None
+            if i is None:
+                problems.append(f"{name} {j}: no {extra}")
+            else:
+                ksteps.pop(i)
+        if [k for k, _ in csteps] != [k for k, _ in ksteps]:
+            problems.append(f"{name} {j}: steps {[k for k, _ in ksteps]}, the copy's {[k for k, _ in csteps]}")
+            continue
+        job_env = norm_env(cj.get("env"))
+        for (k, c), (_, d) in zip(csteps, ksteps):
+            for key in ("if", "id", "continue-on-error"):
+                if FROM_FACTS.get((name, j, k, key), c.get(key)) != d.get(key):
+                    problems.append(f"{name} {j} {k}: {key} {d.get(key)!r}, the copy's {c.get(key)!r}")
+            want = norm_env(c.get("env"))
+            if k.startswith("vercel-preview.sh ") and k != "vercel-preview.sh comment":
+                want = {**job_env, **want}
+            if k == "promote.sh dev":
+                want.pop("DEPLOY_WF", None)
+            if "SOURCE" in want and want["SOURCE"] not in ("vercel-preview",):
+                want["SOURCE"] = "${{ inputs.vercel-source-env }}"
+            want = FROM_FACTS.get((name, j, k, "env"), want)
+            if want != norm_env(d.get("env")):
+                problems.append(f"{name} {j} {k}: env {norm_env(d.get('env'))}, the copy's {want}")
+            cw = {a: v for a, v in (c.get("with") or {}).items() if a not in WITH_FROM_FACTS}
+            kw = {a: v for a, v in (d.get("with") or {}).items() if a not in WITH_FROM_FACTS}
+            if cw != kw:
+                problems.append(f"{name} {j} {k}: with {kw}, the copy's {cw}")
+print("\n".join(problems) or "ok")
+PY2
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
+CASE="the called Vercel preview builds from the folder and Node the app facts give, and the deploy uploads what the build left"
+got="$(python3 -I - "$KIT_DIR/.github/workflows/called-agent-vercel-preview.yml" <<'PY2'
+import sys
+import yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+build = jobs["vercel-preview-build"]["steps"]
+by = {s.get("id") or s.get("name") or s.get("uses", "").split("@")[0]: s for s in build}
+problems = []
+order = [s.get("id") or s.get("with", {}).get("ref") for s in build if s.get("id") == "web" or "checkout" in s.get("uses", "")]
+if order != ["${{ job.workflow_sha }}", "${{ github.event.repository.default_branch }}", "web", "${{ github.event.pull_request.head.sha }}"]:
+    problems.append(f"the facts are not read from the default branch before the pull request is checked out: {order}")
+node = by["actions/setup-node"]["with"]
+if node.get("node-version-file") != "${{ steps.web.outputs.node_version_file }}" or node.get("node-version") != "${{ steps.web.outputs.node_version }}":
+    problems.append(f"the build's Node is not the app facts': {node}")
+if by["Build"]["env"] != {"DIR": "${{ steps.web.outputs.dir }}"}:
+    problems.append(f"the build's folder is not the app facts': {by['Build']['env']}")
+if by["actions/download-artifact"]["with"]["path"] != "${{ runner.temp }}/vercel-settings" or by["actions/upload-artifact"]["with"]["path"] != "${{ runner.temp }}/vercel-build/":
+    problems.append("the build does not read the settings and leave its output where called-vercel-preview.sh build does")
+dl = [s["with"] for s in jobs["deploy"]["steps"] if "download-artifact" in s.get("uses", "")]
+if dl != [{"name": "vercel-settings", "path": ".vercel"}, {"name": "vercel-build", "path": ".vercel/output"}]:
+    problems.append(f"the deploy does not lay the settings and build out where vercel deploy --prebuilt reads them: {dl}")
+up = [s["with"]["path"] for s in jobs["settings"]["steps"] if "upload-artifact" in s.get("uses", "")]
+if up != ["${{ runner.temp }}/settings/.vercel/"]:
+    problems.append(f"settings does not upload what vercel-preview.sh settings pulls: {up}")
+print("\n".join(problems) or "ok")
+PY2
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "${#CALLED[@]}" "${CALLED[@]}" "${TESTED[@]}" <<'PY'
 import os, re, sys
@@ -717,9 +978,22 @@ for path in sys.argv[1:]:
 PY
 }
 
-CASE="AGENT_PAUSED stops every job of every called workflow but the install of staged workflows"
+CASE="AGENT_PAUSED stops every job of every called workflow but the install of staged workflows, the Vercel preview and bootstrap, and promotion, whose copies run while paused"
 running="$(running_while_paused "${CALLED[@]}" 2>&1)"
-[[ "$running" == $'called-agent-install-workflows.yml: stale\ncalled-agent-install-workflows.yml: install' ]] && ok || no "runs while paused: $running"
+want="called-agent-install-workflows.yml: stale
+called-agent-install-workflows.yml: install
+called-agent-promote.yml: prove
+called-agent-promote.yml: approve
+called-agent-promote.yml: decide
+called-agent-promote.yml: promote
+called-agent-vercel-bootstrap.yml: vercel-bootstrap-read
+called-agent-vercel-bootstrap.yml: fill
+called-agent-vercel-bootstrap.yml: preview
+called-agent-vercel-preview.yml: settings
+called-agent-vercel-preview.yml: vercel-preview-build
+called-agent-vercel-preview.yml: deploy
+called-agent-vercel-preview.yml: clean"
+[[ "$running" == "$want" ]] && ok || no "runs while paused: $running"
 
 CASE="a job whose if: lets it run while paused is found"
 printf 'jobs:\n  a:\n    if: github.event_name == %s\n  b:\n    needs: a\n    if: always()\n' "'push'" > "$T/unpaused.yml"

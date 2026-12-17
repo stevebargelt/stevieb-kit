@@ -12,7 +12,8 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     (required, never write-all), concurrency, jobs;
   - a job: name, runs-on, needs, if, permissions (within the workflow's, or any scopes when the
     workflow's are {}), timeout-minutes,
-    concurrency, environment (one of ENVIRONMENTS), outputs, steps; or a call of another of the
+    concurrency, environment (one of ENVIRONMENTS, or ENVIRONMENT_INPUT where the workflow declares
+    that input: the Vercel bootstrap's source environment, written in its caller at install), outputs, steps; or a call of another of the
     Kit's called workflows by path (./.github/workflows/called-<name>.yml);
   - a job of steps starts with the Kit's checkout: actions/checkout of job.workflow_repository at
     job.workflow_sha into kit, then the one step `mv kit "$RUNNER_TEMP/kit"`; no other checkout
@@ -23,16 +24,18 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     PLUGIN_MARKETPLACES and its plugins only <name>@ one of theirs, its settings only
     CLAUDE_SETTINGS_KEYS with effortLevel one of EFFORT_LEVELS; upload-artifact's path may also be
     ${{ runner.temp }}/transcript.json.age, the encrypted transcript, ${{ runner.temp }}/agent-evidence/,
-    the verify skill's evidence, ${{ runner.temp }}/plans/*.json, the review's Terraform plans, or
-    ${{ runner.temp }}/refresh.patch, .main and .failed, the branch update's refresh, and
-    download-artifact's ${{ runner.temp }}/plan-job or ${{ runner.temp }}/refresh, where the jobs after
-    them read them), or a run: step of one line,
+    the verify skill's evidence, ${{ runner.temp }}/plans/*.json, the review's Terraform plans,
+    ${{ runner.temp }}/refresh.patch, .main and .failed, the branch update's refresh, or
+    ${{ runner.temp }}/settings/.vercel/ and ${{ runner.temp }}/vercel-build/, the Vercel preview's
+    settings and build, and download-artifact's ${{ runner.temp }}/plan-job, ${{ runner.temp }}/refresh
+    or ${{ runner.temp }}/vercel-settings, where the jobs after them read them), or a run: step of one line,
     "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
   - a step's env: names matching ENV_NAME and not ENV_NEVER, each value a literal or one
     ${{ }} expression; GH_TOKEN only as ${{ github.token }}; secrets only as secrets.NAME, NAME in on.workflow_call.secrets or
-    KIT_SECRETS;
+    KIT_SECRETS; a secret in SECRET_JOBS only in the jobs it names (the Vercel token only in the
+    jobs that call Vercel, prod's and dev's proof secrets only in promote and prove);
   - it is a file named called-<name>.yml, not a symlink.
 
 A caller (--callers, default runners/github-actions/callers) holds only calls, every uses: at a
@@ -72,12 +75,21 @@ USES_STEP_KEYS = STEP_KEYS + ("uses", "with")
 RUN_STEP_KEYS = STEP_KEYS + ("run",)
 
 ENVIRONMENTS = ("dev", "prod", "vercel-preview")
+ENVIRONMENT_INPUT = "${{ inputs.vercel-source-env }}"
+SECRET_JOBS = {
+    "VERCEL_TOKEN": {"called-agent-vercel-preview.yml": ("settings", "deploy"),
+                     "called-agent-vercel-bootstrap.yml": ("fill", "preview")},
+    "VERCEL_ORG_ID": {"called-agent-vercel-bootstrap.yml": ("fill",)},
+    "VERCEL_PROJECT_ID": {"called-agent-vercel-bootstrap.yml": ("fill",)},
+    "DEV_PROOF_SECRET": {"called-agent-promote.yml": ("prove",)},
+    "PROMOTE_SECRET": {"called-agent-promote.yml": ("promote",)},
+}
 KIT_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN")
 NEVER_WITH = ("script", "run", "entrypoint")
 ACTIONS = {
     "actions/checkout": ("persist-credentials", "ref", "fetch-depth", "path", "repository", "token",
                          "sparse-checkout", "sparse-checkout-cone-mode", "filter", "fetch-tags"),
-    "actions/setup-node": ("node-version", "node-version-file", "cache", "cache-dependency-path"),
+    "actions/setup-node": ("node-version", "node-version-file", "cache", "cache-dependency-path", "package-manager-cache"),
     "actions/setup-go": ("go-version-file", "go-version", "cache"),
     "actions/cache/restore": ("key", "path", "restore-keys", "fail-on-cache-miss", "lookup-only"),
     "actions/cache/save": ("key", "path"),
@@ -106,8 +118,9 @@ KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{
 KIT_MOVE = 'mv kit "$RUNNER_TEMP/kit"'
 GH_TOKEN_VALUE = "${{ github.token }}"
 RUNNER_TEMP_FILE = re.compile(
-    r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/|plans/\*\.json|refresh\.(patch|main|failed))")
-RUNNER_TEMP_DOWNLOAD = re.compile(r"\$\{\{ runner\.temp \}\}/(plan-job|refresh)")
+    r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/|plans/\*\.json|refresh\.(patch|main|failed)"
+    r"|settings/\.vercel/|vercel-build/)")
+RUNNER_TEMP_DOWNLOAD = re.compile(r"\$\{\{ runner\.temp \}\}/(plan-job|refresh|vercel-settings)")
 CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
                      "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose",
                      "--append-system-prompt")
@@ -244,8 +257,9 @@ def rule_job_call(c):
 def rule_environment(c):
     out = []
     for job_id, job in jobs(c.data):
-        if "environment" in job and job["environment"] not in ENVIRONMENTS:
-            out.append(f"job {job_id} runs in environment {job['environment']!r}; only {', '.join(ENVIRONMENTS)}")
+        env = job.get("environment")
+        if "environment" in job and env not in ENVIRONMENTS and not (env == ENVIRONMENT_INPUT and declared_input(c.data, "vercel-source-env")):
+            out.append(f"job {job_id} runs in environment {env!r}; only {', '.join(ENVIRONMENTS)}, or {ENVIRONMENT_INPUT} when the workflow declares that input")
     return out
 
 
@@ -495,6 +509,27 @@ def declared_secrets(data):
     return {str(k).upper() for k in named} if isinstance(named, dict) else set()
 
 
+def declared_input(data, name):
+    on = data.get("on")
+    call = on.get("workflow_call") if isinstance(on, dict) else None
+    named = call.get("inputs") if isinstance(call, dict) else None
+    return isinstance(named, dict) and name in named
+
+
+def rule_secret_jobs(c):
+    out = set()
+    places = [(f"job {j}", j, job) for j, job in jobs(c.data)]
+    places += [(f"its {k}", None, v) for k, v in c.data.items() if k not in ("jobs", "on")]
+    for where, job_id, node in places:
+        for e in holds.expressions(node):
+            for name in SECRET_NAMED.findall(e):
+                allowed = SECRET_JOBS.get(name.upper())
+                if allowed is not None and job_id not in allowed.get(c.name, ()):
+                    only = "; ".join(w + ": " + ", ".join(js) for w, js in allowed.items())
+                    out.add(f"{where} reads secrets.{name}; only {only}")
+    return sorted(out)
+
+
 def rule_secrets(c):
     allowed = declared_secrets(c.data) | set(KIT_SECRETS)
     out = set()
@@ -534,20 +569,21 @@ RULES = {
     "env-names": rule_env_names,
     "env-values": rule_env_values,
     "secrets": rule_secrets,
+    "secret-jobs": rule_secret_jobs,
 }
 
 
 class Source:
-    def __init__(self, text, data, sources):
-        self.text, self.data, self.sources = text, data, sources
+    def __init__(self, text, data, sources, name=""):
+        self.text, self.data, self.sources, self.name = text, data, sources, name
 
 
-def check_text(text, sources):
+def check_text(text, sources, name=""):
     """(rule, problem) for each rule the text of a called workflow breaks."""
     data = holds.load_workflow(text)
     if data is None or not isinstance(data.get("jobs"), dict) or not data["jobs"]:
         return [("workflow", "cannot be read as a workflow with jobs")]
-    c = Source(text, data, sources)
+    c = Source(text, data, sources, name)
     return [(rule, line) for rule, fn in RULES.items() for line in fn(c)]
 
 
@@ -558,7 +594,7 @@ def check_called(path, sources=()):
     out = []
     if not SOURCE_NAME.fullmatch(os.path.basename(path)):
         out.append(f"{name}: [source-name] a called workflow is named called-<name>.yml, <name> of a-z, 0-9 and -; a caller may call only those")
-    return out + [f"{name}: [{rule}] {line}" for rule, line in check_text(read(path), set(sources))]
+    return out + [f"{name}: [{rule}] {line}" for rule, line in check_text(read(path), set(sources), os.path.basename(path))]
 
 
 def check_all_called(folder):

@@ -273,8 +273,8 @@ case("every use of the Claude action is a version claude-code-action.txt lists t
 events = reaching(docs)
 case(f"no job runs the Claude action on an event it refuses ({len(docs)} workflows, a called one on its callers' events)",
      [p for name, text in docs if ACTION in text for p in findings(name, text, events[name])])
-case("the Kit's called workflows are read, each reached through a caller",
-     [f"{n}: no caller reaches it" for n, _ in docs if n.startswith(".github/workflows/called-") and not events[n]]
+case("the Kit's called workflows are read, each that runs the Claude action reached through a caller",
+     [f"{n}: no caller reaches it" for n, t in docs if n.startswith(".github/workflows/called-") and ACTION in t and not events[n]]
      or ([] if any(n.startswith(".github/workflows/called-") for n, _ in docs) else ["no called workflow read"]))
 
 CALLED_DOCS = """on: workflow_call
