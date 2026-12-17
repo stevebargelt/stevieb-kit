@@ -174,6 +174,14 @@ jobs:
           go-version-file: ${{ steps.toolchain.outputs.go_version_file }}
           cache: false
 
+      - name: Claude login for the app
+        id: claude-login
+        if: vars.AGENT_CLAUDE_LOGIN == 'true'
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-login.sh"'
+
       - id: start
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/run-start.sh"'
 
@@ -182,6 +190,14 @@ jobs:
           ISSUE: ${{ needs.gate.outputs.issue }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-prompt.sh"'
+
+      - id: rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          VARS: ${{ toJSON(vars) }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-rules.sh"'
 
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -197,8 +213,18 @@ jobs:
             --model ${{ vars.AGENT_MODEL || 'opus' }}
             --permission-mode acceptEdits
             --allowedTools "Read,Edit,Write,Glob,Grep,Task,Skill,TodoWrite,WebFetch,WebSearch,Bash"
-            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with ${{ runner.temp }}/kit/runners/github-actions/templates/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out or at once when it cannot read the checks (it prints why). A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name>. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Evidence says the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched."
+            --append-system-prompt "No one is watching this run, and it ends the moment you end your turn: keep your turn open until every command, test and sub-agent you started has finished. A command that may run past 10 minutes runs with run_in_background and writes to a log; wait for it in the foreground with an until loop on that log's last line (Bash timeout 600000), and run the wait again if it times out. Wait for a pull request's checks with ${{ runner.temp }}/kit/runners/github-actions/templates/agent-runner/wait-checks.sh <n> (Bash timeout 1800000): it waits for the required checks only, including an aggregate check that does not exist until the jobs it gathers finish, and exits 0 when they passed, 1 when one failed (it lists the failing checks), 2 when its 45 minutes ran out or at once when it cannot read the checks (it prints why). A required check that passes in seconds is normal when it only gathers the other jobs' results. Stop waiting once the required checks are green: never wait on an optional workflow (an iOS build, a deploy preview) and never wait after a merge. Your own local build and test runs are the evidence for what only an optional workflow builds; say so in the pull request. Your GitHub access (gh, git push) expires 60 minutes after ${{ steps.start.outputs.at }}, when this run started; push by minute 50 and say in your reply what is left. Your token cannot push files under .github/workflows/ or run gh workflow run. To add or change a workflow, write the complete file at .github/staged-workflows/<its file name>. The merge moves it into .github/workflows/ on main; until then the staged file has not run, so the pull request's Evidence says the change first runs on main once the merge installs it. Start a staged file from main's current copy of that workflow. When you merge a main that changed that workflow, write the staged file again from main's new copy with your change made to it: a staged file written before main's change fails the pull request's stale check and is never installed, because installing it would undo the change. Write docs and comments about the workflow as it will be once installed. Edit files with the Edit tool; a scripted replace asserts that its text matched.${{ steps.rules.outputs.text }}"
           prompt: ${{ steps.prompt.outputs.text }}
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: always()
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit-after
+          persist-credentials: false
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/kit-after" && mv kit-after "$RUNNER_TEMP/kit-after"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -217,7 +243,14 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR: ''
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-ran.sh"'
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/claude-ran.sh"'
+
+      - name: Keep the Claude token out of the transcript
+        if: always() && steps.claude.outputs.execution_file != '' && steps.claude-login.outcome != 'skipped'
+        id: scrub-claude
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/redact-token.sh"'
 
       - name: Check the result
         if: always()
@@ -230,24 +263,25 @@ jobs:
           CAUSE: ${{ steps.ran.outputs.cause }}
           WHY: ${{ steps.ran.outputs.why }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-result.sh"'
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/agent-result.sh"'
 
       - name: Report the usage
         if: always() && steps.claude.outputs.execution_file != ''
         continue-on-error: true
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/report-usage.sh"'
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/report-usage.sh"'
 
       - name: Save the transcript
         if: always() && steps.claude.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           KEY: ${{ vars.AGENT_LOG_KEY }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/save-transcript.sh"'
+          SCRUB: ${{ steps.scrub-claude.outcome }}
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/save-transcript.sh"'
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && steps.claude.outputs.execution_file != ''
+        if: always() && steps.claude.outputs.execution_file != '' && steps.scrub-claude.outcome != 'failure'
         with:
           name: agent-transcript-${{ needs.gate.outputs.issue }}-agent-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/transcript.json.age

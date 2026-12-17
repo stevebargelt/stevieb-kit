@@ -28,6 +28,9 @@ loader.exec_module(cc)
 SOURCES = {"called-agent-docs.yml", "called-agent-check.yml"}
 SCRIPT = '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-gate.sh"'
 SHA = "11d5960a326750d5838078e36cf38b85af677262"
+TOKEN = "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
+LOGIN = '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-login.sh"'
+AFTER_SCRIPT = '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/redact-token.sh"'
 fails = 0
 
 
@@ -62,9 +65,43 @@ def run_step(run, env=None):
     return step
 
 
+def claude_at(steps):
+    return next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("anthropics/claude-code-action@"))
+
+
 def with_step(step, job="docs"):
     data = good_data()
-    data["jobs"][job]["steps"].append(step)
+    steps = data["jobs"][job]["steps"]
+    steps.insert(claude_at(steps), step)
+    return dump(data)
+
+
+def after_agent(step):
+    data = good_data()
+    data["jobs"]["docs"]["steps"].append(step)
+    return dump(data)
+
+
+def kit_after(change=None, move=None, at=None, **changed):
+    data = good_data()
+    steps = data["jobs"]["docs"]["steps"]
+    c = claude_at(steps)
+    pair = steps[c + 1:c + 3]
+    pair[0]["with"].update(changed)
+    if change:
+        change(pair)
+    if move is not None:
+        pair[1]["run"] = move
+    if at is not None:
+        del steps[c + 1:c + 3]
+        steps[at:at] = pair
+    return dump(data)
+
+
+def no_claude_job():
+    data = good_data()
+    steps = data["jobs"]["docs"]["steps"]
+    del steps[claude_at(steps)]
     return dump(data)
 
 
@@ -110,7 +147,7 @@ def secret_in(job_name, secret, workflow, environment=None):
     job = data["jobs"].pop("docs")
     if environment:
         job["environment"] = environment
-    job["steps"].append(run_step(SCRIPT, {"T": "${{ secrets.%s }}" % secret}))
+    job["steps"].insert(claude_at(job["steps"]), run_step(SCRIPT, {"T": "${{ secrets.%s }}" % secret}))
     data["jobs"][job_name] = job
     return dump(data), workflow
 
@@ -138,6 +175,10 @@ ALLOWED = [
     ("upload-artifact of the Vercel preview's settings", with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/settings/.vercel/"}})),
     ("upload-artifact of the Vercel preview's build", with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "b", "path": "${{ runner.temp }}/vercel-build/"}})),
     ("download-artifact of the Vercel preview's settings", with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/vercel-settings"}})),
+    ("the Claude login before the agent, the token as its TOKEN", with_step({"name": "Claude login for the app", "id": "claude-login",
+     "if": "vars.AGENT_CLAUDE_LOGIN == 'true'", "continue-on-error": True, "env": {"TOKEN": TOKEN}, "run": LOGIN})),
+    ("the token redaction after the agent, from kit-after", after_agent({"name": "Keep the Claude token out of the transcript", "id": "scrub-claude",
+     "if": "always()", "env": {"EXECUTION_FILE": "${{ steps.claude.outputs.execution_file }}"}, "run": AFTER_SCRIPT})),
 ]
 
 ISSUE_SOURCE = f"""name: x
@@ -314,6 +355,22 @@ REFUSED = [
      with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/refresh/x"}})),
     ("with-path", "download-artifact over the refresh's patch, not into its folder",
      with_step({"uses": f"actions/download-artifact@{SHA}", "with": {"name": "k", "path": "${{ runner.temp }}/refresh.patch"}})),
+    ("kit-after", "the Kit checked out again at main, not the called commit", kit_after(ref="main")),
+    ("kit-after", "the Kit checked out again from another repository", kit_after(repository="someone/else")),
+    ("kit-after", "the Kit checked out again into another path", kit_after(path="kit-later")),
+    ("kit-after", "the Kit checked out again keeping its credentials", kit_after(**{"persist-credentials": True})),
+    ("kit-after", "the second checkout before the agent", kit_after(at=4)),
+    ("kit-after", "the second checkout only when the agent passed", kit_after(change=lambda p: p[0].pop("if"))),
+    ("kit-after", "the move only when the agent passed", kit_after(change=lambda p: p[1].pop("if"))),
+    ("kit-after", "the move into kit-after over what the agent left there", kit_after(move='mv kit-after "$RUNNER_TEMP/kit-after"')),
+    ("kit-after", "a script after the agent from kit, which the agent could change", after_agent(run_step(SCRIPT))),
+    ("kit-after", "a script before the agent from kit-after", with_step(run_step(AFTER_SCRIPT))),
+    ("kit-after", "kit-after in a job that runs no Claude", no_claude_job()),
+    ("claude-token", "the Claude token in another script's env", with_step(run_step(SCRIPT, {"TOKEN": TOKEN}))),
+    ("claude-token", "the Claude token as claude-login.sh's env under another name", with_step(run_step(LOGIN, {"T": TOKEN}))),
+    ("claude-token", "the Claude token to claude-login.sh from kit-after", after_agent(run_step(AFTER_SCRIPT.replace("redact-token", "claude-login"), {"TOKEN": TOKEN}))),
+    ("claude-token", "the Claude token in claude-code-action's prompt", claude(prompt="x ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}")),
+    ("claude-token", "the Claude token in a job's output", source(jobs__docs__outputs={"t": TOKEN})),
 ]
 
 missed = [f"{name} (want {rule}, got {sorted(rules_of(text))})" for rule, name, text in REFUSED if rule not in rules_of(text)]

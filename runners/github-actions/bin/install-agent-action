@@ -236,7 +236,6 @@ case "$agent_runner" in
       MACOS_RUNNER="macos-26"
       DOCTOR_RUNS_ON="macos-26"
       MACOS_ALWAYS=true
-      LACKS+=("the macOS rules (AGENT_RUNNER=macos)")
       RULES+=" This runner is macOS (AGENT_RUNNER=macos) when this is a build, review, branch update, @claude or verify Doctor run; the scheduled check, docs and architecture runs are Linux. On macOS, where the app ships, run the app end to end as its verify skill says. There is no timeout command, sed is BSD sed (sed -i needs a suffix argument: sed -i ''), and stat, date, readlink and xargs take BSD flags."
     else
       NOTES+=("AGENT_RUNNER is macos but the repository is private: macOS runners cost 10x minutes there, so every agent job stays on Linux. Make the repository public, or unset AGENT_RUNNER.")
@@ -535,7 +534,6 @@ if [[ "$(gh variable get AGENT_CLAUDE_LOGIN -R "$REPO" 2>/dev/null || true)" == 
           echo "Claude login for the app: $RUNNER_TEMP/bin/with-claude-login <command>"
 YAML
   SETUP+="$login_step"$'\n\n'
-  LACKS+=("a Claude login")
   REDACT=""
   heredoc REDACT <<'YAML'
       # The token the app was handed must not leave the runner: it is replaced with *** in the

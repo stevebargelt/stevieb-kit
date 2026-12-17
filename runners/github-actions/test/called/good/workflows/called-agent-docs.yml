@@ -60,6 +60,7 @@ jobs:
       - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           prompt: Write the docs.
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: |
             --model sonnet
             --append-system-prompt "No one is watching."
@@ -72,6 +73,15 @@ jobs:
             stevieb-kit@stevieb-kit
             pstack@cursor-plugins
           settings: '{"effortLevel": "medium", "env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "sonnet", "DOCS": "1", "BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}, "permissions": {"allow": ["Read"]}}'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: always()
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit-after
+          persist-credentials: false
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/kit-after" && mv kit-after "$RUNNER_TEMP/kit-after"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -79,7 +89,7 @@ jobs:
       - name: Check that Claude ran
         env:
           GH_TOKEN: ${{ github.token }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-ran.sh"'
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/claude-ran.sh"'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-transcript
