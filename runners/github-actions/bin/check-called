@@ -90,6 +90,7 @@ ACTIONS = {
                          "sparse-checkout", "sparse-checkout-cone-mode", "filter", "fetch-tags"),
     "actions/setup-node": ("node-version", "node-version-file", "cache", "cache-dependency-path", "package-manager-cache"),
     "actions/setup-go": ("go-version-file", "go-version", "cache"),
+    "pnpm/action-setup": ("version",),
     "actions/cache/restore": ("key", "path", "restore-keys", "fail-on-cache-miss", "lookup-only"),
     "actions/cache/save": ("key", "path"),
     "actions/upload-artifact": ("name", "path", "retention-days", "if-no-files-found", "overwrite",
