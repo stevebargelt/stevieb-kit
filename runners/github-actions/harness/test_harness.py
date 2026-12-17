@@ -1,4 +1,5 @@
 import json
+import pathlib
 import unittest
 
 import yaml
@@ -402,6 +403,31 @@ class InstallWorkflows(unittest.TestCase):
 class FlatRuns(unittest.TestCase):
     def test_every_page_of_runs(self):
         self.assertEqual(h.flat_runs([{"workflow_runs": [1, 2]}, {"workflow_runs": [3]}, {"workflow_runs": []}]), [1, 2, 3])
+
+
+class Stable(unittest.TestCase):
+    wf = yaml.safe_load((pathlib.Path(__file__).resolve().parents[3] / ".github/workflows/kit-harness.yml").read_text())
+
+    def test_the_harness_runs_on_each_push_to_main_it_proves(self):
+        on = self.wf[True]
+        self.assertEqual(on["push"]["branches"], ["main"])
+        self.assertEqual(on["push"]["paths"], on["pull_request"]["paths"])
+
+    def test_stable_moves_only_after_a_green_harness_on_a_push(self):
+        job = self.wf["jobs"]["stable"]
+        self.assertEqual(job["needs"], "harness")
+        self.assertEqual(job["if"], "github.event_name == 'push' && needs.harness.result == 'success'")
+
+    def test_stable_only_fast_forwards(self):
+        run = self.wf["jobs"]["stable"]["steps"][0]["run"]
+        self.assertIn("-F force=false", run)
+        self.assertNotIn("force=true", run)
+        self.assertEqual(self.wf["jobs"]["stable"]["steps"][0]["env"]["SHA"], "${{ github.sha }}")
+
+    def test_only_the_stable_job_writes(self):
+        self.assertEqual(self.wf["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", self.wf["jobs"]["harness"])
+        self.assertEqual(self.wf["jobs"]["stable"]["permissions"], {"contents": "write"})
 
 
 if __name__ == "__main__":

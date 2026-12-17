@@ -472,7 +472,7 @@ def build(journey, title, body, timeout):
 
 
 def journey_build(timeout):
-    issue, pr = build("build", "append ok", "Append one line `ok` to the end of file.txt.", timeout)
+    issue, pr = build("build", "append ok", "Append one line `ok` to the end of file.txt, and make test.sh also assert that the last line of file.txt is `ok`.", timeout)
     return issue, pr["number"]
 
 
