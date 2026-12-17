@@ -18,7 +18,7 @@ run() { ( export PATH="$T/bin:$PATH" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY=
 KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 CALLED=("$KIT_DIR"/.github/workflows/called-*.yml)
 
-TESTED=(kit-at.sh toolchain.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh agent-prompt.sh
+TESTED=(kit-at.sh toolchain.sh package-install.sh docs-map.sh claude-ran.sh report-usage.sh save-transcript.sh run-start.sh agent-prompt.sh
         called-pick.sh called-review-rules.sh called-head.sh called-review-unready.sh not-reviewed.sh
         called-runner.sh called-update-find.sh called-pr.sh update-result.sh
         architecture-backlog.sh settings-check.sh called-upkeep-plan.sh called-install.sh)
@@ -51,13 +51,40 @@ fresh; out="$(KIT_REPOSITORY=owner/kit run "$TEMPLATES/kit-at.sh")"
 [[ "$out" == *"Kit scripts: owner/kit@$sha"* && "$out" == *"coding-standards.md (blob "*" at $sha)"* \
    && "$(cat "$T/summary")" == "Kit: owner/kit@$sha" ]] && ok || no "$out"
 
-CASE="toolchain.sh writes Go's go.mod, Node's version file, and nothing for an app with neither"
+CASE="toolchain.sh writes Go's go.mod, Node's version, package manager, cache and install, and nothing for an app with neither"
+mkdir -p "$T/apps/yarn" "$T/apps/pnpm-undeclared"
+printf '{"name": "y"}\n' > "$T/apps/yarn/package.json"; : > "$T/apps/yarn/yarn.lock"
+printf '{"name": "p"}\n' > "$T/apps/pnpm-undeclared/package.json"; : > "$T/apps/pnpm-undeclared/pnpm-lock.yaml"
 got=""
-for app in go node neither; do
-  fresh; ( cd "$FIXTURES/$app" && run "$TEMPLATES/toolchain.sh" > /dev/null )
-  got+="$app:[$(tr '\n' ' ' < "$T/out")]"
+for app in go node pnpm web neither "$T/apps/yarn" "$T/apps/pnpm-undeclared"; do
+  dir="$FIXTURES/$app"; [[ "$app" != /* ]] || dir="$app"
+  fresh; ( cd "$dir" && run "$TEMPLATES/toolchain.sh" > /dev/null )
+  got+="$(basename "$app"):[$(tr '\n' ' ' < "$T/out")]"$'\n'
 done
-[[ "$got" == "go:[go_version_file=go.mod ]node:[node_version_file=.nvmrc ]neither:[]" ]] && ok || no "$got"
+want="go:[go_version_file=go.mod ]
+node:[node_version_file=.nvmrc package_manager=npm node_cache=npm node_install=npm ci ]
+pnpm:[node_version_file=.nvmrc package_manager=pnpm node_cache=pnpm node_install=pnpm install --frozen-lockfile ]
+web:[node_version=24 package_manager=npm node_install=npm install ]
+neither:[]
+yarn:[node_version=24 package_manager=yarn node_install=yarn install ]
+pnpm-undeclared:[node_version=24 package_manager=pnpm pnpm_version=10 node_cache=pnpm node_install=pnpm install --frozen-lockfile ]
+"
+[[ "$got" == "$want" ]] && ok || no "$got"
+
+CASE="package-install.sh runs the install app facts gave, corepack first for yarn, and refuses any other command"
+mkdir -p "$T/pm"
+for c in npm pnpm yarn corepack; do printf '#!/bin/sh\necho "%s $*" >> "$T/pm.log"\n' "$c" > "$T/pm/$c"; chmod +x "$T/pm/$c"; done
+got=""
+for cmd in "npm ci" "npm install" "pnpm install --frozen-lockfile" "pnpm install" "yarn install"; do
+  : > "$T/pm.log"; fresh; ( export T; PATH="$T/pm:$PATH" INSTALL="$cmd" run "$TEMPLATES/package-install.sh" > /dev/null ) || got+="[$cmd failed]"
+  got+="[$(paste -sd';' - < "$T/pm.log")]"
+done
+refused=""
+for cmd in "" "npm ci; id" "npm run build" "npx x" "npm ci --ignore-scripts=false" "yarn"; do
+  : > "$T/pm.log"; fresh
+  if ( export T; PATH="$T/pm:$PATH" INSTALL="$cmd" run "$TEMPLATES/package-install.sh" > /dev/null ) || [[ -s "$T/pm.log" ]]; then refused+="[$cmd ran]"; fi
+done
+[[ "$got" == "[npm ci][npm install][pnpm install --frozen-lockfile][pnpm install][corepack enable;yarn install]" && -z "$refused" ]] && ok || no "$got $refused"
 
 CASE="docs-map.sh says present only when docs/doc-map.md exists"
 mkdir -p "$T/app/docs"; fresh; ( cd "$T/app" && run "$TEMPLATES/docs-map.sh" > /dev/null ); without="$(cat "$T/out")|$(cat "$T/summary")"
@@ -682,12 +709,55 @@ GITHUB_REPOSITORY=o/r DECISION="$d" INSTALL_TOKEN=it GH_TOKEN=gt vrun "$TEMPLATE
 [[ $none != 0 && "$got" == *"WORKFLOW_INSTALL_TOKEN secret is not set"* && -z "$none_log" && $rc == 0 \
    && "$(grep -c '^it issue' "$T/gh.log")" == 2 && "$(grep -cE '^(gt|none) ' "$T/gh.log")" == 0 ]] && ok || no "none: $none $got $none_log; with: $rc $(cat "$T/gh.log")"
 
+mkdir -p "$T/tc"
+for app in go node pnpm web neither node-dev; do
+  fresh; ( cd "$FIXTURES/$app" && run "$TEMPLATES/toolchain.sh" > /dev/null ); cp "$T/out" "$T/tc/$app"
+done
+cat > "$T/tc/toolchain_steps.py" <<'TC'
+import re
+
+EXPR = re.compile(r"\$\{\{ steps\.toolchain\.outputs\.(\w+) \}\}")
+COND = re.compile(r"steps\.toolchain\.outputs\.(\w+) (==|!=) '([^']*)'")
+INSTALLS = ("npm ci", "npm install", "pnpm install --frozen-lockfile", "pnpm install", "yarn install")
+
+
+def outputs(path):
+    return dict(l.split("=", 1) for l in open(path).read().splitlines() if l)
+
+
+def runs(cond, out):
+    res = []
+    for part in str(cond).split(" || "):
+        m = COND.fullmatch(part.strip())
+        if not m:
+            return None
+        k, op, v = m.groups()
+        res.append((out.get(k, "") == v) == (op == "=="))
+    return any(res)
+
+
+def resolve(step, out):
+    if "if" in step:
+        r = runs(step["if"], out)
+        if r is False:
+            return None
+        if r is True:
+            step = {k: v for k, v in step.items() if k != "if"}
+    for key in ("with", "env"):
+        if key in step:
+            d = {k: EXPR.sub(lambda m: out.get(m.group(1), ""), v) if isinstance(v, str) else v for k, v in step[key].items()}
+            step = {**step, key: {k: v for k, v in d.items() if v != ""}}
+    return step
+TC
+
 CASE="the called Vercel preview, Vercel bootstrap and promotion run their copies' jobs and steps, with the copies' conditions, environments, permissions and secrets"
-got="$(python3 -I - "$KIT_DIR/.github/workflows" "$RUNNER_DIR/test/golden" <<'PY2'
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$RUNNER_DIR/test/golden" "$T/tc" <<'PY2'
 import re, sys
 import yaml
 
-called_dir, golden = sys.argv[1:]
+called_dir, golden, tc = sys.argv[1:]
+sys.path.insert(0, tc)
+import toolchain_steps as ts
 
 
 def copy_of(golden_file, name):
@@ -707,8 +777,7 @@ CALLED_AS = {"called-vercel-bootstrap.sh read": "vercel-bootstrap.sh read", "cal
 EXTRA = {("agent-vercel-preview.yml", "vercel-preview-build"): ["checkout", "called-vercel-preview.sh web"],
          ("agent-promote.yml", "prove"): ["checkout", "toolchain.sh"]}
 WITH_FROM_FACTS = {"path", "node-version", "node-version-file", "go-version-file"}
-FROM_FACTS = {("agent-vercel-preview.yml", "vercel-preview-build", "called-vercel-preview.sh build", "env"): {"DIR": "${{ steps.web.outputs.dir }}"},
-              ("agent-promote.yml", "prove", "actions/setup-go", "if"): "steps.toolchain.outputs.go_version_file != ''"}
+FROM_FACTS = {("agent-vercel-preview.yml", "vercel-preview-build", "called-vercel-preview.sh build", "env"): {"DIR": "${{ steps.web.outputs.dir }}"}}
 
 
 def action(uses):
@@ -725,6 +794,8 @@ def copy_key(step):
     m = re.fullmatch(r'bash (?:"\$RUNNER_TEMP/|\.github/agent-runner/)([a-z-]+\.sh)"? (\w+)\s*', run)
     if m:
         return f"{m.group(1)} {m.group(2)}"
+    if run.strip() in ts.INSTALLS:
+        return "package-install.sh"
     return next((k for text, k in INLINE if text in run), f"inline: {run}")
 
 
@@ -757,9 +828,13 @@ def secrets_in(node):
 
 problems = []
 for golden_file, name in [("source-env/vercel.txt", "agent-vercel-preview.yml"), ("source-env/vercel.txt", "agent-vercel-bootstrap.yml"),
-                          ("go.txt", "agent-promote.yml")]:
+                          ("go.txt", "agent-promote.yml"), ("node-dev.txt", "agent-promote.yml")]:
     copy = copy_of(golden_file, name)
     called = yaml.safe_load(open(f"{called_dir}/called-{name}"))
+    if name == "agent-promote.yml":
+        out = ts.outputs(f"{tc}/{golden_file[:-len('.txt')]}")
+        for kj in called["jobs"].values():
+            kj["steps"] = [r for r in (ts.resolve(st, out) for st in kj["steps"]) if r is not None]
     if copy.get("concurrency") != called.get("concurrency"):
         problems.append(f"{name}: the workflow's concurrency differs")
     if list(copy["jobs"]) != list(called["jobs"]):
@@ -794,6 +869,8 @@ for golden_file, name in [("source-env/vercel.txt", "agent-vercel-preview.yml"),
                 if FROM_FACTS.get((name, j, k, key), c.get(key)) != d.get(key):
                     problems.append(f"{name} {j} {k}: {key} {d.get(key)!r}, the copy's {c.get(key)!r}")
             want = norm_env(c.get("env"))
+            if k == "package-install.sh":
+                want = {"INSTALL": c["run"].strip()}
             if k.startswith("vercel-preview.sh ") and k != "vercel-preview.sh comment":
                 want = {**job_env, **want}
             if k == "promote.sh dev":
@@ -807,6 +884,94 @@ for golden_file, name in [("source-env/vercel.txt", "agent-vercel-preview.yml"),
             kw = {a: v for a, v in (d.get("with") or {}).items() if a not in WITH_FROM_FACTS}
             if cw != kw:
                 problems.append(f"{name} {j} {k}: with {kw}, the copy's {cw}")
+print("\n".join(problems) or "ok")
+PY2
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
+CASE="each called job that sets up the toolchain sets up the copy's, for npm, pnpm, a lockless npm, Go and neither: pnpm, Node with its cache, the install, then Go, in that order right after the toolchain step and before Claude"
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$RUNNER_DIR/test/golden" "$T/tc" <<'PY2'
+import glob, os, sys
+import yaml
+
+called_dir, golden, tc = sys.argv[1:]
+sys.path.insert(0, tc)
+import toolchain_steps as ts
+
+SETUP = ("pnpm/action-setup", "actions/setup-node", "actions/setup-go")
+
+
+def section(app, name):
+    text = open(f"{golden}/{app}.txt").read()
+    if f"===== .github/workflows/{name}\n" not in text:
+        return None
+    return yaml.safe_load(text.split(f"===== .github/workflows/{name}\n", 1)[1].split("\n===== ", 1)[0])
+
+
+def uses_step(step):
+    return ["uses", step["uses"], {k: str(v) for k, v in (step.get("with") or {}).items()}]
+
+
+def copy_setup(job):
+    out = []
+    for step in job["steps"]:
+        if step.get("id") == "claude":
+            break
+        if str(step.get("uses", "")).split("@")[0] in SETUP:
+            out.append(uses_step(step))
+        elif str(step.get("run", "")).strip() in ts.INSTALLS:
+            out.append(["install", step["run"].strip()])
+    return out
+
+
+def called_setup(job, out):
+    steps = job["steps"]
+    at = next(i for i, st in enumerate(steps) if "toolchain.sh" in str(st.get("run", "")))
+    claude = next(i for i, st in enumerate(steps) if st.get("id") == "claude")
+    got, after = [], at + 1
+    for i, st in enumerate(steps):
+        is_setup = str(st.get("uses", "")).split("@")[0] in SETUP or "package-install.sh" in str(st.get("run", ""))
+        if not is_setup:
+            continue
+        if not (at < i < claude) or i != after:
+            return None
+        after = i + 1
+        r = ts.resolve(st, out)
+        if r is None:
+            continue
+        if "uses" in r:
+            got.append(uses_step(r))
+        elif set(r) == {"env", "run"} and set(r["env"]) == {"INSTALL"}:
+            got.append(["install", r["env"]["INSTALL"]])
+        else:
+            got.append(["unexpected", r])
+    return got
+
+
+problems, checked = [], 0
+for path in sorted(glob.glob(os.path.join(called_dir, "called-*.yml"))):
+    name = os.path.basename(path)[len("called-"):]
+    for j, job in yaml.safe_load(open(path))["jobs"].items():
+        if not any("toolchain.sh" in str(st.get("run", "")) for st in job.get("steps", [])):
+            continue
+        kinds = [str(st.get("uses", "")).split("@")[0] or "package-install.sh" for st in job["steps"]
+                 if str(st.get("uses", "")).split("@")[0] in SETUP or "package-install.sh" in str(st.get("run", ""))]
+        if kinds != ["pnpm/action-setup", "actions/setup-node", "package-install.sh", "actions/setup-go"]:
+            problems.append(f"{name} {j}: sets up {kinds}, not the copy's order for an app with Node and Go")
+        end = [] if any(st.get("id") == "claude" for st in job["steps"]) else [{"id": "claude"}]
+        job = {**job, "steps": job["steps"] + end}
+        for app in ("go", "node", "pnpm", "web", "neither", "node-dev"):
+            copy = section(app, name)
+            if copy is None:
+                continue
+            out = ts.outputs(f"{tc}/{app}")
+            copy["jobs"][j]["steps"] += end
+            want, have = copy_setup(copy["jobs"][j]), called_setup(job, out)
+            checked += 1
+            if want != have:
+                problems.append(f"{name} {j} for {app}: {have}, the copy's {want}")
+if checked != 8 * 6 + 2:
+    problems.append(f"{checked} jobs and apps were compared, not 50")
 print("\n".join(problems) or "ok")
 PY2
 )"

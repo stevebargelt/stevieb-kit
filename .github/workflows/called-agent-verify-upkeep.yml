@@ -81,11 +81,23 @@ jobs:
       - id: toolchain
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/toolchain.sh"'
 
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        if: steps.toolchain.outputs.package_manager == 'pnpm'
+        with:
+          version: ${{ steps.toolchain.outputs.pnpm_version }}
+
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         if: steps.toolchain.outputs.node_version_file != '' || steps.toolchain.outputs.node_version != ''
         with:
           node-version-file: ${{ steps.toolchain.outputs.node_version_file }}
           node-version: ${{ steps.toolchain.outputs.node_version }}
+          package-manager-cache: false
+          cache: ${{ steps.toolchain.outputs.node_cache }}
+
+      - if: steps.toolchain.outputs.node_install != ''
+        env:
+          INSTALL: ${{ steps.toolchain.outputs.node_install }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/package-install.sh"'
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         if: steps.toolchain.outputs.go_version_file != ''

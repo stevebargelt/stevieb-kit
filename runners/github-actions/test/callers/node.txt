@@ -1,0 +1,32 @@
+ref: stable
+caller .github/workflows/agent.yml: new
+caller .github/workflows/agent-review.yml: new
+caller .github/workflows/agent-update-branch.yml: new
+caller .github/workflows/agent-mention.yml: new
+caller .github/workflows/agent-install-workflows.yml: new
+caller .github/workflows/agent-architecture.yml: new
+caller .github/workflows/agent-docs.yml: new
+caller .github/workflows/agent-verify-doctor.yml: new
+caller .github/workflows/agent-settings-check.yml: new
+caller .github/workflows/agent-verify-upkeep.yml: new
+===== settings
+{
+  "allow_auto_merge": true,
+  "branch_protected": true,
+  "required_checks": [
+    "test"
+  ],
+  "labels": [
+    "ready-for-agent",
+    "ready-for-human",
+    "agent-working",
+    "agent-review",
+    "needs-owner",
+    "one-way-door",
+    "owner-check",
+    "grill-ready",
+    "source:architecture-review"
+  ],
+  "variables": []
+}
+lockdown: owner/node is private, so it needs none: only a public repository takes issues, pull requests and comments from anyone

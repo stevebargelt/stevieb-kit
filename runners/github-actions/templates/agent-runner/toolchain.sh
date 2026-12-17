@@ -17,6 +17,12 @@ if isinstance(node, dict) and isinstance(node.get("version"), dict):
         out.append("node_version_file=" + v["file"])
     elif v.get("value"):
         out.append("node_version=" + str(v["value"]))
+    out.append("package_manager=" + node["package_manager"])
+    if node.get("package_manager_version") not in (None, "packageManager"):
+        out.append("pnpm_version=" + str(node["package_manager_version"]))
+    if node.get("cache"):
+        out.append("node_cache=" + node["cache"])
+    out.append("node_install=" + node["install"])
 for line in out:
     if "\n" in line or "\r" in line:
         sys.exit("toolchain: a value holds a newline")

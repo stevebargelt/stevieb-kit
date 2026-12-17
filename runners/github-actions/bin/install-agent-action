@@ -273,7 +273,6 @@ if has '^package\.json$'; then
       if has '^package-lock\.json$'; then install="npm ci"; cache="          cache: npm"$'\n'
       else install="npm install"; fi ;;
   esac
-  LACKS+=("a package install ($install)")
   SETUP+="${pmsetup}      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           $nodever
