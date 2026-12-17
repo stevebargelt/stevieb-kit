@@ -55,7 +55,7 @@ jobs:
           plugins: mattpocock-skills@claude-plugins-official
           settings: '{"effortLevel": "medium", "env": {"BASH_DEFAULT_TIMEOUT_MS": "300000", "BASH_MAX_TIMEOUT_MS": "1800000"}}'
           claude_args: |
-            --model sonnet
+            --model opus
             --allowedTools "Read,Glob,Grep,Skill,TodoWrite,Bash"
 @@APPEND@@          prompt: |
             You are checking the Verification setup of ${{ github.repository }} in the agent runner. Read
