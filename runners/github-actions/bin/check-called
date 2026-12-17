@@ -16,8 +16,10 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     that input: the Vercel bootstrap's source environment, written in its caller at install), outputs, steps; or a call of another of the
     Kit's called workflows by path (./.github/workflows/called-<name>.yml);
   - a job of steps starts with the Kit's checkout: actions/checkout of job.workflow_repository at
-    job.workflow_sha into kit, then the one step `mv kit "$RUNNER_TEMP/kit"`; no other checkout
-    names a repository;
+    job.workflow_sha into kit, then the one step `mv kit "$RUNNER_TEMP/kit"`; a job that runs Claude
+    checks the Kit out again right after the agent, always(), the same way into kit-after, then the
+    one step KIT_AFTER_MOVE, and every script after the agent runs from kit-after, every one before
+    it from kit; no other checkout names a repository;
   - a step: a uses: step (an action in ACTIONS, at a full commit SHA, given only that action's
     inputs, never script, run or entrypoint, a path only inside the workspace, and
     claude-code-action's claude_args only CLAUDE_ARGS_FLAGS, its plugin_marketplaces only
@@ -29,13 +31,14 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     ${{ runner.temp }}/settings/.vercel/ and ${{ runner.temp }}/vercel-build/, the Vercel preview's
     settings and build, and download-artifact's ${{ runner.temp }}/plan-job, ${{ runner.temp }}/refresh
     or ${{ runner.temp }}/vercel-settings, where the jobs after them read them), or a run: step of one line,
-    "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
+    "$RUNNER_TEMP/kit[-after]/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
     timeout-minutes and continue-on-error;
   - a step's env: names matching ENV_NAME and not ENV_NEVER, each value a literal or one
     ${{ }} expression; GH_TOKEN only as ${{ github.token }}; secrets only as secrets.NAME, NAME in on.workflow_call.secrets or
     KIT_SECRETS; a secret in SECRET_JOBS only in the jobs it names (the Vercel token only in the
-    jobs that call Vercel, prod's and dev's proof secrets only in promote and prove);
+    jobs that call Vercel, prod's and dev's proof secrets only in promote and prove); the Claude
+    token only as claude-code-action's claude_code_oauth_token and as TOKEN for claude-login.sh;
   - it is a file named called-<name>.yml, not a symlink.
 
 A caller (--callers, default runners/github-actions/callers), rendered with SAMPLES for the
@@ -44,6 +47,7 @@ running the Kit's called workflow at main or stable (holds.KIT_CALLED). --called
 rules on the called workflows. Run from the Kit's root.
 """
 import argparse
+import copy
 import json
 import os
 import re
@@ -60,7 +64,7 @@ SOURCE_NAME = re.compile(r"called-[a-z0-9][a-z0-9-]*\.yml")
 SCRIPTS_FOLDER = "$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner"
 SCRIPTS_DIR = os.path.join(HERE, "..", "templates", "agent-runner")
 RUN_LINE = re.compile(
-    r'"' + re.escape(SCRIPTS_FOLDER) + r'/(?P<script>[a-z0-9][a-z0-9-]*\.sh)"'
+    r'"\$RUNNER_TEMP/kit(?P<after>-after)?/runners/github-actions/templates/agent-runner/(?P<script>[a-z0-9][a-z0-9-]*\.sh)"'
     r'(?P<args>(?: (?:[A-Za-z0-9_.,:=/@+%-]+|"\$[A-Za-z_][A-Za-z0-9_]*"))*)\n?')
 
 TOP_KEYS = ("name", "on", "permissions", "concurrency", "jobs")
@@ -116,6 +120,9 @@ PLUGIN = re.compile(r"[a-z0-9][a-z0-9-]*@(?P<marketplace>[a-z0-9][a-z0-9-]*)")
 KIT_CHECKOUT_WITH = {"repository": "${{ job.workflow_repository }}", "ref": "${{ job.workflow_sha }}",
                      "path": "kit", "persist-credentials": False}
 KIT_MOVE = 'mv kit "$RUNNER_TEMP/kit"'
+KIT_AFTER_WITH = {**KIT_CHECKOUT_WITH, "path": "kit-after"}
+KIT_AFTER_MOVE = 'rm -rf "$RUNNER_TEMP/kit-after" && mv kit-after "$RUNNER_TEMP/kit-after"'
+CLAUDE_TOKEN = "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
 GH_TOKEN_VALUE = "${{ github.token }}"
 RUNNER_TEMP_FILE = re.compile(
     r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/|plans/\*\.json|refresh\.(patch|main|failed)"
@@ -410,12 +417,58 @@ def rule_kit_checkout(c):
     return out
 
 
+def is_claude(s):
+    return isinstance(s, dict) and action_of(s.get("uses")) == "anthropics/claude-code-action"
+
+
+def rule_kit_after(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        s = [x if isinstance(x, dict) else {} for x in (job.get("steps") if isinstance(job.get("steps"), list) else [])]
+        claude = [n for n, x in enumerate(s) if is_claude(x)]
+        after = [n for n, x in enumerate(s) if action_of(x.get("uses")) == "actions/checkout"
+                 and isinstance(x.get("with"), dict) and x["with"].get("path") == "kit-after"]
+        moves = [n for n, x in enumerate(s) if x.get("run") == KIT_AFTER_MOVE]
+        if not claude:
+            if after or moves:
+                out.append(f"job {job_id} checks the Kit out into kit-after but runs no Claude")
+            continue
+        want = claude[-1] + 1
+        if after != [want] or s[want] != {"uses": s[want].get("uses"), "if": "always()", "with": KIT_AFTER_WITH}:
+            out.append(f"job {job_id} does not check the Kit out again right after its last Claude step: actions/checkout, if: always(), with {KIT_AFTER_WITH}")
+        if moves != [want + 1] or s[want + 1] != {"if": "always()", "run": KIT_AFTER_MOVE}:
+            out.append(f"job {job_id}'s step after the second checkout is not `{KIT_AFTER_MOVE}` alone, if: always()")
+        for n, x in enumerate(s):
+            m = RUN_LINE.fullmatch(x["run"]) if isinstance(x.get("run"), str) else None
+            if m and bool(m.group("after")) != (n > want + 1):
+                out.append(f"job {job_id} step {n + 1} runs {m.group('script')} from {'kit-after' if m.group('after') else 'kit'}: a script before the agent runs from kit, after it from kit-after")
+    return out
+
+
+def rule_claude_token(c):
+    data = copy.deepcopy(c.data)
+    for job_id, job in jobs(data):
+        for s in job.get("steps") if isinstance(job.get("steps"), list) else []:
+            if not isinstance(s, dict):
+                continue
+            if is_claude(s) and isinstance(s.get("with"), dict) and s["with"].get("claude_code_oauth_token") == CLAUDE_TOKEN:
+                s["with"]["claude_code_oauth_token"] = ""
+            m = RUN_LINE.fullmatch(s["run"]) if isinstance(s.get("run"), str) else None
+            if (m and m.group("script") == "claude-login.sh" and not m.group("after") and not m.group("args")
+                    and isinstance(s.get("env"), dict) and s["env"].get("TOKEN") == CLAUDE_TOKEN):
+                s["env"]["TOKEN"] = ""
+    if any(n.upper() == "CLAUDE_CODE_OAUTH_TOKEN" for e in holds.expressions(data) for n in SECRET_NAMED.findall(e)):
+        return ["reads secrets.CLAUDE_CODE_OAUTH_TOKEN other than as claude-code-action's claude_code_oauth_token or claude-login.sh's TOKEN"]
+    return []
+
+
 def rule_checkout_repository(c):
     out = []
     for job_id, job in jobs(c.data):
         for n, s in enumerate(job.get("steps") if isinstance(job.get("steps"), list) else [], 1):
             if (n > 1 and isinstance(s, dict) and action_of(s.get("uses")) == "actions/checkout"
-                    and isinstance(s.get("with"), dict) and "repository" in s["with"]):
+                    and isinstance(s.get("with"), dict) and "repository" in s["with"]
+                    and s["with"] != KIT_AFTER_WITH):
                 out.append(f"job {job_id} step {n} checks out {s['with']['repository']}; only the Kit's checkout names a repository")
     return out
 
@@ -442,7 +495,7 @@ def rule_run_line(c):
         if not (isinstance(s, dict) and "run" in s):
             continue
         run = s["run"]
-        if run == KIT_MOVE:
+        if run in (KIT_MOVE, KIT_AFTER_MOVE):
             continue
         if not isinstance(run, str) or not RUN_LINE.fullmatch(run):
             out.append(f"{label} runs {str(run)[:80]!r}; a run: step is one line, \"{SCRIPTS_FOLDER}/<name>.sh\" and arguments that are plain words or \"$NAME\"")
@@ -563,6 +616,8 @@ RULES = {
     "claude-plugins": rule_claude_plugins,
     "kit-checkout": rule_kit_checkout,
     "checkout-repository": rule_checkout_repository,
+    "kit-after": rule_kit_after,
+    "claude-token": rule_claude_token,
     "with-path": rule_with_path,
     "run-line": rule_run_line,
     "run-script-shipped": rule_run_script_shipped,

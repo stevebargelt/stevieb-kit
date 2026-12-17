@@ -111,10 +111,11 @@ if (( ! UPDATE )); then
     w=".github/workflows/$(basename "$c")"
     copy="$(section "$T/go.txt" "$w" | grep -- '--append-system-prompt' || true)"
     [[ -n "$copy" ]] || continue
-    [[ "$(grep -- '--append-system-prompt' "$RUNNER_DIR/../../.github/workflows/called-$(basename "$c")")" == "${copy//.github\/agent-runner\/wait-checks.sh/$kit_wait}" ]] \
+    called="$(grep -- '--append-system-prompt' "$RUNNER_DIR/../../.github/workflows/called-$(basename "$c")")"
+    [[ "${called//'${{ steps.rules.outputs.text }}'/}" == "${copy//.github\/agent-runner\/wait-checks.sh/$kit_wait}" ]] \
       || missed+=" [called-$(basename "$c") does not give Claude the rules the copy does, with the Kit's wait-checks.sh]"
   done
-  if [[ -z "$missed" ]]; then echo "ok    --callers: each called workflow gives Claude the copy's rules, naming the Kit's wait-checks.sh"
+  if [[ -z "$missed" ]]; then echo "ok    --callers: each called workflow gives Claude the copy's rules, naming the Kit's wait-checks.sh, then its rules step's (none for this app)"
   else echo "FAIL  --callers:$missed"; FAILED=1; fi
 
   refs=""
@@ -1696,7 +1697,9 @@ fi
 # macOS for all of an app's agent work, where the app opts in with AGENT_RUNNER=macos (Kit #133):
 # on, refused for a private repository and for an unknown value (bin/test-macos-runner). Off is the
 # golden files above, unchanged.
-if (( ! UPDATE )); then
+if (( UPDATE )); then
+  "$RUNNER_DIR/bin/test-macos-runner" --update || FAILED=1
+else
   "$RUNNER_DIR/bin/test-macos-runner" || FAILED=1
 fi
 

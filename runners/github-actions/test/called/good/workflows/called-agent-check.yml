@@ -23,6 +23,15 @@ jobs:
         with:
           prompt: Review it.
           restrict_untrusted_prs: "false"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: always()
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit-after
+          persist-credentials: false
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/kit-after" && mv kit-after "$RUNNER_TEMP/kit-after"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-plans

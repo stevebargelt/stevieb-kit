@@ -13,7 +13,11 @@
 #   - an unknown value: refused with a note, the same.
 # The off case is the golden files, unchanged (bin/test-install-dry-run).
 #
+#   - on, with the Claude login: --callers gives callers (test/callers/macos-claude-login.txt), as
+#     the called workflows carry both;
+#
 #   test-macos-runner        prints one line per case; exits 1 if any case fails
+#   test-macos-runner --update   rewrites test/callers/macos-claude-login.txt
 #
 # Nothing leaves this machine. Run by test-install-dry-run, which CI runs.
 
@@ -21,6 +25,7 @@ set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+UPDATE=0; [[ "${1:-}" == --update ]] && UPDATE=1
 FIXTURE="$RUNNER_DIR/test/fixtures/pnpm"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
@@ -55,8 +60,14 @@ case "\$1 \$2 \$3" in
 esac
 GH
   chmod +x "$T/$1-bin/gh"
-  PATH="$T/$1-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" app --dry-run > "$T/$1.txt" 2> "$T/$1.err"
+  PATH="$T/$1-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" app --dry-run "${@:5}" > "$T/$1.txt" 2> "$T/$1.err"
 }
+
+GOLDEN_CALLERS="$RUNNER_DIR/test/callers/macos-claude-login.txt"
+if (( UPDATE )); then
+  render on-callers PUBLIC macos true --callers && [[ ! -s "$T/on-callers.err" ]] || { cat "$T/on-callers.err"; exit 1; }
+  cp "$T/on-callers.txt" "$GOLDEN_CALLERS"; echo "wrote callers/macos-claude-login"; exit 0
+fi
 
 # wf <file> <workflow> <path...>: the value at that path in a rendered workflow (a step by id or name).
 wf() {
@@ -189,6 +200,17 @@ agent-verify-doctor.yml: macos-26"
   else
     fail "$case" "wrapper: ${cmd:-none}; redact printed: $out"
   fi
+fi
+
+case="on, with the Claude login: --callers gives the callers, not the copies"
+if ! render on-callers PUBLIC macos true --callers; then
+  fail "$case" "the dry run failed: $(cat "$T/on-callers.err")"
+elif [[ -s "$T/on-callers.err" ]]; then
+  fail "$case" "$(cat "$T/on-callers.err")"
+elif diff -u "$GOLDEN_CALLERS" "$T/on-callers.txt" > "$T/on-callers.diff"; then
+  pass "$case"
+else
+  fail "$case" "differs from test/callers/macos-claude-login.txt (run bin/test-macos-runner --update if the change is meant): $(cat "$T/on-callers.diff")"
 fi
 
 # --- refused -----------------------------------------------------------------------------

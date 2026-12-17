@@ -365,6 +365,8 @@ def load(name):
 
 
 def script(step):
+    if (step.get("with") or {}).get("path") == "kit-after":
+        return "kit-after"
     m = re.search(r'/agent-runner/([a-z0-9-]+\.sh)"(.*)$', str(step.get("run", "")))
     return (m.group(1) + m.group(2)) if m else step.get("id") or step.get("uses", "").split("@")[0]
 
@@ -406,7 +408,7 @@ for name, jobs_want in want.items():
             problems.append(f"{name}: the agent job {job} runs if {mine[job].get('if')}, not the copy's {copy[job].get('if')}")
         for i, s in enumerate(mine[job]["steps"]):
             if s.get("id") == "claude" and job != "doctor":
-                ran = mine[job]["steps"][i + 1]
+                ran = mine[job]["steps"][i + 3]
                 if script(ran) != "claude-ran.sh" or ran.get("if") != "always()" or ran.get("continue-on-error") \
                         or ran.get("env", {}).get("EXECUTION_FILE") != "${{ steps.claude.outputs.execution_file }}":
                     problems.append(f"{name}: the step after Claude in {job} is not claude-ran.sh, always, failing the job: {ran}")
@@ -513,7 +515,7 @@ jobs = yaml.safe_load(text)["jobs"]
 respond = jobs["respond"]
 steps = respond["steps"]
 i = [s.get("id") for s in steps].index("claude")
-ran = steps[i + 1]
+ran = steps[i + 3]
 problems = []
 if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') or ran.get("if") != "always()" or ran.get("continue-on-error"):
     problems.append(f"the step after Claude is not claude-ran.sh, always, failing the job: {ran}")
@@ -542,6 +544,8 @@ problems = []
 
 
 def script(step):
+    if (step.get("with") or {}).get("path") == "kit-after":
+        return "kit-after"
     m = re.search(r'/agent-runner/([a-z0-9-]+\.sh)"(.*)$', str(step.get("run", "")))
     return (m.group(1) + m.group(2)) if m else step.get("id") or step.get("uses", "").split("@")[0]
 
@@ -580,7 +584,7 @@ if "claude-code-action" in yaml.safe_dump(jobs["update"]) + yaml.safe_dump(jobs[
     problems.append("the update or the refresh runs an agent")
 steps = jobs["resolve"]["steps"]
 i = [s.get("id") for s in steps].index("claude")
-ran, result = steps[i + 1], steps[i + 2]
+ran, result = steps[i + 3], [s for s in steps[i + 4:] if s.get("id") != "scrub-claude"][0]
 if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') or ran.get("if") != "always()" or ran.get("continue-on-error") \
         or ran.get("env", {}).get("EXECUTION_FILE") != "${{ steps.claude.outputs.execution_file }}":
     problems.append(f"the step after Claude is not claude-ran.sh, always, failing the job: {ran}")
@@ -718,6 +722,8 @@ import re
 
 EXPR = re.compile(r"\$\{\{ steps\.toolchain\.outputs\.(\w+) \}\}")
 COND = re.compile(r"steps\.toolchain\.outputs\.(\w+) (==|!=) '([^']*)'")
+VAR = re.compile(r"vars\.(\w+) (==|!=) '([^']*)'")
+VARS = {}
 INSTALLS = ("npm ci", "npm install", "pnpm install --frozen-lockfile", "pnpm install", "yarn install")
 
 
@@ -729,10 +735,11 @@ def runs(cond, out):
     res = []
     for part in str(cond).split(" || "):
         m = COND.fullmatch(part.strip())
-        if not m:
+        n = VAR.fullmatch(part.strip())
+        if not (m or n):
             return None
-        k, op, v = m.groups()
-        res.append((out.get(k, "") == v) == (op == "=="))
+        k, op, v = (m or n).groups()
+        res.append(((out if m else VARS).get(k, "") == v) == (op == "=="))
     return any(res)
 
 
@@ -1006,6 +1013,291 @@ PY2
 )"
 [[ "$got" == ok ]] && ok || no "$got"
 
+CASE="claude-login.sh writes the token as the copy's login step does: a mode-600 file, the same with-claude-login, the same CLAUDE_LOGIN_COMMAND, never printing it"
+mkdir -p "$T/login/copy" "$T/login/kit" "$T/login/gh"
+step_body() {
+  awk -v n="- name: $2" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
+       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$1"
+}
+printf '#!/bin/sh\ncase "$4" in */contents/.github/agent-runner/redact-token.sh\\?ref=refs/heads/main) exit 0 ;; *) exit 1 ;; esac\n' > "$T/login/gh/gh"
+chmod +x "$T/login/gh/gh"
+tok="sk-ant-oat01-called-$RANDOM$RANDOM"
+login_case() { # name, kind (copy|kit), token
+  local rt="$T/login/$1-rt"; rm -rf "$rt"; mkdir -p "$rt"; : > "$T/login/$1-env"
+  if [[ "$2" == copy ]]; then
+    ( cd "$rt" && PATH="$T/login/gh:$PATH" TOKEN="$3" REPO=o/r DEFAULT_BRANCH=main RUNNER_TEMP="$rt" GITHUB_ENV="$T/login/$1-env" bash -e "$T/login/copy.sh" )
+  else
+    ( cd "$rt" && TOKEN="$3" RUNNER_TEMP="$rt" GITHUB_ENV="$T/login/$1-env" "$TEMPLATES/claude-login.sh" )
+  fi > "$T/login/$1-out" 2>&1
+  echo $?
+}
+render_copy() { # name, visibility, AGENT_RUNNER, AGENT_CLAUDE_LOGIN, fixture
+  mkdir -p "$T/render/$1-bin"
+  cat > "$T/render/$1-bin/gh" <<GH
+#!/bin/sh
+case "\$1 \$2 \$3" in
+  "repo view"*) echo $2 ;;
+  "variable get AGENT_RUNNER") [ -n "$3" ] && echo "$3" || exit 1 ;;
+  "variable get AGENT_CLAUDE_LOGIN") [ -n "$4" ] && echo "$4" || exit 1 ;;
+  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"$2","issueCreationPolicy":"COLLABORATORS_ONLY","pullRequestCreationPolicy":"COLLABORATORS_ONLY","interactionAbility":{"limit":"COLLABORATORS_ONLY"}}}}' ;;
+  *) exit 1 ;;
+esac
+GH
+  chmod +x "$T/render/$1-bin/gh"
+  PATH="$T/render/$1-bin:$PATH" AGENT_CLONE_ROOT="$T/render/code" "$RUNNER_DIR/bin/install-agent-action" "$5" --dry-run > "$T/render/$1.txt" 2> "$T/render/$1.err"
+}
+mkdir -p "$T/render/origins" "$T/render/code"
+export GIT_CONFIG_GLOBAL="$T/render/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test; git config --global user.email test@example.invalid; git config --global init.defaultBranch main
+git config --global url."$T/render/origins/".insteadOf https://github.com/owner/
+for app in pnpm node-dev; do
+  git init -q --bare "$T/render/origins/$app.git"
+  git clone -q "https://github.com/owner/$app.git" "$T/render/code/$app" 2>/dev/null
+  cp -R "$FIXTURES/$app/." "$T/render/code/$app/"
+  ( cd "$T/render/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main )
+done
+render_copy off PUBLIC "" "" pnpm
+render_copy mac PUBLIC macos "" pnpm
+render_copy login PUBLIC "" true pnpm
+render_copy both PUBLIC macos true pnpm
+render_copy privmac PRIVATE macos "" pnpm
+render_copy devlogin PRIVATE "" true node-dev
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+step_body "$T/render/login.txt" "Claude login for the app" > "$T/login/copy.sh"
+cp "$TEMPLATES/redact-token.sh" "$T/login/kit/"
+a="$(login_case copy copy "$tok")"; b="$(login_case kit kit "$tok")"
+sedrt() { sed "s#$T/login/$1-rt#RT#g" "$2"; }
+mode="$(stat -c %a "$T/login/kit-rt/claude-login/token" 2>/dev/null || stat -f %Lp "$T/login/kit-rt/claude-login/token")"
+cmd="$T/login/kit-rt/bin/with-claude-login"
+if [[ $a != 0 || $b != 0 || ! -s "$T/login/copy.sh" ]]; then no "copy: $a $(cat "$T/login/copy-out"); kit: $b $(cat "$T/login/kit-out")"
+elif grep -qF "$tok" "$T/login/kit-out"; then no "claude-login.sh prints the token"
+elif [[ "$mode" != 600 ]] || ! cmp -s "$T/login/copy-rt/claude-login/token" "$T/login/kit-rt/claude-login/token"; then no "the token file: mode $mode, or not the copy's"
+elif [[ "$(sedrt copy "$T/login/copy-rt/bin/with-claude-login")" != "$(sedrt kit "$T/login/kit-rt/bin/with-claude-login")" ]]; then no "with-claude-login is not the copy's"
+elif [[ "$(sedrt copy "$T/login/copy-env")" != "$(sedrt kit "$T/login/kit-env")" || "$(sedrt copy "$T/login/copy-out")" != "$(sedrt kit "$T/login/kit-out")" ]]; then no "CLAUDE_LOGIN_COMMAND or what it prints is not the copy's: $(cat "$T/login/kit-env" "$T/login/kit-out")"
+elif [[ "$(env -u CLAUDE_CODE_OAUTH_TOKEN "$cmd" sh -c 'printf %s "$CLAUDE_CODE_OAUTH_TOKEN"')" != "$tok" || "$("$cmd" sh -c 'echo "$1 $2"' - a 'b c')" != "a b c" ]]; then no "with-claude-login does not hand the command the token and its arguments"
+else ok; fi
+
+CASE="claude-login.sh without the token warns and hands out none, as the copy's step; without redact-token.sh beside it, it fails, says why, and hands out none"
+a="$(login_case copy-none copy "")"; b="$(login_case kit-none kit "")"
+mkdir -p "$T/login/bare"; cp "$TEMPLATES/claude-login.sh" "$T/login/bare/"
+rt="$T/login/bare-rt"; mkdir -p "$rt"; : > "$T/login/bare-env"
+bare="$(TOKEN="$tok" RUNNER_TEMP="$rt" GITHUB_ENV="$T/login/bare-env" "$T/login/bare/claude-login.sh" 2>&1)"; c=$?
+if [[ $a != 0 || $b != 0 || -e "$T/login/kit-none-rt/claude-login/token" || -s "$T/login/kit-none-env" \
+      || "$(cat "$T/login/copy-none-out")" != "$(cat "$T/login/kit-none-out")" ]]; then no "copy: $a $(cat "$T/login/copy-none-out"); kit: $b $(cat "$T/login/kit-none-out")"
+elif [[ $c == 0 || -e "$rt/claude-login/token" || -s "$T/login/bare-env" || "$bare" != "::error::redact-token.sh is not in the Kit's checkout, so the app gets no Claude login: nothing could keep the token out of the transcript" ]]; then no "without redact-token.sh: $c $bare"
+else ok; fi
+
+CASE="called-rules.sh tells the agent the copy's rules: in every called Claude job the system prompt is the copy's, for an app with neither, macOS, the Claude login, both, and macOS refused in a private repository"
+rules_of() { # vars JSON, visibility -> the rules text, RUNNER_TEMP as RT
+  fresh; mkdir -p "$T/rt-rules"; ( cd "$FIXTURES/pnpm" && VARS="$1" VISIBILITY="$2" REPO=o/r RUNNER_TEMP="$T/rt-rules" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" PATH="$T/bin:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2>&1 || echo FAILED
+  sed -n 's/^text=//p' "$T/out" | sed "s#$T/rt-rules#RT#g"
+}
+: > "$T/rules.tsv"
+for c in "off|{}|public" "mac|{\"AGENT_RUNNER\": \"macos\"}|public" "login|{\"AGENT_CLAUDE_LOGIN\": \"true\"}|public" \
+         "both|{\"AGENT_RUNNER\": \"macos\", \"AGENT_CLAUDE_LOGIN\": \"true\", \"AGENT_LOG_KEY\": \"k\"}|public" "privmac|{\"AGENT_RUNNER\": \"macos\"}|private"; do
+  IFS='|' read -r name vars vis <<<"$c"
+  printf '%s\t%s\t%s\n' "$name" "$vars" "$(rules_of "$vars" "$vis")" >> "$T/rules.tsv"
+done
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$T/render" "$T/rules.tsv" <<'PY'
+import re, sys
+import yaml
+called_dir, render, tsv = sys.argv[1:]
+CLAUDE_JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
+               "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep"}
+KIT = "RT/kit/runners/github-actions/templates/agent-runner/"
+
+
+def section(case, name):
+    text = open(f"{render}/{case}.txt").read()
+    return yaml.safe_load(text.split(f"===== .github/workflows/{name}\n", 1)[1].split("\n===== ", 1)[0])
+
+
+def system_prompt(job):
+    step = next(s for s in job["steps"] if s.get("id") == "claude")
+    m = re.search(r'--append-system-prompt "(.*)"\s*$', step["with"]["claude_args"], re.M)
+    return m.group(1).replace("${{ runner.temp }}", "RT").replace(".github/agent-runner/wait-checks.sh", KIT + "wait-checks.sh")
+
+
+problems, n = [], 0
+for line in open(tsv).read().splitlines():
+    case, _, rules = line.split("\t")
+    if "FAILED" in rules:
+        problems.append(f"{case}: called-rules.sh failed")
+    if '"' in rules:
+        problems.append(f"{case}: the rules hold a double quote")
+    for name, job in CLAUDE_JOBS.items():
+        copy = system_prompt(section(case, name)["jobs"][job])
+        mine = system_prompt(yaml.safe_load(open(f"{called_dir}/called-{name}"))["jobs"][job])
+        if mine.count("${{ steps.rules.outputs.text }}") != 1 or not mine.endswith("${{ steps.rules.outputs.text }}"):
+            problems.append(f"{case} {name}: the system prompt does not end with the rules step's text")
+        n += 1
+        if mine.replace("${{ steps.rules.outputs.text }}", rules) != copy:
+            problems.append(f"{case} {name} {job}: the system prompt is not the copy's:\n  {mine.replace('${{ steps.rules.outputs.text }}', rules)[-300:]}\n  {copy[-300:]}")
+if n != 5 * 8:
+    problems.append(f"{n} prompts were compared, not 40")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
+CASE="called-rules.sh reads the repository's visibility with the job's token when the event does not carry it (a schedule), and fails when it cannot read it"
+mkdir -p "$T/vis/ok" "$T/vis/no"
+printf '#!/bin/sh\n[ "$*" = "api repos/o/r --jq .visibility" ] && [ "$GH_TOKEN" = job-token ] && echo public && exit 0\nexit 1\n' > "$T/vis/ok/gh"
+printf '#!/bin/sh\nexit 1\n' > "$T/vis/no/gh"; chmod +x "$T/vis/ok/gh" "$T/vis/no/gh"
+vis_rules() { fresh; ( cd "$FIXTURES/pnpm" && VARS='{"AGENT_RUNNER": "macos"}' VISIBILITY="" GH_TOKEN=job-token REPO=o/r RUNNER_TEMP="$T/rt-rules" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" PATH="$T/vis/$1:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2>&1; }
+vis_rules ok; a=$?; read_text="$(out text)"
+vis_rules no; b=$?; none="$(cat "$T/out")"
+want="$(awk -F'\t' '$1 == "mac" {print $3}' "$T/rules.tsv")"
+[[ $a == 0 && -n "$want" && "$read_text" == "$want" && $b != 0 && -z "$none" ]] && ok || no "read: $a [$read_text]; cannot read: $b [$none]"
+
+CASE="each called Claude job, and promotion's prove, has the copy's Claude login and token redaction where the copy has them: the same conditions, token, place before Claude and among the steps that read the transcript; none for an app without the login"
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$T/render" "$T/tc" <<'PY'
+import copy as cp, sys
+import yaml
+called_dir, render, tc = sys.argv[1:]
+sys.path.insert(0, tc)
+import toolchain_steps as ts
+JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
+        "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep",
+        "agent-promote.yml": "prove"}
+CASES = {"off": ("pnpm", {}), "mac": ("pnpm", {"AGENT_RUNNER": "macos"}), "login": ("pnpm", {"AGENT_CLAUDE_LOGIN": "true"}),
+         "both": ("pnpm", {"AGENT_RUNNER": "macos", "AGENT_CLAUDE_LOGIN": "true"}), "privmac": ("pnpm", {"AGENT_RUNNER": "macos"}),
+         "devlogin": ("node-dev", {"AGENT_CLAUDE_LOGIN": "true"})}
+LOGIN, REDACT = "Claude login for the app", "Keep the Claude token out of the transcript"
+SETUP = ("pnpm/action-setup", "actions/setup-node", "actions/setup-go")
+
+
+def section(case, name):
+    text = open(f"{render}/{case}.txt").read()
+    if f"===== .github/workflows/{name}\n" not in text:
+        return None
+    return yaml.safe_load(text.split(f"===== .github/workflows/{name}\n", 1)[1].split("\n===== ", 1)[0])
+
+
+def resolved(steps, out, login):
+    got = []
+    for st in steps:
+        st = cp.deepcopy(st)
+        if st.get("id") == "scrub-claude" and not login:
+            continue
+        if st.get("id") == "claude-login":
+            if ts.runs(st["if"], out) is False:
+                continue
+        elif st.get("id") != "scrub-claude":
+            st = ts.resolve(st, out)
+            if st is None:
+                continue
+        if not login:
+            env = st.get("env") or {}
+            env.pop("SCRUB", None)
+            if "if" in st:
+                st["if"] = st["if"].replace(" && steps.scrub-claude.outcome != 'failure'", "")
+        got.append(st)
+    return got
+
+
+def name_of(st):
+    if "upload-artifact" in str(st.get("uses", "")):
+        return "upload the transcript" if "agent-transcript-" in str((st.get("with") or {}).get("name", "")) else "upload"
+    return st.get("name") or st.get("id") or str(st.get("uses", st.get("run", ""))).split("@")[0]
+
+
+def shape(steps):
+    names = [name_of(s) for s in steps]
+    out = {"login": None, "redact": None}
+    if LOGIN in names:
+        i = names.index(LOGIN)
+        st = steps[i]
+        prev = str(steps[i - 1].get("uses", "")).split("@")[0]
+        out["login"] = {k: st.get(k) for k in ("id", "if", "continue-on-error")} | {
+            "token": (st.get("env") or {}).get("TOKEN"),
+            "after setup": prev in SETUP or str(steps[i - 1].get("run", "")).strip().startswith(("npm ", "pnpm ", "yarn ")) or "package-install.sh" in str(steps[i - 1].get("run", "")),
+            "next": name_of(steps[i + 1]), "before claude": any(s.get("id") == "claude" for s in steps[i:]) or not any(s.get("id") == "claude" for s in steps)}
+    if REDACT in names:
+        i = names.index(REDACT)
+        c = [s.get("id") for s in steps].index("claude")
+        st = steps[i]
+        out["redact"] = {k: st.get(k) for k in ("id", "if")} | {"file": (st.get("env") or {}).get("EXECUTION_FILE"), "count": names.count(REDACT),
+                                                                "before": [n for n in names[c + 1:i]], "after": names[i + 1:]}
+    saves = [s for s in steps if name_of(s) == "Save the transcript"]
+    ups = [s for s in steps if "upload-artifact" in str(s.get("uses", "")) and "agent-transcript-" in str((s.get("with") or {}).get("name", ""))]
+    out["save"] = [(s.get("env") or {}).get("SCRUB") for s in saves]
+    out["upload"] = [s.get("if") for s in ups]
+    return out
+
+
+problems, n = [], 0
+for case, (app, vars_) in CASES.items():
+    ts.VARS.clear(); ts.VARS.update(vars_)
+    out = ts.outputs(f"{tc}/{app}")
+    login = vars_.get("AGENT_CLAUDE_LOGIN") == "true"
+    for name, job in JOBS.items():
+        copy = section(case, name)
+        if copy is None:
+            continue
+        n += 1
+        cj = copy["jobs"][job]["steps"]
+        kj = resolved(yaml.safe_load(open(f"{called_dir}/called-{name}"))["jobs"][job]["steps"], out, login)
+        a, b = shape(cj), shape(kj)
+        if a["redact"] and b["redact"]:
+            common = (set(a["redact"]["before"] + a["redact"]["after"]) & set(b["redact"]["before"] + b["redact"]["after"])) - {"upload"}
+            for s in (a, b):
+                s["redact"]["before"] = [x for x in s["redact"]["before"] if x in common]
+                s["redact"]["after"] = [x for x in s["redact"]["after"] if x in common]
+        if a != b:
+            problems.append(f"{case} {name} {job}:\n  called {b}\n  copy   {a}")
+if n != 5 * 8 + 9:
+    problems.append(f"{n} jobs were compared, not 49")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
+CASE="every step after the agent in a called Claude job runs its script from the Kit's fresh checkout (kit-after): a redact-token.sh or save-transcript.sh the agent left in the first checkout does not run"
+got="$(python3 -I - "$KIT_DIR/.github/workflows" <<'PY'
+import glob, os, re, sys
+import yaml
+problems, jobs_seen = [], 0
+for p in sorted(glob.glob(os.path.join(sys.argv[1], "called-*.yml"))):
+    for j, job in yaml.safe_load(open(p))["jobs"].items():
+        steps = job.get("steps") or []
+        ids = [s.get("id") for s in steps]
+        if "claude" not in ids:
+            continue
+        jobs_seen += 1
+        c = ids.index("claude")
+        co, mv = steps[c + 1], steps[c + 2]
+        if (co.get("with") or {}).get("path") != "kit-after" or co["with"].get("ref") != "${{ job.workflow_sha }}" or co.get("if") != "always()" \
+                or mv.get("run") != 'rm -rf "$RUNNER_TEMP/kit-after" && mv kit-after "$RUNNER_TEMP/kit-after"':
+            problems.append(f"{os.path.basename(p)} {j}: no fresh checkout of the Kit right after the agent")
+        for n, s in enumerate(steps):
+            m = re.search(r'"\$RUNNER_TEMP/(kit|kit-after)/runners/', str(s.get("run", "")))
+            if m and (m.group(1) == "kit-after") != (n > c + 2):
+                problems.append(f"{os.path.basename(p)} {j} step {n + 1}: runs from {m.group(1)}")
+        for want in ("redact-token.sh", "save-transcript.sh"):
+            if not any(f'/kit-after/runners/github-actions/templates/agent-runner/{want}"' in str(s.get("run", "")) for s in steps):
+                problems.append(f"{os.path.basename(p)} {j}: no {want} from kit-after")
+if jobs_seen != 8:
+    problems.append(f"{jobs_seen} Claude jobs, not 8")
+print("\n".join(problems) or "ok")
+PY
+)"
+step_run() { python3 -I -c 'import sys, yaml; print(next(s["run"] for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["implement"]["steps"] if s.get("name") == sys.argv[2]))' "$KIT_DIR/.github/workflows/called-agent.yml" "$1"; }
+rt="$T/after-rt"; rm -rf "$rt"; mkdir -p "$rt/kit/runners/github-actions/templates" "$rt/kit-after/runners/github-actions/templates" "$rt/claude-login"
+cp -R "$TEMPLATES" "$rt/kit-after/runners/github-actions/templates/"
+cp -R "$TEMPLATES" "$rt/kit/runners/github-actions/templates/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$rt/kit/runners/github-actions/templates/agent-runner/redact-token.sh"
+printf '#!/usr/bin/env bash\ncp "$EXECUTION_FILE" "$RUNNER_TEMP/transcript.json.age"\n' > "$rt/kit/runners/github-actions/templates/agent-runner/save-transcript.sh"
+printf '%s' "$tok" > "$rt/claude-login/token"
+printf '[{"type":"result","result":"x %s y"}]\n' "$tok" > "$T/after-exec.json"
+( cd "$T" && EXECUTION_FILE="$T/after-exec.json" RUNNER_TEMP="$rt" eval "$(step_run "Keep the Claude token out of the transcript")" ) > "$T/after.log" 2>&1; a=$?
+( cd "$T" && SCRUB=failure EXECUTION_FILE="$T/after-exec.json" KEY=age1x RUNNER_TEMP="$rt" eval "$(step_run "Save the transcript")" ) >> "$T/after.log" 2>&1; b=$?
+if [[ "$got" != ok ]]; then no "$got"
+elif [[ $a != 0 ]] || grep -qF "$tok" "$T/after-exec.json" || ! grep -q '"x \*\*\* y"' "$T/after-exec.json"; then no "the redaction did not scrub the transcript with the fresh checkout's script: $a $(cat "$T/after.log")"
+elif [[ $b == 0 || -e "$rt/transcript.json.age" ]]; then no "the save after a failed scrub ran the planted script or saved: $b $(cat "$T/after.log")"
+else ok; fi
+TESTED+=(claude-login.sh called-rules.sh redact-token.sh)
+
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "${#CALLED[@]}" "${CALLED[@]}" "${TESTED[@]}" <<'PY'
 import os, re, sys
@@ -1049,7 +1341,7 @@ import sys
 import yaml
 steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["implement"]["steps"]
 i = [s.get("id") for s in steps].index("claude")
-after = [s for s in steps[i + 1:] if "upload-artifact" not in str(s.get("uses", ""))]
+after = [s for s in steps[i + 3:] if "upload-artifact" not in str(s.get("uses", "")) and s.get("id") != "scrub-claude"]
 ran, result = after[0], after[1]
 problems = []
 if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') or ran.get("if") != "always()" or ran.get("continue-on-error"):
