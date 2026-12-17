@@ -168,7 +168,7 @@ def seed(tmp):
     work = clone(tmp / "seed")
     shutil.copytree(FIXTURE, work, dirs_exist_ok=True)
     push(work, "harness: reset the fixture")
-    sh("gh", "variable", "set", "AGENT_MODEL", "-R", repo(), "--body", "sonnet")
+    sh("gh", "variable", "set", "AGENT_MODEL", "-R", repo(), "--body", "opus")
     sh("gh", "variable", "set", "AGENT_AUTOMERGE", "-R", repo(), "--body", "true")
 
 
@@ -301,6 +301,7 @@ def journey_conflict(tmp, issue, pr, timeout):
     (work / "conflict.txt").write_text("the pull request's line\n")
     push(work, "harness: the pull request's side of a conflict")
     head = sh("git", "-C", str(work), "rev-parse", "HEAD").strip()
+    wait_for(lambda: api(f"repos/{repo()}/pulls/{pr}")["head"]["sha"] == head, timeout)
     sh("git", "-C", str(work), "checkout", "-q", default)
     (work / "conflict.txt").write_text(f"{default}'s line\n")
     since = now_iso()
