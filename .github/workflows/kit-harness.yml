@@ -5,6 +5,11 @@ on:
     paths:
       - runners/**
       - .github/workflows/**
+  push:
+    branches: [main]
+    paths:
+      - runners/**
+      - .github/workflows/**
   workflow_dispatch:
 
 permissions:
@@ -16,7 +21,7 @@ concurrency:
 
 jobs:
   harness:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == github.repository_owner
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -29,3 +34,24 @@ jobs:
           GH_TOKEN: ${{ secrets.HARNESS_TOKEN }}
           KIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HARNESS_TOKEN_CEILING: ${{ vars.HARNESS_TOKEN_CEILING }}
+
+  stable:
+    needs: harness
+    if: github.event_name == 'push' && needs.harness.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward stable to the commit the harness passed on
+        run: |
+          if gh api "repos/$REPO/git/ref/heads/stable" --silent 2>/dev/null; then
+            gh api -X PATCH "repos/$REPO/git/refs/heads/stable" -f sha="$SHA" -F force=false --silent
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref=refs/heads/stable -f sha="$SHA" --silent
+          fi
+          echo "stable: $SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
