@@ -3,11 +3,7 @@ name: Agent promote
 on:
   workflow_call:
     secrets:
-      CLAUDE_CODE_OAUTH_TOKEN:
-        required: false
       WORKFLOW_INSTALL_TOKEN:
-        required: false
-      DEV_PROOF_SECRET:
         required: false
       PROMOTE_SECRET:
         required: false
@@ -18,8 +14,7 @@ jobs:
   prove:
     if: github.event_name == 'workflow_run'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment: dev
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read
@@ -36,79 +31,16 @@ jobs:
           persist-credentials: false
       - run: mv kit "$RUNNER_TEMP/kit"
 
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-
-      - name: The commit dev runs
-        id: dev
+      - name: Record dev-proven
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.repository.default_branch }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-promote.sh" dev'
-
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ steps.dev.outputs.sha || github.event.workflow_run.head_sha }}
-          persist-credentials: false
-
-      - id: toolchain
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          VISIBILITY: ${{ github.event.repository.visibility }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/toolchain.sh"'
-
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        if: steps.toolchain.outputs.package_manager == 'pnpm'
-        with:
-          version: ${{ steps.toolchain.outputs.pnpm_version }}
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        if: steps.toolchain.outputs.node_version_file != '' || steps.toolchain.outputs.node_version != ''
-        with:
-          node-version-file: ${{ steps.toolchain.outputs.node_version_file }}
-          node-version: ${{ steps.toolchain.outputs.node_version }}
-          package-manager-cache: false
-          cache: ${{ steps.toolchain.outputs.node_cache }}
-
-      - if: steps.toolchain.outputs.node_install != ''
-        env:
-          INSTALL: ${{ steps.toolchain.outputs.node_install }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/package-install.sh"'
-
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        if: steps.toolchain.outputs.go_version_file != ''
-        with:
-          go-version-file: ${{ steps.toolchain.outputs.go_version_file }}
-          cache: false
-
-      - name: Claude login for the app
-        id: claude-login
-        if: vars.AGENT_CLAUDE_LOGIN == 'true'
-        continue-on-error: true
-        env:
-          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/claude-login.sh"'
-
-      - name: Standing suite against dev
-        id: suite
-        if: steps.dev.outputs.sha != ''
-        continue-on-error: true
-        env:
-          DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
-          DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" suite'
-
-      - name: Record dev-proven
-        if: steps.dev.outputs.sha != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ steps.dev.outputs.sha }}
-          SUITE: ${{ steps.suite.outcome }}
-          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
-        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" record'
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/promote.sh" prove'
 
   approve:
     if: >-
@@ -164,12 +96,6 @@ jobs:
           persist-credentials: false
       - run: mv kit "$RUNNER_TEMP/kit"
 
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
-          persist-credentials: false
-
       - id: next
         env:
           GH_TOKEN: ${{ github.token }}
@@ -183,7 +109,7 @@ jobs:
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/called-promote.sh" thaw'
 
       - name: Tell the owner and the agent
-        if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait' || steps.next.outputs.action == 'revert'
+        if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait'
         env:
           INSTALL_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
           DECISION: ${{ steps.next.outputs.decision }}

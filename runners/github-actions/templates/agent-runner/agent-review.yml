@@ -172,7 +172,7 @@ jobs:
                Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
                would notice, including the issue's Verification section when it has one, and find each one's proof
                (a test in the diff, a step in the live or end-to-end proof, or a test added to the repository's
-               standing dev suite when only the deployed system can show it). A
+               dev deploy's e2e when only the deployed system can show it). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
                registration or setting) with no test that reads the registration. So is an `owner-check` label
                whose check a machine could drive (a page, a screen, a dropped or restored connection, the app in
@@ -211,7 +211,7 @@ jobs:
                repository, so nothing secret), and replace the Evidence's `verify:` lines with yours: what was
                driven, what the resulting state showed as text inline, and which screenshots in that artifact
                show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). A journey
-               that cannot run here keeps a `verify: not run, <reason>` line and a test in the standing dev suite, such
+               that cannot run here keeps a `verify: not run, <reason>` line and a test in the dev deploy's e2e, such
                as `verify: not run, iOS needs the macOS runner` for an iOS journey on Linux.
                iOS is required, not best-effort. This review runs on macOS (it is on ${{ runner.os }}) exactly when
                the diff changes iOS source, and then you must run the skill's iOS journeys for every screen the

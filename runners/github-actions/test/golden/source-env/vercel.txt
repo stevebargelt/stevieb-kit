@@ -195,7 +195,7 @@ jobs:
                notice a named proof: first choice a step in the repository's automated live proof (Playwright
                against the deployed web app, XCUITest in the simulator, the post-deploy acceptance suite), else
                a test or a step in its end-to-end proof. What only the deployed system can show is a test added
-               to the repository's standing dev suite (what DEV_PROOF_COMMAND runs after each deploy to dev),
+               to the e2e the repository's dev deploy runs after each deploy to dev,
                never a section of the pull request. Wiring a unit test cannot see (a
                route, binding, registration or setting) gets a test that reads the registration. The issue's
                Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
@@ -547,7 +547,7 @@ jobs:
                Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
                would notice, including the issue's Verification section when it has one, and find each one's proof
                (a test in the diff, a step in the live or end-to-end proof, or a test added to the repository's
-               standing dev suite when only the deployed system can show it). A
+               dev deploy's e2e when only the deployed system can show it). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
                registration or setting) with no test that reads the registration. So is an `owner-check` label
                whose check a machine could drive (a page, a screen, a dropped or restored connection, the app in

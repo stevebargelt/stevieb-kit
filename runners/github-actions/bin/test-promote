@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# test-promote — runs templates/agent-runner/promote.py decide on made-up states of main, with a
-# fake clock (--now), and checks the decision: the newest green commit is promoted, a red one
-# freezes promotion, a one-way door waits for the owner, and 4 hours of red opens the revert.
+# test-promote — runs templates/agent-runner/promote.py decide on made-up states of main and
+# checks the decision: the newest green commit is promoted, a red one freezes promotion until a
+# newer commit is green, and a one-way door waits for the owner.
 #
 #   test-promote        prints one line per case; exits 1 if any case fails
 #
-# It also runs tell_plan, thaw_plan, state, thaw and tell's revert against a stand-in `gh` and a
-# local git origin. Nothing leaves this machine.
+# It also runs tell_plan, thaw_plan, state, thaw, tell and promote.sh against a stand-in `gh`.
+# Nothing leaves this machine.
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -17,73 +17,74 @@ RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$RUNNER_DIR/templates/agent-runner/promote.py"
 fails=0
 
-# check <name> <now> <state JSON> <python expression on d, the decision>
+# check <name> <state JSON> <python expression on d, the decision>
 check() {
   local out
-  out="$(printf '%s' "$3" | python3 "$SCRIPT" decide --now "$2" 2>&1)"
-  if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if eval(sys.argv[2]) else 1)' "$out" "$4" 2>/dev/null; then
+  out="$(printf '%s' "$2" | python3 "$SCRIPT" decide 2>&1)"
+  if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if eval(sys.argv[2]) else 1)' "$out" "$3" 2>/dev/null; then
     echo "ok    $1"
   else
-    echo "FAIL  $1"; echo "        wanted: $4"; echo "        got:    $out"; fails=$((fails + 1))
+    echo "FAIL  $1"; echo "        wanted: $3"; echo "        got:    $out"; fails=$((fails + 1))
   fi
 }
 
-NOW=2026-12-11T12:00:00Z
 # c <sha> <proven|null> [extra JSON fields]: one commit; proven at 10:00
 c() { local p='null' at='null'; [[ "$2" != null ]] && { p="\"$2\""; at='"2026-12-11T10:00:00Z"'; }
       printf '{"sha":"%s","proven":%s,"proven_at":%s,"pr":%s%s}' "$1" "$p" "$at" "${1//[!0-9]/}" "${3:+,$3}"; }
 
-check "the newest green commit is promoted, not an older green one or a newer unproven one" "$NOW" \
+check "the newest green commit is promoted, not an older green one or a newer unproven one" \
   "[$(c c4 null),$(c c3 success),$(c c2 success),$(c c1 success '"promoted":true')]" \
   'd["action"] == "promote" and d["sha"] == "c3" and d["pr"] == 3'
 
-check "nothing newer than prod is proven: nothing to do" "$NOW" \
+check "nothing newer than prod is proven: nothing to do" \
   "[$(c c2 null),$(c c1 success '"promoted":true')]" \
   'd == {"action": "nothing"}'
 
-check "prod already runs the newest green commit: nothing to do" "$NOW" \
+check "prod already runs the newest green commit: nothing to do" \
   "[$(c c2 success '"promoted":true'),$(c c1 success)]" \
   'd == {"action": "nothing"}'
 
-check "a red commit freezes promotion, naming the commits since the last green one" "$NOW" \
+check "a red commit freezes promotion, naming the commits since the last green one" \
   "[$(c c4 failure),$(c c3 failure),$(c c2 success),$(c c1 success '"promoted":true')]" \
   'd["action"] == "freeze" and d["offending"] == "c3" and d["last_green"] == "c2" and d["since"] == ["c4", "c3"]'
 
-check "red, then green again: the newest green commit is promoted" "$NOW" \
+check "red, then green again: the newest green commit is promoted" \
   "[$(c c3 success),$(c c2 failure),$(c c1 success '"promoted":true')]" \
   'd["action"] == "promote" and d["sha"] == "c3"'
 
-check "a one-way door waits for the owner, even behind a newer green commit" "$NOW" \
+check "a one-way door waits for the owner, even behind a newer green commit" \
   "[$(c c3 success),$(c c2 null '"one_way":true'),$(c c1 success '"promoted":true')]" \
   'd["action"] == "wait" and d["sha"] == "c2" and d["pr"] == 2'
 
-check "a one-way door the owner approved is promoted" "$NOW" \
+check "a one-way door the owner approved is promoted" \
   "[$(c c3 success),$(c c2 null '"one_way":true,"approved":true'),$(c c1 success '"promoted":true')]" \
   'd["action"] == "promote" and d["sha"] == "c3"'
 
-check "a one-way door not yet proven does not hold an older green commit" "$NOW" \
+check "a one-way door not yet proven does not hold an older green commit" \
   "[$(c c3 null '"one_way":true'),$(c c2 success),$(c c1 success '"promoted":true')]" \
   'd["action"] == "promote" and d["sha"] == "c2"'
 
-check "red for 3h59m: still frozen, no revert yet" "2026-12-11T13:59:00Z" \
-  "[$(c c2 failure),$(c c1 success '"promoted":true')]" \
-  'd["action"] == "freeze" and d["red_since"] == "2026-12-11T10:00:00Z"'
+check "red stays frozen however long it has been red: no revert, no clock" \
+  "[$(c c3 failure '"proven_at":"2020-01-01T00:00:00Z"'),$(c c2 failure '"proven_at":"2020-01-01T00:00:00Z"'),$(c c1 success '"promoted":true')]" \
+  'd["action"] == "freeze" and d["offending"] == "c2" and d["red_since"] == "2020-01-01T00:00:00Z"'
 
-check "red for 4 hours: open the revert of the offending merge" "2026-12-11T14:00:00Z" \
-  "[$(c c3 failure '"proven_at":"2026-12-11T13:00:00Z"'),$(c c2 failure),$(c c1 success '"promoted":true')]" \
-  'd["action"] == "revert" and d["offending"] == "c2" and d["pr"] == 2 and d["red_since"] == "2026-12-11T10:00:00Z"'
+if grep -qE "datetime|timedelta|--now|revert" "$SCRIPT"; then
+  echo "FAIL  promote.py compares no time and opens no revert"; fails=$((fails + 1))
+else
+  echo "ok    promote.py compares no time and opens no revert"
+fi
 
 # far <extra JSON of the newest commit> <extra JSON of the oldest>: 50 commits, none promoted,
 # the newest and the oldest green
 far() { local out i; out="[$(c f50 success "$1")"; for i in $(seq 49 -1 2); do out+=",$(c "f$i" null)"; done; printf '%s,%s]' "$out" "$(c f1 success "$2")"; }
-check "prod not among main's newest 50 commits: wait for the owner on the newest green one, not promote past an unseen one-way door" "$NOW" \
+check "prod not among main's newest 50 commits: wait for the owner on the newest green one, not promote past an unseen one-way door" \
   "$(far '' '')" \
   'd["action"] == "wait" and d["why"] == "reach" and d["sha"] == "f50"'
-check "prod not among main's newest 50 commits: the newest green commit the owner approved is promoted" "$NOW" \
+check "prod not among main's newest 50 commits: the newest green commit the owner approved is promoted" \
   "$(far '' '"approved":true')" \
   'd["action"] == "promote" and d["sha"] == "f1"'
 
-check "red with no green commit in reach: frozen, with no last green" "$NOW" \
+check "red with no green commit in reach: frozen, with no last green" \
   "[$(c c2 failure),$(c c1 null '"promoted":true')]" \
   'd["action"] == "freeze" and d["last_green"] is None'
 
@@ -96,20 +97,14 @@ fn() {
   fi
 }
 S=0123456789abcdef0123456789abcdef01234567
-fn "freeze files one ready-for-agent issue naming the commits since the last green one" \
-  "(lambda p: p[0] == 'issue' and p[3] == ['promotion-frozen', 'ready-for-agent'] and '- c9' in p[2] and 'Last green commit: c1' in p[2])(m.tell_plan({'action':'freeze','offending':'$S','pr':4,'since':['c9','$S'],'last_green':'c1'}, [], []))"
+fn "freeze files one ready-for-agent issue naming the commits since the last green one, with no revert and no deadline" \
+  "(lambda p: p[0] == 'issue' and p[3] == ['promotion-frozen', 'ready-for-agent'] and '- c9' in p[2] and 'Last green commit: c1' in p[2] and 'revert' not in p[2] and 'hours' not in p[2])(m.tell_plan({'action':'freeze','offending':'$S','pr':4,'since':['c9','$S'],'last_green':'c1'}, []))"
 fn "freeze is filed once per offending commit, not again once its issue is closed" \
-  "m.tell_plan({'action':'freeze','offending':'$S','since':[]}, [{'body':'<!-- promotion-frozen: $S -->','state':'CLOSED'}], []) is None"
+  "m.tell_plan({'action':'freeze','offending':'$S','since':[]}, [{'body':'<!-- promotion-frozen: $S -->','state':'CLOSED'}]) is None"
 fn "wait files one ready-for-human issue that names the commit for the owner's approve" \
-  "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2] and '\`approve\`' in p[2])(m.tell_plan({'action':'wait','sha':'$S','pr':4}, [], []))"
-fn "revert opens one pull request, reviewed like any other" \
-  "(lambda p: p[0] == 'revert' and p[3] == ['agent-review'])(m.tell_plan({'action':'revert','offending':'$S','pr':4}, [], [])) and m.tell_plan({'action':'revert','offending':'$S'}, [], ['promote/revert-${S:0:12}']) is None"
+  "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2] and '\`approve\`' in p[2])(m.tell_plan({'action':'wait','sha':'$S','pr':4}, []))"
 fn "prod out of reach: one open ready-for-human issue at a time, naming the commit for the owner's approve" \
-  "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2])(m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'CLOSED'}], [])) and m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'OPEN'}], []) is None"
-fn "revert names the frozen issue of its commit, Part of: the issue closes on dev's green proof, not on the merge" \
-  "(lambda b: b.startswith('Part of #12.') and 'Closes' not in b)(m.tell_plan({'action':'revert','offending':'$S','pr':4}, [{'number':11,'body':'<!-- promotion-frozen: c0 -->','state':'OPEN'},{'number':12,'body':'<!-- promotion-frozen: $S -->','state':'OPEN'}], [])[2])"
-fn "revert with no frozen issue in reach still opens, naming none" \
-  "m.tell_plan({'action':'revert','offending':'$S','pr':4}, [], [])[2].startswith('Part of the frozen promotion.')"
+  "(lambda p: p[3] == ['promotion-hold', 'ready-for-human'] and '<!-- promotion-hold: $S -->' in p[2])(m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'CLOSED'}])) and m.tell_plan({'action':'wait','why':'reach','sha':'$S'}, [{'body':'<!-- promotion-reach -->','state':'OPEN'}]) is None"
 # thaw_plan(commits, issues): the open promotion-frozen issues to close, once a commit newer than
 # their offending one is dev-proven success.
 FROZEN="{'number':7,'state':'OPEN','body':'<!-- promotion-frozen: c2 -->'}"
@@ -122,7 +117,7 @@ fn "thaw: a newer commit not yet proven, or pending, keeps it open" \
 fn "thaw: a closed frozen issue, a hold issue and an offending commit out of reach" \
   "m.thaw_plan([{'sha':'c3','proven':'success'},{'sha':'c2','proven':'failure'}], [{'number':7,'state':'CLOSED','body':'<!-- promotion-frozen: c2 -->'},{'number':8,'state':'OPEN','body':'<!-- promotion-hold: c2 -->'},{'number':9,'state':'OPEN','body':'<!-- promotion-frozen: old -->'}]) == [(9, 'Dev is green again: c3 is \`dev-proven\` success, newer than old, so promotion goes on.')]"
 fn "promote and nothing file nothing" \
-  "m.tell_plan({'action':'promote','sha':'$S'}, [], []) is None and m.tell_plan({'action':'nothing'}, [], []) is None"
+  "m.tell_plan({'action':'promote','sha':'$S'}, []) is None and m.tell_plan({'action':'nothing'}, []) is None"
 
 # state against a stand-in `gh`: `gh api <path>` prints $T/<case>/<path without the
 # query, repos/example/app/ dropped, / as _>, or [] when there is none; with -f fields it appends
@@ -201,7 +196,7 @@ PY
 psh() {
   local step=$1; shift
   : > "$PS/calls"; : > "$PS/out"
-  out=$(env PS="$PS" GITHUB_OUTPUT="$PS/out" RUNNER_TEMP="$PS/tmp" DEV_PROOF_COMMAND= DECISION= GH_TOKEN= DECISION_JSON='{}' "$@" \
+  out=$(env PS="$PS" GITHUB_OUTPUT="$PS/out" RUNNER_TEMP="$PS/tmp" DECISION= GH_TOKEN= DECISION_JSON='{}' "$@" \
     bash "$PS/promote.sh" "$step" 2>&1); code=$?
   gho=$(cat "$PS/out")
 }
@@ -209,12 +204,6 @@ pcheck() { # <name> <condition>
   if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; echo "        exit $code: $out / $gho / $(paste -sd'|' "$PS/calls")"; fails=$((fails + 1)); fi
 }
 
-psh suite
-pcheck "promote.sh suite: no DEV_PROOF_COMMAND passes with a warning that the deploy alone proves the commit" \
-  '[[ $code -eq 0 && "$out" == *"::warning::no DEV_PROOF_COMMAND variable"* ]]'
-psh suite DEV_PROOF_COMMAND='echo "secret=$DEV_PROOF_SECRET"; exit 3' DEV_PROOF_SECRET=s3
-pcheck "promote.sh suite: runs DEV_PROOF_COMMAND with DEV_PROOF_SECRET, and fails as it fails" \
-  '[[ $code -eq 3 && "$out" == "secret=s3" ]]'
 psh next DECISION_JSON='{"action": "promote", "sha": "c3", "pr": 3}'
 pcheck "promote.sh next: decides from the state it saved, and writes the action, the commit and the decision" \
   '[[ $code -eq 0 && "$gho" == $'"'"'action=promote\nsha=c3\ndecision={"action":"promote","sha":"c3","pr":3}'"'"' && "$(paste -sd"|" "$PS/calls")" == "state|decide" && "$(cat "$PS/tmp/state.json")" == "{\"state\":1}" ]]'
@@ -228,36 +217,55 @@ pcheck "promote.sh tell: without the owner's token it fails and tells nothing" \
 psh tell DECISION='{"action":"wait"}' GH_TOKEN=tok
 pcheck "promote.sh tell: with the token it hands promote.py tell the decision" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "tell {\"action\":\"wait\"}" ]]'
-# dev, approve, prod, promoted and record against a stand-in gh in $PS/bin: `run list` prints
-# $PS/runs (<run id>:<sha> lines), `run view <id>` prints $PS/ran_<id> (how many jobs ran), a
-# commit's statuses print $PS/decided_<sha>; any other call is logged to $PS/calls.
+# prove, approve, prod and promoted against a stand-in gh in $PS/bin: `run view <id> --jq <q>`
+# applies q to $PS/jobs_<id>, a commit's statuses print $PS/decided_<sha>; any other call is
+# logged to $PS/calls.
 mkdir -p "$PS/bin"
 cat > "$PS/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$1 $2" in
-  "run list") cat "$PS/runs" 2>/dev/null ;;
-  "run view") cat "$PS/ran_$3" ;;
+  "run view") id=$3; while (( $# )) && [[ "$1" != --jq ]]; do shift; done; jq -r "$2" "$PS/jobs_$id" ;;
   "api repos/example/app/commits/"*) s="${2#repos/example/app/commits/}"; cat "$PS/decided_${s%%/*}" 2>/dev/null || true ;;
   *) printf '%s\n' "gh $*" >> "$PS/calls" ;;
 esac
 GH
 chmod +x "$PS/bin/gh"
-pg() { psh "$@" PATH="$PS/bin:$PATH" GITHUB_REPOSITORY=example/app DEPLOY_WF=deploy-dev.yml BRANCH=main; }
-printf '%s\n' 11:aaa 12:bbb > "$PS/runs"; echo 0 > "$PS/ran_11"; echo 2 > "$PS/ran_12"
-pg dev
-pcheck "promote.sh dev: dev runs the newest successful deploy whose jobs ran, not one that skipped" \
-  '[[ $code -eq 0 && "$gho" == "sha=bbb" && "$out" == "dev runs bbb" ]]'
+pg() { psh "$@" PATH="$PS/bin:$PATH" GITHUB_REPOSITORY=example/app BRANCH=main; }
+jobs() { local id=$1; shift; local j="" n c; for n in "$@"; do c="${n#*=}"; n="${n%=*}"; j+="${j:+,}{\"name\":\"$n\",\"conclusion\":\"$c\"}"; done; printf '{"jobs":[%s]}' "$j" > "$PS/jobs_$id"; }
+pv() { pg prove RUN_ID="$1" SHA=bbb HEAD_BRANCH="${3:-main}" CONCLUSION="$2" RUN_URL=https://deploy; }
+proven() { [[ "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/bbb -f state=$1 -f context=dev-proven -f description=$2 -f target_url=https://deploy" ]]; }
+jobs 21 deploy=success acceptance=success web-acceptance=success
+pv 21 success
+pcheck "promote.sh prove: the deploy passed and its e2e ran: dev-proven success, linking the deploy run" \
+  '[[ $code -eq 0 ]] && proven success "The dev deploy passed"'
+jobs 22 deploy=success acceptance=skipped web-acceptance=skipped
+pv 22 success
+pcheck "promote.sh prove: the deploy passed but skipped its e2e: nothing recorded" \
+  '[[ $code -eq 0 && ! -s "$PS/calls" && "$out" == "the deploy of bbb skipped its proof: nothing to prove" ]]'
+jobs 23 build=success deploy=success
+pv 23 success
+pcheck "promote.sh prove: no e2e job and the deploy ran: dev-proven success" \
+  '[[ $code -eq 0 ]] && proven success "The dev deploy passed"'
+jobs 24 build=skipped deploy=skipped
+pv 24 success
+pcheck "promote.sh prove: no e2e job and every job skipped: nothing recorded" '[[ $code -eq 0 && ! -s "$PS/calls" ]]'
+jobs 25 deploy=success e2e=failure
+pv 25 failure
+pcheck "promote.sh prove: the deploy failed: dev-proven failure" \
+  '[[ $code -eq 0 ]] && proven failure "The dev deploy failed"'
+pv 21 cancelled
+pcheck "promote.sh prove: a cancelled deploy records nothing" '[[ $code -eq 0 && ! -s "$PS/calls" ]]'
+pv 21 success feature
+pcheck "promote.sh prove: a deploy of another branch records nothing" \
+  '[[ $code -eq 0 && ! -s "$PS/calls" && "$out" == "the deploy ran on feature, not main: nothing to prove" ]]'
 echo failure > "$PS/decided_bbb"
-pg dev
-pcheck "promote.sh dev: a commit already dev-proven failure is not proved again" \
-  '[[ $code -eq 0 && -z "$gho" && "$out" == "bbb is already dev-proven failure" ]]'
+pv 21 success
+pcheck "promote.sh prove: a commit already dev-proven is not proved again" \
+  '[[ $code -eq 0 && ! -s "$PS/calls" && "$out" == "bbb is already dev-proven failure" ]]'
 echo pending > "$PS/decided_bbb"
-pg dev
-pcheck "promote.sh dev: a pending proof is proved" '[[ "$gho" == "sha=bbb" ]]'
-echo 0 > "$PS/ran_12"
-pg dev
-pcheck "promote.sh dev: no deploy that deployed, nothing to prove" \
-  '[[ $code -eq 0 && -z "$gho" && "$out" == "no deploy of main that deployed: nothing to prove" ]]'
+pv 21 success
+pcheck "promote.sh prove: a pending proof is proved" 'proven success "The dev deploy passed"'
+rm "$PS/decided_bbb"
 pg approve ISSUE=5 BODY="Waiting. <!-- promotion-hold: $S -->"
 pcheck "promote.sh approve: records promotion-approved on the commit the issue names, and closes the issue" \
   '[[ $code -eq 0 && "$(sed -n 1p "$PS/calls")" == "gh api repos/example/app/statuses/$S -f state=success -f context=promotion-approved -f description=The owner approved promoting this one-way door (#5)" && "$(sed -n 2p "$PS/calls")" == "gh issue close 5 -R example/app --reason completed --comment Approved: promotion goes on." ]]'
@@ -273,16 +281,10 @@ pcheck "promote.sh prod: runs PROMOTE_COMMAND with SHA and PROMOTE_SECRET, and f
 pg promoted SHA=c3 RUN_URL=https://run
 pcheck "promote.sh promoted: records prod-promoted on the commit, linking the run" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=success -f context=prod-promoted -f target_url=https://run -f description=Promoted to prod" ]]'
-pg record SHA=c3 SUITE=success RUN_URL=https://run
-pcheck "promote.sh record: the standing suite passed records dev-proven success, linking the run" \
-  '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=success -f context=dev-proven -f description=The standing suite passed on dev -f target_url=https://run" ]]'
-pg record SHA=c3 SUITE=failure RUN_URL=https://run
-pcheck "promote.sh record: the standing suite failed records dev-proven failure" \
-  '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=failure -f context=dev-proven -f description=The standing suite failed against dev -f target_url=https://run" ]]'
 pcheck "agent-promote.yml: the dev deploy's run starts the proof" \
   'grep -qxF "    workflows: [\"@@DEPLOY_WF@@\"]" <(tr "\047" "\"" < "$WF") && grep -qxF "    if: github.event_name == \"workflow_run\"" <(tr "\047" "\"" < "$WF")'
 pcheck "agent-promote.yml's steps call promote.sh, and the installer copies it with promote.py" \
-  '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in dev suite record approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
+  '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in prove approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
 pcheck "agent-promote.yml: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" <(sed "/Read promote.sh from the default branch/,+5d" "$WF")'
 # Every job that runs promote.sh from \$RUNNER_TEMP reads it from the default branch first.
 if python3 - "$WF" <<'PY'
@@ -300,37 +302,36 @@ for job in jobs:
 PY
 then echo "ok    agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"
 else echo "FAIL  agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"; fails=$((fails + 1)); fi
-# The commit dev runs may predate promote.sh (a deploy that finished after the reinstall that
-# brought it in), so the prove job reads it from the default branch, before the suite runs it.
+# The commit the deploy ran may predate promote.sh, so the prove job reads it from the default
+# branch before it runs it.
 if python3 - "$WF" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
 prove = re.search(r"\n  prove:\n(.*?)\n  approve:\n", text, re.S).group(1)
 read = prove.find('contents/.github/agent-runner/promote.sh?ref=$BRANCH')
-suite = prove.find('run: bash "$RUNNER_TEMP/promote.sh" suite')
+suite = prove.find('run: bash "$RUNNER_TEMP/promote.sh" prove')
 sys.exit(0 if 0 <= read < suite and "BRANCH: ${{ github.event.repository.default_branch }}" in prove[:suite]
          and "-H 'Accept: application/vnd.github.raw' > \"$RUNNER_TEMP/promote.sh\"" in prove else 1)
 PY
-then echo "ok    agent-promote.yml: the prove job's suite runs promote.sh read from the default branch, not the dev commit's"
-else echo "FAIL  agent-promote.yml: the prove job's suite runs promote.sh read from the default branch, not the dev commit's"; fails=$((fails + 1)); fi
+then echo "ok    agent-promote.yml: the prove job runs promote.sh read from the default branch, not the deployed commit's"
+else echo "FAIL  agent-promote.yml: the prove job runs promote.sh read from the default branch, not the deployed commit's"; fails=$((fails + 1)); fi
 
-# tell revert against a local origin: main is base, then the offending commit, then a later one.
-# The revert branch must hold exactly the revert of the offending commit on main, pushed to
-# origin, and the pull request must be opened from it against main with agent-review.
-R="$T/revert"; mkdir -p "$R"
-git init -q --bare "$R/origin.git"
-git init -q -b main "$R/work"
-(
-  cd "$R/work" || exit 1
-  g() { git -c user.name=t -c user.email=t@example.com "$@"; }
-  printf 'base\n' > app.txt; git add app.txt; g commit -qm base
-  printf 'bad\n' > bad.txt; git add bad.txt; g commit -qm offending
-  printf 'later\n' > later.txt; git add later.txt; g commit -qm later
-  git remote add origin "$R/origin.git"; git push -q origin main; git fetch -q origin
-)
-OFF="$(git -C "$R/work" rev-parse HEAD~1)"
-CASE="$R" GH_TOKEN=t fn "tell revert: pushes the revert of the offending commit onto main and opens its pull request, reviewed like any other" \
-  "(__import__('os').chdir('$R/work'), m.tell('example/app', {'action':'revert','offending':'$OFF','pr':4,'red_since':'2026-12-11T10:00:00Z'}))[1] == 0 and m.run('git', '--git-dir=$R/origin.git', 'log', '--format=%s', 'promote/revert-${OFF:0:12}').split('\n')[:2] == ['Revert \"offending\"', 'later'] and m.run('git', '--git-dir=$R/origin.git', 'ls-tree', '--name-only', 'promote/revert-${OFF:0:12}').split() == ['app.txt', 'later.txt'] and (lambda c: 'pr create -R example/app --base main --head promote/revert-${OFF:0:12} --title revert: #4, red on dev for 4 hours' in c and c.rstrip().endswith('--label agent-review'))(open('$R/calls').read())"
+# tell files the freeze's issue through the stand-in gh, once.
+mkdir -p "$T/tell"
+CASE="$T/tell" fn "tell: a freeze files its ready-for-agent issue" \
+  "(setattr(m, 'print', lambda *a, **k: None), m.tell('example/app', {'action':'freeze','offending':'$S','pr':4,'since':['$S']}))[1] == 0 and 'issue create -R example/app --title Promotion frozen: dev proof failed after #4' in open('$T/tell/calls').read()"
+printf '%s' '[{"number":3,"state":"CLOSED","body":"<!-- promotion-frozen: '"$S"' -->"}]' > "$T/tell/issues"; : > "$T/tell/calls"
+CASE="$T/tell" fn "tell: the same freeze is not filed again" \
+  "(setattr(m, 'print', lambda *a, **k: None), m.tell('example/app', {'action':'freeze','offending':'$S','pr':4,'since':['$S']}))[1] == 0 and 'issue create' not in open('$T/tell/calls').read()"
+
+# Promotion moves on events only: no schedule in the caller or the copy.
+for wf in "$RUNNER_DIR/callers/agent-promote.yml" "$WF"; do
+  if grep -qE "^\s*(schedule|- cron):" "$wf"; then
+    echo "FAIL  ${wf#"$RUNNER_DIR"/}: no schedule"; fails=$((fails + 1))
+  else
+    echo "ok    ${wf#"$RUNNER_DIR"/}: no schedule, promotion moves on the deploy and the approve comment"
+  fi
+done
 
 for wf in "$RUNNER_DIR/templates/agent-runner/agent-promote.yml" "$RUNNER_DIR/../../.github/workflows/called-agent-promote.yml"; do
   out="$(python3 - "$wf" <<'PY' 2>&1
