@@ -304,25 +304,41 @@ if (( ! UPDATE )); then
   fi
 fi
 
-# An app with the Azure reader variable needs the home's azread: with AGENT_HELPERS unset the
-# dry run refuses up front instead of rendering a workflow without it.
 mkdir -p "$T/azure-bin"
 cat > "$T/azure-bin/gh" <<'GH'
 #!/bin/sh
 case "$1 $2 $3" in
   "repo view"*) echo PRIVATE ;;
   "variable get AZURE_READER_CLIENT_ID") echo 00000000-0000-0000-0000-000000000000 ;;
+  "variable get AZURE_AGENT_VERIFY_CLIENT_ID") echo 00000000-0000-0000-0000-000000000001 ;;
+  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"COLLABORATORS_ONLY","pullRequestCreationPolicy":"COLLABORATORS_ONLY","interactionAbility":{"limit":"COLLABORATORS_ONLY"}}}}' ;;
   *) exit 1 ;;
 esac
 GH
 chmod +x "$T/azure-bin/gh"
 if (( ! UPDATE )); then
-  if PATH="$T/azure-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run > /dev/null 2> "$T/azure.err"; then
-    echo "FAIL  azure: the dry run rendered without AGENT_HELPERS"; FAILED=1
-  elif grep -q 'AGENT_HELPERS (unset) holds no azread' "$T/azure.err"; then
-    echo "ok    azure: refuses without AGENT_HELPERS"
+  if ! PATH="$T/azure-bin:$PATH" AGENT_CLONE_ROOT="$T/code" env -u AGENT_HELPERS "$RUNNER_DIR/bin/install-agent-action" neither --dry-run > "$T/azure.out" 2> "$T/azure.err"; then
+    echo "FAIL  azure: the dry run with both Azure variables failed"; sed 's/^/        /' "$T/azure.err"; FAILED=1
   else
-    echo "FAIL  azure: failed for another reason"; sed 's/^/        /' "$T/azure.err"; FAILED=1
+    got="$(python3 -I - "$T/azure.out" "$RUNNER_DIR/templates/agent-runner" <<'PY2'
+import re, sys
+import yaml
+text, templates = open(sys.argv[1]).read(), sys.argv[2]
+body = text.split("===== .github/workflows/agent.yml\n", 1)[1].split("\n===== ", 1)[0]
+steps = {s.get("name"): s for j in yaml.safe_load(body)["jobs"].values() for s in j.get("steps", [])}
+problems = []
+for name, helper, end in (("Read-only Azure for the agent", "azread", "AZREAD"), ("Agent verify identity", "agent-verify-token", "AVT")):
+    run = steps.get(name, {}).get("run", "")
+    m = re.search(rf"<<'{end}'\n(.*?)^{end}$", run, re.S | re.M)
+    if not m or m.group(1) != open(f"{templates}/{helper}").read():
+        problems.append(f"{name} does not write the Kit's {helper} byte for byte")
+print("\n".join(problems) or "ok")
+PY2
+)"
+    callers="$(PATH="$T/azure-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --callers 2>&1 > /dev/null)"
+    if [[ "$got" != ok ]]; then echo "FAIL  azure: $got"; FAILED=1
+    elif [[ "$callers" == *"copies, not callers"* ]]; then echo "FAIL  azure: --callers keeps copies: $callers"; FAILED=1
+    else echo "ok    azure: an app with both Azure variables gets the Kit's azread and agent-verify-token without AGENT_HELPERS, and callers"; fi
   fi
 fi
 

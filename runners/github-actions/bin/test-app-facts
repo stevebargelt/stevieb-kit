@@ -109,15 +109,8 @@ esac
 def dry_run(name, visibility, variables):
     """`install-agent-action <name> --dry-run` on the app's checkout, against a stand-in gh."""
     gh = stand_in_gh(name, visibility, variables)
-    # The home's bin/, which the installer copies azread and agent-verify-token from.
-    helpers = os.path.join(T, "helpers")
-    os.makedirs(helpers, exist_ok=True)
-    for h in ("azread", "agent-verify-token"):
-        with open(os.path.join(helpers, h), "w") as f:
-            f.write("#!/usr/bin/env bash\n")
     return run([INSTALLER, name, "--dry-run"],
-               env={**ENV, "PATH": f"{gh}:{os.environ['PATH']}", "AGENT_CLONE_ROOT": os.path.join(T, "code"),
-                    "AGENT_HELPERS": helpers})
+               env={**ENV, "PATH": f"{gh}:{os.environ['PATH']}", "AGENT_CLONE_ROOT": os.path.join(T, "code")})
 
 
 def hidden_skill_cases():

@@ -160,6 +160,10 @@ def environment_input(value, declared=True):
     return dump(data)
 
 
+VERIFY_KIT_JOBS = [("called-agent.yml", "implement"), ("called-agent-review.yml", "review"), ("called-agent-update-branch.yml", "resolve"),
+                   ("called-agent-mention.yml", "respond"), ("called-agent-architecture.yml", "review"), ("called-agent-docs.yml", "docs"),
+                   ("called-agent-verify-doctor.yml", "doctor"), ("called-agent-verify-upkeep.yml", "upkeep")]
+
 ALLOWED = [
     ("the Vercel token in the preview's settings job",
      secret_in("settings", "VERCEL_TOKEN", "called-agent-vercel-preview.yml", "vercel-preview")),
@@ -169,6 +173,7 @@ ALLOWED = [
     ("the Vercel IDs as secrets in the bootstrap's fill job", secret_in("fill", "VERCEL_ORG_ID", "called-agent-vercel-bootstrap.yml")),
     ("DEV_PROOF_SECRET in promote's prove job", secret_in("prove", "DEV_PROOF_SECRET", "called-agent-promote.yml", "dev")),
     ("PROMOTE_SECRET in promote's promote job", secret_in("promote", "PROMOTE_SECRET", "called-agent-promote.yml", "prod")),
+    *[(f"AGENT_VERIFY_KIT in {w}'s {j} job", secret_in(j, "AGENT_VERIFY_KIT", w)) for w, j in VERIFY_KIT_JOBS],
     ("the bootstrap's source environment from its declared input", environment_input("${{ inputs.vercel-source-env }}")),
     ("setup-node with package-manager-cache", with_step({"uses": f"actions/setup-node@{SHA}", "with": {"node-version": 24, "package-manager-cache": False}})),
     ("pnpm/action-setup with the version", with_step({"uses": f"pnpm/action-setup@{SHA}", "with": {"version": "${{ steps.toolchain.outputs.pnpm_version }}"}})),
@@ -219,6 +224,13 @@ REFUSED = [
     ("secret-jobs", "PROMOTE_SECRET in prove", secret_in("prove", "PROMOTE_SECRET", "called-agent-promote.yml", "dev")),
     ("secret-jobs", "DEV_PROOF_SECRET in promote's promote job", secret_in("promote", "DEV_PROOF_SECRET", "called-agent-promote.yml", "prod")),
     ("secret-jobs", "PROMOTE_SECRET in a job named promote of another workflow", secret_in("promote", "PROMOTE_SECRET", "called-agent-docs.yml")),
+    ("secret-jobs", "AGENT_VERIFY_KIT in promote's prove job", secret_in("prove", "AGENT_VERIFY_KIT", "called-agent-promote.yml", "dev")),
+    ("secret-jobs", "AGENT_VERIFY_KIT in the build's gate job", secret_in("gate", "AGENT_VERIFY_KIT", "called-agent.yml")),
+    ("secret-jobs", "AGENT_VERIFY_KIT in the review's merge job", secret_in("merge", "AGENT_VERIFY_KIT", "called-agent-review.yml")),
+    ("secret-jobs", "AGENT_VERIFY_KIT in the branch update's refresh job, which runs the pull request's code",
+     secret_in("refresh", "AGENT_VERIFY_KIT", "called-agent-update-branch.yml")),
+    ("secret-jobs", "AGENT_VERIFY_KIT in the Vercel preview's build job", secret_in("vercel-preview-build", "AGENT_VERIFY_KIT", "called-agent-vercel-preview.yml")),
+    ("secret-jobs", "AGENT_VERIFY_KIT in a job named implement of another workflow", secret_in("implement", "AGENT_VERIFY_KIT", "called-agent-docs.yml")),
     ("environment", "an environment from another input", environment_input("${{ inputs.other }}")),
     ("environment", "the source environment input not declared", environment_input("${{ inputs.vercel-source-env }}", declared=False)),
     ("environment", "an environment from a job's output", environment_input("${{ needs.read.outputs.source }}")),

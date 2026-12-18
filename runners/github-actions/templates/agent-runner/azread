@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+export AZURE_CORE_COLLECT_TELEMETRY=no
+refuse() { echo "azread: $*" >&2; exit 2; }
+
+READER_DIR="${AZREAD_CI_DIR:-}"
+[ -n "$READER_DIR" ] || refuse "this run has no Azure access. Say so and carry on without Azure data."
+export AZURE_CONFIG_DIR="$READER_DIR"
+export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=yes_without_prompt
+. "$READER_DIR/oidc.env" 2>/dev/null || refuse "this run has no Azure access. Say so and carry on without Azure data."
+if [ -z "$(find "$READER_DIR/signed-in" -mmin -4 2>/dev/null)" ]; then
+  tok="$(curl -fsS -H "Authorization: bearer $OIDC_TOKEN" "$OIDC_URL&audience=api://AzureADTokenExchange" | jq -r .value)" \
+    && az login --service-principal -u "$CLIENT_ID" --tenant "$TENANT_ID" --federated-token "$tok" \
+         --allow-no-subscriptions --only-show-errors -o none \
+    || refuse "could not sign in as the read-only identity. Say so and carry on without Azure data."
+  touch "$READER_DIR/signed-in"
+fi
+
+if [ "${1:-}" = "--granted" ]; then
+  exec az group list --query '[].name' -o tsv
+fi
+
+[ $# -gt 0 ] || refuse "usage: azread <az arguments>   (reads only)"
+
+WORDS=()
+for a in "$@"; do
+  case "$a" in -*) break ;; *) WORDS+=("$a") ;; esac
+done
+[ "${#WORDS[@]}" -gt 0 ] || refuse "no command given"
+CMD="${WORDS[*]}"
+VERB="${WORDS[$((${#WORDS[@]} - 1))]}"
+
+case "${WORDS[0]}" in
+  login|logout|account|ad|role|rest|config|configure|extension|deployment|policy|lock|tag|feedback|upgrade|interactive|init|bicep)
+    refuse "'${WORDS[0]}' is not available here. This tool reads metrics, logs and resource settings." ;;
+esac
+for w in "${WORDS[@]}"; do
+  case "$w" in
+    *key*|*secret*|*credential*|*connection-string*|*token*|*sas*|*password*|*publish-profile*|*appsetting*)
+      refuse "'$CMD' would read a credential. Credentials are not available to agents." ;;
+  esac
+done
+case "$VERB" in
+  list|show|query|list-definitions|list-namespaces|list-metrics|list-categories) ;;
+  *) refuse "'$CMD' is not a read (allowed verbs: list, show, query, list-definitions). Changing cloud resources is not yours." ;;
+esac
+
+exec az "$@"

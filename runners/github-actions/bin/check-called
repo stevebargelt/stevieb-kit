@@ -37,7 +37,8 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
   - a step's env: names matching ENV_NAME and not ENV_NEVER, each value a literal or one
     ${{ }} expression; GH_TOKEN only as ${{ github.token }}; secrets only as secrets.NAME, NAME in on.workflow_call.secrets or
     KIT_SECRETS; a secret in SECRET_JOBS only in the jobs it names (the Vercel token only in the
-    jobs that call Vercel, prod's and dev's proof secrets only in promote and prove); the Claude
+    jobs that call Vercel, prod's and dev's proof secrets only in promote and prove, the verify kit only in
+    the 8 jobs that run Claude); the Claude
     token only as claude-code-action's claude_code_oauth_token and as TOKEN for claude-login.sh;
   - it is a file named called-<name>.yml, not a symlink.
 
@@ -86,6 +87,10 @@ SECRET_JOBS = {
     "VERCEL_PROJECT_ID": {"called-agent-vercel-bootstrap.yml": ("fill",)},
     "DEV_PROOF_SECRET": {"called-agent-promote.yml": ("prove",)},
     "PROMOTE_SECRET": {"called-agent-promote.yml": ("promote",)},
+    "AGENT_VERIFY_KIT": {"called-agent.yml": ("implement",), "called-agent-review.yml": ("review",),
+                         "called-agent-update-branch.yml": ("resolve",), "called-agent-mention.yml": ("respond",),
+                         "called-agent-architecture.yml": ("review",), "called-agent-docs.yml": ("docs",),
+                         "called-agent-verify-doctor.yml": ("doctor",), "called-agent-verify-upkeep.yml": ("upkeep",)},
 }
 KIT_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN")
 NEVER_WITH = ("script", "run", "entrypoint")

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORD = re.compile(r"[a-z0-9]+")
+LONGEST = 3
+
+
+def words(text):
+    return WORD.findall(text.lower())
+
+
+def digest(ws):
+    return hashlib.sha256(" ".join(ws).encode()).hexdigest()
+
+
+def read_hashes(path):
+    with open(path, encoding="utf-8") as f:
+        hashes = {line.strip() for line in f if line.strip()}
+    bad = [h for h in hashes if not re.fullmatch(r"[0-9a-f]{64}", h)]
+    if bad:
+        sys.exit(f"forbidden-names: {path} holds a line that is not a SHA-256 hash")
+    return hashes
+
+
+def tracked(root):
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True).stdout
+    return [os.fsdecode(n) for n in out.split(b"\0") if n]
+
+
+def hits(text, hashes):
+    for n, line in enumerate(text.splitlines(), 1):
+        ws = words(line)
+        if any(digest(ws[i:i + k]) in hashes for i in range(len(ws)) for k in range(1, LONGEST + 1) if i + k <= len(ws)):
+            yield n
+
+
+def check(root, hashes_file):
+    hashes = read_hashes(hashes_file)
+    skip = os.path.realpath(hashes_file)
+    found, files = [], 0
+    for name in tracked(root):
+        path = os.path.join(root, name)
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.realpath(path) == skip:
+            continue
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+        files += 1
+        found += [f"{name}:{n}" for n in hits(text, hashes)]
+    for where in found:
+        print(f"{where}: holds a forbidden name")
+    if found:
+        return 1
+    print(f"ok: {files} files, {len(hashes)} forbidden names")
+    return 0
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="forbidden-names")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("hash")
+    c = sub.add_parser("check")
+    c.add_argument("--root", default=".")
+    c.add_argument("--hashes", default=os.path.join(HERE, "hashes"))
+    a = p.parse_args(argv)
+    if a.cmd == "hash":
+        ws = words(sys.stdin.read())
+        if not ws or len(ws) > LONGEST:
+            sys.exit(f"forbidden-names: a name is 1 to {LONGEST} words")
+        print(digest(ws))
+        return 0
+    top = subprocess.run(["git", "-C", a.root, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode != 0:
+        sys.exit(f"forbidden-names: {a.root} is not in a git work tree")
+    return check(top.stdout.strip(), a.hashes)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
