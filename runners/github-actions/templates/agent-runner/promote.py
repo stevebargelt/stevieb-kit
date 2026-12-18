@@ -4,13 +4,11 @@
 Installed by the Kit's runners/github-actions/bin/install-agent-action for an app with a dev
 deploy; agent-promote.yml runs it. Change the template in the Kit, not the copy in the app.
 
-  promote.py decide [--now ISO]   read the state (JSON, below) on stdin, print the decision
+  promote.py decide               read the state (JSON, below) on stdin, print the decision
   promote.py state                read main's newest commits from GitHub (gh), print the state
-  promote.py next [--now ISO]     state, then decide: what agent-promote.yml runs
+  promote.py next                 state, then decide: what agent-promote.yml runs
   promote.py tell '<decision>'    file what a decision needs, once per commit: a ready-for-human
-                                  issue for wait, a ready-for-agent issue for freeze, a revert pull
-                                  request for revert (onto BRANCH, default main), its body naming
-                                  the frozen issue (Part of #<n>)
+                                  issue for wait, a ready-for-agent issue for freeze
   promote.py thaw                 read the state on stdin, close each open promotion-frozen issue
                                   once a commit newer than its offending one is dev-proven success
 
@@ -27,29 +25,23 @@ The decision is one JSON object with an "action":
             With "why": "reach", prod runs none of the newest DEPTH commits (a one-way door may be
             further back): "sha" is the newest proven commit, and the newest proven commit the
             owner approved is promoted
-  freeze    dev's newest proof failed: prod stays where it is; "since" lists the commits after
-            the last green one, "offending" the oldest failing one, "red_since" when it failed
-  revert    as freeze, red for REVERT_AFTER or more: open a revert of "offending"
+  freeze    dev's newest proof failed: prod stays where it is until a newer commit is proven;
+            "since" lists the commits after the last green one, "offending" the oldest failing
+            one, "red_since" when it failed
 """
 import json
 import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
 
-REVERT_AFTER = timedelta(hours=4)
 STATUS_PROVEN = "dev-proven"
 STATUS_PROMOTED = "prod-promoted"
 STATUS_APPROVED = "promotion-approved"
 DEPTH = 50  # main's newest commits read: when prod runs none of them, promotion waits for the owner
 
 
-def when(iso):
-    return datetime.fromisoformat(iso.replace("Z", "+00:00"))
-
-
-def decide(commits, now):
+def decide(commits):
     top = next((i for i, c in enumerate(commits) if c.get("promoted")), len(commits))
     pending = commits[:top]  # newer than what prod runs, newest first
     proven = [(i, c) for i, c in enumerate(pending) if c.get("proven")]
@@ -61,13 +53,10 @@ def decide(commits, now):
         red = [c for c in commits[:green] if c.get("proven") == "failure"]
         offending = red[-1]
         since = [c["sha"] for c in commits[:green]]
-        out = {"action": "freeze", "offending": offending["sha"], "pr": offending.get("pr"),
-               "red_since": offending.get("proven_at"), "since": since,
-               "url": offending.get("url"), "description": offending.get("description"),
-               "last_green": commits[green]["sha"] if green < len(commits) else None}
-        if offending.get("proven_at") and now - when(offending["proven_at"]) >= REVERT_AFTER:
-            out["action"] = "revert"
-        return out
+        return {"action": "freeze", "offending": offending["sha"], "pr": offending.get("pr"),
+                "red_since": offending.get("proven_at"), "since": since,
+                "url": offending.get("url"), "description": offending.get("description"),
+                "last_green": commits[green]["sha"] if green < len(commits) else None}
     if top == len(commits) >= DEPTH:
         # Prod runs none of the newest DEPTH commits, so a one-way door may sit further back
         # unseen: the owner picks the commit, by approving it, rather than promoting past it.
@@ -81,11 +70,10 @@ def decide(commits, now):
     return {"action": "promote", "sha": newest["sha"], "pr": newest.get("pr")}
 
 
-def tell_plan(d, issues, prs):
+def tell_plan(d, issues):
     """What to file for a decision, as (kind, title, body, labels); None when it is already filed.
-    issues are the promotion issues ({"number", "body", "state"}, open or closed) and prs the head branches
-    of pull requests (open, closed or merged): each commit's issue or revert is filed once, so a
-    closed issue or a merged revert is not filed again while the next proof is still to come."""
+    issues are the promotion issues ({"number", "body", "state"}, open or closed): each commit's
+    issue is filed once, so a closed issue is not filed again while the next proof is still to come."""
     a = d["action"]
     if a == "wait" and d.get("why") == "reach":
         marker = "<!-- promotion-reach -->"  # one open at a time, whichever commit is newest
@@ -119,24 +107,10 @@ def tell_plan(d, issues, prs):
         return ("issue", f"Promotion frozen: dev proof failed after {pr}",
                 f"{marker}\n## What\n\nThe dev proof (`dev-proven`) of {sha} ({pr}) failed at {d.get('red_since')}: "
                 f"{d.get('description') or 'see the commit status'} ({d.get('url') or 'no run linked'}).\n"
-                f"Promotion is frozen: prod stays on its last promoted commit until dev is green again. If dev is "
-                f"still red 4 hours after the failure, a revert pull request of {pr} opens.\n\n"
+                f"Promotion is frozen: prod stays on its last promoted commit until dev is green again.\n\n"
                 f"Last green commit: {d.get('last_green') or 'none in reach'}. Commits since:\n{since}\n\n"
-                f"## Done when\n\n- [ ] dev's newest commit is `dev-proven` success again (fix forward, or merge the revert).\n",
+                f"## Done when\n\n- [ ] dev's newest commit is `dev-proven` success again (fix forward).\n",
                 ["promotion-frozen", "ready-for-agent"])
-    if a == "revert":
-        sha = d["offending"]
-        if f"promote/revert-{sha[:12]}" in prs:
-            return None
-        pr = f"#{d['pr']}" if d.get("pr") else sha[:7]
-        # Part of, not Closes: the frozen issue closes on dev's green proof (thaw), not on the merge.
-        frozen = next((i["number"] for i in issues if f"<!-- promotion-frozen: {sha} -->" in i["body"]
-                       and i.get("number")), None)
-        part = f"#{frozen}" if frozen else "the frozen promotion"
-        return ("revert", f"revert: {pr}, red on dev for 4 hours",
-                f"Part of {part}. Dev has failed its proof since {d.get('red_since')}, starting at "
-                f"{sha} ({pr}), so this reverts it; it goes through review and CI like any other pull request.\n",
-                ["agent-review"])
     return None
 
 
@@ -180,28 +154,12 @@ def thaw(repo, commits):
 
 
 def tell(repo, d):
-    issues = promotion_issues(repo)
-    prs = json.loads(run("gh", "pr", "list", "-R", repo, "--state", "all", "--head",
-                         f"promote/revert-{d['offending'][:12]}", "--json", "headRefName")) if d["action"] == "revert" else []
-    plan = tell_plan(d, issues, [p["headRefName"] for p in prs])
+    plan = tell_plan(d, promotion_issues(repo))
     if plan is None:
         print("already filed")
         return 0
-    kind, title, body, labels = plan
-    if kind == "issue":
-        print(run("gh", "issue", "create", "-R", repo, "--title", title, "--body", body, "--label", ",".join(labels)))
-        return 0
-    sha, base = d["offending"], os.environ.get("BRANCH", "main")
-    branch = f"promote/revert-{sha[:12]}"
-    run("git", "checkout", "-q", "-B", branch, f"origin/{base}")
-    run("git", "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-        "revert", "--no-edit", *(["-m", "1"] if len(run("git", "rev-list", "--parents", "-n", "1", sha).split()) > 2 else []), sha)
-    # Pushed to origin (the checkout keeps no credentials), with the token added to its GitHub URL.
-    token = os.environ["GH_TOKEN"]
-    run("git", "-c", f"url.https://x-access-token:{token}@github.com/.insteadOf=https://github.com/",
-        "push", "-q", "-f", "origin", f"HEAD:refs/heads/{branch}")
-    print(run("gh", "pr", "create", "-R", repo, "--base", base, "--head", branch, "--title", title, "--body", body,
-              "--label", ",".join(labels)))
+    _, title, body, labels = plan
+    print(run("gh", "issue", "create", "-R", repo, "--title", title, "--body", body, "--label", ",".join(labels)))
     return 0
 
 
@@ -235,19 +193,16 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
-    now = datetime.now(timezone.utc)
-    if "--now" in argv:
-        now = when(argv[argv.index("--now") + 1])
     cmd = argv[0]
     if cmd == "decide":
-        print(json.dumps(decide(json.load(sys.stdin), now)))
+        print(json.dumps(decide(json.load(sys.stdin))))
     elif cmd == "tell":
         return tell(os.environ["GITHUB_REPOSITORY"], json.loads(argv[1]))
     elif cmd == "thaw":
         return thaw(os.environ["GITHUB_REPOSITORY"], json.load(sys.stdin))
     elif cmd in ("state", "next"):
         s = state(os.environ["GITHUB_REPOSITORY"], os.environ.get("BRANCH", "main"))
-        print(json.dumps(s if cmd == "state" else decide(s, now)))
+        print(json.dumps(s if cmd == "state" else decide(s)))
     else:
         print(f"unknown command {cmd}; see --help", file=sys.stderr)
         return 2

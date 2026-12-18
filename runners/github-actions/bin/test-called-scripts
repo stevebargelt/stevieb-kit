@@ -33,7 +33,7 @@ grep -qF 'staged-copies.sh' "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=
 TESTED+=(called-vercel-preview.sh called-vercel-bootstrap.sh called-promote.sh)
 grep -qF 'PREVIEW_SH="$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-preview.sh)
 grep -qF 'vercel-bootstrap.sh" preview' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-bootstrap.sh)
-for s in suite record approve prod promoted next; do
+for s in prove approve prod promoted next; do
   grep -qF "promote.sh\" $s" "$RUNNER_DIR/bin/test-promote" || continue
   [[ " ${TESTED[*]} " == *" promote.sh "* ]] || TESTED+=(promote.sh)
 done
@@ -699,16 +699,6 @@ got="$(SOURCE=Vercel-production INSTALL_TOKEN=it vrun "$TEMPLATES/called-vercel-
 vrun "$TEMPLATES/called-vercel-bootstrap.sh" preview > /dev/null; other=$?
 [[ $fill != 0 && "$got" == *"the Vercel-production environment has no VERCEL_TOKEN"* && $other == 2 ]] && ok || no "fill: $fill $got; preview: $other"
 
-CASE="called-promote.sh dev finds dev's commit through the deploy workflow the app facts name, as the copy's @@DEPLOY_WF@@"
-got="$( cd "$FIXTURES/go" && GITHUB_REPOSITORY=o/r BRANCH=main GH_TOKEN=gt vrun "$TEMPLATES/called-promote.sh" dev )"; rc=$?
-wf="$(sed -n 's/^name: *//p' "$FIXTURES/go/.github/workflows/deploy-dev.yml" | tr -d "'\"")"
-[[ $rc == 0 && "$(head -1 "$T/gh.log")" == "gt run list -R o/r --workflow $wf --branch main --status success"* && "$got" == *"nothing to prove"* ]] \
-  && ok || no "exit $rc: $got; $(cat "$T/gh.log")"
-
-CASE="called-promote.sh dev fails, proving nothing, when the app facts name no dev deploy"
-got="$( cd "$FIXTURES/neither" && GITHUB_REPOSITORY=o/r BRANCH=main vrun "$TEMPLATES/called-promote.sh" dev )"; rc=$?
-[[ $rc != 0 && ! -s "$T/gh.log" && "$got" == *"no dev deploy workflow"* ]] && ok || no "exit $rc: $got; $(cat "$T/gh.log")"
-
 CASE="called-promote.sh thaw runs promote.py thaw on decide's state, as the copy's inline step"
 echo '[]' > "$T/state.json"
 GITHUB_REPOSITORY=o/r GH_TOKEN=gt vrun "$TEMPLATES/called-promote.sh" thaw > /dev/null; rc=$?
@@ -791,10 +781,10 @@ INLINE = [("npm install --global vercel@latest", "called-vercel-preview.sh cli")
           ("actions/artifacts/$id", "called-vercel-preview.sh clean"),
           ("promote.py thaw", "called-promote.sh thaw")]
 CALLED_AS = {"called-vercel-bootstrap.sh read": "vercel-bootstrap.sh read", "called-vercel-bootstrap.sh fill": "vercel-bootstrap.sh fill",
-             "called-vercel-bootstrap.sh bypass": "vercel-bootstrap.sh bypass", "called-promote.sh dev": "promote.sh dev",
+             "called-vercel-bootstrap.sh bypass": "vercel-bootstrap.sh bypass",
              "called-promote.sh tell": "promote.sh tell"}
-EXTRA = {("agent-vercel-preview.yml", "vercel-preview-build"): ["checkout", "called-vercel-preview.sh web"],
-         ("agent-promote.yml", "prove"): ["checkout", "toolchain.sh"]}
+EXTRA = {("agent-vercel-preview.yml", "vercel-preview-build"): ["checkout", "called-vercel-preview.sh web"]}
+COPY_EXTRA = {("agent-promote.yml", "decide"): ["checkout"]}
 WITH_FROM_FACTS = {"path", "node-version", "node-version-file", "go-version-file"}
 FROM_FACTS = {("agent-vercel-preview.yml", "vercel-preview-build", "called-vercel-preview.sh build", "env"): {"DIR": "${{ steps.web.outputs.dir }}"}}
 
@@ -873,6 +863,12 @@ for golden_file, name in [("source-env/vercel.txt", "agent-vercel-preview.yml"),
         csteps = [(k, s) for k, s in csteps if k]
         ksteps = [(called_key(s), s) for s in kj["steps"]]
         ksteps = [(k, s) for k, s in ksteps if k]
+        for extra in COPY_EXTRA.get((name, j), []):
+            keys = [k for k, _ in csteps]
+            if extra in keys:
+                csteps.pop(keys.index(extra))
+            else:
+                problems.append(f"{name} {j}: the copy has no {extra}")
         for extra in EXTRA.get((name, j), []):
             i = [k for k, _ in ksteps].index(extra) if extra in [k for k, _ in ksteps] else None
             if i is None:
@@ -892,8 +888,6 @@ for golden_file, name in [("source-env/vercel.txt", "agent-vercel-preview.yml"),
                 want = {"INSTALL": c["run"].strip()}
             if k.startswith("vercel-preview.sh ") and k != "vercel-preview.sh comment":
                 want = {**job_env, **want}
-            if k == "promote.sh dev":
-                want.pop("DEPLOY_WF", None)
             if "SOURCE" in want and want["SOURCE"] not in ("vercel-preview",):
                 want["SOURCE"] = "${{ inputs.vercel-source-env }}"
             want = FROM_FACTS.get((name, j, k, "env"), want)
@@ -991,8 +985,8 @@ for path in sorted(glob.glob(os.path.join(called_dir, "called-*.yml"))):
             checked += 1
             if want != have:
                 problems.append(f"{name} {j} for {app}: {have}, the copy's {want}")
-if checked != 8 * 6 + 2:
-    problems.append(f"{checked} jobs and apps were compared, not 50")
+if checked != 8 * 6:
+    problems.append(f"{checked} jobs and apps were compared, not 48")
 print("\n".join(problems) or "ok")
 PY2
 )"

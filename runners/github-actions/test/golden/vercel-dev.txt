@@ -195,7 +195,7 @@ jobs:
                notice a named proof: first choice a step in the repository's automated live proof (Playwright
                against the deployed web app, XCUITest in the simulator, the post-deploy acceptance suite), else
                a test or a step in its end-to-end proof. What only the deployed system can show is a test added
-               to the repository's standing dev suite (what DEV_PROOF_COMMAND runs after each deploy to dev),
+               to the e2e the repository's dev deploy runs after each deploy to dev,
                never a section of the pull request. Wiring a unit test cannot see (a
                route, binding, registration or setting) gets a test that reads the registration. The issue's
                Verification section, when it has one, is the minimum. The checks AGENTS.md lists for CI must pass. Before every push, run the pre-push check AGENTS.md
@@ -221,7 +221,7 @@ jobs:
                accessibility-tree excerpt, an API response or a log line); and which screenshots in that
                artifact show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
                When the skill cannot run here, the line still appears, as `verify: not run, <reason>`, and the
-               behaviour gets a test in the standing dev suite instead. Reasons include a credential this run lacks, a
+               behaviour gets a test in the dev deploy's e2e instead. Reasons include a credential this run lacks, a
                journey that needs a device, and an iOS journey on Linux, which says
                `verify: not run, iOS needs the macOS runner` (iOS journeys run only on the macOS runner).
                On macOS (this run is on ${{ runner.os }}), run the iOS journeys for the screens the diff changes on a
@@ -635,7 +635,7 @@ jobs:
                Check verification coverage: list every behaviour the issue adds or fixes that a User or the owner
                would notice, including the issue's Verification section when it has one, and find each one's proof
                (a test in the diff, a step in the live or end-to-end proof, or a test added to the repository's
-               standing dev suite when only the deployed system can show it). A
+               dev deploy's e2e when only the deployed system can show it). A
                behaviour with no proof is a finding, and so is wiring a unit test cannot see (a route, binding,
                registration or setting) with no test that reads the registration. So is an `owner-check` label
                whose check a machine could drive (a page, a screen, a dropped or restored connection, the app in
@@ -668,7 +668,7 @@ jobs:
                repository, so nothing secret), and replace the Evidence's `verify:` lines with yours: what was
                driven, what the resulting state showed as text inline, and which screenshots in that artifact
                show it, with a link to this run (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). A journey
-               that cannot run here keeps a `verify: not run, <reason>` line and a test in the standing dev suite, such
+               that cannot run here keeps a `verify: not run, <reason>` line and a test in the dev deploy's e2e, such
                as `verify: not run, iOS needs the macOS runner` for an iOS journey on Linux.
                iOS is required, not best-effort. This review runs on macOS (it is on ${{ runner.os }}) exactly when
                the diff changes iOS source, and then you must run the skill's iOS journeys for every screen the
@@ -2555,45 +2555,41 @@ jobs:
 ===== .github/workflows/agent-promote.yml
 name: Agent promote
 
-# Prod receives only commits proven on dev (the Kit's ADR 0006, rules 4 and 5).
-# - prove: after each run of the dev deploy (Deploy to dev), run the app's standing suite against
-#   dev, and record the result as the commit status `dev-proven` on the commit dev runs: the head
-#   of the newest run of Deploy to dev that deployed (not main's head, which may not have reached
-#   dev). Success when the suite passes, failure when it fails.
+# Prod receives only commits proven on dev (the Kit's ADR 0006, rules 4 and 5). It moves on events
+# only: a run of the dev deploy (Deploy to dev) finishing, and the owner's approve comment.
+# - prove: records the commit status `dev-proven` on the commit that deploy ran: success when the
+#   deploy passed and its e2e jobs (acceptance, e2e, smoke, verify, test) ran, or, with none, when
+#   it deployed; failure when the deploy failed.
 # - decide: .github/agent-runner/promote.py state, then decide, reads main's newest commits and says what to do:
 #   promote the newest dev-proven commit; wait, with a ready-for-human issue, for the owner on a
 #   one-way door; or, when dev's newest proof failed, freeze (prod stays put) with a
-#   ready-for-agent issue, and after 4 hours of red open a revert pull request of the offending merge
-#   (Part of that issue). The frozen issue closes once a newer commit is dev-proven success.
+#   ready-for-agent issue. The frozen issue closes once a newer commit is dev-proven success.
 # - promote: the only job with the prod environment's secrets. It runs the app's PROMOTE_COMMAND
 #   (a variable of the prod environment) with SHA and PROMOTE_SECRET (a secret of the prod
 #   environment) set, reusing the build dev ran, and records
 #   `prod-promoted` on that commit. No agent runs in it.
 # - approve: the owner's `approve` comment on a waiting issue records `promotion-approved`.
-# Issues and the revert pull request are made with the owner's WORKFLOW_INSTALL_TOKEN, so they start
-# the agent and CI, which ones made with the built-in token would not.
+# Issues are made with the owner's WORKFLOW_INSTALL_TOKEN, so they start the agent, which ones made
+# with the built-in token would not.
 # Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 on:
   workflow_run:
     workflows: ['Deploy to dev']
     types: [completed]
-  schedule:
-    - cron: '17 * * * *'
   issue_comment:
     types: [created]
   workflow_dispatch:
 
 permissions: {}
 
-# No workflow-level concurrency: a group keeps one pending run, so every issue comment or hourly
-# run would cancel a queued proof. decide and promote share a group of their own instead.
+# No workflow-level concurrency: a group keeps one pending run, so every issue comment would
+# cancel a queued proof. decide and promote share a group of their own instead.
 
 jobs:
   prove:
     if: github.event_name == 'workflow_run'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment: dev
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read
@@ -2602,8 +2598,6 @@ jobs:
       group: agent-promote-prove
       cancel-in-progress: false
     steps:
-      # promote.sh as the default branch holds it, beside this workflow: the commit dev runs may
-      # predate it (a deploy that finished after the reinstall that brought it in).
       - name: Read promote.sh from the default branch
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2611,40 +2605,16 @@ jobs:
         run: >-
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/agent-runner/promote.sh?ref=$BRANCH"
           -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/promote.sh"
-      # The commit dev runs: the newest successful deploy whose acceptance (or verify, smoke, test)
-      # job ran, as a deploy also ends "success" when it skips. A
-      # commit whose proof is already decided is not proved again: that would move its red_since.
-      - name: The commit dev runs
-        id: dev
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_WF: 'Deploy to dev'
-          BRANCH: ${{ github.event.repository.default_branch }}
-        run: bash "$RUNNER_TEMP/promote.sh" dev
-      # Checked out even with nothing to prove, so the app's setup steps below find their files.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ steps.dev.outputs.sha || github.event.workflow_run.head_sha }}
-          persist-credentials: false
-
-      - name: Standing suite against dev
-        id: suite
-        if: steps.dev.outputs.sha != ''
-        continue-on-error: true
-        # A job sees its environment's secrets only as mapped here: DEV_PROOF_SECRET, a secret of
-        # the dev environment, is the one the suite gets (several can go in it as JSON or dotenv).
-        env:
-          DEV_PROOF_COMMAND: ${{ vars.DEV_PROOF_COMMAND }}
-          DEV_PROOF_SECRET: ${{ secrets.DEV_PROOF_SECRET }}
-        run: bash "$RUNNER_TEMP/promote.sh" suite
       - name: Record dev-proven
-        if: steps.dev.outputs.sha != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ steps.dev.outputs.sha }}
-          SUITE: ${{ steps.suite.outcome }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash "$RUNNER_TEMP/promote.sh" record
+          BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: bash "$RUNNER_TEMP/promote.sh" prove
 
   approve:
     if: >-
@@ -2691,11 +2661,9 @@ jobs:
       action: ${{ steps.next.outputs.action }}
       sha: ${{ steps.next.outputs.sha }}
     steps:
-      # All of main: a revert is made from it.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
           persist-credentials: false
       - id: next
         env:
@@ -2710,9 +2678,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/agent-runner/promote.py thaw < "$RUNNER_TEMP/state.json"
-      # Freeze, wait and revert each file at most one issue or pull request per commit.
+      # Freeze and wait each file at most one issue per commit.
       - name: Tell the owner and the agent
-        if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait' || steps.next.outputs.action == 'revert'
+        if: steps.next.outputs.action == 'freeze' || steps.next.outputs.action == 'wait'
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_INSTALL_TOKEN }}
           DECISION: ${{ steps.next.outputs.decision }}

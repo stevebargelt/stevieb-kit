@@ -38,8 +38,8 @@ flowchart LR
    - a change that loosens its own checks
 
    The reviewer reads its rules from `main`, so a pull request cannot rewrite the rules that review it. Reviewer fixes over 40 lines get a second review instead of a hold. Other Terraform and migration changes go up the ladder like code.
-4. **Proven on dev, then promoted.** `main` deploys to dev automatically. A commit is promotable when, on dev, both pass for that exact commit: the app's standing suite, and the deployed-only proofs of each pull request it carries. Promotion is automatic and reuses the proven build (`vercel promote` for web). It waits for the owner only for a one-way door.
-5. **When a dev proof fails,** promotion freezes and an agent files a `ready-for-agent` fix. If dev is still red after 4 hours, the merge is reverted.
+4. **Proven on dev, then promoted.** `main` deploys to dev automatically. A commit is promotable when its dev deploy passed, with the app's e2e jobs (acceptance, e2e, smoke, verify, test) run in that deploy workflow after the deploy. An app with no such job is proven by the deploy alone: having e2e is the app's choice. Promotion is automatic and reuses the proven build (`vercel promote` for web). It waits for the owner only for a one-way door.
+5. **When a dev proof fails,** promotion freezes and an agent files a `ready-for-agent` fix. Prod stays where it is until a newer commit is proven on dev; nothing is reverted on a clock. Promotion moves on events only: a dev deploy finishing and the owner's `approve`.
 6. **Apps with no deployed environment** (a desktop or local app) need only the first step: Verified before merge.
 
 ## Considered Options
