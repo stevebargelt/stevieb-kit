@@ -332,4 +332,51 @@ OFF="$(git -C "$R/work" rev-parse HEAD~1)"
 CASE="$R" GH_TOKEN=t fn "tell revert: pushes the revert of the offending commit onto main and opens its pull request, reviewed like any other" \
   "(__import__('os').chdir('$R/work'), m.tell('example/app', {'action':'revert','offending':'$OFF','pr':4,'red_since':'2026-12-11T10:00:00Z'}))[1] == 0 and m.run('git', '--git-dir=$R/origin.git', 'log', '--format=%s', 'promote/revert-${OFF:0:12}').split('\n')[:2] == ['Revert \"offending\"', 'later'] and m.run('git', '--git-dir=$R/origin.git', 'ls-tree', '--name-only', 'promote/revert-${OFF:0:12}').split() == ['app.txt', 'later.txt'] and (lambda c: 'pr create -R example/app --base main --head promote/revert-${OFF:0:12} --title revert: #4, red on dev for 4 hours' in c and c.rstrip().endswith('--label agent-review'))(open('$R/calls').read())"
 
+# #292: every run skips prove (it runs only after the deploy) or approve (only on an issue
+# comment), and an `if` with no status function is an implicit success(), which is false
+# when any upstream job was skipped. So each job downstream of decide must say !cancelled()
+# or always(), and run only when decide succeeded.
+for wf in "$RUNNER_DIR/templates/agent-runner/agent-promote.yml" "$RUNNER_DIR/../../.github/workflows/called-agent-promote.yml"; do
+  out="$(python3 - "$wf" <<'PY' 2>&1
+import re, sys
+# Line-based, so the test needs no PyYAML: a job is a two-space key under jobs:, and its needs
+# and if are four-space keys (an if may fold onto the indented lines after `if: >-`).
+jobs, job, key = {}, None, None
+for line in open(sys.argv[1]).read().split("\n"):
+    if re.match(r"^\S", line):
+        job = None; key = None
+        continue
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+    if m:
+        job = m.group(1); jobs[job] = {"needs": [], "if": ""}; key = None
+        continue
+    if job is None:
+        continue
+    m = re.match(r"^    (needs|if):\s*(.*)$", line)
+    if m:
+        key, val = m.group(1), m.group(2)
+        if key == "needs":
+            jobs[job]["needs"] = re.findall(r"[A-Za-z0-9_-]+", val)
+        else:
+            jobs[job]["if"] = val
+        continue
+    if key == "if" and re.match(r"^      \S", line):
+        jobs[job]["if"] += " " + line.strip()
+        continue
+    key = None
+def after_decide(j):
+    return any(n == "decide" or (n in jobs and after_decide(n)) for n in jobs[j]["needs"])
+def guarded(c):
+    return ("!cancelled()" in c or "always()" in c) and "needs.decide.result == 'success'" in c
+bad = [j for j in jobs if after_decide(j) and not guarded(jobs[j]["if"])]
+print(" ".join(bad) or "ok")
+PY
+)"
+  if [[ "$out" == ok ]]; then
+    echo "ok    ${wf##*/}: every job after decide runs although prove or approve was skipped"
+  else
+    echo "FAIL  ${wf##*/}: every job after decide runs although prove or approve was skipped"; echo "        not guarded: $out"; fails=$((fails + 1))
+  fi
+done
+
 if (( fails )); then echo "$fails case(s) failed"; exit 1; fi
