@@ -7,6 +7,8 @@ on:
         required: false
       AGENT_VERIFY_KIT:
         required: false
+      VERCEL_AUTOMATION_BYPASS_SECRET:
+        required: false
 
 permissions: {}
 
@@ -185,6 +187,13 @@ jobs:
           KIT: ${{ secrets.AGENT_VERIFY_KIT }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-verify.sh"'
 
+      - name: Vercel preview bypass
+        id: vercel-bypass
+        continue-on-error: true
+        env:
+          SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/vercel-bypass.sh" setup'
+
       - name: Claude login for the app
         id: claude-login
         if: vars.AGENT_CLAUDE_LOGIN == 'true'
@@ -289,6 +298,12 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/redact-token.sh"'
 
+      - name: Keep the Vercel bypass secret out of the transcript
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/vercel-bypass.sh" transcript'
+
       - name: Report the usage
         if: always() && steps.claude.outputs.execution_file != ''
         continue-on-error: true
@@ -332,6 +347,12 @@ jobs:
         name: Pass the reviews' word on to the merge job
         if: always() && steps.ran.outputs.cause == 'ran'
         run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/called-head.sh"'
+
+      - name: Keep the Vercel bypass secret out of the evidence
+        if: always() && steps.vercel-bypass.outputs.vercel == 'true'
+        env:
+          SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/vercel-bypass.sh" evidence'
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

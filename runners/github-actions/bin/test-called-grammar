@@ -160,6 +160,8 @@ def environment_input(value, declared=True):
     return dump(data)
 
 
+BYPASS_JOBS = [("called-agent.yml", "implement"), ("called-agent-review.yml", "review"), ("called-agent-mention.yml", "respond"),
+               ("called-agent-verify-doctor.yml", "doctor"), ("called-agent-verify-upkeep.yml", "upkeep"), ("called-agent-vercel-bootstrap.yml", "preview")]
 VERIFY_KIT_JOBS = [("called-agent.yml", "implement"), ("called-agent-review.yml", "review"), ("called-agent-update-branch.yml", "resolve"),
                    ("called-agent-mention.yml", "respond"), ("called-agent-architecture.yml", "review"), ("called-agent-docs.yml", "docs"),
                    ("called-agent-verify-doctor.yml", "doctor"), ("called-agent-verify-upkeep.yml", "upkeep")]
@@ -174,6 +176,7 @@ ALLOWED = [
     ("DEV_PROOF_SECRET in promote's prove job", secret_in("prove", "DEV_PROOF_SECRET", "called-agent-promote.yml", "dev")),
     ("PROMOTE_SECRET in promote's promote job", secret_in("promote", "PROMOTE_SECRET", "called-agent-promote.yml", "prod")),
     *[(f"AGENT_VERIFY_KIT in {w}'s {j} job", secret_in(j, "AGENT_VERIFY_KIT", w)) for w, j in VERIFY_KIT_JOBS],
+    *[(f"VERCEL_AUTOMATION_BYPASS_SECRET in {w}'s {j} job", secret_in(j, "VERCEL_AUTOMATION_BYPASS_SECRET", w)) for w, j in BYPASS_JOBS],
     ("the bootstrap's source environment from its declared input", environment_input("${{ inputs.vercel-source-env }}")),
     ("setup-node with package-manager-cache", with_step({"uses": f"actions/setup-node@{SHA}", "with": {"node-version": 24, "package-manager-cache": False}})),
     ("pnpm/action-setup with the version", with_step({"uses": f"pnpm/action-setup@{SHA}", "with": {"version": "${{ steps.toolchain.outputs.pnpm_version }}"}})),
@@ -231,6 +234,15 @@ REFUSED = [
      secret_in("refresh", "AGENT_VERIFY_KIT", "called-agent-update-branch.yml")),
     ("secret-jobs", "AGENT_VERIFY_KIT in the Vercel preview's build job", secret_in("vercel-preview-build", "AGENT_VERIFY_KIT", "called-agent-vercel-preview.yml")),
     ("secret-jobs", "AGENT_VERIFY_KIT in a job named implement of another workflow", secret_in("implement", "AGENT_VERIFY_KIT", "called-agent-docs.yml")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in the architecture review, which opens no preview", secret_in("review", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-architecture.yml")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in the docs run", secret_in("docs", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-docs.yml")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in the branch update's resolve job", secret_in("resolve", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-update-branch.yml")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in promote's prove job", secret_in("prove", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-promote.yml", "dev")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in the build's gate job", secret_in("gate", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent.yml")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in the review's merge job", secret_in("merge", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-review.yml")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in the Vercel preview's build job, which runs the pull request's code",
+     secret_in("vercel-preview-build", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-vercel-preview.yml")),
+    ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in a job named implement of another workflow", secret_in("implement", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-docs.yml")),
     ("environment", "an environment from another input", environment_input("${{ inputs.other }}")),
     ("environment", "the source environment input not declared", environment_input("${{ inputs.vercel-source-env }}", declared=False)),
     ("environment", "an environment from a job's output", environment_input("${{ needs.read.outputs.source }}")),

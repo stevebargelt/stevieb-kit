@@ -1066,10 +1066,12 @@ mkdir -p "$T/render/origins" "$T/render/code"
 export GIT_CONFIG_GLOBAL="$T/render/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name test; git config --global user.email test@example.invalid; git config --global init.defaultBranch main
 git config --global url."$T/render/origins/".insteadOf https://github.com/owner/
-for app in pnpm node-dev ios; do
+for app in pnpm node-dev ios vercel vercel-dev vercel-root; do
   git init -q --bare "$T/render/origins/$app.git"
   git clone -q "https://github.com/owner/$app.git" "$T/render/code/$app" 2>/dev/null
-  cp -R "$FIXTURES/$app/." "$T/render/code/$app/"
+  cp -R "$FIXTURES/${app%-root}/." "$T/render/code/$app/"
+  [[ ! -d "$T/render/code/$app/dot-claude" ]] || mv "$T/render/code/$app/dot-claude" "$T/render/code/$app/.claude"
+  [[ "$app" != vercel-root ]] || mv "$T/render/code/$app/web/vercel.json" "$T/render/code/$app/vercel.json"
   ( cd "$T/render/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main )
 done
 render_copy off PUBLIC "" "" pnpm
@@ -1081,6 +1083,9 @@ render_copy devlogin PRIVATE "" true node-dev
 render_copy azure PUBLIC "" "" pnpm azure
 render_copy all PUBLIC macos true pnpm azure
 render_copy ios PUBLIC "" "" ios
+render_copy vercel PRIVATE "" "" vercel
+render_copy vercel-dev PRIVATE "" "" vercel-dev
+render_copy vercel-root PRIVATE "" "" vercel-root
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 step_body "$T/render/login.txt" "Claude login for the app" > "$T/login/copy.sh"
 cp "$TEMPLATES/redact-token.sh" "$T/login/kit/"
@@ -1106,9 +1111,10 @@ if [[ $a != 0 || $b != 0 || -e "$T/login/kit-none-rt/claude-login/token" || -s "
 elif [[ $c == 0 || -e "$rt/claude-login/token" || -s "$T/login/bare-env" || "$bare" != "::error::redact-token.sh is not in the Kit's checkout, so the app gets no Claude login: nothing could keep the token out of the transcript" ]]; then no "without redact-token.sh: $c $bare"
 else ok; fi
 
-CASE="called-rules.sh tells the agent the copy's rules: in every called Claude job the system prompt is the copy's, for an app with neither, macOS, the Claude login, both, macOS refused in a private repository, both Azure helpers, all of them, and a public Xcode app on a macOS and a Linux runner"
+CASE="called-rules.sh tells the agent the copy's rules: in every called Claude job the system prompt is the copy's, for an app with neither, macOS, the Claude login, both, macOS refused in a private repository, both Azure helpers, all of them, a public Xcode app on a macOS and a Linux runner, and a Vercel app with its web app in a folder, with a verify skill, and at the root"
 rules_of() { # vars JSON, visibility, fixture, RUNNER_OS -> the rules text, RUNNER_TEMP as RT
-  fresh; mkdir -p "$T/rt-rules"; ( cd "$FIXTURES/$3" && VARS="$1" VISIBILITY="$2" REPO=o/r RUNNER_OS="$4" RUNNER_TEMP="$T/rt-rules" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" PATH="$T/bin:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2>&1 || echo FAILED
+  local dir="$FIXTURES/$3"; [[ "$3" != /* ]] || dir="$3"
+  fresh; mkdir -p "$T/rt-rules"; ( cd "$dir" && VARS="$1" VISIBILITY="$2" REPO=o/r RUNNER_OS="$4" RUNNER_TEMP="$T/rt-rules" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" PATH="$T/bin:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2>&1 || echo FAILED
   sed -n 's/^text=//p' "$T/out" | sed "s#$T/rt-rules#RT#g"
 }
 : > "$T/rules.tsv"
@@ -1116,7 +1122,8 @@ for c in "off|off|{}|public|pnpm|Linux" "mac|mac|{\"AGENT_RUNNER\": \"macos\"}|p
          "both|both|{\"AGENT_RUNNER\": \"macos\", \"AGENT_CLAUDE_LOGIN\": \"true\", \"AGENT_LOG_KEY\": \"k\"}|public|pnpm|macOS" "privmac|privmac|{\"AGENT_RUNNER\": \"macos\"}|private|pnpm|Linux" \
          "azure|azure|{\"AZURE_READER_CLIENT_ID\": \"client-r\", \"AZURE_AGENT_VERIFY_CLIENT_ID\": \"client-v\"}|public|pnpm|Linux" \
          "all|all|{\"AGENT_RUNNER\": \"macos\", \"AGENT_CLAUDE_LOGIN\": \"true\", \"AZURE_READER_CLIENT_ID\": \"client-r\", \"AZURE_AGENT_VERIFY_CLIENT_ID\": \"client-v\"}|public|pnpm|macOS" \
-         "ios-mac|ios|{}|public|ios|macOS" "ios-linux|ios|{}|public|ios|Linux"; do
+         "ios-mac|ios|{}|public|ios|macOS" "ios-linux|ios|{}|public|ios|Linux" \
+         "vercel|vercel|{}|private|vercel|Linux" "vercel-dev|vercel-dev|{}|private|vercel-dev|Linux" "vercel-root|vercel-root|{}|private|$T/render/code/vercel-root|Linux"; do
   IFS='|' read -r name render vars vis fixture os <<<"$c"
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$render" "$os" "$vars" "$(rules_of "$vars" "$vis" "$fixture" "$os")" >> "$T/rules.tsv"
 done
@@ -1173,8 +1180,8 @@ for line in open(tsv).read().splitlines():
         n += 1
         if mine.replace("${{ steps.rules.outputs.text }}", rules) != copy:
             problems.append(f"{case} {name} {job}: the system prompt is not the copy's:\n  {mine.replace('${{ steps.rules.outputs.text }}', rules)[-300:]}\n  {copy[-300:]}")
-if n != 9 * 8:
-    problems.append(f"{n} prompts were compared, not 72")
+if n != 12 * 8:
+    problems.append(f"{n} prompts were compared, not 96")
 if quoted != 1:
     problems.append(f"{quoted} cases hold \\\", not the one on macOS for the Xcode app")
 print("\n".join(problems) or "ok")
@@ -1306,6 +1313,8 @@ def resolved(steps, out, login):
     got = []
     for st in steps:
         st = cp.deepcopy(st)
+        if "/vercel-bypass.sh\" " in str(st.get("run", "")):
+            continue
         if st.get("id") == "scrub-claude" and not login:
             continue
         if st.get("id") == "claude-login":
@@ -1561,7 +1570,7 @@ for name, job in JOBS.items():
     names = [s.get("name") for s in steps]
     go = max(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/setup-go@"))
     login = names.index("Claude login for the app")
-    if names[go + 1:login] != list(STEPS):
+    if [n for n in names[go + 1:login] if n != "Vercel preview bypass"] != list(STEPS):
         problems.append(f"{name} {job}: between Go and the Claude login: {names[go + 1:login]}")
     for step_name, (var, script) in STEPS.items():
         if names.count(step_name) != 1:
@@ -1582,6 +1591,160 @@ PY
 )"
 [[ "$got" == ok ]] && ok || no "$got"
 TESTED+=(azure-reader.sh agent-verify.sh)
+
+mkdir -p "$T/vb"
+step_body "$T/render/vercel.txt" "Vercel preview bypass" > "$T/vb/copy-setup.sh"
+step_body "$T/render/vercel.txt" "Keep the Vercel bypass secret out of the transcript" > "$T/vb/copy-transcript.sh"
+step_body "$T/render/vercel-dev.txt" "Keep the Vercel bypass secret out of the evidence" > "$T/vb/copy-evidence.sh"
+secret="made-up-bypass+value/$RANDOM$RANDOM"
+vb_case() { # name, step (setup|transcript|evidence), kind (copy|kit), app folder, then env
+  local rt="$T/vb/$1-rt" step="$2" kind="$3" app="$4" cmd; shift 4
+  mkdir -p "$rt"; : > "$rt.env"; : > "$rt.output"
+  if [[ "$kind" == copy ]]; then cmd=(bash --noprofile --norc -eo pipefail "$T/vb/copy-$step.sh"); else cmd=("$TEMPLATES/vercel-bypass.sh" "$step"); fi
+  ( cd "$app" && env RUNNER_TEMP="$rt" GITHUB_ENV="$rt.env" GITHUB_OUTPUT="$rt.output" "$@" "${cmd[@]}" ) > "$rt.out" 2>&1
+  echo $?
+}
+vb_same() { diff <(sed "s#$T/vb/$1-rt#RT#g" "$T/vb/$1-rt$3") <(sed "s#$T/vb/$2-rt#RT#g" "$T/vb/$2-rt$3") > /dev/null; }
+vb_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+CASE="vercel-bypass.sh setup writes the bypass secret as the copy's step does for an app with a vercel.json: mode-600 secret and header files, the same with-vercel-bypass, VERCEL_BYPASS_HEADER and VERCEL_BYPASS_COMMAND, never printing it; a trailing newline is dropped"
+a="$(vb_case copy setup copy "$FIXTURES/vercel" SECRET="$secret"$'\n')"; b="$(vb_case kit setup kit "$FIXTURES/vercel" SECRET="$secret"$'\n')"
+k="$T/vb/kit-rt"; wrap="$k/bin/with-vercel-bypass"
+if [[ $a != 0 || $b != 0 || ! -s "$T/vb/copy-setup.sh" ]]; then no "copy: $a $(cat "$T/vb/copy-rt.out"); kit: $b $(cat "$k.out")"
+elif grep -qF "$secret" "$k.out" "$k.env" "$k.output"; then no "vercel-bypass.sh setup prints the secret or puts it in the env"
+elif [[ "$(printf '%s' "$secret")" != "$(cat "$k/vercel-bypass/secret")" ]] || ! cmp -s "$T/vb/copy-rt/vercel-bypass/secret" "$k/vercel-bypass/secret" \
+     || ! cmp -s "$T/vb/copy-rt/vercel-bypass/header" "$k/vercel-bypass/header"; then no "the secret or header file is not the copy's"
+elif [[ "$(vb_mode "$k/vercel-bypass/secret") $(vb_mode "$k/vercel-bypass/header") $(vb_mode "$k/vercel-bypass")" != "600 600 700" ]]; then no "modes: $(vb_mode "$k/vercel-bypass/secret") $(vb_mode "$k/vercel-bypass/header") $(vb_mode "$k/vercel-bypass")"
+elif ! vb_same copy kit /bin/with-vercel-bypass || ! vb_same copy kit .env || ! vb_same copy kit .out; then no "with-vercel-bypass, the env or the output is not the copy's: $(cat "$k.env" "$k.out")"
+elif [[ "$(cat "$k.output")" != vercel=true || -s "$T/vb/copy-rt.output" ]]; then no "the step's output: $(cat "$k.output")"
+elif [[ "$(env -u VERCEL_AUTOMATION_BYPASS_SECRET "$wrap" sh -c 'printf %s "$VERCEL_AUTOMATION_BYPASS_SECRET"')" != "$secret" || "$("$wrap" sh -c 'echo "$1 $2"' - a 'b c')" != "a b c" ]]; then no "with-vercel-bypass does not hand the command the secret and its arguments"
+else ok; fi
+
+CASE="vercel-bypass.sh setup without the secret warns as the copy's step and hands out none; without a vercel.json it does nothing, secret or not"
+a="$(vb_case copy-none setup copy "$FIXTURES/vercel" SECRET=)"; b="$(vb_case kit-none setup kit "$FIXTURES/vercel" SECRET=)"
+c="$(vb_case kit-plain setup kit "$FIXTURES/pnpm" SECRET="$secret")"
+if [[ $a != 0 || $b != 0 || -e "$T/vb/kit-none-rt/vercel-bypass" || -s "$T/vb/kit-none-rt.env" ]] || ! vb_same copy-none kit-none .out \
+   || [[ "$(cat "$T/vb/kit-none-rt.out")" != "::warning::VERCEL_AUTOMATION_BYPASS_SECRET is not set, so Vercel previews behind Deployment Protection cannot be opened (agent-vercel-bootstrap.yml sets it)" ]]; then
+  no "copy: $a $(cat "$T/vb/copy-none-rt.out"); kit: $b $(cat "$T/vb/kit-none-rt.out")"
+elif [[ $c != 0 || -n "$(ls -A "$T/vb/kit-plain-rt")" || -s "$T/vb/kit-plain-rt.env" || -s "$T/vb/kit-plain-rt.output" || -s "$T/vb/kit-plain-rt.out" ]]; then
+  no "without a vercel.json: $c $(cat "$T/vb/kit-plain-rt.out" "$T/vb/kit-plain-rt.output"); $(ls -A "$T/vb/kit-plain-rt")"
+else ok; fi
+
+CASE="vercel-bypass.sh transcript takes the secret out of a transcript as the copy's step does, byte for byte, and leaves one without it alone"
+for w in copy kit; do
+  mkdir -p "$T/vb/tr-$w-rt/vercel-bypass"; cp "$T/vb/kit-rt/vercel-bypass/secret" "$T/vb/tr-$w-rt/vercel-bypass/secret"
+  printf '[{"type":"user","content":"curl -H x-vercel-protection-bypass: %s https://p.example"},\r\n{"type":"result","result":"done %s"}]\n' "$secret" "$secret" > "$T/vb/tr-$w.json"
+  printf '[{"type":"result","result":"done"}]\n' > "$T/vb/tr-$w-clean.json"
+done
+a="$(vb_case tr-copy transcript copy "$T" EXECUTION_FILE="$T/vb/tr-copy.json")"; b="$(vb_case tr-kit transcript kit "$T" EXECUTION_FILE="$T/vb/tr-kit.json")"
+for w in copy kit; do mkdir -p "$T/vb/tr-$w-clean-rt"; cp -R "$T/vb/tr-$w-rt/vercel-bypass" "$T/vb/tr-$w-clean-rt/"; done
+c="$(vb_case tr-copy-clean transcript copy "$T" EXECUTION_FILE="$T/vb/tr-copy-clean.json")"
+d="$(vb_case tr-kit-clean transcript kit "$T" EXECUTION_FILE="$T/vb/tr-kit-clean.json")"
+e="$(vb_case tr-kit-none transcript kit "$T" EXECUTION_FILE="$T/vb/tr-kit-clean.json")"
+if [[ $a != 0 || $b != 0 || ! -s "$T/vb/copy-transcript.sh" ]]; then no "copy: $a $(cat "$T/vb/tr-copy-rt.out"); kit: $b $(cat "$T/vb/tr-kit-rt.out")"
+elif ! cmp -s "$T/vb/tr-copy.json" "$T/vb/tr-kit.json" || grep -qF "$secret" "$T/vb/tr-kit.json" || [[ "$(grep -o '\*\*\*' "$T/vb/tr-kit.json" | wc -l | tr -d ' ')" != 2 ]]; then no "the scrubbed transcript is not the copy's: $(cat "$T/vb/tr-kit.json")"
+elif ! vb_same tr-copy tr-kit .out || [[ "$(cat "$T/vb/tr-kit-rt.out")" != "::warning::The transcript held the Vercel bypass secret; it is replaced with *** before it is read or saved." ]]; then no "$(cat "$T/vb/tr-kit-rt.out")"
+elif [[ $c != 0 || $d != 0 ]] || ! vb_same tr-copy-clean tr-kit-clean .out || ! cmp -s "$T/vb/tr-copy-clean.json" "$T/vb/tr-kit-clean.json" || [[ "$(cat "$T/vb/tr-kit-clean-rt.out")" != "Vercel bypass secret: not in the transcript" ]]; then no "a clean transcript: $c $d $(cat "$T/vb/tr-kit-clean-rt.out")"
+elif [[ $e != 0 || -s "$T/vb/tr-kit-none-rt.out" ]]; then no "without the secret's file: $e $(cat "$T/vb/tr-kit-none-rt.out")"
+else ok; fi
+
+CASE="vercel-bypass.sh evidence takes the secret, raw and URL-encoded, out of every text file in the evidence as the copy's step does, byte for byte; evidence it cannot scrub is removed and fails the step, as the copy's"
+enc="$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$secret")"
+for w in copy kit copy-gz kit-gz; do
+  e="$T/vb/ev-$w-rt/agent-evidence"; mkdir -p "$e/logs"
+  printf 'GET https://p.example/?x-vercel-protection-bypass=%s\nheader %s\n' "$enc" "$secret" > "$e/logs/requests.txt"
+  printf 'verify: home page shows the list\n' > "$e/notes.md"
+done
+for w in copy-gz kit-gz; do printf 'token %s\n' "$secret" | gzip > "$T/vb/ev-$w-rt/agent-evidence/trace.gz"; done
+a="$(vb_case ev-copy evidence copy "$T" SECRET="$secret")"; b="$(vb_case ev-kit evidence kit "$T" SECRET="$secret")"
+c="$(vb_case ev-copy-gz evidence copy "$T" SECRET="$secret")"; d="$(vb_case ev-kit-gz evidence kit "$T" SECRET="$secret")"
+f="$(vb_case ev-kit-none evidence kit "$T" SECRET=)"
+if [[ $a != 0 || $b != 0 || ! -s "$T/vb/copy-evidence.sh" ]]; then no "copy: $a $(cat "$T/vb/ev-copy-rt.out"); kit: $b $(cat "$T/vb/ev-kit-rt.out")"
+elif ! diff -r "$T/vb/ev-copy-rt/agent-evidence" "$T/vb/ev-kit-rt/agent-evidence" > /dev/null || grep -rqF -e "$secret" -e "$enc" "$T/vb/ev-kit-rt/agent-evidence"; then no "the scrubbed evidence is not the copy's: $(cat "$T/vb/ev-kit-rt/agent-evidence/logs/requests.txt")"
+elif ! vb_same ev-copy ev-kit .out || [[ "$(cat "$T/vb/ev-kit-rt.out")" != $'::warning::logs/requests.txt held the Vercel bypass secret; it is replaced with *** before the upload.\nVercel bypass secret: not in the evidence' ]]; then no "$(cat "$T/vb/ev-kit-rt.out")"
+elif [[ $c == 0 || $d != "$c" || -e "$T/vb/ev-kit-gz-rt/agent-evidence" || -e "$T/vb/ev-copy-gz-rt/agent-evidence" ]] || ! vb_same ev-copy-gz ev-kit-gz .out; then no "evidence that cannot be scrubbed: copy $c $(cat "$T/vb/ev-copy-gz-rt.out"); kit $d $(cat "$T/vb/ev-kit-gz-rt.out")"
+elif [[ $f != 0 || -s "$T/vb/ev-kit-none-rt.out" ]]; then no "without the secret: $f $(cat "$T/vb/ev-kit-none-rt.out")"
+else ok; fi
+
+CASE="the build, review, @claude, verify Doctor and verify upkeep jobs set the bypass up after the agent verify identity and before the Claude login, take it out of the transcript right after the Claude token, and the build and review out of the evidence right before its upload, with the copy's names, conditions and env; no other job reads the secret, and each of the 5 workflows declares it"
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$T/render/vercel.txt" "$T/render/vercel-dev.txt" <<'PY'
+import glob, os, sys
+import yaml
+called_dir, render, render_dev = sys.argv[1:]
+JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-mention.yml": "respond", "agent-verify-doctor.yml": "doctor",
+        "agent-verify-upkeep.yml": "upkeep"}
+NONE = {"agent-update-branch.yml": "resolve", "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-promote.yml": "prove"}
+EVIDENCE = ("agent.yml", "agent-review.yml")
+SETUP, TRANSCRIPT, EV = "Vercel preview bypass", "Keep the Vercel bypass secret out of the transcript", "Keep the Vercel bypass secret out of the evidence"
+KIT = '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/vercel-bypass.sh" '
+AFTER = '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/vercel-bypass.sh" '
+SECRET = "VERCEL_AUTOMATION_BYPASS_SECRET"
+
+
+def section(name, rendered=render):
+    text = open(rendered).read()
+    if f"===== .github/workflows/{name}\n" not in text:
+        return None
+    return yaml.safe_load(text.split(f"===== .github/workflows/{name}\n", 1)[1].split("\n===== ", 1)[0])
+
+
+def evidence_upload(st):
+    return "upload-artifact" in str(st.get("uses", "")) and "agent-evidence-" in str((st.get("with") or {}).get("name", ""))
+
+
+problems = []
+for name, job in JOBS.items():
+    wf = yaml.safe_load(open(f"{called_dir}/called-{name}").read().replace("\non:", '\n"on":'))
+    steps = wf["jobs"][job]["steps"]
+    names = [s.get("name") for s in steps]
+    copy = {s.get("name"): s for s in section(name)["jobs"][job]["steps"]}
+    dev_steps = section(name, render_dev)["jobs"][job]["steps"]
+    dev = {s.get("name"): s for s in dev_steps}
+    for n in (SETUP, TRANSCRIPT) + ((EV,) if name in EVIDENCE else ()):
+        if names.count(n) != 1:
+            problems.append(f"{name} {job}: {names.count(n)} steps named {n}")
+    if any(names.count(n) != 1 for n in (SETUP, TRANSCRIPT)):
+        continue
+    i = names.index(SETUP)
+    st, c = steps[i], copy[SETUP]
+    want = {"name": SETUP, "id": "vercel-bypass", "continue-on-error": c["continue-on-error"], "env": c["env"], "run": KIT + "setup"}
+    if st != want or "if" in c:
+        problems.append(f"{name} {job}: {st}, not {want}")
+    if names[i - 1] != "Agent verify identity" or names[i + 1] != "Claude login for the app":
+        problems.append(f"{name} {job}: the bypass runs between {names[i - 1]!r} and {names[i + 1]!r}")
+    i = names.index(TRANSCRIPT)
+    st, c = steps[i], copy[TRANSCRIPT]
+    want = {"name": TRANSCRIPT, "if": c["if"], "env": c["env"], "run": AFTER + "transcript"}
+    if st != want:
+        problems.append(f"{name} {job}: {st}, not {want}")
+    if steps[i - 1].get("id") != "scrub-claude":
+        problems.append(f"{name} {job}: the transcript scrub comes after {names[i - 1]!r}, not the Claude token's")
+    if name in EVIDENCE and names.count(EV) == 1:
+        i = names.index(EV)
+        st, c = steps[i], dev[EV]
+        want = {"name": EV, "if": "always() && steps.vercel-bypass.outputs.vercel == 'true'", "env": c["env"], "run": AFTER + "evidence"}
+        if st != want or c.get("if") != "always()":
+            problems.append(f"{name} {job}: {st}, not {want}")
+        if not evidence_upload(steps[i + 1]) or not evidence_upload(dev_steps[[s.get("name") for s in dev_steps].index(EV) + 1]):
+            problems.append(f"{name} {job}: the evidence scrub is not right before the evidence upload")
+    elif name not in EVIDENCE and (EV in names or EV in dev):
+        problems.append(f"{name} {job}: an evidence scrub where the copy has none")
+    if SECRET not in ((wf["on"]["workflow_call"] or {}).get("secrets") or {}):
+        problems.append(f"{name}: does not declare {SECRET}")
+for name, job in NONE.items():
+    text = open(f"{called_dir}/called-{name}").read()
+    wf = yaml.safe_load(text.replace("\non:", '\n"on":'))
+    if "vercel-bypass.sh" in text or SECRET in text:
+        problems.append(f"{name}: sets the bypass up or reads its secret")
+    for rendered in (render, render_dev):
+        c = section(name, rendered)
+        if c and any(SETUP in str(s.get("name")) or "Vercel bypass" in str(s.get("name")) for s in c["jobs"][job]["steps"]):
+            problems.append(f"{name} {job}: the copy has the bypass")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+TESTED+=(vercel-bypass.sh)
 
 CASE="every run: step of every called workflow calls a script this test runs"
 missed="$(python3 -I - "${#CALLED[@]}" "${CALLED[@]}" "${TESTED[@]}" <<'PY'
@@ -1626,7 +1789,7 @@ import sys
 import yaml
 steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["implement"]["steps"]
 i = [s.get("id") for s in steps].index("claude")
-after = [s for s in steps[i + 3:] if "upload-artifact" not in str(s.get("uses", "")) and s.get("id") != "scrub-claude"]
+after = [s for s in steps[i + 3:] if "upload-artifact" not in str(s.get("uses", "")) and s.get("id") != "scrub-claude" and "/vercel-bypass.sh\" " not in str(s.get("run", ""))]
 ran, result = after[0], after[1]
 problems = []
 if ran.get("id") != "ran" or not ran.get("run", "").endswith('/claude-ran.sh"') or ran.get("if") != "always()" or ran.get("continue-on-error"):
