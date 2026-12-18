@@ -54,6 +54,10 @@ jobs:
           persist-credentials: false
 
       - id: toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/toolchain.sh"'
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0

@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 
+repo_visibility() {
+  [[ -n "${VISIBILITY:-}" ]] || VISIBILITY="$(gh api "repos/$REPO" --jq .visibility)"
+  [[ -n "$VISIBILITY" ]] || { echo "$1: the repository's visibility cannot be read" >&2; exit 1; }
+  export VISIBILITY
+}
+
 app_facts() {
   local vars visibility
   vars="$(mktemp "${RUNNER_TEMP:-/tmp}/vars.XXXXXX")"

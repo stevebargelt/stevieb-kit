@@ -68,7 +68,32 @@ jobs:
           persist-credentials: false
 
       - id: toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/toolchain.sh"'
+
+      - name: Select Xcode
+        if: runner.os == 'macOS' && steps.toolchain.outputs.xcode_project != '' && steps.toolchain.outputs.xcode_app != ''
+        env:
+          XCODE_APP: ${{ steps.toolchain.outputs.xcode_app }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/xcode.sh" select'
+
+      - name: Resolve Swift packages
+        if: runner.os == 'macOS' && steps.toolchain.outputs.xcode_project != ''
+        env:
+          PROJECT: ${{ steps.toolchain.outputs.xcode_project }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/xcode.sh" resolve'
+
+      - name: Build for testing
+        if: runner.os == 'macOS' && steps.toolchain.outputs.xcode_project != ''
+        continue-on-error: true
+        env:
+          PROJECT: ${{ steps.toolchain.outputs.xcode_project }}
+          SCHEME: ${{ steps.toolchain.outputs.xcode_scheme }}
+          DESTINATION: ${{ steps.toolchain.outputs.xcode_destination }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/xcode.sh" build'
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         if: steps.toolchain.outputs.package_manager == 'pnpm'
