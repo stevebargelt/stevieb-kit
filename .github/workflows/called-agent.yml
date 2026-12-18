@@ -14,6 +14,8 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: false
+      AGENT_VERIFY_KIT:
+        required: false
 
 permissions: {}
 
@@ -173,6 +175,24 @@ jobs:
         with:
           go-version-file: ${{ steps.toolchain.outputs.go_version_file }}
           cache: false
+
+      - name: Read-only Azure for the agent
+        if: vars.AZURE_READER_CLIENT_ID != ''
+        continue-on-error: true
+        env:
+          CLIENT_ID: ${{ vars.AZURE_READER_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_READER_TENANT_ID }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/azure-reader.sh"'
+
+      - name: Agent verify identity
+        if: vars.AZURE_AGENT_VERIFY_CLIENT_ID != ''
+        continue-on-error: true
+        env:
+          CLIENT_ID: ${{ vars.AZURE_AGENT_VERIFY_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_AGENT_VERIFY_TENANT_ID }}
+          SCOPE: ${{ vars.AZURE_AGENT_VERIFY_SCOPE }}
+          KIT: ${{ secrets.AGENT_VERIFY_KIT }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-verify.sh"'
 
       - name: Claude login for the app
         id: claude-login

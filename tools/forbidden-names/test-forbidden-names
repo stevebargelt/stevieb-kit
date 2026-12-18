@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KIT="$(cd "$HERE/../.." && pwd)"
+TOOL="$HERE/forbidden-names"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+fails=0
+ok() { echo "ok    $CASE"; }
+no() { echo "FAIL  $CASE"; printf '%s\n' "$1" | sed 's/^/        /'; fails=$((fails + 1)); }
+sha() { python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$1"; }
+repo() {
+  rm -rf "$T/repo"; mkdir -p "$T/repo"; git -C "$T/repo" init -q
+  printf '%s\n' "$@" > "$T/repo/notes.md"
+  git -C "$T/repo" add -A
+}
+check() { "$TOOL" check --root "$T/repo" --hashes "$T/hashes" 2>&1; }
+
+CASE="hash prints the SHA-256 of a name's words, lowercased and joined by single spaces, and refuses an empty name or more than 3 words"
+a="$(printf 'Zorbleflax\n' | "$TOOL" hash)"; b="$(printf '  Quint--VORTLEMANN \n' | "$TOOL" hash)"
+printf '' | "$TOOL" hash > /dev/null 2>&1; e=$?
+printf 'a b c d' | "$TOOL" hash > /dev/null 2>&1; f=$?
+[[ "$a" == "$(sha zorbleflax)" && "$b" == "$(sha 'quint vortlemann')" && $e != 0 && $f != 0 ]] && ok || no "$a $b $e $f"
+
+printf 'Zorbleflax' | "$TOOL" hash > "$T/hashes"
+printf 'quint vortlemann' | "$TOOL" hash >> "$T/hashes"
+
+CASE="a tree without a hashed name passes, and a word or run that only contains or touches one does not count"
+repo "zorbleflaxes and quint" "vortlemann alone" "quint" "vortlemann" "quintvortlemann"
+out="$(check)"; rc=$?
+[[ $rc == 0 && "$out" == "ok: 1 files, 2 forbidden names" ]] && ok || no "$rc $out"
+
+CASE="a planted hashed word fails the check, in any case and between any punctuation, naming the file and line but never the name"
+repo "fine" "fine too" "see x-ZORBLEFLAX.y here"
+out="$(check)"; rc=$?
+[[ $rc == 1 && "$out" == "notes.md:3: holds a forbidden name" ]] && ! grep -qi zorbleflax <<<"$out" && ok || no "$rc $out"
+
+CASE="a hashed run of words fails the check across a hyphen, a slash or spaces, and every line holding one is named"
+repo "the Quint-Vortlemann reader" "fine" "path/quint/vortlemann/x" "quint   vortlemann"
+out="$(check)"; rc=$?
+[[ $rc == 1 && "$out" == $'notes.md:1: holds a forbidden name\nnotes.md:3: holds a forbidden name\nnotes.md:4: holds a forbidden name' ]] && ok || no "$rc $out"
+
+CASE="only files git tracks are read, and a hashes file that holds anything but SHA-256 hashes is refused"
+repo "fine"; printf 'zorbleflax\n' > "$T/repo/untracked.txt"
+out="$(check)"; rc=$?
+printf 'zorbleflax\n' > "$T/bad-hashes"
+bad="$("$TOOL" check --root "$T/repo" --hashes "$T/bad-hashes" 2>&1)"; rb=$?
+[[ $rc == 0 && $rb != 0 && "$bad" != *zorbleflax* ]] && ok || no "untracked: $rc $out; bad hashes: $rb $bad"
+
+CASE="the Kit holds none of its forbidden names"
+out="$("$TOOL" check --root "$KIT" 2>&1)"; rc=$?
+[[ $rc == 0 ]] && ok || no "$out"
+
+exit $(( fails > 0 ))

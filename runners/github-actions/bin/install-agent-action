@@ -99,10 +99,6 @@ RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATES="$RUNNER_DIR/templates/agent-runner"
 # Where the owner's app clones live. The default is the one every home has used.
 CLONE_ROOT="${AGENT_CLONE_ROOT:-$HOME/code}"
-# The home's own helpers (azread, agent-verify-token), copied into the workflows of an app that
-# has the Azure variables. They are not in the Kit yet, so there is no default: a home sets
-# AGENT_HELPERS to its bin/, and an app with the Azure variables fails without it.
-HELPERS="${AGENT_HELPERS:-}"
 
 APP="${1:-}"
 DRY=0
@@ -336,12 +332,8 @@ if has '^\.github/workflows/mutation\.ya?ml$'; then
   MUTATION="$(cat "$TEMPLATES/mutation-findings.txt")"$'\n'
 fi
 
-# Read-only Azure, for an app whose repository holds AZURE_READER_CLIENT_ID (the owner's
-# `bin/azure-reader trust <owner/repo>` sets it): the run signs in as the reader identity
-# with GitHub's OIDC token, through a copy of bin/azread on the agent's path.
 if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
-  [[ -n "$HELPERS" && -f "$HELPERS/azread" ]] || { echo "$REPO has AZURE_READER_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no azread: set it to the home's bin/" >&2; exit 1; }
-  azread_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/azread")"
+  azread_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/azread")"
   azure_step=""
   heredoc azure_step <<'YAML'
       - name: Read-only Azure for the agent
@@ -361,18 +353,11 @@ if [[ -n "$(gh variable get AZURE_READER_CLIENT_ID -R "$REPO" 2>/dev/null || tru
           echo "Resource groups the agent can read:"; "$RUNNER_TEMP/bin/azread" --granted
 YAML
   SETUP+="${azure_step/@@AZREAD_BODY@@/"$azread_body"}"$'\n\n'
-  LACKS+=("the Azure reader (azread)")
   RULES+=" Read Azure (logs, Application Insights, metrics, resource settings) with \${{ runner.temp }}/bin/azread <az arguments>, read-only: --granted lists the resource groups you can read, resource list -g <group> -o table their resources, and monitor app-insights query -g <group> --app <name> --offset 24h --analytics-query '<kusto>' queries logs (without --offset it searches only the last hour, whatever the query says). When an issue asks what the logs or metrics show, query them."
 fi
 
-# Driving the app as a user, for an app whose repository holds AZURE_AGENT_VERIFY_CLIENT_ID
-# (the app's bootstrap creates that zero-role identity and sets the variables): the run gets
-# bin/agent-verify-token, which mints a fresh token for the app's own API, and the optional
-# secret AGENT_VERIFY_KIT (a base64 .tar.gz the app's verify skill defines, such as a test
-# device's key) unpacked to a private directory. The app's verify skill reads both.
 if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null || true)" ]]; then
-  [[ -n "$HELPERS" && -f "$HELPERS/agent-verify-token" ]] || { echo "$REPO has AZURE_AGENT_VERIFY_CLIENT_ID but AGENT_HELPERS (${HELPERS:-unset}) holds no agent-verify-token: set it to the home's bin/" >&2; exit 1; }
-  avt_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$HELPERS/agent-verify-token")"
+  avt_body="$(sed -e 's/^/          /' -e 's/^ *$//' "$TEMPLATES/agent-verify-token")"
   verify_step=""
   heredoc verify_step <<'YAML'
       - name: Agent verify identity
@@ -397,7 +382,6 @@ if [[ -n "$(gh variable get AZURE_AGENT_VERIFY_CLIENT_ID -R "$REPO" 2>/dev/null 
           "$RUNNER_TEMP/bin/agent-verify-token" >/dev/null && echo "agent verify identity: token OK"
 YAML
   SETUP+="${verify_step/@@AVT_BODY@@/"$avt_body"}"$'\n\n'
-  LACKS+=("the agent verify identity (agent-verify-token)")
   RULES+=" You can drive the real app against dev as your own test user: VERIFY_TOKEN_COMMAND (\${{ runner.temp }}/bin/agent-verify-token) prints a fresh API token for it, and AGENT_VERIFY_KIT_DIR (\${{ runner.temp }}/agent-verify/kit) holds its test kit. When the repository has a verify skill under .claude/skills, use it to prove a user-facing change in the real app and put its evidence in the pull request. Never print the token or copy it into a file, log, comment or pull request."
 fi
 

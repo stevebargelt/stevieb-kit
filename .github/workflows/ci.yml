@@ -113,6 +113,8 @@ jobs:
         run: runners/github-actions/bin/test-install-workflows
       - name: Harness driver test
         run: runners/github-actions/bin/test-harness
+      - name: The Kit holds no forbidden name, and the check fails on one
+        run: tools/forbidden-names/test-forbidden-names
       - name: The Kit runs no agent runner
         shell: python3 {0}
         run: |
