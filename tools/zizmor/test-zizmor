@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+kit="$(git -C "$here" rev-parse --show-toplevel)"
+t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+fail=0
+
+if "$here/zizmor-check" "$kit" > "$t/main.log" 2>&1; then echo "ok: the Kit's workflows pass zizmor"
+else echo "FAIL: the Kit's workflows fail zizmor"; cat "$t/main.log"; fail=1; fi
+
+mkdir -p "$t/planted/.github"
+cp -R "$kit/.github/workflows" "$kit/.github/zizmor.yml" "$t/planted/.github/"
+cat > "$t/planted/.github/workflows/planted.yml" <<'YML'
+name: planted
+on: push
+permissions: {}
+jobs:
+  planted:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+YML
+if "$here/zizmor-check" "$t/planted" > "$t/planted.log" 2>&1; then echo "FAIL: zizmor passed a planted unpinned action"; fail=1
+elif grep -q "unpinned-uses" "$t/planted.log"; then echo "ok: zizmor fails a planted unpinned action"
+else echo "FAIL: zizmor failed the planted tree for another reason"; cat "$t/planted.log"; fail=1; fi
+
+exit "$fail"

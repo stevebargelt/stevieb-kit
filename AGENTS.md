@@ -15,6 +15,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | `tools/model-verify/` | The Bedrock model verifier and alias sync (TypeScript, tests, `build-bundle`). The `pin-bedrock-models` skill runs its committed bundle |
 | `tools/pulse/` | The local dashboard of agent runs and sessions, now and over 24 hours (TypeScript, tests, `build-bundle`, launchd installer, Playwright `live-proof`). Runs from its committed bundle `pulse.cjs` |
 | `tools/forbidden-names/` | The check that keeps the owner's names out of the Kit: `hashes` holds only their SHA-256 hashes, `forbidden-names hash < name` prints one, `forbidden-names check` fails on a tracked line holding one, and `test-forbidden-names` runs in CI |
+| `tools/zizmor/` | `zizmor-check` runs zizmor at a pinned version over the Kit's workflows with `.github/zizmor.yml`; `test-zizmor`, run in CI, proves it passes on the Kit and fails on a planted finding |
 | `.claude/skills/verify-pulse/` | The Kit's own verify skill: a session proves a pulse change by driving its page with it |
 | `runners/github-actions/` | The GitHub Actions agent runner: templates, installer, tests (`bin/test-*`), baseline coding standards |
 | `docs/adr/` | The Kit's decisions |

@@ -1,0 +1,12 @@
+rules:
+  artipacked:
+    ignore:
+      # DESIGN: the app checkout keeps its token so the agent can push its branch.
+      - called-agent.yml
+      - called-agent-review.yml
+      - called-agent-mention.yml
+      - called-agent-update-branch.yml
+  adhoc-packages:
+    ignore:
+      # DESIGN: the check job installs the Claude Code CLI to validate the plugin; no lockfile covers a global CLI.
+      - ci.yml
