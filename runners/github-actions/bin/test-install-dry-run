@@ -545,13 +545,8 @@ if (( ! UPDATE )); then
   if [[ -z "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: passes a SHA pin and a local action"
   else echo "FAIL  pinned actions: refuses a SHA pin or a local action"; FAILED=1; fi
 
-  # An app's .github/zizmor.yml: the installer's edit (only the real run makes it) adds each
-  # reviewed exception once, joining the section already there or starting one, and lists
-  # agent-vercel-preview.yml under adhoc-packages only for an app with vercel.json. It takes the
-  # Kit's templates off unpinned-uses, which an earlier install put there, keeping the app's own
-  # entries, and drops the rule when none are left, so the app's lint checks the pins too.
   awk '/python3 - "\$WT\/.github\/zizmor.yml"/ {on = 1; next} /^PY$/ {on = 0} on' "$RUNNER_DIR/bin/install-agent-action" > "$T/zizmor-edit.py"
-  zizmor_edit() { python3 "$T/zizmor-edit.py" "$1" "$2" "$3" "$RUNNER_DIR/templates/agent-runner"; }
+  zizmor_edit() { python3 "$T/zizmor-edit.py" "$1" "$2" "$3" "$RUNNER_DIR/templates/agent-runner" "${4:-0}" agent.yml agent-mention.yml agent-promote.yml; }
   printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
     '  unpinned-uses:' '    ignore:' '      # DEBT: the agent workflows that keep tag pins (install-agent-action).' \
     '      - agent.yml' '      - agent-mention.yml' '      - app-legacy.yml' '' \
@@ -587,6 +582,48 @@ if (( ! UPDATE )); then
     echo "FAIL  zizmor.yml: agent-checks.yml does not come off cleanly:"; sed 's/^/        /' "$T/zizmor-checks-only.yml" "$T/zizmor-checks-app.yml"; FAILED=1
   else
     echo "ok    zizmor.yml: agent-checks.yml comes off with its DESIGN comment, and an emptied dangerous-triggers goes"
+  fi
+  printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
+    '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor-callers-none.yml"
+  printf '%s\n' 'rules:' '  unpinned-uses:' '    ignore:' '      - app-legacy.yml' '' \
+    '  secrets-inherit:' '    ignore:' '      # DESIGN: the app calls its own reusable workflow.' '      - app-deploy.yml' '' \
+    '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor-callers-some.yml"
+  printf '%s\n' 'rules:' '  unpinned-uses:' '    config:' '      policies:' "        'example/actions/*': ref-pin" '' \
+    '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor-callers-policy.yml"
+  zizmor_want() {
+    python3 - "$@" <<'CHECK'
+import sys, yaml
+f, policies, ignores = sys.argv[1], sys.argv[2], sys.argv[3]
+r = yaml.safe_load(open(f))["rules"]
+uu = r.get("unpinned-uses") or {}
+got_p = ",".join(sorted(f"{k}={v}" for k, v in uu.get("config", {}).get("policies", {}).items()))
+got_i = ",".join(sorted((r.get("secrets-inherit") or {}).get("ignore", []) + [f"uu:{x}" for x in uu.get("ignore", [])]))
+sys.exit(0 if (got_p, got_i) == (policies, ignores) and r["template-injection"]["ignore"] == ["app-deploy.yml"] else 1)
+CHECK
+  }
+  kit_ignores="agent-mention.yml,agent-promote.yml,agent.yml"
+  bad=""
+  for c in none some policy; do
+    cp "$T/zizmor-callers-$c.yml" "$T/zizmor-callers-$c-1.yml"
+    zizmor_edit "$T/zizmor-callers-$c-1.yml" 1 0 1
+    cp "$T/zizmor-callers-$c-1.yml" "$T/zizmor-callers-$c-2.yml"
+    zizmor_edit "$T/zizmor-callers-$c-2.yml" 1 0 1
+    cmp -s "$T/zizmor-callers-$c-1.yml" "$T/zizmor-callers-$c-2.yml" || bad+=" $c:second-run-changed"
+    [[ "$(grep -c 'DESIGN: each agent workflow calls' "$T/zizmor-callers-$c-1.yml")" == 2 ]] || bad+=" $c:design-lines"
+  done
+  zizmor_want "$T/zizmor-callers-none-1.yml" "stevebargelt/stevieb-kit/*=ref-pin" "$kit_ignores" || bad+=" none"
+  zizmor_want "$T/zizmor-callers-some-1.yml" "stevebargelt/stevieb-kit/*=ref-pin" "agent-mention.yml,agent-promote.yml,agent.yml,app-deploy.yml,uu:app-legacy.yml" || bad+=" some"
+  zizmor_want "$T/zizmor-callers-policy-1.yml" "example/actions/*=ref-pin,stevebargelt/stevieb-kit/*=ref-pin" "$kit_ignores" || bad+=" policy"
+  for c in none some policy; do
+    cp "$T/zizmor-callers-$c-1.yml" "$T/zizmor-copies-$c.yml"
+    zizmor_edit "$T/zizmor-copies-$c.yml" 1 0
+    cmp -s "$T/zizmor-callers-$c-1.yml" "$T/zizmor-copies-$c.yml" || bad+=" copies-$c"
+  done
+  if [[ -n "$bad" ]]; then
+    echo "FAIL  zizmor.yml: callers' exceptions wrong or not kept:$bad"
+    sed 's/^/        /' "$T"/zizmor-callers-*-1.yml; FAILED=1
+  else
+    echo "ok    zizmor.yml: callers get the Kit's ref-pin policy and secrets-inherit ignores beside the app's own, once; copies keep the policy"
   fi
   awk '/^ *for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^ *done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
   WT="$T/stale-app"; mkdir -p "$WT/.github/workflows" "$WT/.github/agent-runner"
