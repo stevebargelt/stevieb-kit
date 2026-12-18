@@ -7,6 +7,8 @@ on:
         required: false
       AGENT_VERIFY_KIT:
         required: false
+      VERCEL_AUTOMATION_BYPASS_SECRET:
+        required: false
 
 permissions: {}
 
@@ -145,6 +147,13 @@ jobs:
           KIT: ${{ secrets.AGENT_VERIFY_KIT }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-verify.sh"'
 
+      - name: Vercel preview bypass
+        id: vercel-bypass
+        continue-on-error: true
+        env:
+          SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/vercel-bypass.sh" setup'
+
       - name: Claude login for the app
         id: claude-login
         if: vars.AGENT_CLAUDE_LOGIN == 'true'
@@ -206,6 +215,12 @@ jobs:
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/redact-token.sh"'
+
+      - name: Keep the Vercel bypass secret out of the transcript
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: '"$RUNNER_TEMP/kit-after/runners/github-actions/templates/agent-runner/vercel-bypass.sh" transcript'
 
       - name: Report the usage
         if: always() && steps.claude.outputs.execution_file != ''

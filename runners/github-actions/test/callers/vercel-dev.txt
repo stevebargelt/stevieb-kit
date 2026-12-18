@@ -1,0 +1,43 @@
+ref: stable
+caller .github/workflows/agent.yml: new
+caller .github/workflows/agent-review.yml: new
+caller .github/workflows/agent-update-branch.yml: new
+caller .github/workflows/agent-mention.yml: new
+caller .github/workflows/agent-install-workflows.yml: new
+caller .github/workflows/agent-architecture.yml: new
+caller .github/workflows/agent-docs.yml: new
+caller .github/workflows/agent-verify-doctor.yml: new
+caller .github/workflows/agent-settings-check.yml: new
+caller .github/workflows/agent-verify-upkeep.yml: new
+caller .github/workflows/agent-vercel-preview.yml: new
+caller .github/workflows/agent-promote.yml: new
+===== settings
+{
+  "allow_auto_merge": true,
+  "branch_protected": true,
+  "required_checks": [],
+  "labels": [
+    "ready-for-agent",
+    "ready-for-human",
+    "agent-working",
+    "agent-review",
+    "needs-owner",
+    "one-way-door",
+    "owner-check",
+    "grill-ready",
+    "source:architecture-review",
+    "promotion-hold",
+    "promotion-frozen"
+  ],
+  "variables": []
+}
+lockdown: owner/vercel-dev is private, so it needs none: only a public repository takes issues, pull requests and comments from anyone
+environment vercel-preview: missing, or without VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID, or the repository without VERCEL_AUTOMATION_BYPASS_SECRET, so pull requests get no Vercel preview an agent can open. Run what is missing, with the IDs from .vercel/project.json after 'vercel link' in web, and the bypass secret from the Vercel project's Settings > Deployment Protection > Protection Bypass for Automation:
+  gh api -X PUT repos/owner/vercel-dev/environments/vercel-preview
+  gh secret set VERCEL_TOKEN --env vercel-preview --repo owner/vercel-dev
+  gh variable set VERCEL_ORG_ID --env vercel-preview --repo owner/vercel-dev --body <orgId>
+  gh variable set VERCEL_PROJECT_ID --env vercel-preview --repo owner/vercel-dev --body <projectId>
+  gh secret set VERCEL_AUTOMATION_BYPASS_SECRET --repo owner/vercel-dev
+  and in Vercel, point the project's Preview environment variables at the dev API.
+note: No Node or Go found: the workflows set up no toolchain.
+note: Vercel app (web/vercel.json): agent-vercel-preview.yml deploys a preview of each pull request that changes web/. Owner, once: create the GitHub environment vercel-preview with the secret VERCEL_TOKEN and the variables VERCEL_ORG_ID and VERCEL_PROJECT_ID, and the repository secret VERCEL_AUTOMATION_BYPASS_SECRET, so agents can open the preview past Vercel's login (install-agent-action prints the commands), and point the Vercel project's Preview environment variables at the dev API.

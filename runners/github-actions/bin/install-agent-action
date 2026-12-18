@@ -432,7 +432,6 @@ if [[ -n "$VERCEL_JSON" ]]; then
 YAML
 )"$'\n\n'
   SETUP+="$VERCEL_BYPASS_STEP"
-  LACKS+=("the Vercel preview bypass")
 fi
 
 # --- 4e. Vercel preview environment, read before the workflows are rendered ---------------
