@@ -933,68 +933,111 @@ else
     git -C "$WT" rm -q .github/agent-runner/vercel-bootstrap.sh
   fi
 fi
-# An app that lints its workflows with zizmor (.github/zizmor.yml) lists its reviewed exceptions
-# by file. The agent workflows join the agent entries already there: agent-promote's workflow_run
-# and issue_comment triggers (by design), and agent-vercel-preview.yml's global Vercel CLI
-# (adhoc-packages, by design: zizmor flags a global install even at an exact version). A rule
-# the file has no section for gets one, so the app's lint passes on the workflows installed here.
-# Every template pins each action to a commit SHA (bin/test-install-dry-run enforces it), so the
-# Kit's templates an earlier install listed under unpinned-uses come off it, and the rule goes
-# when no entry is left: the app's lint then checks their pins too.
 if [[ -f "$WT/.github/zizmor.yml" ]]; then
-  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" "$([[ -n "$VERCEL_JSON" ]] && echo 1 || echo 0)" "$TEMPLATES" <<'PY'
+  python3 - "$WT/.github/zizmor.yml" "$PROMOTE" "$([[ -n "$VERCEL_JSON" ]] && echo 1 || echo 0)" "$TEMPLATES" "$ON_CALLERS" "${AGENT_WORKFLOWS[@]}" <<'PY'
 import os, re, sys
-p = sys.argv[1]; lines = open(p).read().split("\n")
-promote = sys.argv[2] == "1"
-vercel = sys.argv[3] == "1"
-templates = {f for f in os.listdir(sys.argv[4]) if f.endswith(".yml")}
+p, promote, vercel, tdir, callers, *written = sys.argv[1:]
+promote, vercel, callers = promote == "1", vercel == "1", callers == "1"
+templates = {f for f in os.listdir(tdir) if f.endswith(".yml")}
+lines = open(p).read().split("\n")
+
+def block(key, indent, a=0, b=None):
+    b = len(lines) if b is None else b
+    for i in range(a, b):
+        if lines[i] == " " * indent + key + ":":
+            j = i + 1
+            while j < b and (not lines[j].strip() or lines[j].startswith(" " * (indent + 2))):
+                j += 1
+            return i, j
+    return None
+
+def tail(i, j):
+    while j > i + 1 and not lines[j - 1].strip():
+        j -= 1
+    return j
+
+def entry(l):
+    return l.strip()[2:] if l.strip().startswith("- ") else None
+
+def prune(rule, kit=lambda l: False):
+    s = block(rule, 2)
+    if s is None:
+        return
+    g = block("ignore", 4, *s)
+    if g is not None:
+        body = [l for l in lines[g[0] + 1:tail(*g)] if not kit(l)]
+        if any(entry(l) for l in body):
+            lines[g[0] + 1:tail(*g)] = body
+        else:
+            del lines[g[0]:tail(*g)]
+    s = block(rule, 2)
+    if not any(l.strip() and not l.strip().startswith("#") for l in lines[s[0] + 1:s[1]]):
+        del lines[s[0]:s[1]]
+
+def start(rule, body):
+    if "rules:" in lines:
+        r = lines.index("rules:")
+        lines[r + 1:r + 1] = [f"  {rule}:"] + body + [""]
+
+def ignore(rule, files, why):
+    s = block(rule, 2)
+    if s is None:
+        start(rule, ["    ignore:"] + why + [f"      - {f}" for f in files])
+        return
+    have = {entry(l) for l in lines[s[0]:s[1]]}
+    add = [f"      - {f}" for f in files if f not in have]
+    if not add:
+        return
+    if why[0] not in lines[s[0]:s[1]]:
+        add = why + add
+    g = block("ignore", 4, *s)
+    if g is None:
+        k = tail(*s)
+        lines[k:k] = ["    ignore:"] + add
+    else:
+        k = tail(*g)
+        lines[k:k] = add
+
+def policy(key, value, why):
+    pin = [f"        {why_l}" for why_l in why] + [f"        '{key}': {value}"]
+    s = block("unpinned-uses", 2)
+    if s is None:
+        start("unpinned-uses", ["    config:", "      policies:"] + pin)
+        return
+    if any(re.match(r"""^ +['"]?""" + re.escape(key) + r"""['"]?:""", l) for l in lines[s[0]:s[1]]):
+        return
+    c = block("config", 4, *s)
+    q = c and block("policies", 6, *c)
+    if c is None:
+        k = tail(*s)
+        lines[k:k] = ["    config:", "      policies:"] + pin
+    elif q is None:
+        k = tail(*c)
+        lines[k:k] = ["      policies:"] + pin
+    else:
+        k = tail(*q)
+        lines[k:k] = pin
+
 for k in [k for k, l in enumerate(lines) if l.startswith("      # DESIGN: agent-checks.yml")][::-1]:
     del lines[k:k + 2]
 lines = [l for l in lines if l != "      - agent-checks.yml"]
-if "  dangerous-triggers:" in lines:
-    i = lines.index("  dangerous-triggers:")
-    j = i + 1
-    while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
-        j += 1
-    if not any(l.strip().startswith("- ") for l in lines[i + 1:j]):
-        del lines[i:j]
-# The unpinned-uses section, when there is one: drop the Kit's templates, and its DEBT comment.
-if "  unpinned-uses:" in lines:
-    i = lines.index("  unpinned-uses:")
-    j = i + 1
-    while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
-        j += 1
-    kit = lambda l: l.strip()[2:] in templates if l.strip().startswith("- ") else "tag pins (install-agent-action)" in l
-    body = [l for l in lines[i + 1:j] if not kit(l)]
-    # Nothing of the app's own left: the whole rule goes, with the blank line after it.
-    lines[i:j] = [lines[i]] + body if any(l.strip().startswith("- ") for l in body) else []
-want = {"dangerous-triggers": ["agent-promote.yml"] if promote else [],
-        "adhoc-packages": ["agent-vercel-preview.yml"] if vercel else []}
-why = {"dangerous-triggers": "      # DESIGN: agent-promote.yml runs main's copy after the dev deploy (workflow_run) and\n      # acts on issue comments only from the repository owner (install-agent-action).",
-       "adhoc-packages": "      # DESIGN: agent-vercel-preview.yml installs the Vercel CLI globally in each job;\n      # no lockfile covers a global CLI (install-agent-action)."}
-for rule, files in want.items():
-    if not files:
-        continue
-    try:
-        i = lines.index(f"  {rule}:")
-    except ValueError:
-        # No section for this rule yet: start one under rules:, before the first rule.
-        if "rules:" not in lines:
-            continue
-        r = lines.index("rules:")
-        lines[r + 1:r + 1] = [f"  {rule}:", "    ignore:"] + why[rule].split("\n") + [f"      - {f}" for f in files] + [""]
-        continue
-    j, last = i + 1, None
-    while j < len(lines) and (lines[j].startswith("    ") or not lines[j].strip()):
-        if re.match(r"^      - \S", lines[j]):
-            last = j
-        j += 1
-    have = {l.strip()[2:] for l in lines[i:j] if l.strip().startswith("- ")}
-    add = [f"      - {f}" for f in files if f not in have]
-    if add and last is not None:
-        if rule in why:
-            add = why[rule].split("\n") + add
-        lines[last + 1:last + 1] = add
+prune("dangerous-triggers")
+prune("unpinned-uses", lambda l: entry(l) in templates or "tag pins (install-agent-action)" in l)
+if promote:
+    ignore("dangerous-triggers", ["agent-promote.yml"],
+           ["      # DESIGN: agent-promote.yml runs main's copy after the dev deploy (workflow_run) and",
+            "      # acts on issue comments only from the repository owner (install-agent-action)."])
+if vercel:
+    ignore("adhoc-packages", ["agent-vercel-preview.yml"],
+           ["      # DESIGN: agent-vercel-preview.yml installs the Vercel CLI globally in each job;",
+            "      # no lockfile covers a global CLI (install-agent-action)."])
+if callers:
+    policy("stevebargelt/stevieb-kit/*", "ref-pin",
+           ["# DESIGN: each agent workflow calls the Kit's called-<name>.yml at a branch of the Kit:",
+            "# the app follows that branch, so a ref pin is enough there (install-agent-action)."])
+    ignore("secrets-inherit", written,
+           ["      # DESIGN: each agent workflow calls the Kit's called-<name>.yml with `secrets: inherit`;",
+            "      # the called workflow declares the secrets it uses (install-agent-action)."])
 open(p, "w").write("\n".join(lines))
 PY
 fi
