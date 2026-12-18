@@ -208,7 +208,6 @@ if has '\.xcodeproj/'; then
 
 "
     EXTRA=" \${{ steps.notes.outputs.text }}"
-    LACKS+=("Xcode steps and runner notes")
   else
     NOTES+=("Swift/Xcode found in a private repo: macOS runners cost 10x minutes there, so the agent runs on Linux and cannot build Swift.")
   fi

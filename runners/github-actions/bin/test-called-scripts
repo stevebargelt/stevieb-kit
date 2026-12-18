@@ -51,14 +51,15 @@ fresh; out="$(KIT_REPOSITORY=owner/kit run "$TEMPLATES/kit-at.sh")"
 [[ "$out" == *"Kit scripts: owner/kit@$sha"* && "$out" == *"coding-standards.md (blob "*" at $sha)"* \
    && "$(cat "$T/summary")" == "Kit: owner/kit@$sha" ]] && ok || no "$out"
 
-CASE="toolchain.sh writes Go's go.mod, Node's version, package manager, cache and install, and nothing for an app with neither"
-mkdir -p "$T/apps/yarn" "$T/apps/pnpm-undeclared"
+CASE="toolchain.sh writes Go's go.mod, Node's version, package manager, cache and install, a public app's Xcode project, scheme, destination and Xcode app, and nothing for an app with neither"
+mkdir -p "$T/apps/yarn" "$T/apps/pnpm-undeclared" "$T/apps/ios-default-xcode"
 printf '{"name": "y"}\n' > "$T/apps/yarn/package.json"; : > "$T/apps/yarn/yarn.lock"
 printf '{"name": "p"}\n' > "$T/apps/pnpm-undeclared/package.json"; : > "$T/apps/pnpm-undeclared/pnpm-lock.yaml"
+cp -R "$FIXTURES/ios/." "$T/apps/ios-default-xcode/"; rm -r "$T/apps/ios-default-xcode/.github"
 got=""
-for app in go node pnpm web neither "$T/apps/yarn" "$T/apps/pnpm-undeclared"; do
+for app in go node pnpm web neither ios "$T/apps/yarn" "$T/apps/pnpm-undeclared" "$T/apps/ios-default-xcode"; do
   dir="$FIXTURES/$app"; [[ "$app" != /* ]] || dir="$app"
-  fresh; ( cd "$dir" && run "$TEMPLATES/toolchain.sh" > /dev/null )
+  fresh; ( cd "$dir" && VISIBILITY=public run "$TEMPLATES/toolchain.sh" > /dev/null )
   got+="$(basename "$app"):[$(tr '\n' ' ' < "$T/out")]"$'\n'
 done
 want="go:[go_version_file=go.mod ]
@@ -66,10 +67,21 @@ node:[node_version_file=.nvmrc package_manager=npm node_cache=npm node_install=n
 pnpm:[node_version_file=.nvmrc package_manager=pnpm node_cache=pnpm node_install=pnpm install --frozen-lockfile ]
 web:[node_version=24 package_manager=npm node_install=npm install ]
 neither:[]
+ios:[xcode_app=/Applications/Xcode_26.0.app xcode_project=Pocket/Pocket.xcodeproj xcode_scheme=Pocket xcode_destination=platform=iOS Simulator,name=iPhone 17,OS=latest ]
 yarn:[node_version=24 package_manager=yarn node_install=yarn install ]
 pnpm-undeclared:[node_version=24 package_manager=pnpm pnpm_version=10 node_cache=pnpm node_install=pnpm install --frozen-lockfile ]
+ios-default-xcode:[xcode_project=Pocket/Pocket.xcodeproj xcode_scheme=Pocket xcode_destination=generic/platform=iOS Simulator ]
 "
 [[ "$got" == "$want" ]] && ok || no "$got"
+
+CASE="toolchain.sh writes no Xcode for a private app, reads the visibility with the job's token when the event does not carry it, and fails when it cannot read it"
+mkdir -p "$T/tcvis/ok"
+printf '#!/bin/sh\n[ "$*" = "api repos/o/r --jq .visibility" ] && [ "$GH_TOKEN" = job-token ] && echo public && exit 0\nexit 1\n' > "$T/tcvis/ok/gh"; chmod +x "$T/tcvis/ok/gh"
+fresh; ( cd "$FIXTURES/ios" && VISIBILITY=private run "$TEMPLATES/toolchain.sh" > /dev/null ); a=$?; private="$(cat "$T/out")"
+fresh; ( cd "$FIXTURES/ios" && VISIBILITY="" GH_TOKEN=job-token REPO=o/r PATH="$T/tcvis/ok:$PATH" GITHUB_OUTPUT="$T/out" RUNNER_TEMP="$T" "$TEMPLATES/toolchain.sh" > /dev/null 2>&1 ); b=$?; read_out="$(cat "$T/out")"
+fresh; ( cd "$FIXTURES/ios" && VISIBILITY="" GH_TOKEN=job-token REPO=o/r run "$TEMPLATES/toolchain.sh" > /dev/null ); c=$?; none="$(cat "$T/out")"
+[[ $a == 0 && -z "$private" && $b == 0 && "$read_out" == *"xcode_project=Pocket/Pocket.xcodeproj"* && $c != 0 && -z "$none" ]] \
+  && ok || no "private: $a [$private]; read: $b [$read_out]; cannot read: $c [$none]"
 
 CASE="package-install.sh runs the install app facts gave, corepack first for yarn, and refuses any other command"
 mkdir -p "$T/pm"
@@ -715,7 +727,7 @@ GITHUB_REPOSITORY=o/r DECISION="$d" INSTALL_TOKEN=it GH_TOKEN=gt vrun "$TEMPLATE
 
 mkdir -p "$T/tc"
 for app in go node pnpm web neither node-dev; do
-  fresh; ( cd "$FIXTURES/$app" && run "$TEMPLATES/toolchain.sh" > /dev/null ); cp "$T/out" "$T/tc/$app"
+  fresh; ( cd "$FIXTURES/$app" && VISIBILITY=public run "$TEMPLATES/toolchain.sh" > /dev/null ); cp "$T/out" "$T/tc/$app"
 done
 cat > "$T/tc/toolchain_steps.py" <<'TC'
 import re
@@ -934,6 +946,8 @@ def copy_setup(job):
 def called_setup(job, out):
     steps = job["steps"]
     at = next(i for i, st in enumerate(steps) if "toolchain.sh" in str(st.get("run", "")))
+    while at + 1 < len(steps) and "/xcode.sh\" " in str(steps[at + 1].get("run", "")):
+        at += 1
     claude = next(i for i, st in enumerate(steps) if st.get("id") == "claude")
     got, after = [], at + 1
     for i, st in enumerate(steps):
@@ -1052,7 +1066,7 @@ mkdir -p "$T/render/origins" "$T/render/code"
 export GIT_CONFIG_GLOBAL="$T/render/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name test; git config --global user.email test@example.invalid; git config --global init.defaultBranch main
 git config --global url."$T/render/origins/".insteadOf https://github.com/owner/
-for app in pnpm node-dev; do
+for app in pnpm node-dev ios; do
   git init -q --bare "$T/render/origins/$app.git"
   git clone -q "https://github.com/owner/$app.git" "$T/render/code/$app" 2>/dev/null
   cp -R "$FIXTURES/$app/." "$T/render/code/$app/"
@@ -1066,6 +1080,7 @@ render_copy privmac PRIVATE macos "" pnpm
 render_copy devlogin PRIVATE "" true node-dev
 render_copy azure PUBLIC "" "" pnpm azure
 render_copy all PUBLIC macos true pnpm azure
+render_copy ios PUBLIC "" "" ios
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 step_body "$T/render/login.txt" "Claude login for the app" > "$T/login/copy.sh"
 cp "$TEMPLATES/redact-token.sh" "$T/login/kit/"
@@ -1091,23 +1106,24 @@ if [[ $a != 0 || $b != 0 || -e "$T/login/kit-none-rt/claude-login/token" || -s "
 elif [[ $c == 0 || -e "$rt/claude-login/token" || -s "$T/login/bare-env" || "$bare" != "::error::redact-token.sh is not in the Kit's checkout, so the app gets no Claude login: nothing could keep the token out of the transcript" ]]; then no "without redact-token.sh: $c $bare"
 else ok; fi
 
-CASE="called-rules.sh tells the agent the copy's rules: in every called Claude job the system prompt is the copy's, for an app with neither, macOS, the Claude login, both, macOS refused in a private repository, both Azure helpers, and all of them"
-rules_of() { # vars JSON, visibility -> the rules text, RUNNER_TEMP as RT
-  fresh; mkdir -p "$T/rt-rules"; ( cd "$FIXTURES/pnpm" && VARS="$1" VISIBILITY="$2" REPO=o/r RUNNER_TEMP="$T/rt-rules" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" PATH="$T/bin:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2>&1 || echo FAILED
+CASE="called-rules.sh tells the agent the copy's rules: in every called Claude job the system prompt is the copy's, for an app with neither, macOS, the Claude login, both, macOS refused in a private repository, both Azure helpers, all of them, and a public Xcode app on a macOS and a Linux runner"
+rules_of() { # vars JSON, visibility, fixture, RUNNER_OS -> the rules text, RUNNER_TEMP as RT
+  fresh; mkdir -p "$T/rt-rules"; ( cd "$FIXTURES/$3" && VARS="$1" VISIBILITY="$2" REPO=o/r RUNNER_OS="$4" RUNNER_TEMP="$T/rt-rules" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" PATH="$T/bin:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2>&1 || echo FAILED
   sed -n 's/^text=//p' "$T/out" | sed "s#$T/rt-rules#RT#g"
 }
 : > "$T/rules.tsv"
-for c in "off|{}|public" "mac|{\"AGENT_RUNNER\": \"macos\"}|public" "login|{\"AGENT_CLAUDE_LOGIN\": \"true\"}|public" \
-         "both|{\"AGENT_RUNNER\": \"macos\", \"AGENT_CLAUDE_LOGIN\": \"true\", \"AGENT_LOG_KEY\": \"k\"}|public" "privmac|{\"AGENT_RUNNER\": \"macos\"}|private" \
-         "azure|{\"AZURE_READER_CLIENT_ID\": \"client-r\", \"AZURE_AGENT_VERIFY_CLIENT_ID\": \"client-v\"}|public" \
-         "all|{\"AGENT_RUNNER\": \"macos\", \"AGENT_CLAUDE_LOGIN\": \"true\", \"AZURE_READER_CLIENT_ID\": \"client-r\", \"AZURE_AGENT_VERIFY_CLIENT_ID\": \"client-v\"}|public"; do
-  IFS='|' read -r name vars vis <<<"$c"
-  printf '%s\t%s\t%s\n' "$name" "$vars" "$(rules_of "$vars" "$vis")" >> "$T/rules.tsv"
+for c in "off|off|{}|public|pnpm|Linux" "mac|mac|{\"AGENT_RUNNER\": \"macos\"}|public|pnpm|macOS" "login|login|{\"AGENT_CLAUDE_LOGIN\": \"true\"}|public|pnpm|Linux" \
+         "both|both|{\"AGENT_RUNNER\": \"macos\", \"AGENT_CLAUDE_LOGIN\": \"true\", \"AGENT_LOG_KEY\": \"k\"}|public|pnpm|macOS" "privmac|privmac|{\"AGENT_RUNNER\": \"macos\"}|private|pnpm|Linux" \
+         "azure|azure|{\"AZURE_READER_CLIENT_ID\": \"client-r\", \"AZURE_AGENT_VERIFY_CLIENT_ID\": \"client-v\"}|public|pnpm|Linux" \
+         "all|all|{\"AGENT_RUNNER\": \"macos\", \"AGENT_CLAUDE_LOGIN\": \"true\", \"AZURE_READER_CLIENT_ID\": \"client-r\", \"AZURE_AGENT_VERIFY_CLIENT_ID\": \"client-v\"}|public|pnpm|macOS" \
+         "ios-mac|ios|{}|public|ios|macOS" "ios-linux|ios|{}|public|ios|Linux"; do
+  IFS='|' read -r name render vars vis fixture os <<<"$c"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$render" "$os" "$vars" "$(rules_of "$vars" "$vis" "$fixture" "$os")" >> "$T/rules.tsv"
 done
-got="$(python3 -I - "$KIT_DIR/.github/workflows" "$T/render" "$T/rules.tsv" <<'PY'
-import re, sys
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$T/render" "$T/rules.tsv" "$T/rt-rules" <<'PY'
+import os, re, subprocess, sys, tempfile
 import yaml
-called_dir, render, tsv = sys.argv[1:]
+called_dir, render, tsv, rt = sys.argv[1:]
 CLAUDE_JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
                "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep"}
 KIT = "RT/kit/runners/github-actions/templates/agent-runner/"
@@ -1124,23 +1140,43 @@ def system_prompt(job):
     return m.group(1).replace("${{ runner.temp }}", "RT").replace(".github/agent-runner/wait-checks.sh", KIT + "wait-checks.sh")
 
 
+def notes(job, runner_os):
+    step = [s for s in job["steps"] if s.get("id") == "notes"]
+    if not step:
+        return None
+    with tempfile.NamedTemporaryFile("r") as out:
+        env = {"PATH": os.environ["PATH"], **step[0]["env"], "RUNNER_OS": runner_os, "RUNNER_TEMP": rt, "GITHUB_OUTPUT": out.name}
+        subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step[0]["run"]], env=env, check=True)
+        return re.sub(r"^text=", "", out.read().rstrip("\n")).replace(rt, "RT")
+
+
 problems, n = [], 0
+quoted = 0
 for line in open(tsv).read().splitlines():
-    case, _, rules = line.split("\t")
+    case, rendered, runner_os, _, rules = line.split("\t")
     if "FAILED" in rules:
         problems.append(f"{case}: called-rules.sh failed")
-    if '"' in rules:
-        problems.append(f"{case}: the rules hold a double quote")
+    if any(c in rules.replace('\\"', "") for c in '"\\'):
+        problems.append(f"{case}: the rules hold a double quote or a backslash other than \\\"")
+    quoted += '\\"' in rules
     for name, job in CLAUDE_JOBS.items():
-        copy = system_prompt(section(case, name)["jobs"][job])
+        copy_job = section(rendered, name)["jobs"][job]
+        copy = system_prompt(copy_job)
+        text = notes(copy_job, runner_os)
+        if (text is None) != ("${{ steps.notes.outputs.text }}" not in copy):
+            problems.append(f"{case} {name}: the copy's prompt and its notes step disagree")
+        if text is not None:
+            copy = copy.replace("${{ steps.notes.outputs.text }}", text)
         mine = system_prompt(yaml.safe_load(open(f"{called_dir}/called-{name}"))["jobs"][job])
         if mine.count("${{ steps.rules.outputs.text }}") != 1 or not mine.endswith("${{ steps.rules.outputs.text }}"):
             problems.append(f"{case} {name}: the system prompt does not end with the rules step's text")
         n += 1
         if mine.replace("${{ steps.rules.outputs.text }}", rules) != copy:
             problems.append(f"{case} {name} {job}: the system prompt is not the copy's:\n  {mine.replace('${{ steps.rules.outputs.text }}', rules)[-300:]}\n  {copy[-300:]}")
-if n != 7 * 8:
-    problems.append(f"{n} prompts were compared, not 56")
+if n != 9 * 8:
+    problems.append(f"{n} prompts were compared, not 72")
+if quoted != 1:
+    problems.append(f"{quoted} cases hold \\\", not the one on macOS for the Xcode app")
 print("\n".join(problems) or "ok")
 PY
 )"
@@ -1153,8 +1189,94 @@ printf '#!/bin/sh\nexit 1\n' > "$T/vis/no/gh"; chmod +x "$T/vis/ok/gh" "$T/vis/n
 vis_rules() { fresh; ( cd "$FIXTURES/pnpm" && VARS='{"AGENT_RUNNER": "macos"}' VISIBILITY="" GH_TOKEN=job-token REPO=o/r RUNNER_TEMP="$T/rt-rules" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" PATH="$T/vis/$1:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2>&1; }
 vis_rules ok; a=$?; read_text="$(out text)"
 vis_rules no; b=$?; none="$(cat "$T/out")"
-want="$(awk -F'\t' '$1 == "mac" {print $3}' "$T/rules.tsv")"
+want="$(awk -F'\t' '$1 == "mac" {print $5}' "$T/rules.tsv")"
 [[ $a == 0 && -n "$want" && "$read_text" == "$want" && $b != 0 && -z "$none" ]] && ok || no "read: $a [$read_text]; cannot read: $b [$none]"
+
+CASE="called-rules.sh refuses rules that hold a double quote or a backslash other than \\\", and writes none"
+mkdir -p "$T/rt-q\"x" "$T/rt-b\\x"
+guard() { fresh; ( cd "$FIXTURES/ios" && VARS='{}' VISIBILITY=public REPO=o/r RUNNER_OS=macOS RUNNER_TEMP="$1" GITHUB_OUTPUT="$T/out" PATH="$T/bin:$PATH" "$TEMPLATES/called-rules.sh" ) > /dev/null 2> "$T/guard.err"; }
+guard "$T/rt-q\"x"; a=$?; qa="$(cat "$T/out")$(cat "$T/guard.err")"
+guard "$T/rt-b\\x"; b=$?; qb="$(cat "$T/out")$(cat "$T/guard.err")"
+want='called-rules: the rules hold a double quote or a backslash other than \", or a newline'
+[[ $a != 0 && "$qa" == "$want" && $b != 0 && "$qb" == "$want" ]] && ok || no "quote: $a [$qa]; backslash: $b [$qb]"
+
+CASE="xcode.sh runs the copy's Xcode steps: in every called Claude job, right after toolchain and before Node, Select Xcode only with an Xcode app, Resolve Swift packages, and Build for testing alone continuing on error, each on macOS only, as the copy's; with a stand-in xcodebuild and sudo, the same commands as the copy's; promotion's prove, on Linux in the copy, has none"
+mkdir -p "$T/xc/bin" "$T/xc/rt"; ln -s "$KIT_DIR" "$T/xc/rt/kit"
+for c in xcodebuild sudo; do printf '#!/bin/sh\n{ printf "%%s" "%s"; for a in "$@"; do printf " [%%s]" "$a"; done; echo; } >> "$XC_LOG"\n' "$c" > "$T/xc/bin/$c"; chmod +x "$T/xc/bin/$c"; done
+fresh; ( cd "$FIXTURES/ios" && VISIBILITY=public run "$TEMPLATES/toolchain.sh" > /dev/null )
+got="$(python3 -I - "$KIT_DIR/.github/workflows" "$T/render/ios.txt" "$T/out" "$T/xc" "$RUNNER_DIR/test/golden/node-dev.txt" <<'PY'
+import os, re, subprocess, sys
+import yaml
+called_dir, render, toolchain_out, xc, promoting = sys.argv[1:]
+JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
+        "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep"}
+NAMES = ["Select Xcode", "Resolve Swift packages", "Build for testing"]
+ON = "runner.os == 'macOS' && steps.toolchain.outputs.xcode_project != ''"
+IFS = {"Select Xcode": ON + " && steps.toolchain.outputs.xcode_app != ''", "Resolve Swift packages": ON, "Build for testing": ON}
+outputs = dict(line.split("=", 1) for line in open(toolchain_out).read().splitlines())
+rt = f"{xc}/rt"
+
+
+def section(name, rendered=render):
+    text = open(rendered).read()
+    return yaml.safe_load(text.split(f"===== .github/workflows/{name}\n", 1)[1].split("\n===== ", 1)[0])
+
+
+def commands(script, env):
+    log = f"{xc}/log"
+    open(log, "w").close()
+    env = {"PATH": f"{xc}/bin:" + os.environ["PATH"], "RUNNER_TEMP": rt, "XC_LOG": log, **env}
+    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], env=env, cwd=xc, capture_output=True, text=True)
+    return r.returncode, open(log).read()
+
+
+def expression(value):
+    m = re.fullmatch(r"\$\{\{ steps\.toolchain\.outputs\.([a-z_]+) \}\}", value)
+    return outputs.get(m.group(1), "") if m else None
+
+
+problems, ran = [], 0
+for name, job in JOBS.items():
+    steps = yaml.safe_load(open(f"{called_dir}/called-{name}").read().replace("\non:", '\n"on":'))["jobs"][job]["steps"]
+    at = next(i for i, s in enumerate(steps) if s.get("id") == "toolchain")
+    mine = steps[at + 1:at + 4]
+    if [s.get("name") for s in mine] != NAMES or not str(steps[at + 4].get("uses", "")).startswith("pnpm/action-setup@"):
+        problems.append(f"{name} {job}: the steps after toolchain are {[s.get('name') or s.get('uses') for s in steps[at + 1:at + 5]]}")
+        continue
+    copy_steps = section(name)["jobs"][job]["steps"]
+    copy = {s.get("name"): s for s in copy_steps}
+    if [s.get("name") for s in copy_steps if s.get("name") in NAMES] != NAMES:
+        problems.append(f"{name} {job}: the copy's Xcode steps are {[s.get('name') for s in copy_steps if s.get('name') in NAMES]}")
+        continue
+    for st in mine:
+        c = copy[st["name"]]
+        if c.get("if") != "runner.os == 'macOS'" or st.get("if") != IFS[st["name"]]:
+            problems.append(f"{name} {job} {st['name']}: if {st.get('if')!r}, the copy's {c.get('if')!r}")
+        if st.get("continue-on-error") != c.get("continue-on-error") or bool(st.get("continue-on-error")) != (st["name"] == "Build for testing"):
+            problems.append(f"{name} {job} {st['name']}: continue-on-error {st.get('continue-on-error')}, the copy's {c.get('continue-on-error')}")
+        env = {k: expression(v) for k, v in (st.get("env") or {}).items()}
+        if None in env.values():
+            problems.append(f"{name} {job} {st['name']}: an env value is not a toolchain output: {st.get('env')}")
+            continue
+        a = commands(c["run"], {})
+        b = commands(st["run"], env)
+        ran += 1
+        if a != b or a[0] != 0 or not a[1]:
+            problems.append(f"{name} {job} {st['name']}: the commands are not the copy's:\n  {b}\n  {a}")
+if ran != 8 * 3:
+    problems.append(f"{ran} steps were run, not 24")
+prove = open(f"{called_dir}/called-agent-promote.yml").read()
+if "xcode.sh" in prove or section("agent-promote.yml", promoting)["jobs"]["prove"].get("runs-on") != "ubuntu-latest":
+    problems.append("promotion's prove: the called one runs Xcode, or the copy's is not a Linux job, where the Xcode steps skip")
+print("\n".join(problems) or "ok")
+PY
+)"
+[[ "$got" == ok ]] && ok || no "$got"
+
+CASE="xcode.sh refuses anything but select, resolve and build, running nothing"
+: > "$T/xc/log"; out="$(PATH="$T/xc/bin:$PATH" XC_LOG="$T/xc/log" "$TEMPLATES/xcode.sh" test 2>&1)"; a=$?
+[[ $a == 2 && "$out" == "xcode: select, resolve or build, not 'test'" && ! -s "$T/xc/log" ]] && ok || no "$a $out $(cat "$T/xc/log")"
+TESTED+=(xcode.sh)
 
 CASE="each called Claude job, and promotion's prove, has the copy's Claude login and token redaction where the copy has them: the same conditions, token, place before Claude and among the steps that read the transcript; none for an app without the login"
 got="$(python3 -I - "$KIT_DIR/.github/workflows" "$T/render" "$T/tc" <<'PY'

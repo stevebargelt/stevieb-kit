@@ -2,11 +2,25 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-facts() { if [[ -n "${FACTS:-}" ]]; then printf '%s\n' "$FACTS"; else python3 -I "$here/app-facts.py" "${1:-.}"; fi; }
+. "$here/called-facts.sh"
+facts() {
+  if [[ -n "${FACTS:-}" ]]; then printf '%s\n' "$FACTS"; return; fi
+  repo_visibility toolchain
+  python3 -I "$here/app-facts.py" "${1:-.}" --visibility "$(tr '[:lower:]' '[:upper:]' <<<"$VISIBILITY")"
+}
 facts "${1:-.}" | python3 -I -c '
 import json, sys
 t = json.load(sys.stdin)["toolchain"]
 out = []
+xcode = t.get("xcode")
+if isinstance(xcode, dict) and set(xcode) == {"unknown"}:
+    sys.exit("toolchain: the app facts cannot say toolchain.xcode: " + xcode["unknown"])
+if xcode:
+    if xcode.get("xcode_app"):
+        out.append("xcode_app=" + xcode["xcode_app"])
+    out.append("xcode_project=" + xcode["project"])
+    out.append("xcode_scheme=" + xcode["scheme"])
+    out.append("xcode_destination=" + xcode["destination"])
 go = t.get("go")
 if isinstance(go, dict) and go.get("version_file"):
     out.append("go_version_file=" + go["version_file"])
