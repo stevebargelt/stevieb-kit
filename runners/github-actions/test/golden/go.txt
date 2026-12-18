@@ -2199,8 +2199,6 @@ jobs:
 
   promote:
     needs: decide
-    # !cancelled(): every run skips prove or approve, and an if with no status function is an
-    # implicit success(), false when any upstream job was skipped (#292).
     if: ${{ !cancelled() && needs.decide.result == 'success' && needs.decide.outputs.action == 'promote' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
