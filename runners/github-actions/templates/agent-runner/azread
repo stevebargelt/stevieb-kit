@@ -21,7 +21,7 @@ if [ "${1:-}" = "--granted" ]; then
   exec az group list --query '[].name' -o tsv
 fi
 
-[ $# -gt 0 ] || refuse "usage: azread <az arguments>   (reads only; see the header of this file)"
+[ $# -gt 0 ] || refuse "usage: azread <az arguments>   (reads only)"
 
 WORDS=()
 for a in "$@"; do

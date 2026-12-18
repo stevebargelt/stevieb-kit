@@ -137,7 +137,7 @@ The script does the steps marked (script). The owner does the others.
    6. Store it per app with `gh secret set WORKFLOW_INSTALL_TOKEN --repo stevebargelt/<app>`, pasting at the prompt (not from a Claude Code session; see step 3). Or run step 2 with `WORKFLOW_INSTALL_TOKEN` exported.
    7. When it expires, the install after a merge fails with a 401 in the run. Make a new one and set it again in each app.
 5. **Claude GitHub App** (owner): https://github.com/apps/claude → Configure → give it the repository. Its token is what lets the agent's PRs start CI.
-6. **Azure, for an app on Azure** (owner), from the home repo (`azure-reader` is not in the Kit): `bin/azure-reader trust stevebargelt/<app>`, `bin/azure-reader grant <resource-group>` for each resource group whose logs and metrics the agents may read, then reinstall (step 2).
+6. **Azure, for an app on Azure** (owner), from the home repo, whose `azure-reader` tool grants and trusts the identity (the Kit's `azure-reader.sh` only sets up a run): `bin/azure-reader trust stevebargelt/<app>`, `bin/azure-reader grant <resource-group>` for each resource group whose logs and metrics the agents may read, then reinstall (step 2).
 7. **Auto-merge** (owner, or Claude with the owner's go):
    - The installer (step 2) allows auto-merge and protects `main`, requiring the jobs of its `ci.yml`, and creates the labels. Without a required check, "merge when green" merges straight away. Its output's `settings:` lines say what it set, and anything it could not.
    - Opt the app in: `gh variable set AGENT_AUTOMERGE --body true --repo stevebargelt/<app>`.
