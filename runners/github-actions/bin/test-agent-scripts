@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# test-agent-scripts — agent.yml's jobs call scripts the installer copies into
-# .github/agent-runner/, not script inline in the workflow (Kit #166, ADR 0008). This runs each one
-# directly, against a stand-in `gh`, and checks that:
+# test-agent-scripts: the agent's scripts (Kit #166, ADR 0008), each run directly, against a stand-in `gh`, and checks that:
 #   - agent-release.sh starts the agent on each open ready-for-agent issue the closed one blocked
 #     (a blocked-by link, or a "Blocked by: #n" line), and on no other;
 #   - agent-restart.sh starts the agent again after a partial pull request merges, up to 3; past
@@ -15,12 +13,7 @@
 #   - agent-result.sh lets a run end that opened a pull request (closing or partial), parked the
 #     issue, or saw it closed; parks the issue itself with the agent's last message otherwise; and
 #     fails a run in which Claude did not run;
-#   - the wiring: agent.yml's rendered steps call these scripts from the default branch's
-#     .github/agent-runner, and the installer copies every script a rendered step calls;
-#   - the steps that read the scripts: a result check's script is read from the default branch on
-#     GitHub after the agent ran, into an emptied folder, and the read fails when GitHub does not
-#     give it; refresh's copy reads the remote branch (not a tag of that name) and fails when the
-#     archive does.
+#   - every script is executable in the template folder.
 #
 #   test-agent-scripts        prints one line per case; exits 1 if any case fails
 #
@@ -28,14 +21,13 @@
 # blocked_by-<n>.json, blocking-<n>.json, comments-<n>.json, prs.json, issues.json, run.json),
 # through the script's own --jq run by jq, keeps each comment's body in $T/comment-<n>.md, fails
 # `workflow run` when DISPATCH_EXIT is set, and logs every call to $T/gh.log.
-# Run by test-install-dry-run, which CI runs, after the golden files are checked.
+# Run by test-install-dry-run, which CI runs.
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATES="$RUNNER_DIR/templates/agent-runner"
-GOLDEN="$RUNNER_DIR/test/golden/node.txt"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/bin"
@@ -295,139 +287,6 @@ check "result: Claude did not run: the run ends red, and the parked issue says w
 result_reset; export CAUSE=behind WHY="w."; DISPATCH_EXIT=1; export DISPATCH_EXIT; run agent-result.sh
 [[ $code -eq 1 ]] && grep -qx 'issue edit 5 --repo o/r --remove-label ready-for-agent --add-label ready-for-human' "$GH_LOG"
 check "result: behind, and the run from main could not be started: it parks the issue and ends red"
-
-# --- the wiring ----------------------------------------------------------------------------
-wiring=$(python3 - "$GOLDEN" <<'PY'
-import sys, yaml
-text, on = [], False
-for line in open(sys.argv[1]):
-    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent.yml"
-    elif on and not line.startswith("note: "): text.append(line)
-jobs = yaml.safe_load("".join(text))["jobs"]
-bad = []
-def sparse(steps):
-    s = steps[0]
-    w = s.get("with", {})
-    return s.get("uses", "").startswith("actions/checkout@") and w.get("sparse-checkout") == ".github/agent-runner" \
-        and w.get("ref") == "${{ github.event.repository.default_branch }}" and w.get("persist-credentials") is False
-for job, script, sid in (("release", "agent-release.sh", None), ("restart", "agent-restart.sh", None), ("gate", "agent-gate.sh", "check")):
-    steps = jobs[job]["steps"]
-    if not sparse(steps): bad.append(f"{job}: does not check out .github/agent-runner from the default branch first")
-    runs = [s for s in steps if "run" in s]
-    if [s["run"] for s in runs] != [f".github/agent-runner/{script}"]: bad.append(f"{job}: runs {[s['run'] for s in runs]}")
-    if sid and runs and runs[0].get("id") != sid: bad.append(f"{job}: the step's id is not {sid}")
-steps = jobs["implement"]["steps"]
-ids = [s.get("id") or s.get("name") or s.get("run") for s in steps]
-cp = "after-agent"
-if cp not in ids or not ids.index("claude") < ids.index(cp) < ids.index("Check the result") or steps[ids.index(cp)].get("if") != "always()":
-    bad.append("implement: does not read the result check's script from the default branch after the agent runs, whatever happened")
-if "The runner's scripts" in ids: bad.append("implement: copies scripts before the agent runs, which the agent could change")
-r = steps[ids.index("Check the result")]
-if r.get("run") != 'bash "${AFTER_AGENT:?}/agent-result.sh"' or r.get("if") != "always()": bad.append(f"implement: Check the result runs {r.get('run')!r}")
-for k in ("REPO", "ISSUE", "RUN_URL", "EXECUTION_FILE", "CAUSE", "WHY", "DEFAULT_BRANCH"):
-    if k not in r.get("env", {}): bad.append(f"implement: Check the result has no {k}")
-for k in ("MACOS_RUNNER", "MACOS_PATHS", "MACOS_ALWAYS", "ISSUE", "RUN_URL"):
-    if k not in jobs["gate"].get("env", {}): bad.append(f"gate: no {k}")
-print("\n".join(bad))
-PY
-)
-code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner" "$wiring"; else pass "wiring: agent.yml's steps call the scripts from the default branch's .github/agent-runner"; fi
-
-wiring=$(python3 - "$GOLDEN" <<'PY'
-import sys, yaml
-text, on = [], False
-for line in open(sys.argv[1]):
-    if line.startswith("===== "): on = line.split()[1] == ".github/workflows/agent-review.yml"
-    elif on and not line.startswith("note: "): text.append(line)
-pick = yaml.safe_load("".join(text))["jobs"]["pick"]
-steps, bad = pick["steps"], []
-w = steps[0].get("with", {})
-if not (steps[0].get("uses", "").startswith("actions/checkout@") and w.get("sparse-checkout") == ".github/agent-runner"
-        and w.get("ref") == "${{ github.event.repository.default_branch }}" and w.get("persist-credentials") is False):
-    bad.append("pick: does not check out .github/agent-runner from the default branch first")
-runs = [s for s in steps if "run" in s]
-if len(runs) != 1 or runs[0].get("id") != "pick" or '$(.github/agent-runner/pick-runner.sh pr "$PR")' not in runs[0]["run"]:
-    bad.append(f"pick: its step does not take the runner from pick-runner.sh pr: {[s.get('run') for s in runs]}")
-for k in ("MACOS_RUNNER", "MACOS_PATHS", "MACOS_ALWAYS", "PR", "REPO"):
-    if k not in pick.get("env", {}): bad.append(f"pick: no {k}")
-if pick.get("outputs", {}).get("runner") != "${{ steps.pick.outputs.runner }}": bad.append("pick: no runner output")
-print("\n".join(bad))
-PY
-)
-code=0; if [[ -n "$wiring" ]]; then fail "wiring: agent-review.yml's pick job takes its runner from pick-runner.sh pr, from the default branch" "$wiring"; else pass "wiring: agent-review.yml's pick job takes its runner from pick-runner.sh pr, from the default branch"; fi
-
-# --- the steps that read the scripts ---------------------------------------------------------
-step_of() { # workflow job step-name -> $T/step.sh, the rendered step's run
-  python3 - "$GOLDEN" "$@" > "$T/step.sh" <<'PY'
-import sys, yaml
-golden, wf, job, name = sys.argv[1:]
-text, on = [], False
-for line in open(golden):
-    if line.startswith("===== "): on = line.split()[1] == f".github/workflows/{wf}"
-    elif on and not line.startswith("note: "): text.append(line)
-print(next(s["run"] for s in yaml.safe_load("".join(text))["jobs"][job]["steps"] if s.get("name") == name))
-PY
-}
-runstep() { bash --noprofile --norc -e "$T/step.sh" > "$T/out.log" 2>&1; code=$?; }   # GitHub's default bash: no pipefail
-after="The runner's scripts after the agent"
-for wjs in "agent.yml implement agent-result.sh" "agent-update-branch.yml resolve update-result.sh" \
-           "agent-review.yml review not-reviewed.sh"; do
-  read -r wf job script <<<"$wjs"
-  reset; step_of "$wf" "$job" "$after"
-  chmod -R u+w "$T"/after-agent* 2>/dev/null; rm -rf "$T"/after-agent*
-  mkdir -p "$T/after-agent"; echo 'echo planted by the agent' > "$T/after-agent/$script"; chmod -R a-w "$T/after-agent"
-  runstep; dir=$(sed -n 's/^dir=//p' "$T/output")
-  [[ $code -eq 0 && -n "$dir" && "$dir" != "$T/after-agent" ]] && cmp -s "$dir/$script" "$TEMPLATES/$script" \
-    && grep -qx 'echo planted by the agent' "$T/after-agent/$script" \
-    && grep -qF "repos/o/r/contents/.github/agent-runner/$script?ref=refs/heads/main" "$GH_LOG"
-  check "after the agent: $wf $job reads $script from the default branch's head on GitHub into a new folder, never one the agent made first"
-  reset; step_of "$wf" "$job" "$after"; export CONTENTS_EXIT=1; runstep
-  [[ $code -ne 0 ]] && ! grep -q '^dir=' "$T/output"
-  check "after the agent: $wf $job fails at the read when GitHub does not give $script, and names no folder to run"
-  python3 - "$GOLDEN" "$wf" "$job" > "$T/step.sh" <<'PY2'
-import sys, yaml
-golden, wf, job = sys.argv[1:]
-text, on = [], False
-for line in open(golden):
-    if line.startswith("===== "): on = line.split()[1] == f".github/workflows/{wf}"
-    elif on and not line.startswith("note: "): text.append(line)
-steps = yaml.safe_load("".join(text))["jobs"][job]["steps"]
-r = next(s for s in steps if "${{ steps.after-agent.outputs.dir }}" == s.get("env", {}).get("AFTER_AGENT"))
-print(r["run"])
-PY2
-  AFTER_AGENT="" runstep
-  [[ $code -ne 0 ]] && ! grep -q 'planted by the agent' "$T/out.log"
-  check "after the agent: $wf $job's next step, with no folder read, fails and runs nothing planted"
-  chmod -R u+w "$T/after-agent"
-done
-
-# refresh has no agent: it copies the scripts from the local clone's remote branch, before the hook.
-reset; step_of agent-update-branch.yml refresh "The runner's scripts"
-g="$T/repo"; rm -rf "$g" "$T/agent-runner"; git init -q -b main "$g"
-mkdir -p "$g/.github/agent-runner"; echo 'echo branch' > "$g/.github/agent-runner/update-refresh.sh"
-git -C "$g" add -A; git -C "$g" -c user.name=t -c user.email=t@t commit -qm branch
-git -C "$g" update-ref refs/remotes/origin/main HEAD
-echo 'echo tag' > "$g/.github/agent-runner/update-refresh.sh"; git -C "$g" -c user.name=t -c user.email=t@t commit -qam tag
-git -C "$g" tag origin/main
-cd "$g" || exit 1; runstep; cd "$RUNNER_DIR" || exit 1
-[[ $code -eq 0 ]] && grep -qx 'echo branch' "$T/agent-runner/update-refresh.sh"
-check "refresh: the scripts come from the remote branch, not a tag named origin/main"
-# A tar that, like bsdtar, takes an empty archive without complaint: only pipefail catches the failure.
-mkdir -p "$T/lenient"; printf '#!/bin/sh\ncat >/dev/null\n' > "$T/lenient/tar"; chmod +x "$T/lenient/tar"
-rm -rf "$T/agent-runner"; export DEFAULT_BRANCH=nope; cd "$g" || exit 1; PATH="$T/lenient:$PATH" runstep; cd "$RUNNER_DIR" || exit 1
-[[ $code -ne 0 ]]
-check "refresh: a failed git archive fails the copy step, whatever tar makes of an empty archive"
-
-missing=""
-# Every script a rendered step calls, and the scripts those call; redact-token.sh only with the login on.
-for f in $({ grep -ohE 'agent-runner/[a-z-]+\.(sh|py)' "$GOLDEN" | sed 's#.*/##'; echo pick-runner.sh; echo dependencies.sh; echo redact-token.sh; } | sort -u); do
-  { sed -n '/^ *for f in agent-release.sh/,/; do$/p' "$RUNNER_DIR/bin/install-agent-action" | grep -qw -- "$f" \
-    || grep -qF "\"\$TEMPLATES/$f\"" "$RUNNER_DIR/bin/install-agent-action" \
-    || { [[ "$f" == review-*.sh ]] && grep -qF 'for s in "$TEMPLATES"/review-*.sh; do install' "$RUNNER_DIR/bin/install-agent-action"; }; } \
-    && [[ -f "$TEMPLATES/$f" ]] || missing+=" $f"
-done
-code=0; [[ -z "$missing" ]]
-check "wiring: the installer copies every script a rendered step calls, and those they call${missing:+ (missing:$missing)}"
 
 missing=""
 for f in agent-release.sh agent-restart.sh agent-gate.sh pick-runner.sh dependencies.sh agent-result.sh \

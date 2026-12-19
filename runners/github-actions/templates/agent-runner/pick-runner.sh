@@ -11,7 +11,6 @@
 # names a path inside the iOS app or Swift work (MACOS_WORDS); for a pull request, only when it changes
 # source under the iOS app's paths, or its diff is too large to list. A miss is caught by the app's
 # iOS CI.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

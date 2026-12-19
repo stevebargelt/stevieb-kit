@@ -11,7 +11,7 @@ The apps' `ready-for-agent` issues are worked by the Claude Code GitHub Action (
 
 ## Consequences
 
-- Each app needs the workflow file, the `CLAUDE_CODE_OAUTH_TOKEN` secret and the Claude GitHub App. The app token is what lets the agent's pull requests start CI.
+- Each app needs the caller (a small workflow that runs the Kit's called workflow, [ADR 0008](0008-apps-call-the-kits-workflows.md)), the `CLAUDE_CODE_OAUTH_TOKEN` secret and the Claude GitHub App. The app token is what lets the agent's pull requests start CI.
 - The owner's local skills are not on GitHub's runners; the workflow installs `mattpocock-skills` from the official plugin marketplace.
 - Each run gets macOS only when its work touches the iOS app, or for all work in a public app that opts in with `AGENT_RUNNER=macos`; everything else runs on Linux (ADR 0002).
 - Nothing caps how many issues run at once across a repo; every unblocked issue labelled `ready-for-agent` runs. The repository variable `AGENT_PAUSED=true` stops it all.

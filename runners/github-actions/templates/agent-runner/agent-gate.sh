@@ -9,7 +9,6 @@
 # Environment: REPO, ISSUE, RUN_URL, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY,
 # pick-runner.sh's. Writes issue=, ready= and runner= to $GITHUB_OUTPUT. Exits 1 when ISSUE is not
 # a number or a read failed, else 0.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

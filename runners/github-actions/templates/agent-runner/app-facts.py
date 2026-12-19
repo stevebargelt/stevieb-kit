@@ -34,9 +34,6 @@ every fact that rests on it: without --visibility, the runner, rules and notes o
 Xcode project or AGENT_RUNNER=macos, and that opt-in; without any variables, the opt-ins, Azure,
 the runner, the rules and the notes. A file name that is not valid UTF-8 is printed with U+FFFD in
 place of what was not.
-
-The installer (bin/install-agent-action) works out the same facts from the app's default branch;
-bin/test-app-facts proves the two agree on every fixture.
 """
 import json
 import os

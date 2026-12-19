@@ -10,10 +10,7 @@
 # Outputs (GITHUB_OUTPUT): merge=true and head (the commit the holds were read on), only when
 # nothing holds.
 #
-# agent-review.yml runs the base branch's copy, which review-rules.sh reads from GitHub's API, so
-# a pull request cannot change the script that reviews it.
-# Installed beside the other runner scripts by the Kit's
-# runners/github-actions/bin/install-agent-action; change the template there.
+# The called review runs the Kit's copy, so a pull request cannot change the script that reviews it.
 # Tested by the Kit's runners/github-actions/bin/test-install-workflows.
 
 set -euo pipefail

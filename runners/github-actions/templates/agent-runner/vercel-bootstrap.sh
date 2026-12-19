@@ -26,7 +26,6 @@
 #                              HTML pass, printing `preview <host>: 200`; Vercel's login (a 302 to
 #                              vercel.com/sso-api) fails, naming the secret as wrong or rotated; no
 #                              preview yet passes, saying so. It prints only the status and the host.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 set -uo pipefail
 
 scopes='WORKFLOW_INSTALL_TOKEN needs Read and write for "Secrets" and "Environments" (and "Administration" to create an environment) on a fine-grained token: edit it at https://github.com/settings/personal-access-tokens'

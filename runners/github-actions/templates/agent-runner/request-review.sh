@@ -12,7 +12,7 @@
 # is not run again by anything else.
 #
 # Exits 0 when the review is requested or already due, or the pull request is closed;
-# 1 when it still conflicts after 2 minutes (no label added); 2 on a usage error. Installed by the Kit's runners/github-actions/bin/install-agent-action.
+# 1 when it still conflicts after 2 minutes (no label added); 2 on a usage error.
 
 set -euo pipefail
 

@@ -9,7 +9,6 @@
 # Skips (run=false) without a verify skill, while the last upkeep's pull request is open, and when
 # nothing a user touches changed and no merged pull request found map drift since the last upkeep.
 # Exits 1 when the pull requests cannot be listed: skipping on a guess would leave drift unfixed.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 set -euo pipefail
 
 plan() {

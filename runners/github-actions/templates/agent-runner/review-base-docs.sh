@@ -19,17 +19,15 @@
 # review runs with. "restore" puts the branch's copies back. RUNNER_TEMP/base-docs.list
 # names them, NUL-separated.
 #
-# agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. After a reviewer stops, it runs a copy
-# read again from GitHub's API into a new folder, so the reviewer cannot change it either.
+# The called review runs the Kit's copy, so a pull request cannot change the script that reviews
+# it. After a reviewer stops, it runs a fresh checkout of the Kit, so the reviewer cannot change it
+# either.
 # What it swaps in comes from GitHub's API too, never the checkout's git, which a reviewer that
 # ran there can change (a remote URL, a url.*.insteadOf, a refs/replace object): the base
 # branch's tree and files (git/trees, git/blobs) and the pull request's changed files. A tree
 # GitHub cuts short, a pull request with more files than GitHub lists (3000), a pull request
 # whose head is no longer the checked-out commit, or a failed read fails the step, and nothing is reviewed with the branch's instruction files. Its Python runs
 # isolated (-I) outside the checkout, so a pull request's own module never loads in its place.
-# Installed beside the other runner scripts by the Kit's
-# runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
 
 set -euo pipefail

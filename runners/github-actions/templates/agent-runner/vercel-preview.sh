@@ -12,7 +12,6 @@
 #   vercel-preview.sh comment    writes the preview's comment on pull request PR of REPO
 #                                (`<!-- vercel-preview sha=SHA -->` and URL), editing this
 #                                workflow's own comment when there is one
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 set -euo pipefail
 
 settings() {

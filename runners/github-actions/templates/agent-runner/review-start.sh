@@ -7,9 +7,7 @@
 # Outputs (GITHUB_OUTPUT): issue (or none), automerge (the auto-merge rule's hold, or allowed),
 # start and since. Sets the same start and since as REVIEW_START and REVIEW_SINCE in GITHUB_ENV.
 #
-# agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. Installed beside the other runner
-# scripts by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
+# The called review runs the Kit's copy, so a pull request cannot change the script that reviews it.
 # Tested by the Kit's runners/github-actions/bin/test-review.
 
 set -euo pipefail

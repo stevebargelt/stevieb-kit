@@ -139,17 +139,10 @@ class CallerText:
         return text
 
 
-class CopiedCaller(CallerText):
-    GOLDEN = "go.txt"
-
+class Caller(CallerText):
     def called(self):
         with open(h.KIT / f".github/workflows/called-{self.NAME}", encoding="utf-8") as fh:
             return self.load(fh.read())
-
-    def template(self):
-        with open(h.KIT / "runners/github-actions/test/golden" / self.GOLDEN, encoding="utf-8") as fh:
-            copy = fh.read().split(f"===== .github/workflows/{self.NAME}\n", 1)[1].split("\n===== ", 1)[0]
-        return self.load(copy)
 
     def written(self):
         return self.load(self.rendered(self.NAME))
@@ -162,9 +155,6 @@ class CopiedCaller(CallerText):
         self.assertEqual(self.job()["uses"], f"stevebargelt/stevieb-kit/.github/workflows/called-{self.NAME}@{self.SHA}")
         self.assertEqual(self.load(self.rendered(self.NAME, "stable"))["jobs"][self.JOB]["uses"],
                          f"stevebargelt/stevieb-kit/.github/workflows/called-{self.NAME}@stable")
-
-    def test_passes_the_copys_triggers(self):
-        self.assertEqual(self.written()["on"], self.template()["on"])
 
     def declared(self):
         on = self.called()["on"]
@@ -183,25 +173,19 @@ class CopiedCaller(CallerText):
                  if self.LEVEL[granted.get(scope, "none")] < self.LEVEL[level]]
         self.assertEqual(short, [])
 
-    def test_grants_what_the_copy_grants_and_no_more(self):
-        copy = self.template()
-        wanted = dict(copy["permissions"])
-        if not wanted:
-            for job in copy["jobs"].values():
-                for scope, level in job.get("permissions", {}).items():
-                    if self.LEVEL[level] > self.LEVEL[wanted.get(scope, "none")]:
-                        wanted[scope] = level
+    def test_grants_no_more_than_the_called_jobs_ask_for(self):
+        wanted = {}
+        for job in self.called()["jobs"].values():
+            for scope, level in (job.get("permissions") or {}).items():
+                if self.LEVEL[level] > self.LEVEL[wanted.get(scope, "none")]:
+                    wanted[scope] = level
         self.assertEqual(self.written()["permissions"], wanted)
 
-    def test_called_workflow_runs_the_copys_jobs(self):
-        self.assertLessEqual(set(self.template()["jobs"]), set(self.called()["jobs"]))
-
-    def test_is_named_as_the_copy_is(self):
-        self.assertEqual((self.written()["name"], self.written().get("run-name")),
-                         (self.template()["name"], self.template().get("run-name")))
+    def test_is_named_as_the_called_workflow_is(self):
+        self.assertEqual(self.written()["name"], self.called()["name"])
 
 
-class BuildCaller(CopiedCaller, unittest.TestCase):
+class BuildCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent.yml", "agent"
 
     def test_passes_the_triggers_the_called_build_reads(self):
@@ -212,21 +196,21 @@ class BuildCaller(CopiedCaller, unittest.TestCase):
         self.assertEqual(self.job()["with"], {"issue": "${{ inputs.issue }}", "release": "${{ inputs.release }}"})
 
 
-class ReviewCaller(CopiedCaller, unittest.TestCase):
+class ReviewCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-review.yml", "review"
 
     def test_triggers_on_a_pull_request_opened_or_labelled(self):
         self.assertEqual(self.written()["on"]["pull_request"]["types"], ["opened", "labeled"])
 
 
-class MentionCaller(CopiedCaller, unittest.TestCase):
+class MentionCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-mention.yml", "mention"
 
     def test_triggers_on_comments_and_reviews(self):
         self.assertEqual(set(self.written()["on"]), {"issue_comment", "pull_request_review_comment", "pull_request_review"})
 
 
-class UpdateBranchCaller(CopiedCaller, unittest.TestCase):
+class UpdateBranchCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-update-branch.yml", "update-branch"
 
     def test_triggers_on_a_push_to_main_and_a_dispatch_for_one_pull_request(self):
@@ -236,19 +220,19 @@ class UpdateBranchCaller(CopiedCaller, unittest.TestCase):
         self.assertEqual(self.job()["with"], {n: f"${{{{ inputs.{n} }}}}" for n in ("pr", "review", "update")})
 
 
-class ArchitectureCaller(CopiedCaller, unittest.TestCase):
+class ArchitectureCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-architecture.yml", "architecture"
 
 
-class DocsCaller(CopiedCaller, unittest.TestCase):
+class DocsCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-docs.yml", "docs"
 
 
-class SettingsCheckCaller(CopiedCaller, unittest.TestCase):
+class SettingsCheckCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-settings-check.yml", "settings-check"
 
 
-class VerifyDoctorCaller(CopiedCaller, unittest.TestCase):
+class VerifyDoctorCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-verify-doctor.yml", "verify-doctor"
 
     def test_triggers_on_a_skill_change_on_main_and_a_dispatch(self):
@@ -257,29 +241,29 @@ class VerifyDoctorCaller(CopiedCaller, unittest.TestCase):
         self.assertIn("workflow_dispatch", on)
 
 
-class VerifyUpkeepCaller(CopiedCaller, unittest.TestCase):
+class VerifyUpkeepCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-verify-upkeep.yml", "verify-upkeep"
 
 
-class InstallWorkflowsCaller(CopiedCaller, unittest.TestCase):
+class InstallWorkflowsCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-install-workflows.yml", "install-workflows"
 
     def test_triggers_on_a_push_to_main_and_a_pull_request(self):
         self.assertEqual(self.written()["on"], {"push": {"branches": ["main"]}, "pull_request": None})
 
 
-class VercelPreviewCaller(CopiedCaller, unittest.TestCase):
-    NAME, JOB, GOLDEN = "agent-vercel-preview.yml", "vercel-preview", "vercel.txt"
+class VercelPreviewCaller(Caller, unittest.TestCase):
+    NAME, JOB = "agent-vercel-preview.yml", "vercel-preview"
 
 
-class VercelBootstrapCaller(CopiedCaller, unittest.TestCase):
-    NAME, JOB, GOLDEN = "agent-vercel-bootstrap.yml", "vercel-bootstrap", "source-env/vercel.txt"
+class VercelBootstrapCaller(Caller, unittest.TestCase):
+    NAME, JOB = "agent-vercel-bootstrap.yml", "vercel-bootstrap"
 
     def test_hands_on_the_source_environment_the_installer_found(self):
         self.assertEqual(self.job()["with"], {"vercel-source-env": "production"})
 
 
-class PromoteCaller(CopiedCaller, unittest.TestCase):
+class PromoteCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-promote.yml", "promote"
 
     def test_runs_after_the_dev_deploy_the_installer_found(self):
@@ -293,7 +277,7 @@ class Callers(unittest.TestCase):
         self.assertEqual(called, callers)
 
     def test_every_caller_is_tested(self):
-        tested = {c.NAME for c in CopiedCaller.__subclasses__()}
+        tested = {c.NAME for c in Caller.__subclasses__()}
         self.assertEqual(tested, {p.name for p in (h.KIT / "runners/github-actions/callers").glob("*.yml")})
 
 
@@ -303,7 +287,7 @@ class Install(unittest.TestCase):
     def test_runs_the_installer_for_callers_at_the_commit_under_test(self):
         args = h.install_args(self.SHA)
         self.assertEqual(args[0], str(h.KIT / "runners/github-actions/bin/install-agent-action"))
-        self.assertEqual(args[2:], ["--callers", "--ref", self.SHA])
+        self.assertEqual(args[2:], ["--ref", self.SHA])
 
     def test_refuses_anything_but_a_full_commit_sha(self):
         for sha in ("", "main", self.SHA[:7], self.SHA + "\n"):

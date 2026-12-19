@@ -133,47 +133,49 @@ out=$("$SCRIPT" 2>&1); code=$?
 if [[ $code -eq 2 ]]; then pass "$case"; else fail "$case" "exit $code: $out"; fi
 
 # The wiring: each place that leaves a draft needing a review calls the script.
-case="the installer copies request-review.sh into the app"
-if grep -q 'request-review.sh" "$WT/.github/agent-runner/request-review.sh"' "$HOME_REPO/bin/install-agent-action"; then pass "$case"
-else fail "$case" "bin/install-agent-action does not install templates/agent-runner/request-review.sh"; fi
+KIT_DIR="$(cd "$HOME_REPO/../.." && pwd)"
+UPDATE_PROMPT="$TEMPLATES/prompt-update.md"
+UPDATE_WF="$KIT_DIR/.github/workflows/called-agent-update-branch.yml"
+REVIEW_WF="$KIT_DIR/.github/workflows/called-agent-review.yml"
 
 case="agent-update-branch asks for a review after resolving a draft, and after a ready one"
-step5=$(grep -E '^ +5\. ' "$TEMPLATES/agent-update-branch.yml")
+step5=$(grep -E '^ *5\. ' "$UPDATE_PROMPT")
 if [[ "$step5" == *"request-review.sh {0}"*"request-review.sh {0}"* && "$step5" != *"review that is due will see"* ]]; then pass "$case"
 else fail "$case" "step 5: $step5"; fi
 
 case="a run for a pull request already up to date still asks for the review (no step skips the agent)"
-if grep -q 'already up to date (another run merged it first), go straight to step 5' "$TEMPLATES/agent-update-branch.yml" \
-  && ! awk '/- id: claude/{getline; print}' "$TEMPLATES/agent-update-branch.yml" | grep -q 'if:'; then pass "$case"
-else fail "$case" "agent-update-branch.yml skips the agent, or its step 1 does not send an up-to-date branch to step 5"; fi
+if grep -q 'already up to date (another run merged it first), go straight to step 5' "$UPDATE_PROMPT" \
+  && ! awk '/- id: claude/{getline; print}' "$UPDATE_WF" | grep -q 'if:'; then pass "$case"
+else fail "$case" "the called update skips the agent, or its step 1 does not send an up-to-date branch to step 5"; fi
 
 case="the builder asks for a review after merging the default branch into its draft"
-if grep -qF 'push, then run `@@RUNNER_SCRIPTS@@/request-review.sh' "$TEMPLATES/agent.yml"; then pass "$case"
-else fail "$case" "agent.yml's prompt does not tell the builder to run request-review.sh after the merge"; fi
+if grep -qF 'push, then run `@@RUNNER_SCRIPTS@@/request-review.sh' "$TEMPLATES/prompt-build.md"; then pass "$case"
+else fail "$case" "the build's prompt does not tell the builder to run request-review.sh after the merge"; fi
 
 case="a review that ends a draft on a conflict starts agent-update-branch, and is allowed to"
 # The step and the script it runs (review-result.sh), read as one.
-check="$(sed -n '/name: Check the result/,/^      - name: Enforce/p' "$TEMPLATES/agent-review.yml"; cat "$TEMPLATES/review-result.sh")"
-if [[ "$check" == *'run: bash "$RUNNER_TEMP/review-result.sh"'*CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] && grep -qE '^  actions: write' "$TEMPLATES/agent-review.yml"; then pass "$case"
-else fail "$case" "agent-review.yml's Check the result does not dispatch agent-update-branch on CONFLICTING, or lacks actions: write"; fi
+check="$(sed -n '/name: Check the result/,/run:/p' "$REVIEW_WF"; cat "$TEMPLATES/review-result.sh")"
+if [[ "$check" == *'/templates/agent-runner/review-result.sh'*CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] \
+   && sed -n '/^  review:$/,/^  [a-z]*:$/p' "$REVIEW_WF" | grep -qE '^      actions: write'; then pass "$case"
+else fail "$case" "the called review's Check the result does not dispatch agent-update-branch on CONFLICTING, or lacks actions: write"; fi
 
 case="the dispatch names the pull request and the default branch, and agent-update-branch takes a pr input"
 if [[ "$check" == *'DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}'* \
    && "$check" == *'gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR"'* ]] \
-  && sed -n '/workflow_dispatch:/,/^jobs:/p' "$TEMPLATES/agent-update-branch.yml" | grep -qE '^      pr:$'; then pass "$case"
+  && sed -n '/workflow_dispatch:/,/^permissions:/p' "$HOME_REPO/callers/agent-update-branch.yml" | grep -qE '^      pr:$'; then pass "$case"
 else fail "$case" "Check the result's dispatch lacks --ref \"\$DEFAULT_BRANCH\" -f pr=\"\$PR\" or its DEFAULT_BRANCH env, or agent-update-branch.yml has no pr input"; fi
 
 case="a failed dispatch still leaves the draft comment (set -e does not end the step)"
 if [[ "$check" == *"if gh workflow run agent-update-branch.yml"*"else"*"starting agent-update-branch failed"*"gh pr comment"* ]]; then pass "$case"
-else fail "$case" "agent-review.yml's Check the result runs the dispatch unguarded: a failure skips the comment"; fi
+else fail "$case" "Check the result runs the dispatch unguarded: a failure skips the comment"; fi
 
 case="a failed mergeability read does not end Check the result before its comment"
 if [[ "$check" == *'--jq .mergeable) || m=UNKNOWN'* ]]; then pass "$case"
-else fail "$case" "agent-review.yml's Check the result reads mergeable unguarded under set -e"; fi
+else fail "$case" "Check the result reads mergeable unguarded under set -e"; fi
 
-case="the script finds the review's first job by name: agent-review.yml still has a pick job"
-if grep -qE '^  pick:$' "$TEMPLATES/agent-review.yml"; then pass "$case"
-else fail "$case" "agent-review.yml has no job named pick; request-review.sh would count every run as due"; fi
+case="the script finds the review's first job by name: the called review still has a pick job"
+if grep -qE '^  pick:$' "$REVIEW_WF"; then pass "$case"
+else fail "$case" "the called review has no job named pick; request-review.sh would count every run as due"; fi
 
 (( fails == 0 )) || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

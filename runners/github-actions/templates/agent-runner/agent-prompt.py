@@ -15,20 +15,20 @@ COMMON = {
     "runner.os": "RUNNER_OS",
 }
 BUILD = {
-    "template": "agent.yml",
+    "prompt": "prompt-build.md",
     "values": {**COMMON, "needs.gate.outputs.issue": "ISSUE",
                "github.event.repository.default_branch": "DEFAULT_BRANCH"},
     "numbers": ("ISSUE",),
 }
 REVIEW = {
-    "template": "agent-review.yml",
+    "prompt": "prompt-review.md",
     "values": {**COMMON, "github.event.pull_request.number": "PR", "github.event.pull_request.base.ref": "BASE",
                "steps.hold.outputs.issue": "ISSUE", "steps.hold.outputs.automerge": "AUTOMERGE_HOLD"},
     "numbers": ("PR",),
     "facts": "FACTS",
 }
 UPDATE = {
-    "template": "agent-update-branch.yml",
+    "prompt": "prompt-update.md",
     "values": {**COMMON, "matrix.pr": "PR", "github.event.repository.default_branch": "DEFAULT_BRANCH",
                "github.event.inputs.review": "REVIEW", "steps.pr.outputs.draft": "DRAFT"},
     "numbers": ("PR",),
@@ -137,22 +137,9 @@ def mutation_block(text, mutation):
     return re.sub(r"^@@MUTATION@@", lambda m: findings, text, flags=re.M)
 
 
-def prompt_block(text):
-    lines = text.split("\n")
-    start = next(i for i, l in enumerate(lines) if l.endswith("          prompt: |")) + 1
-    out = []
-    for l in lines[start:]:
-        if l.strip() and not l.startswith(" " * 12):
-            break
-        out.append(l[12:])
-    while out and not out[-1].strip():
-        out.pop()
-    return "\n".join(out) + "\n"
-
-
 def render(template, facts, env, values):
     skills = " and ".join(f"`{s['name']}` ({s['path']})" for s in facts["verify_skills"])
-    text = prompt_block(verify_block(mutation_block(template, facts.get("mutation") is True), skills))
+    text = verify_block(mutation_block(template, facts.get("mutation") is True), skills)
     kit = env["RUNNER_TEMP"] + "/kit/runners/github-actions"
     text = text.replace("@@RUNNER_SCRIPTS@@", kit + "/templates/agent-runner").replace("@@BASELINE@@", kit + "/coding-standards.md")
     filled = {expr: env[name] for expr, name in values.items()}
@@ -179,7 +166,7 @@ def main(argv):
     if missing or bad:
         print(f"agent-prompt: needs {', '.join(missing + [f'{k} as a number' for k in bad])}", file=sys.stderr)
         return 1
-    with open(os.path.join(HERE, mode["template"]), encoding="utf-8") as fh:
+    with open(os.path.join(HERE, mode["prompt"]), encoding="utf-8") as fh:
         text = render(fh.read(), app_facts(mode, argv[1]), env, mode["values"])
     left = sorted(set(re.findall(r"\$\{\{.*?\}\}|@@[A-Z_{}|]+@@", text)))
     if left:

@@ -6,7 +6,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATES="$RUNNER_DIR/templates/agent-runner"
 SCRIPT="$TEMPLATES/dependencies.sh"
-WORKFLOW="$TEMPLATES/agent.yml"
+WORKFLOW="$(cd "$RUNNER_DIR/../.." && pwd)/.github/workflows/called-agent.yml"
 GATE="$TEMPLATES/agent-gate.sh" RELEASE="$TEMPLATES/agent-release.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
@@ -336,10 +336,11 @@ for t in "Edit Home.swift" "ios/Home.swift." "a SwiftUI view" "run xcodebuild" "
 done
 [[ -n "$words" && "$got" == yyyyynnnn ]] && pass "$case" || fail "$case" "words: $words / got $got"
 
-case="agent.yml and the scripts its jobs call use no GNU-only escapes (\\W, \\w, \\b) in grep -E, so BSD grep reads them the same way"
+case="called-agent.yml and the scripts its jobs call use no GNU-only escapes (\\W, \\w, \\b) in grep -E, so BSD grep reads them the same way"
 bad=""
 called=$(grep -ohE 'agent-runner/[a-z-]+\.sh' "$WORKFLOW" | sed "s#.*/#$TEMPLATES/#" | sort -u)
-[[ "$called" == *agent-gate.sh*agent-release.sh*agent-restart.sh* ]] || bad+="agent.yml: no longer names its gate, release and restart scripts"
+called=$( { echo "$called"; grep -ohE '[a-z-]+\.sh' $called | sed "s#^#$TEMPLATES/#"; } | sort -u | while read -r f; do [[ -f "$f" ]] && echo "$f"; done)
+[[ "$called" == *agent-gate.sh*agent-release.sh*agent-restart.sh* ]] || bad+="called-agent.yml: no longer reaches its gate, release and restart scripts"
 for f in "$WORKFLOW" "$SCRIPT" "$TEMPLATES/pick-runner.sh" $called; do
   bad+=$(grep -nE 'grep [^|]*-[a-zA-Z]*E' "$f" | grep -E '\\[Wwb]' | sed "s#^#${f##*/}:#")
   bad+=$(grep -nE '^ *(MACOS_WORDS|BLOCKED_BY[A-Z_]*)[:=]' "$f" | grep -E '\\[Wwb]' | sed "s#^#${f##*/}:#")
@@ -512,10 +513,9 @@ case="release: the closed issue's comments cannot be read: starts nothing, red"
 [[ $code -ne 0 ]] && ! grep -q '^gh workflow run' "$GH_LOG" \
   && pass "$case" || fail "$case" "exit $code: $out / $(cat "$GH_LOG")"
 
-case="the installer copies dependencies.sh, and the gate and release scripts call it from beside them"
-if grep -q 'install -m 755 "$TEMPLATES/dependencies.sh" "$WT/.github/agent-runner/dependencies.sh"' "$RUNNER_DIR/bin/install-agent-action" \
-   && grep -qF 'deps() { "$(dirname "$0")/dependencies.sh" "$@"; }' "$GATE" && grep -qF 'deps() { "$(dirname "$0")/dependencies.sh" "$@"; }' "$RELEASE" \
+case="the gate and release scripts call dependencies.sh from beside them"
+if grep -qF 'deps() { "$(dirname "$0")/dependencies.sh" "$@"; }' "$GATE" && grep -qF 'deps() { "$(dirname "$0")/dependencies.sh" "$@"; }' "$RELEASE" \
    && grep -qF 'deps open-blockers "$ISSUE"' "$GATE" && grep -qF 'deps blocking "$CLOSED"' "$RELEASE"; then
-  pass "$case"; else fail "$case" "the installer line or a call is missing"; fi
+  pass "$case"; else fail "$case" "a call is missing"; fi
 
 exit $(( fails > 0 ))
