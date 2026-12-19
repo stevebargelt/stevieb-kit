@@ -138,11 +138,10 @@ for s in $(grep -E '^\.claude/skills/verify-[^/]+/SKILL\.md$' <<<"$FILES" || tru
   fi
 done
 
-ci_wf=""
-if [[ -n "$CI" ]]; then
-  ci_wf="$(sed -nE 's/^name:[[:space:]]*['"'"'"]?([^'"'"'"]*)['"'"'"]?[[:space:]]*$/\1/p' <<<"$CI" | head -1)"
-  ci_wf="${ci_wf:-.github/workflows/ci.yml}"
-fi
+DEFAULT_BRANCH="${BASE#origin/}"
+REQUIRED="$( { gh api "repos/$REPO/branches/$DEFAULT_BRANCH/protection/required_status_checks" -q '.contexts[]' 2>/dev/null
+               gh api "repos/$REPO/rules/branches/$DEFAULT_BRANCH" -q '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>/dev/null; } || true)"
+ci_wf="$(REQUIRED="$REQUIRED" "$RUNNER_DIR/bin/ci-workflows" "$CLONE" "$BASE")"
 
 render() {
   CIWF_V="$ci_wf" KITREF_V="$KIT_REF" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VSOURCE_V="$VERCEL_SOURCE" \

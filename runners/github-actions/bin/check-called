@@ -669,7 +669,7 @@ def check_all_called(folder):
 
 
 SAMPLES = {"@@KIT_REF@@": "main", "@@VERCEL_PATHS@@\n": "    paths:\n      - 'web/**'\n",
-           "@@VERCEL_SOURCE_ENV@@": "production", "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "CI"}
+           "@@VERCEL_SOURCE_ENV@@": "production", "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "['CI']"}
 PLACEHOLDER = re.compile(r"@@[A-Z_]+@@")
 
 

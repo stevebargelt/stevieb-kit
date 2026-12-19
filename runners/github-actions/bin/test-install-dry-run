@@ -219,8 +219,8 @@ if (( ! UPDATE )); then
   done
   [[ "$(git -C "$T/origins/moving.git" ls-tree --name-only ci/agent-runner .github/workflows/ | grep -c '/agent')" == 11 ]] || missed+=" [not eleven agent workflows]"
   got="$(git -C "$T/origins/moving.git" show "ci/agent-runner:.github/workflows/agent-fix.yml" 2>/dev/null)"
-  [[ "$got" == "$(sed -e 's/@@KIT_REF@@/stable/' -e 's/@@CI_WF@@/Tests/' "$RUNNER_DIR/callers/agent-fix.yml")" ]] || missed+=" [agent-fix.yml does not watch ci.yml's workflow, Tests]"
-  if [[ -z "$missed" ]]; then echo "ok    install: writes the callers at stable, agent-fix watching ci.yml's workflow, drops the Kit's copies, keeps the app's own files"
+  [[ "$got" == "$(sed -e 's/@@KIT_REF@@/stable/' -e "s/@@CI_WF@@/['Tests']/" "$RUNNER_DIR/callers/agent-fix.yml")" ]] || missed+=" [agent-fix.yml does not watch the Tests workflow]"
+  if [[ -z "$missed" ]]; then echo "ok    install: writes the callers at stable, agent-fix watching the Tests workflow, drops the Kit's copies, keeps the app's own files"
   else echo "FAIL  install:$missed"; sed 's/^/        /' <<<"$out"; FAILED=1; fi
 
   mkdir -p "$T/lint/moved/.github/workflows"
@@ -1271,9 +1271,9 @@ if (( ! UPDATE )); then
     echo "ok    go: a dev deploy gets promotion"
   fi
   if grep -qx 'caller .github/workflows/agent-fix.yml: new' "$T/node.txt" && ! grep -q 'agent-fix' "$T/neither.txt"; then
-    echo "ok    fix: an app with a ci.yml gets agent-fix, one without gets none"
+    echo "ok    fix: an app with a pull_request CI workflow gets agent-fix, one without gets none"
   else
-    echo "FAIL  fix: agent-fix is installed without a ci.yml, or not with one"; FAILED=1
+    echo "FAIL  fix: agent-fix is installed without a CI workflow, or not with one"; FAILED=1
   fi
   for app in node pnpm neither; do
     if grep -q 'agent-promote' "$T/$app.txt"; then

@@ -143,6 +143,8 @@ jobs:
         run: runners/github-actions/bin/test-automerge-rule
       - name: agent-settings test
         run: runners/github-actions/bin/test-agent-settings
+      - name: ci-workflows test
+        run: runners/github-actions/bin/test-ci-workflows
       - name: promote test
         run: runners/github-actions/bin/test-promote
       - name: setup-kit script test

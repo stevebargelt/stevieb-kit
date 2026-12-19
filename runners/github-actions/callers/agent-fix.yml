@@ -2,7 +2,7 @@ name: Agent fix
 
 on:
   workflow_run:
-    workflows: ['@@CI_WF@@']
+    workflows: @@CI_WF@@
     types: [completed]
 
 permissions:
