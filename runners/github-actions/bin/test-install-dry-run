@@ -558,6 +558,8 @@ if (( ! UPDATE )); then
   grep -vxF '      - app-legacy.yml' "$T/zizmor.yml" > "$T/zizmor-agents-only.yml"; zizmor_edit "$T/zizmor-agents-only.yml" 1 0
   if [[ "$(section "$T/zizmor-vercel.yml" adhoc-packages)" != agent-vercel-preview.yml ]]; then
     echo "FAIL  zizmor.yml: agent-vercel-preview.yml is not under adhoc-packages for a Vercel app:"; sed 's/^/        /' "$T/zizmor-vercel.yml"; FAILED=1
+  elif [[ "$(section "$T/zizmor-vercel.yml" dangerous-triggers | tr '\n' ' ')" != "app-deploy.yml agent-mention.yml " ]]; then
+    echo "FAIL  zizmor.yml: dangerous-triggers should keep the app's entry and list agent-mention.yml once:"; sed 's/^/        /' "$T/zizmor-vercel.yml"; FAILED=1
   elif [[ -n "$(section "$T/zizmor-plain.yml" adhoc-packages)" ]]; then
     echo "FAIL  zizmor.yml: adhoc-packages is ignored for an app without vercel.json"; FAILED=1
   elif [[ "$(section "$T/zizmor-vercel.yml" unpinned-uses)" != app-legacy.yml ]]; then
@@ -567,7 +569,7 @@ if (( ! UPDATE )); then
        || ! python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$T/zizmor-agents-only.yml" 2>/dev/null; then
     echo "FAIL  zizmor.yml: with only the Kit's templates on it, unpinned-uses is not dropped cleanly:"; sed 's/^/        /' "$T/zizmor-agents-only.yml"; FAILED=1
   else
-    echo "ok    zizmor.yml: each reviewed exception once, adhoc-packages only for a Vercel app, no Kit template on unpinned-uses"
+    echo "ok    zizmor.yml: each reviewed exception once, agent-mention.yml under dangerous-triggers, adhoc-packages only for a Vercel app, no Kit template on unpinned-uses"
   fi
   printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' \
     "      # DESIGN: agent-checks.yml runs main's copy after the dev deploy (workflow_run) and" \
@@ -576,12 +578,12 @@ if (( ! UPDATE )); then
   awk '{print} $0 == "      - agent-checks.yml" {print "      - app-deploy.yml"}' "$T/zizmor-checks-only.yml" > "$T/zizmor-checks-app.yml"
   zizmor_edit "$T/zizmor-checks-only.yml" 0 0; zizmor_edit "$T/zizmor-checks-app.yml" 0 0
   if grep -q 'agent-checks' "$T/zizmor-checks-only.yml" "$T/zizmor-checks-app.yml" \
-     || grep -q '^  dangerous-triggers:' "$T/zizmor-checks-only.yml" \
-     || [[ "$(section "$T/zizmor-checks-app.yml" dangerous-triggers)" != app-deploy.yml ]] \
+     || [[ "$(section "$T/zizmor-checks-only.yml" dangerous-triggers)" != agent-mention.yml ]] \
+     || [[ "$(section "$T/zizmor-checks-app.yml" dangerous-triggers | tr '\n' ' ')" != "app-deploy.yml agent-mention.yml " ]] \
      || [[ "$(section "$T/zizmor-checks-only.yml" template-injection)" != app-deploy.yml ]]; then
     echo "FAIL  zizmor.yml: agent-checks.yml does not come off cleanly:"; sed 's/^/        /' "$T/zizmor-checks-only.yml" "$T/zizmor-checks-app.yml"; FAILED=1
   else
-    echo "ok    zizmor.yml: agent-checks.yml comes off with its DESIGN comment, and an emptied dangerous-triggers goes"
+    echo "ok    zizmor.yml: agent-checks.yml comes off with its DESIGN comment, leaving agent-mention.yml under dangerous-triggers"
   fi
   printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
     '  template-injection:' '    ignore:' '      - app-deploy.yml' > "$T/zizmor-callers-none.yml"
