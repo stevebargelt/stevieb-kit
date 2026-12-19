@@ -46,9 +46,8 @@ request in one line saying what is left.
    each saying `No findings.` when it has none. The workflow checks for both headings: a run whose reviews
    lack them does not count as a review, and the pull request waits for a person, or a session agent with the owner's say-so.
 3. Fix every real finding on this branch. Run the checks AGENTS.md lists for CI; they must pass.
-   Commit following AGENTS.md's conventions and push. Wait for checks only with
-   `@@RUNNER_SCRIPTS@@/wait-checks.sh ${{ github.event.pull_request.number }}` (see the rules on waiting): never
-   for an optional workflow such as an iOS build, and never after the pull request merged. When you pushed
+   Commit following AGENTS.md's conventions and push. Never wait for the pull request's checks: GitHub
+   merges once the required checks pass, and a red one starts a fix run. When you pushed
    nothing, the author's checks stand; don't run the repository's full pre-push check again. Reply to each inline comment with what you
    changed, or why it needs no change. Never run `az` itself, `terraform apply` or `supabase`, and never deploy.
 @@VERIFY{@@
@@ -88,7 +87,7 @@ request in one line saying what is left.
      destructive infrastructure change), whatever the author did.
    - `owner-check` when, after the merge, a check remains that only the owner can do (real hardware,
      the owner's accounts, taste), with a one-line comment naming the check. It gates nothing.
-5. When the review is clean (no real findings left, checks pass), run `gh pr ready ${{ github.event.pull_request.number }}`,
+5. When the review is clean (no real findings left, and the checks AGENTS.md lists for CI pass here), run `gh pr ready ${{ github.event.pull_request.number }}`,
    then `echo clean > ${{ runner.temp }}/first-review-clean`: without that file the workflow never merges it,
    and holds a ready pull request (`needs-owner`). When real findings are left, write no such file, even when
    the pull request was ready before you started. Never merge it and never turn on auto-merge: merging is the workflow's. After you finish, it enforces the

@@ -196,6 +196,7 @@ if (( ! UPDATE )); then
     && printf 'mine\n' > CODING_STANDARDS.md && printf 'on: push\n' > .github/staged-workflows/ci.yml \
     && printf 'skill\n' > .github/staged-skills/x/SKILL.md && printf 'name: Agent checks\n' > .github/workflows/agent-checks.yml \
     && printf 'name: Agent\n' > .github/workflows/agent.yml && printf 'readme\n' > README.md \
+    && printf 'name: Tests\non: pull_request\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n' > .github/workflows/ci.yml \
     && git add -A && git commit -q -m fixture && git push -q origin main )
   move() { HOME="$T/home" GH_LOG="$T/gh-moving.log" PATH="$T/bin-real:$PATH" AGENT_CLONE_ROOT="$T/code" \
     "$RUNNER_DIR/bin/install-agent-action" moving "$@" </dev/null 2>&1; }
@@ -212,12 +213,14 @@ if (( ! UPDATE )); then
   done
   for c in "$RUNNER_DIR"/callers/*.yml; do
     name="$(basename "$c")"
-    case "$name" in agent-vercel-*|agent-promote.yml) continue ;; esac
+    case "$name" in agent-vercel-*|agent-promote.yml|agent-fix.yml) continue ;; esac
     got="$(git -C "$T/origins/moving.git" show "ci/agent-runner:.github/workflows/$name" 2>/dev/null)"
     [[ "$got" == "$(sed 's/@@KIT_REF@@/stable/' "$c")" ]] || missed+=" [$name is not the caller at stable]"
   done
-  [[ "$(git -C "$T/origins/moving.git" ls-tree --name-only ci/agent-runner .github/workflows/ | grep -c '/agent')" == 10 ]] || missed+=" [not ten agent workflows]"
-  if [[ -z "$missed" ]]; then echo "ok    install: writes the callers at stable, drops the Kit's copies, keeps the app's own files"
+  [[ "$(git -C "$T/origins/moving.git" ls-tree --name-only ci/agent-runner .github/workflows/ | grep -c '/agent')" == 11 ]] || missed+=" [not eleven agent workflows]"
+  got="$(git -C "$T/origins/moving.git" show "ci/agent-runner:.github/workflows/agent-fix.yml" 2>/dev/null)"
+  [[ "$got" == "$(sed -e 's/@@KIT_REF@@/stable/' -e 's/@@CI_WF@@/Tests/' "$RUNNER_DIR/callers/agent-fix.yml")" ]] || missed+=" [agent-fix.yml does not watch ci.yml's workflow, Tests]"
+  if [[ -z "$missed" ]]; then echo "ok    install: writes the callers at stable, agent-fix watching ci.yml's workflow, drops the Kit's copies, keeps the app's own files"
   else echo "FAIL  install:$missed"; sed 's/^/        /' <<<"$out"; FAILED=1; fi
 
   mkdir -p "$T/lint/moved/.github/workflows"
@@ -236,11 +239,11 @@ if (( ! UPDATE )); then
   fi
   dry="$(move --dry-run --ref main)"
   differs="$(grep -c '^caller .*: differs$' <<<"$dry")"
-  if [[ "$differs" == 10 ]] && grep -qxF '  -    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@stable' <<<"$dry" \
+  if [[ "$differs" == 11 ]] && grep -qxF '  -    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@stable' <<<"$dry" \
      && grep -qxF '  +    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@main' <<<"$dry"; then
     echo "ok    callers: on an app whose callers differ, the dry run names each difference"
   else
-    echo "FAIL  callers: $differs callers differ at main, want 10 with their diffs"; sed 's/^/        /' <<<"$dry"; FAILED=1
+    echo "FAIL  callers: $differs callers differ at main, want 11 with their diffs"; sed 's/^/        /' <<<"$dry"; FAILED=1
   fi
 fi
 
@@ -1266,6 +1269,11 @@ if (( ! UPDATE )); then
     echo "FAIL  go: has a dev deploy, but agent-promote.yml is not installed"; FAILED=1
   else
     echo "ok    go: a dev deploy gets promotion"
+  fi
+  if grep -qx 'caller .github/workflows/agent-fix.yml: new' "$T/node.txt" && ! grep -q 'agent-fix' "$T/neither.txt"; then
+    echo "ok    fix: an app with a ci.yml gets agent-fix, one without gets none"
+  else
+    echo "FAIL  fix: agent-fix is installed without a ci.yml, or not with one"; FAILED=1
   fi
   for app in node pnpm neither; do
     if grep -q 'agent-promote' "$T/$app.txt"; then

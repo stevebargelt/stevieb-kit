@@ -156,13 +156,13 @@ case="a review that ends a draft on a conflict starts agent-update-branch, and i
 # The step and the script it runs (review-result.sh), read as one.
 check="$(sed -n '/name: Check the result/,/run:/p' "$REVIEW_WF"; cat "$TEMPLATES/review-result.sh")"
 if [[ "$check" == *'/templates/agent-runner/review-result.sh'*CONFLICTING*"gh workflow run agent-update-branch.yml"* ]] \
-   && sed -n '/^  review:$/,/^  [a-z]*:$/p' "$REVIEW_WF" | grep -qE '^      actions: write'; then pass "$case"
+   && grep -qE '^      actions: write' <<<"$(sed -n '/^  review:$/,/^  [a-z]*:$/p' "$REVIEW_WF")"; then pass "$case"
 else fail "$case" "the called review's Check the result does not dispatch agent-update-branch on CONFLICTING, or lacks actions: write"; fi
 
 case="the dispatch names the pull request and the default branch, and agent-update-branch takes a pr input"
 if [[ "$check" == *'DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}'* \
    && "$check" == *'gh workflow run agent-update-branch.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr="$PR"'* ]] \
-  && sed -n '/workflow_dispatch:/,/^permissions:/p' "$HOME_REPO/callers/agent-update-branch.yml" | grep -qE '^      pr:$'; then pass "$case"
+  && grep -qE '^      pr:$' <<<"$(sed -n '/workflow_dispatch:/,/^permissions:/p' "$HOME_REPO/callers/agent-update-branch.yml")"; then pass "$case"
 else fail "$case" "Check the result's dispatch lacks --ref \"\$DEFAULT_BRANCH\" -f pr=\"\$PR\" or its DEFAULT_BRANCH env, or agent-update-branch.yml has no pr input"; fi
 
 case="a failed dispatch still leaves the draft comment (set -e does not end the step)"

@@ -33,7 +33,13 @@ UPDATE = {
                "github.event.inputs.review": "REVIEW", "steps.pr.outputs.draft": "DRAFT"},
     "numbers": ("PR",),
 }
-MODES = {"--review": REVIEW, "--update": UPDATE}
+FIX = {
+    "prompt": "prompt-fix.md",
+    "values": {**COMMON, "needs.pick.outputs.pr": "PR", "github.event.workflow_run.name": "WORKFLOW",
+               "github.event.workflow_run.id": "FAILED_RUN"},
+    "numbers": ("PR", "FAILED_RUN"),
+}
+MODES = {"--review": REVIEW, "--update": UPDATE, "--fix": FIX}
 EXPRESSION = re.compile(r"\s*('(?:[^']|'')*'|&&|\|\||==|!=|\(|\)|,|[A-Za-z_][A-Za-z0-9_.-]*)")
 
 
@@ -157,7 +163,7 @@ def main(argv):
     mode = MODES.get(argv[1], BUILD) if len(argv) > 1 else BUILD
     argv = [argv[0]] + ([a for a in argv[1:] if a not in MODES] or ["."])
     if len(argv) != 2:
-        print("usage: agent-prompt.py [--review | --update] <checkout>", file=sys.stderr)
+        print("usage: agent-prompt.py [--review | --update | --fix] <checkout>", file=sys.stderr)
         return 2
     names = list(mode["values"].values()) + ([mode["facts"]] if "facts" in mode else [])
     env = {name: os.environ.get(name, "") for name in names}

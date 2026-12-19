@@ -47,8 +47,8 @@ Nothing blocks it: every issue it was blocked by is closed as completed.
 3. Commit on your branch following AGENTS.md's commit conventions, referencing `#${{ needs.gate.outputs.issue }}`.
 4. Push, then `gh pr create --draft --base ${{ github.event.repository.default_branch }} --fill-first` with a
    body laid out like this. A separate review agent reviews the draft next, so an open draft with its
-   unfinished work listed is a good place to end. After each push, wait for its checks (see the rules
-   on waiting) before you decide anything. A pull request that finishes only
+   unfinished work listed is a good place to end. After the push, end the run: CI and the review run
+   on their own. A pull request that finishes only
    part of the issue says `Part of #<n>`, never puts close, fix or resolve before an issue number, and
    ends its body with a `## Left for the next run` list of what remains; comment the same list on the
    issue. When it merges, the agent starts on the issue again from that list. (If you merge
