@@ -6,10 +6,7 @@
 #
 # Reads PR, REPO, BASE, RUN_URL, EXECUTION_FILE and DEFAULT_BRANCH.
 #
-# agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it.
-# Installed beside the other runner scripts by the Kit's
-# runners/github-actions/bin/install-agent-action; change the template there.
+# The called review runs the Kit's copy, so a pull request cannot change the script that reviews it.
 # Tested by the Kit's runners/github-actions/bin/test-review.
 
 set -euo pipefail

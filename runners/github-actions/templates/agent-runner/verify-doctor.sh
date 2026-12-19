@@ -10,7 +10,6 @@
 #                             fails when the dispatch is refused
 #
 # agent-review reads the job's conclusion (automerge-rule.sh).
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 set -euo pipefail
 
 skills() {

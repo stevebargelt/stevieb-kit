@@ -167,20 +167,21 @@ else
   echo "FAIL  thaw: closes the frozen issue a newer green proof lifted"; cat "$T/thaw/calls"; fails=$((fails + 1))
 fi
 
-# The wiring: agent-promote.yml's decide job runs thaw on the state it decided from, whatever the
+# The wiring: the called promotion's decide job runs thaw on the state it decided from, whatever the
 # decision, with the issues: write it needs to close an issue.
-WF="$RUNNER_DIR/templates/agent-runner/agent-promote.yml"
+WF="$RUNNER_DIR/../../.github/workflows/called-agent-promote.yml"
+CALLER="$RUNNER_DIR/callers/agent-promote.yml"
 if python3 - "$WF" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
 decide = re.search(r"\n  decide:\n(.*?)\n  promote:\n", text, re.S).group(1)
 steps = decide.split("\n      - ")
-thaw = [s for s in steps if "promote.py thaw < \"$RUNNER_TEMP/state.json\"" in s]
+thaw = [s for s in steps if 'called-promote.sh" thaw' in s]
 sys.exit(0 if len(thaw) == 1 and "if:" not in thaw[0] and "continue-on-error: true" in thaw[0]
-         and "issues: write" in decide and "run: bash .github/agent-runner/promote.sh next" in decide else 1)
+         and "issues: write" in decide and 'promote.sh" next' in decide else 1)
 PY
-then echo "ok    agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"
-else echo "FAIL  agent-promote.yml: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"; fails=$((fails + 1)); fi
+then echo "ok    the called promotion: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"
+else echo "FAIL  the called promotion: decide runs thaw on every decision's state, with issues: write, and a failed thaw does not skip promote"; fails=$((fails + 1)); fi
 
 # promote.sh, agent-promote.yml's steps around promote.py: run beside a stand-in promote.py that
 # logs its arguments and prints $DECISION_JSON for decide and {"state":1} for state.
@@ -282,39 +283,10 @@ pg promoted SHA=c3 RUN_URL=https://run
 pcheck "promote.sh promoted: records prod-promoted on the commit, linking the run" \
   '[[ $code -eq 0 && "$(cat "$PS/calls")" == "gh api repos/example/app/statuses/c3 -f state=success -f context=prod-promoted -f target_url=https://run -f description=Promoted to prod" ]]'
 pcheck "agent-promote.yml: the dev deploy's run starts the proof" \
-  'grep -qxF "    workflows: [\"@@DEPLOY_WF@@\"]" <(tr "\047" "\"" < "$WF") && grep -qxF "    if: github.event_name == \"workflow_run\"" <(tr "\047" "\"" < "$WF")'
-pcheck "agent-promote.yml's steps call promote.sh, and the installer copies it with promote.py" \
-  '(for s in next tell; do grep -qx "        run: bash .github/agent-runner/promote.sh $s" "$WF" || exit 1; done) && (for s in prove approve prod promoted; do grep -qx "        run: bash \"\$RUNNER_TEMP/promote.sh\" $s" "$WF" || exit 1; done) && grep -qF '"'"'(( PROMOTE )) && install -m 755 "$TEMPLATES/promote.sh" "$WT/.github/agent-runner/promote.sh"'"'"' "$RUNNER_DIR/bin/install-agent-action"'
-pcheck "agent-promote.yml: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" <(sed "/Read promote.sh from the default branch/,+5d" "$WF")'
-# Every job that runs promote.sh from \$RUNNER_TEMP reads it from the default branch first.
-if python3 - "$WF" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
-jobs = re.split(r"\n  (?=[a-z-]+:\n)", text.split("\njobs:\n", 1)[1])
-for job in jobs:
-    use = job.find('run: bash "$RUNNER_TEMP/promote.sh"')
-    if use < 0:
-        continue
-    read = job.find('contents/.github/agent-runner/promote.sh?ref=$BRANCH')
-    if not (0 <= read < use and "BRANCH: ${{ github.event.repository.default_branch }}" in job[:use]
-            and "contents: read" in job):
-        sys.exit(job.split(":", 1)[0])
-PY
-then echo "ok    agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"
-else echo "FAIL  agent-promote.yml: every job reads promote.sh from the default branch, with contents: read, before it runs it"; fails=$((fails + 1)); fi
-# The commit the deploy ran may predate promote.sh, so the prove job reads it from the default
-# branch before it runs it.
-if python3 - "$WF" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
-prove = re.search(r"\n  prove:\n(.*?)\n  approve:\n", text, re.S).group(1)
-read = prove.find('contents/.github/agent-runner/promote.sh?ref=$BRANCH')
-suite = prove.find('run: bash "$RUNNER_TEMP/promote.sh" prove')
-sys.exit(0 if 0 <= read < suite and "BRANCH: ${{ github.event.repository.default_branch }}" in prove[:suite]
-         and "-H 'Accept: application/vnd.github.raw' > \"$RUNNER_TEMP/promote.sh\"" in prove else 1)
-PY
-then echo "ok    agent-promote.yml: the prove job runs promote.sh read from the default branch, not the deployed commit's"
-else echo "FAIL  agent-promote.yml: the prove job runs promote.sh read from the default branch, not the deployed commit's"; fails=$((fails + 1)); fi
+  'grep -qxF "    workflows: [\"@@DEPLOY_WF@@\"]" <(tr "\047" "\"" < "$CALLER") && grep -qF "github.event_name == \"workflow_run\"" <(sed -n "/^  prove:$/,/^    runs-on:/p" "$WF" | tr "\047" "\"")'
+pcheck "the called promotion's steps call promote.sh and called-promote.sh" \
+  'grep -qF "promote.sh\" prove" "$WF" && grep -qF "promote.sh\" approve" "$WF" && grep -qF "promote.sh\" next" "$WF" && grep -qF "promote.sh\" prod" "$WF" && grep -qF "promote.sh\" promoted" "$WF" && grep -qF "called-promote.sh\" thaw" "$WF" && grep -qF "called-promote.sh\" tell" "$WF"'
+pcheck "the called promotion: no step holds a script of its own" '! grep -qE "^ +run: [|>]-?$" "$WF"'
 
 # tell files the freeze's issue through the stand-in gh, once.
 mkdir -p "$T/tell"
@@ -324,8 +296,8 @@ printf '%s' '[{"number":3,"state":"CLOSED","body":"<!-- promotion-frozen: '"$S"'
 CASE="$T/tell" fn "tell: the same freeze is not filed again" \
   "(setattr(m, 'print', lambda *a, **k: None), m.tell('example/app', {'action':'freeze','offending':'$S','pr':4,'since':['$S']}))[1] == 0 and 'issue create' not in open('$T/tell/calls').read()"
 
-# Promotion moves on events only: no schedule in the caller or the copy.
-for wf in "$RUNNER_DIR/callers/agent-promote.yml" "$WF"; do
+# Promotion moves on events only: no schedule in the caller or the called workflow.
+for wf in "$CALLER" "$WF"; do
   if grep -qE "^\s*(schedule|- cron):" "$wf"; then
     echo "FAIL  ${wf#"$RUNNER_DIR"/}: no schedule"; fails=$((fails + 1))
   else
@@ -333,8 +305,8 @@ for wf in "$RUNNER_DIR/callers/agent-promote.yml" "$WF"; do
   fi
 done
 
-for wf in "$RUNNER_DIR/templates/agent-runner/agent-promote.yml" "$RUNNER_DIR/../../.github/workflows/called-agent-promote.yml"; do
-  out="$(python3 - "$wf" <<'PY' 2>&1
+wf="$WF"
+out="$(python3 - "$wf" <<'PY' 2>&1
 import re, sys
 jobs, job, key = {}, None, None
 for line in open(sys.argv[1]).read().split("\n"):
@@ -367,11 +339,10 @@ bad = [j for j in jobs if after_decide(j) and not guarded(jobs[j]["if"])]
 print(" ".join(bad) or "ok")
 PY
 )"
-  if [[ "$out" == ok ]]; then
-    echo "ok    ${wf##*/}: every job after decide runs although prove or approve was skipped"
-  else
-    echo "FAIL  ${wf##*/}: every job after decide runs although prove or approve was skipped"; echo "        not guarded: $out"; fails=$((fails + 1))
-  fi
-done
+if [[ "$out" == ok ]]; then
+  echo "ok    ${wf##*/}: every job after decide runs although prove or approve was skipped"
+else
+  echo "FAIL  ${wf##*/}: every job after decide runs although prove or approve was skipped"; echo "        not guarded: $out"; fails=$((fails + 1))
+fi
 
 if (( fails )); then echo "$fails case(s) failed"; exit 1; fi

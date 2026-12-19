@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """promote.py: decide what promotion does next, so prod receives only commits proven on dev.
 
-Installed by the Kit's runners/github-actions/bin/install-agent-action for an app with a dev
-deploy; agent-promote.yml runs it. Change the template in the Kit, not the copy in the app.
-
   promote.py decide               read the state (JSON, below) on stdin, print the decision
   promote.py state                read main's newest commits from GitHub (gh), print the state
   promote.py next                 state, then decide: what agent-promote.yml runs

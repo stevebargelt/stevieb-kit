@@ -10,13 +10,7 @@ the installer's dry run uses ({"fixture": "node"}, under test/fixtures/) or the 
 folder, and what the repository says: {"visibility": "PRIVATE", "vars": {...}}. Either may be
 left out, to see the fact it decides reported as unknown. A fixture keeps .claude/ as dot-claude/.
 
-For each case:
-  - expected: app-facts.py's output on the app's checkout is the case's expected.json;
-  - agrees: when the case gives both visibility and vars, `install-agent-action <app> --dry-run`,
-    against a stand-in gh that answers with them, renders the same facts. Both are read into one
-    view (the toolchain steps of agent.yml's build job, the default and macOS runners, holds and Terraform roots of
-    the review, the verify skills, the dev deploy, the Vercel app, the workflows installed, the rules in the
-    agent's prompt, the notes), and the two views must be equal.
+For each case, app-facts.py's output on the app's checkout is the case's expected.json.
 Then each case in test/hidden-skill-cases.txt (which test-install-dry-run gives the installer too),
 committed as the node fixture's verify skill: app-facts must call the skill hidden exactly when the
 installer names it in a note, and both must give what the case wants.
@@ -28,13 +22,10 @@ Linux, and on macOS by CI's app-facts-macos job (through test-install-dry-run).
 import codecs
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
-
-import yaml
 
 RUNNER_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 CASES = os.path.join(RUNNER_DIR, "test", "app-facts")
@@ -147,184 +138,6 @@ def hidden_skill_cases():
                 fail(f"hidden verify skill: {name}: wants {want}, app-facts gives {facts_says}, the installer {installer_says}")
 
 
-# --- one view of the facts, read from the installer's dry run or from app-facts -----------------
-
-def sections(text):
-    out, name = {}, None
-    for line in text.splitlines(keepends=True):
-        if line.startswith("===== "):
-            name = line.split()[1]
-            out[name] = ""
-        elif name and not line.startswith(("note: ", "warning: ", "issue: ", "  | ", "lockdown: ", "settings: ")):
-            out[name] += line
-    return out
-
-
-def build_job(wf):
-    """agent.yml's job that runs Claude."""
-    for job in wf["jobs"].values():
-        if any("anthropics/claude-code-action" in (s.get("uses") or "") for s in job.get("steps", [])):
-            return job
-    raise RuntimeError("agent.yml has no job that runs Claude")
-
-
-def setup_steps(job):
-    out = []
-    for s in job["steps"]:
-        uses, run_, name = s.get("uses") or "", (s.get("run") or "").strip(), s.get("name") or ""
-        if uses.startswith("anthropics/claude-code-action"):
-            break
-        w = {k: str(v) for k, v in (s.get("with") or {}).items()}
-        if uses.startswith("pnpm/action-setup"):
-            out.append(["pnpm", w.get("version")])
-        elif uses.startswith("actions/setup-node"):
-            out.append(["node", w])
-        elif uses.startswith("actions/setup-go"):
-            out.append(["go", w])
-        elif run_ == "corepack enable":
-            out.append(["corepack"])
-        elif re.match(r"^(npm|pnpm|yarn) (ci|install)", run_):
-            out.append(["install", run_])
-        elif name == "Select Xcode":
-            out.append(["select-xcode", re.search(r'xcode-select -s "(.*)/Contents/Developer"', run_).group(1)])
-        elif name == "Resolve Swift packages":
-            out.append(["resolve", re.search(r"-project (\S+)", run_).group(1)])
-        elif name == "Build for testing":
-            m = re.search(r"-project (\S+) -scheme (\S+) -destination '([^']*)'", run_)
-            out.append(["build", m.group(1), m.group(2), m.group(3)])
-        elif s.get("id") == "notes":
-            out.append(["runner-notes", s["env"]["MACOS_PATHS"]])
-        elif name in ("Read-only Azure for the agent", "Agent verify identity", "Claude login for the app"):
-            out.append([name])
-    return out
-
-
-RULES = [("ios-runner", "${{ steps.notes.outputs.text }}"), ("macos-all-work", "(AGENT_RUNNER=macos)"),
-         ("azure-read", "/bin/azread <az arguments>"), ("agent-verify-identity", "VERIFY_TOKEN_COMMAND"),
-         ("vercel-preview", "Web changes are proven on a Vercel preview"), ("claude-login", "with-claude-login <command>")]
-
-
-def bypass_view(s):
-    held, secrets = [], set()
-    for name, wf in s.items():
-        if not name.startswith(".github/workflows/"):
-            continue
-        for job in (yaml.safe_load(wf).get("jobs") or {}).values():
-            for st in job.get("steps") or []:
-                if st.get("name") == "Vercel preview bypass":
-                    held.append(name[len(".github/workflows/"):])
-                    secrets |= set(re.findall(r"secrets\.(\w+)", str(st.get("env"))))
-    return [sorted(secrets), sorted(set(held))] if held else None
-
-
-def installer_view(text):
-    s = sections(text)
-    agent = yaml.safe_load(s[".github/workflows/agent.yml"])
-    job = build_job(agent)
-    review = s[".github/workflows/agent-review.yml"]
-    env = {}
-    for j in yaml.safe_load(review)["jobs"].values():
-        env.update(j.get("env") or {})
-    prompt = next(st["with"]["claude_args"] for st in job["steps"] if "claude_args" in (st.get("with") or {}))
-    promote = yaml.safe_load(s.get(".github/workflows/agent-promote.yml", "{}")) or {}
-    run_on = ((promote.get(True) or {}).get("workflow_run") or {}).get("workflows") or [None]
-    skills = re.search(r"The repository's verify skill, (.+?), drives", review)
-    doctor = yaml.safe_load(s[".github/workflows/agent-verify-doctor.yml"])
-    vercel = None
-    if ".github/workflows/agent-vercel-preview.yml" in s:
-        pv = yaml.safe_load(s[".github/workflows/agent-vercel-preview.yml"])
-        # The build job: it works in the web app's folder (the deploy job, in its own download).
-        steps = next(j["steps"] for j in pv["jobs"].values()
-                     if any(not str(st.get("working-directory", "${{")).startswith("${{") for st in j.get("steps", [])))
-        vdir = next(st["working-directory"] for st in steps if "working-directory" in st)
-        node = next(st["with"] for st in steps if (st.get("uses") or "").startswith("actions/setup-node"))
-        vercel = [vdir, {k: str(v) for k, v in node.items() if k.startswith("node-version")}]
-    picker = next(j["env"] for j in agent["jobs"].values() if "MACOS_RUNNER" in (j.get("env") or {}))
-    return {
-        "workflows": sorted(n for n in s if n.startswith(".github/workflows/")),
-        "setup": setup_steps(job),
-        "runs_on": next(iter(yaml.safe_load(s[".github/workflows/agent-mention.yml"])["jobs"].values()))["runs-on"],
-        "macos_runner": picker["MACOS_RUNNER"],
-        "macos_paths": env.get("MACOS_PATHS"),
-        # The gate job's env: MACOS_ALWAYS 'true' (AGENT_RUNNER=macos), what pick-runner.sh reads.
-        "macos_always": picker.get("MACOS_ALWAYS") == "true",
-        "doctor": next(iter(doctor["jobs"].values()))["runs-on"],
-        "hold_paths": env.get("HOLD_PATHS"),
-        "tf_roots": env.get("TF_ROOTS"),
-        "mutation": "Then the mutation findings" in review,
-        "verify_skills": skills.group(1) if skills else None,
-        "dev_deploy": run_on[0],
-        "vercel": vercel,
-        "vercel_config": next((m.group(1) for m in re.finditer(r"^note: Vercel app \(([^)]*)\):", text, re.M)), None),
-        "bypass": bypass_view(s),
-        "rules": [n for n, needle in RULES if needle in prompt],
-        "notes": [l[len("note: "):] for l in text.splitlines() if l.startswith("note: ") and not l.startswith("note: Vercel app (")],
-    }
-
-
-BASE_WORKFLOWS = ["agent.yml", "agent-review.yml", "agent-update-branch.yml", "agent-mention.yml", "agent-install-workflows.yml",
-                  "agent-architecture.yml", "agent-docs.yml", "agent-verify-doctor.yml",
-                  "agent-settings-check.yml", "agent-verify-upkeep.yml"]
-
-
-def facts_view(f):
-    """What the installer would render from these facts, read the way installer_view reads it."""
-    tc, runner = f["toolchain"], f["runner"]
-    setup = []
-    if tc["xcode"]:
-        x = tc["xcode"]
-        if x["xcode_app"]:
-            setup.append(["select-xcode", x["xcode_app"]])
-        setup.append(["resolve", x["project"]])
-        setup.append(["build", x["project"], x["scheme"], x["destination"]])
-    if tc["node"]:
-        n = tc["node"]
-        if n["package_manager"] == "pnpm":
-            setup.append(["pnpm", None if n["package_manager_version"] == "packageManager" else n["package_manager_version"]])
-        w = {"node-version-file": n["version"]["file"]} if "file" in n["version"] else {"node-version": n["version"]["value"]}
-        w["package-manager-cache"] = "False"
-        if n["cache"]:
-            w["cache"] = n["cache"]
-        setup.append(["node", w])
-        if n["package_manager"] == "yarn":
-            setup.append(["corepack"])
-        setup.append(["install", n["install"]])
-    if tc["go"]:
-        setup.append(["go", {"go-version-file": tc["go"]["version_file"], "cache": "False"}])
-    if runner["macos_paths"]:
-        setup.append(["runner-notes", runner["macos_paths"]])
-    if f["azure"]["reader"]:
-        setup.append(["Read-only Azure for the agent"])
-    if f["azure"]["verify_identity"]:
-        setup.append(["Agent verify identity"])
-    if f["opt_ins"]["claude_login"]:
-        setup.append(["Claude login for the app"])
-    workflows = list(BASE_WORKFLOWS)
-    if f["vercel"]:
-        workflows.append("agent-vercel-preview.yml")
-    if f["promotion"]:
-        workflows.append("agent-promote.yml")
-    v = f["vercel"]
-    return {
-        "workflows": sorted(".github/workflows/" + w for w in workflows),
-        "setup": setup,
-        "runs_on": runner["default"],
-        "macos_runner": runner["macos"] or "",
-        "macos_paths": runner["macos_paths"],
-        "macos_always": runner["macos_always"],
-        "doctor": runner["doctor"],
-        "hold_paths": f["hold_paths"],
-        "tf_roots": " ".join(f["terraform_roots"]),
-        "mutation": f["mutation"],
-        "verify_skills": " and ".join(f"`{s['name']}` ({s['path']})" for s in f["verify_skills"]) or None,
-        "dev_deploy": f["dev_deploy_workflow"],
-        "vercel": [v["dir"], {"node-version-file": v["node"]["file"]} if "file" in v["node"] else {"node-version": v["node"]["value"]}] if v else None,
-        "vercel_config": v["config"] if v else None,
-        "bypass": [[v["bypass"]["secret"]], sorted(v["bypass"]["workflows"])] if v else None,
-        "rules": f["rules"],
-        "notes": f["notes"],
-    }
-
 
 def main():
     cases = sorted(c for c in os.listdir(CASES) if os.path.isfile(os.path.join(CASES, c, "case.json")))
@@ -369,20 +182,6 @@ def main():
             fail(f"{case}: app-facts differs from expected.json (run bin/test-app-facts --update if the change is meant)", diff.stdout)
         else:
             ok(f"{case}: expected")
-
-        if UPDATE or "visibility" not in spec or "vars" not in spec:
-            continue
-        r = dry_run(case, spec["visibility"], spec["vars"])
-        if r.returncode:
-            fail(f"{case}: the installer's dry run failed", r.stderr)
-            continue
-        want, have = installer_view(r.stdout), facts_view(got)
-        if want == have:
-            ok(f"{case}: agrees with the installer")
-        else:
-            detail = "\n".join(f"{k}: installer {json.dumps(want[k])}\n{' ' * len(k)}  app-facts {json.dumps(have[k])}"
-                               for k in want if want[k] != have.get(k))
-            fail(f"{case}: app-facts disagrees with what the installer renders", detail)
 
     hidden_skill_cases()
 

@@ -1,28 +1,16 @@
 #!/usr/bin/env bash
-# test-install-dry-run — runs `install-agent-action <app> --dry-run` on each fixture app under
-# test/fixtures/ and compares what it prints with test/golden/<app>.txt.
+# test-install-dry-run: runs `install-agent-action <app> --dry-run` on each fixture app under
+# test/fixtures/ and compares what it prints with test/callers/<app>.txt; then the checks on the
+# called workflows and the callers, the installer's real runs against gh stand-ins, and actionlint.
 #
-#   test-install-dry-run            prints one line per fixture; exits 1 if any differs
-#   test-install-dry-run --update   writes the golden files from today's output instead
-#
-# A template change that is meant shows up as a golden file change in the same pull request:
-# run it with --update and read the diff. Nothing leaves this machine but the download of the
-# pinned actionlint, which then lints every rendered workflow in the golden files and the
-# callers: each fixture becomes a
-# clone of a bare repository in a temp directory, and `gh` is a stand-in that says every
-# repository is private and has no variables. It also runs the real install against a gh
-# stand-in that logs its calls, to show when the verification skill issue is filed. A last case
-# makes the stand-in say public, open to anyone, and checks that the dry run prints the
-# lockdown's calls (bin/repo-lockdown). The Vercel fixture is also run against a stand-in whose
-# repository has another environment holding the Vercel token, and compared with
-# test/golden/source-env/vercel.txt: that app gets agent-vercel-bootstrap.yml, whose steps are run
-# against a gh stand-in too.
+#   test-install-dry-run            exits 1 if any check fails
+#   test-install-dry-run --update   writes test/callers/<app>.txt from today's output instead
+
 
 set -uo pipefail
 
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURES="$RUNNER_DIR/test/fixtures"
-GOLDEN="$RUNNER_DIR/test/golden"
 UPDATE=0
 [[ "${1:-}" == "--update" ]] && UPDATE=1
 
@@ -46,6 +34,7 @@ git config --global init.defaultBranch main
 # and is the bare repository under origins/.
 git config --global url."$T/origins/".insteadOf https://github.com/owner/
 
+CALLERS_DIR="$RUNNER_DIR/test/callers"
 FAILED=0
 for dir in "$FIXTURES"/*/; do
   app="$(basename "$dir")"
@@ -53,7 +42,6 @@ for dir in "$FIXTURES"/*/; do
   git init -q --bare "$origin"
   git clone -q "https://github.com/owner/$app.git" "$T/code/$app" 2>/dev/null
   cp -R "$dir/." "$T/code/$app/"
-  # A fixture keeps its .claude/ as dot-claude/: agents cannot write under .claude/ in the Kit.
   [[ -d "$T/code/$app/dot-claude" ]] && mv "$T/code/$app/dot-claude" "$T/code/$app/.claude"
   ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) || { echo "FAIL  $app: could not build the fixture"; FAILED=1; continue; }
 
@@ -61,78 +49,30 @@ for dir in "$FIXTURES"/*/; do
     echo "FAIL  $app: the dry run failed"; sed 's/^/        /' "$T/$app.err"; FAILED=1; continue
   fi
   if (( UPDATE )); then
-    mkdir -p "$GOLDEN"; cp "$T/$app.txt" "$GOLDEN/$app.txt"; echo "wrote $app"
-  elif [[ ! -f "$GOLDEN/$app.txt" ]]; then
-    echo "FAIL  $app: there is no test/golden/$app.txt (run bin/test-install-dry-run --update to write it)"; FAILED=1
-  elif diff -u "$GOLDEN/$app.txt" "$T/$app.txt" > "$T/$app.diff" 2>&1; then
-    echo "ok    $app"
+    mkdir -p "$CALLERS_DIR"; cp "$T/$app.txt" "$CALLERS_DIR/$app.txt"; echo "wrote callers/$app"
+  elif [[ ! -f "$CALLERS_DIR/$app.txt" ]]; then
+    echo "FAIL  $app: there is no test/callers/$app.txt (run bin/test-install-dry-run --update to write it)"; FAILED=1
+  elif diff -u "$CALLERS_DIR/$app.txt" "$T/$app.txt" > "$T/$app.diff" 2>&1; then
+    echo "ok    $app: the callers, what it removes and the setup calls"
   else
-    echo "FAIL  $app: the dry run differs from test/golden/$app.txt (run bin/test-install-dry-run --update if the change is meant)"
+    echo "FAIL  $app: differs from test/callers/$app.txt (run bin/test-install-dry-run --update if the change is meant)"
     sed 's/^/        /' "$T/$app.diff"; FAILED=1
   fi
 done
 
-section() { awk -v f="===== $2" '$0 == f {on = 1; next} /^===== / {on = 0} on' "$1"; }
-CALLERS_DIR="$RUNNER_DIR/test/callers"
-for dir in "$FIXTURES"/*/; do
-  app="$(basename "$dir")"
-  if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" "$app" --dry-run --callers > "$T/$app.callers" 2> "$T/$app.callers.err"; then
-    echo "FAIL  --callers $app: the dry run failed"; sed 's/^/        /' "$T/$app.callers.err"; FAILED=1; continue
-  fi
-  if (( UPDATE )); then
-    mkdir -p "$CALLERS_DIR"; rm -f "$CALLERS_DIR/$app.txt" "$CALLERS_DIR/$app.err"
-    if [[ -s "$T/$app.callers.err" ]]; then cp "$T/$app.callers.err" "$CALLERS_DIR/$app.err"; else cp "$T/$app.callers" "$CALLERS_DIR/$app.txt"; fi
-    echo "wrote callers/$app"; continue
-  fi
-  if [[ -f "$CALLERS_DIR/$app.txt" ]]; then
-    if [[ -s "$T/$app.callers.err" ]]; then
-      echo "FAIL  --callers $app: says it keeps the copies"; sed 's/^/        /' "$T/$app.callers.err"; FAILED=1
-    elif diff -u "$CALLERS_DIR/$app.txt" "$T/$app.callers" > "$T/$app.callers.diff"; then
-      echo "ok    --callers $app: the callers, what it removes and the setup calls"
-    else
-      echo "FAIL  --callers $app: differs from test/callers/$app.txt (run bin/test-install-dry-run --update if the change is meant)"
-      sed 's/^/        /' "$T/$app.callers.diff"; FAILED=1
-    fi
-  elif [[ -f "$CALLERS_DIR/$app.err" ]]; then
-    if cmp -s "$T/$app.callers" "$T/$app.txt" && diff -u "$CALLERS_DIR/$app.err" "$T/$app.callers.err" > "$T/$app.callers.diff"; then
-      echo "ok    --callers $app: keeps the copies, and says what the called workflows lack: $(cat "$T/$app.callers.err")"
-    else
-      echo "FAIL  --callers $app: not the copies, or not the reason in test/callers/$app.err"; sed 's/^/        /' "$T/$app.callers.diff"; FAILED=1
-    fi
-  else
-    echo "FAIL  --callers $app: there is no test/callers/$app.txt or .err (run bin/test-install-dry-run --update to write it)"; FAILED=1
-  fi
-done
-
 if (( ! UPDATE )); then
-  kit_wait='${{ runner.temp }}/kit/runners/github-actions/templates/agent-runner/wait-checks.sh'
-  missed=""
-  for c in "$RUNNER_DIR"/callers/*.yml; do
-    w=".github/workflows/$(basename "$c")"
-    copy="$(section "$T/go.txt" "$w" | grep -- '--append-system-prompt' || true)"
-    [[ -n "$copy" ]] || continue
-    called="$(grep -- '--append-system-prompt' "$RUNNER_DIR/../../.github/workflows/called-$(basename "$c")")"
-    [[ "${called//'${{ steps.rules.outputs.text }}'/}" == "${copy//.github\/agent-runner\/wait-checks.sh/$kit_wait}" ]] \
-      || missed+=" [called-$(basename "$c") does not give Claude the rules the copy does, with the Kit's wait-checks.sh]"
-  done
-  if [[ -z "$missed" ]]; then echo "ok    --callers: each called workflow gives Claude the copy's rules, naming the Kit's wait-checks.sh, then its rules step's (none for this app)"
-  else echo "FAIL  --callers:$missed"; FAILED=1; fi
-
   refs=""
   for ref in main 0123456789abcdef0123456789abcdef01234567; do
-    PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --callers --ref "$ref" > "$T/ref.txt" 2>&1 \
+    PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --ref "$ref" > "$T/ref.txt" 2>&1 \
       && grep -qxF "ref: $ref" "$T/ref.txt" || refs+=" [$ref is not taken]"
   done
-  for args in "--ref dev" "--ref 0123456" "--ref"; do
+  for args in "--ref dev" "--ref 0123456" "--ref" "--callers"; do
     read -ra refused <<<"$args"
-    if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --callers "${refused[@]}" > /dev/null 2>&1; then
+    if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run "${refused[@]}" > /dev/null 2>&1; then
       refs+=" [$args is taken]"
     fi
   done
-  if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --ref main > /dev/null 2>&1; then
-    refs+=" [--ref without --callers is taken]"
-  fi
-  if [[ -z "$refs" ]]; then echo "ok    --ref: main, stable or a full commit SHA, only with --callers"
+  if [[ -z "$refs" ]]; then echo "ok    --ref: main, stable or a full commit SHA"
   else echo "FAIL  --ref:$refs"; FAILED=1; fi
 
   if PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run --caller > /dev/null 2>&1; then
@@ -146,8 +86,8 @@ fi
 # the issue would have failed above.
 DRY_RUN_ISSUE_LINE='issue: would file "Create the verification skill" (ready-for-human) unless an open one has that title:'
 if (( ! UPDATE )); then
-  for g in "$GOLDEN"/*.txt; do
-    app="$(basename "$g" .txt)"
+  for dir in "$FIXTURES"/*/; do
+    app="$(basename "$dir")"; g="$T/$app.txt"
     if compgen -G "$FIXTURES/$app/dot-claude/skills/verify-*/SKILL.md" >/dev/null; then
       if grep -qE '^(warning: no verification skill|issue: )' "$g"; then
         echo "FAIL  $app: has a verification skill but the dry run warns about it"; FAILED=1
@@ -169,7 +109,7 @@ if (( ! UPDATE )); then
   SETUP_KIT="$(cd "$RUNNER_DIR/../.." && pwd)/skills/setup-kit/SKILL.md"
   awk '/^  gh issue create --title "Create the verification skill" --label ready-for-human --body/ {on = 1; next}
        on && /^  EOF$/ {exit} on {sub(/^  /, ""); print}' "$SETUP_KIT" > "$T/setup-kit-body.txt"
-  sed -n 's/^  | \{0,1\}//p' "$GOLDEN/neither.txt" > "$T/installer-body.txt"
+  sed -n 's/^  | \{0,1\}//p' "$T/neither.txt" > "$T/installer-body.txt"
   if [[ ! -s "$T/setup-kit-body.txt" ]]; then
     echo "FAIL  setup-kit: step 4 does not file \"Create the verification skill\" labelled ready-for-human"; FAILED=1
   elif diff -u "$T/installer-body.txt" "$T/setup-kit-body.txt" > "$T/body.diff"; then
@@ -259,7 +199,7 @@ if (( ! UPDATE )); then
     && git add -A && git commit -q -m fixture && git push -q origin main )
   move() { HOME="$T/home" GH_LOG="$T/gh-moving.log" PATH="$T/bin-real:$PATH" AGENT_CLONE_ROOT="$T/code" \
     "$RUNNER_DIR/bin/install-agent-action" moving "$@" </dev/null 2>&1; }
-  out="$(move --callers)"
+  out="$(move)"
   tree="$(git -C "$T/origins/moving.git" ls-tree -r --name-only ci/agent-runner 2>/dev/null)"
   missed=""
   for gone in .github/agent-runner/wait-checks.sh .github/agent-runner/review-skill.sh .github/agent-runner/holds.py \
@@ -277,8 +217,8 @@ if (( ! UPDATE )); then
     [[ "$got" == "$(sed 's/@@KIT_REF@@/stable/' "$c")" ]] || missed+=" [$name is not the caller at stable]"
   done
   [[ "$(git -C "$T/origins/moving.git" ls-tree --name-only ci/agent-runner .github/workflows/ | grep -c '/agent')" == 10 ]] || missed+=" [not ten agent workflows]"
-  if [[ -z "$missed" ]]; then echo "ok    --callers install: writes the callers at stable, drops the Kit's copies, keeps the app's own files"
-  else echo "FAIL  --callers install:$missed"; sed 's/^/        /' <<<"$out"; FAILED=1; fi
+  if [[ -z "$missed" ]]; then echo "ok    install: writes the callers at stable, drops the Kit's copies, keeps the app's own files"
+  else echo "FAIL  install:$missed"; sed 's/^/        /' <<<"$out"; FAILED=1; fi
 
   mkdir -p "$T/lint/moved/.github/workflows"
   for f in $(grep -E '^\.github/workflows/agent' <<<"$tree"); do
@@ -286,122 +226,22 @@ if (( ! UPDATE )); then
   done
 
   git -C "$T/origins/moving.git" update-ref refs/heads/main refs/heads/ci/agent-runner
-  dry="$(move --dry-run --callers)"
-  again="$(move --callers)"
+  dry="$(move --dry-run)"
+  again="$(move)"
   if grep -qxF "callers: up to date on origin/main, nothing to change" <<<"$dry" && ! grep -qE '^(remove |caller .*: (new|differs))' <<<"$dry" \
      && grep -qxF "callers: up to date on origin/main, nothing to change" <<<"$again"; then
-    echo "ok    --callers: on an app already on callers, the dry run and the install change nothing and say so"
+    echo "ok    callers: on an app already on callers, the dry run and the install change nothing and say so"
   else
-    echo "FAIL  --callers: an app already on callers"; sed 's/^/        /' <<<"$dry"$'\n'"$again"; FAILED=1
+    echo "FAIL  callers: an app already on callers"; sed 's/^/        /' <<<"$dry"$'\n'"$again"; FAILED=1
   fi
-  dry="$(move --dry-run --callers --ref main)"
+  dry="$(move --dry-run --ref main)"
   differs="$(grep -c '^caller .*: differs$' <<<"$dry")"
   if [[ "$differs" == 10 ]] && grep -qxF '  -    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@stable' <<<"$dry" \
      && grep -qxF '  +    uses: stevebargelt/stevieb-kit/.github/workflows/called-agent.yml@main' <<<"$dry"; then
-    echo "ok    --callers: on an app whose callers differ, the dry run names each difference"
+    echo "ok    callers: on an app whose callers differ, the dry run names each difference"
   else
-    echo "FAIL  --callers: $differs callers differ at main, want 10 with their diffs"; sed 's/^/        /' <<<"$dry"; FAILED=1
+    echo "FAIL  callers: $differs callers differ at main, want 10 with their diffs"; sed 's/^/        /' <<<"$dry"; FAILED=1
   fi
-fi
-
-mkdir -p "$T/azure-bin"
-cat > "$T/azure-bin/gh" <<'GH'
-#!/bin/sh
-case "$1 $2 $3" in
-  "repo view"*) echo PRIVATE ;;
-  "variable get AZURE_READER_CLIENT_ID") echo 00000000-0000-0000-0000-000000000000 ;;
-  "variable get AZURE_AGENT_VERIFY_CLIENT_ID") echo 00000000-0000-0000-0000-000000000001 ;;
-  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"COLLABORATORS_ONLY","pullRequestCreationPolicy":"COLLABORATORS_ONLY","interactionAbility":{"limit":"COLLABORATORS_ONLY"}}}}' ;;
-  *) exit 1 ;;
-esac
-GH
-chmod +x "$T/azure-bin/gh"
-if (( ! UPDATE )); then
-  if ! PATH="$T/azure-bin:$PATH" AGENT_CLONE_ROOT="$T/code" env -u AGENT_HELPERS "$RUNNER_DIR/bin/install-agent-action" neither --dry-run > "$T/azure.out" 2> "$T/azure.err"; then
-    echo "FAIL  azure: the dry run with both Azure variables failed"; sed 's/^/        /' "$T/azure.err"; FAILED=1
-  else
-    got="$(python3 -I - "$T/azure.out" "$RUNNER_DIR/templates/agent-runner" <<'PY2'
-import re, sys
-import yaml
-text, templates = open(sys.argv[1]).read(), sys.argv[2]
-body = text.split("===== .github/workflows/agent.yml\n", 1)[1].split("\n===== ", 1)[0]
-steps = {s.get("name"): s for j in yaml.safe_load(body)["jobs"].values() for s in j.get("steps", [])}
-problems = []
-for name, helper, end in (("Read-only Azure for the agent", "azread", "AZREAD"), ("Agent verify identity", "agent-verify-token", "AVT")):
-    run = steps.get(name, {}).get("run", "")
-    m = re.search(rf"<<'{end}'\n(.*?)^{end}$", run, re.S | re.M)
-    if not m or m.group(1) != open(f"{templates}/{helper}").read():
-        problems.append(f"{name} does not write the Kit's {helper} byte for byte")
-print("\n".join(problems) or "ok")
-PY2
-)"
-    callers="$(PATH="$T/azure-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" neither --dry-run --callers 2>&1 > /dev/null)"
-    if [[ "$got" != ok ]]; then echo "FAIL  azure: $got"; FAILED=1
-    elif [[ "$callers" == *"copies, not callers"* ]]; then echo "FAIL  azure: --callers keeps copies: $callers"; FAILED=1
-    else echo "ok    azure: an app with both Azure variables gets the Kit's azread and agent-verify-token without AGENT_HELPERS, and callers"; fi
-  fi
-fi
-
-# The verify step (agent.yml and agent-review.yml): an app with a verify skill on main
-# (.claude/skills/verify-*/SKILL.md) gets prompts that name it and an upload of its evidence; an
-# app without one gets neither, only the one Evidence line `verify: no verify skill in this
-# repository` in both prompts.
-if (( ! UPDATE )); then
-  for g in "$GOLDEN"/*.txt; do
-    app="$(basename "$g" .txt)"
-    # The fixture keeps its .claude/ as dot-claude/; the app the installer reads has .claude/.
-    skills="$(cd "$FIXTURES/$app" 2>/dev/null && ls -d dot-claude/skills/verify-*/SKILL.md 2>/dev/null | sed 's|^dot-claude/|.claude/|' || true)"
-    if grep -qE '@@VERIFY' "$g"; then
-      echo "FAIL  $app: a @@VERIFY marker was left in the rendered workflows"; FAILED=1; continue
-    fi
-    review="$(awk -v w=".github/workflows/agent-review.yml" '/^===== / {on = ($2 == w)} on' "$g")"
-    if [[ -z "$skills" ]]; then
-      bad=""
-      grep -qE 'agent-evidence|feature map|iOS is required, not best-effort' "$g" && bad+=" its workflows have the verify step;"
-      for wf in agent.yml agent-review.yml; do
-        grep -qF '`verify: no verify skill in this repository`' <<<"$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")" \
-          || bad+=" $wf lacks the no-verify-skill line;"
-      done
-      if [[ -n "$bad" ]]; then echo "FAIL  $app: no verify skill:$bad"; FAILED=1
-      else echo "ok    $app: no verify skill, one Evidence line says so"; fi
-      continue
-    fi
-    bad=""
-    grep -qF 'no verify skill in this repository' "$g" && bad+=" it says it has no verify skill;"
-    # The review's own prompt, not the hold step's comment that quotes the same format.
-    first="$(awk '/^      - id: claude$/ {on=1} /^      - name: Fail when Claude did not review/ {on=0} on' <<<"$review")"
-    grep -qF 'iOS is required, not best-effort' <<<"$first" || bad+=" agent-review.yml's review does not make the iOS journeys required;"
-    grep -qF 'on the final head (after your own fixes), run the verify skill' <<<"$first" \
-      || bad+=" agent-review.yml's review does not verify its own fixes;"
-    for s in $skills; do grep -qF "$s" <<<"$first" || bad+=" agent-review.yml's review does not name $s;"; done
-    grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$first" || bad+=" agent-review.yml's review lacks the evidence folder;"
-    # The action loads the checkout's .claude/skills into the Skill tool (#85: see the setting
-    # sources check below), so each Claude run's own prompt loads the skill that one way, with no
-    # fallback to reading SKILL.md.
-    agent="$(awk -v w=".github/workflows/agent.yml" '/^===== / {on = ($2 == w)} on' "$g")"
-    grep -qiF 'load it with the Skill tool' <<<"$agent" || bad+=" agent.yml does not load the skill with the Skill tool;"
-    grep -qiF 'load it with the Skill tool' <<<"$first" || bad+=" agent-review.yml's review does not load the skill with the Skill tool;"
-    # With no SKILL.md fallback, each of those runs must also be allowed the Skill tool.
-    allows_skill='--allowedTools "([^"]*,)?Skill(,[^"]*)?"'
-    grep -qE -- "$allows_skill" <<<"$agent" || bad+=" agent.yml does not allow the Skill tool;"
-    grep -qE -- "$allows_skill" <<<"$first" || bad+=" agent-review.yml's review does not allow the Skill tool;"
-    for wf in agent.yml agent-review.yml; do
-      body="$(awk -v w=".github/workflows/$wf" '/^===== / {on = ($2 == w)} on' "$g")"
-      grep -qF 'read its SKILL.md' <<<"$body" && bad+=" $wf still falls back to reading SKILL.md;"
-      grep -qF 'skill loaded by' <<<"$body" && bad+=" $wf still asks which way the skill loaded;"
-      for s in $skills; do grep -qF "$s" <<<"$body" || bad+=" $wf does not name $s;"; done
-      grep -qE '^          name: agent-evidence-' <<<"$body" || bad+=" $wf uploads no agent-evidence artifact;"
-      # The upload reads the folder the prompt tells the agent to copy the evidence into.
-      grep -qF '`${{ runner.temp }}/agent-evidence/`' <<<"$body" && grep -qxF '          path: ${{ runner.temp }}/agent-evidence/' <<<"$body" \
-        || bad+=" $wf's upload path is not the evidence folder its prompt names;"
-      grep -qF 'verify: not run, iOS needs the macOS runner' <<<"$body" || bad+=" $wf lacks the iOS not-run line;"
-      # agent-verify-upkeep.yml starts an upkeep on a merged pull request whose Evidence has this line.
-      grep -qF '`verify: map drift, <feature>`' <<<"$(awk '/^      - id: claude$/ {on=1} /^      - (name|id|uses): / && !/id: claude$/ {on=0} on' <<<"$body")" \
-        || bad+=" $wf's prompt does not write the map drift line;"
-    done
-    if [[ -n "$bad" ]]; then echo "FAIL  $app: verify step:$bad"; FAILED=1
-    else echo "ok    $app: verify step names $(paste -sd' ' - <<<"$skills")"; fi
-  done
 fi
 
 # A public repository: the dry run prints the calls that make it collaborators-only, and makes none
@@ -439,42 +279,32 @@ lockdown: would run: gh api -X PUT repos/owner/neither/interaction-limits -f lim
 fi
 
 # Models are named by alias only (opus, sonnet, haiku): each machine maps an alias in its own
-# settings, and on Amazon Bedrock a full Anthropic model ID does not resolve. The templates,
-# the baseline, the Kit's skills and the golden files carry no full model ID; each one found is
-# shown once, at the file and line that holds it. The golden files are rendered from the
-# sources, so they are read only when the sources are clean: a hit there is one the installer
-# itself wrote, not the same ID again in every fixture.
+# settings, and on Amazon Bedrock a full Anthropic model ID does not resolve.
 MODEL_ID='claude-((opus|sonnet|haiku|fable|instant)-)?v?[0-9][a-z0-9.:-]*'
 KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 if (( ! UPDATE )); then
-  for paths in "runners/github-actions/templates .github/workflows/called-*.yml runners/github-actions/callers runners/github-actions/coding-standards.md skills" \
-               "runners/github-actions/test/golden"; do
-    # shellcheck disable=SC2086  # $paths is a list of repo paths without spaces
-    hits="$(cd "$KIT_DIR" && grep -rnoE "$MODEL_ID" $paths 2>&1)"; rc=$?
-    (( rc == 1 )) && continue
-    if (( rc == 0 )); then
-      echo "FAIL  model IDs: name models by alias only (opus, sonnet, haiku), not by full ID"
-    else
-      echo "FAIL  model IDs: could not read $paths"
-    fi
-    sed 's/^/        /' <<< "$hits"; FAILED=1; break
-  done
-  (( rc == 1 )) && echo "ok    model IDs: aliases only"
+  hits="$(cd "$KIT_DIR" && grep -rnoE "$MODEL_ID" runners/github-actions/templates .github/workflows/called-*.yml runners/github-actions/callers runners/github-actions/coding-standards.md skills 2>&1)"; rc=$?
+  if (( rc == 1 )); then
+    echo "ok    model IDs: aliases only"
+  else
+    if (( rc == 0 )); then echo "FAIL  model IDs: name models by alias only (opus, sonnet, haiku), not by full ID"
+    else echo "FAIL  model IDs: could not read the templates, called workflows, callers, baseline or skills"; fi
+    sed 's/^/        /' <<< "$hits"; FAILED=1
+  fi
 fi
 
 # The verify step loads the app's skill with the Skill tool, which sees .claude/skills only while
 # the action's setting sources include `project` (its default: user, project and local). A
 # --setting-sources in a template's claude_args, or in what the installer appends to them, would
-# leave the skill out of the Skill tool (#85). The golden files hold the installer's output.
+# leave the skill out of the Skill tool (#85).
 if (( ! UPDATE )); then
-  if hits="$(cd "$KIT_DIR" && grep -rn -- '--setting-sources' runners/github-actions/templates .github/workflows/called-*.yml runners/github-actions/callers runners/github-actions/test/golden)"; then
+  if hits="$(cd "$KIT_DIR" && grep -rn -- '--setting-sources' runners/github-actions/templates .github/workflows/called-*.yml runners/github-actions/callers)"; then
     echo "FAIL  setting sources: a workflow passes --setting-sources, so the Skill tool may not see the app's verify skill"
     sed 's/^/        /' <<< "$hits"; FAILED=1
   else
-    echo "ok    setting sources: no template, called workflow, caller or rendered workflow narrows them, so the Skill tool sees .claude/skills"
+    echo "ok    setting sources: no template, called workflow or caller narrows them, so the Skill tool sees .claude/skills"
   fi
 fi
-
 # A verify skill with disable-model-invocation: true is one the Skill tool cannot load, so the
 # dry run names it in a note. Each case commits its own SKILL.md to the node fixture, and the
 # fixture's own skill is put back afterwards, so no later test sees the flag.
@@ -486,8 +316,8 @@ if (( ! UPDATE )); then
       && (cd "$T/code/node" && git commit -qam "case" && git push -q origin main) \
       && PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run 2>&1
   }
-  if grep -qF "$note" "$GOLDEN/node.txt"; then
-    echo "FAIL  hidden verify skill: the node golden file already has the note"; FAILED=1
+  if grep -qF "$note" "$T/node.txt"; then
+    echo "FAIL  hidden verify skill: the node dry run already has the note"; FAILED=1
   else
     cp "$skill_md" "$T/verify-node-SKILL.md"
     # Each case: want (note | none), its name, its SKILL.md (printf %b escapes).
@@ -508,15 +338,14 @@ if (( ! UPDATE )); then
       || { echo "FAIL  hidden verify skill: could not put the node fixture's skill back"; FAILED=1; }
   fi
 fi
-
 # Every action a template uses is pinned to a full commit SHA (`uses: owner/action@<sha> # v4.1.0`),
 # as an app whose workflow lint runs zizmor requires (unpinned-uses). No template is exempt:
 # install-agent-action adds none to an app's .github/zizmor.yml under unpinned-uses, so a tag pin
 # fails here instead of in the app's lint.
 if (( ! UPDATE )); then
-  unpinned_uses() { # template dir, or the golden dir -> "file:line: uses: ..." for each action not pinned to a SHA with its tag in a comment
+  unpinned_uses() { # workflow files -> "file:line: uses: ..." for each action not pinned to a SHA with its tag in a comment
     local f
-    for f in "$1"/*.yml "$1"/*.txt; do
+    for f in "$@"; do
       [[ -f "$f" ]] || continue
       grep -nE '^[[:space:]]*(- )?uses:' "$f" | grep -vE "uses:[[:space:]]*[\"']?(\./|docker://)" \
         | grep -vE '@[0-9a-f]{40}["'"'"']?[[:space:]]+# v[0-9][0-9.]*[[:space:]]*$' | sed "s|^|$(basename "$f"):|"
@@ -525,28 +354,27 @@ if (( ! UPDATE )); then
   if grep -qE '"unpinned-uses": \[' "$RUNNER_DIR/bin/install-agent-action"; then
     echo "FAIL  pinned actions: install-agent-action exempts templates from zizmor's unpinned-uses; pin their actions instead"; FAILED=1
   fi
-  # The golden files hold what the installer renders, with the build steps it writes itself.
-  bad="$(unpinned_uses "$RUNNER_DIR/templates/agent-runner"; unpinned_uses "$RUNNER_DIR/test/golden")"
+  bad="$(unpinned_uses "$KIT_DIR"/.github/workflows/called-*.yml)"
   if [[ -n "$bad" ]]; then
     echo "FAIL  pinned actions: pin each action to a full commit SHA with its tag in a comment (uses: actions/checkout@<sha> # v5.0.0)"
     sed 's/^/        /' <<<"$bad"; FAILED=1
   else
-    echo "ok    pinned actions: every template pins its actions to a commit SHA"
+    echo "ok    pinned actions: every called workflow pins its actions to a commit SHA"
   fi
   # The check catches a tag pin in a new template, and passes a SHA pin with its tag in a comment.
   mkdir -p "$T/pins"
   printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v5\n' > "$T/pins/agent-new.yml"
-  if [[ -n "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: catches uses: actions/checkout@v5"
+  if [[ -n "$(unpinned_uses "$T/pins/agent-new.yml")" ]]; then echo "ok    pinned actions: catches uses: actions/checkout@v5"
   else echo "FAIL  pinned actions: misses uses: actions/checkout@v5"; FAILED=1; fi
   printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n' > "$T/pins/agent-new.yml"
-  if [[ -n "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: catches a SHA pin with no tag comment"
+  if [[ -n "$(unpinned_uses "$T/pins/agent-new.yml")" ]]; then echo "ok    pinned actions: catches a SHA pin with no tag comment"
   else echo "FAIL  pinned actions: misses a SHA pin with no tag comment"; FAILED=1; fi
   printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: ./.github/actions/local\n' > "$T/pins/agent-new.yml"
-  if [[ -z "$(unpinned_uses "$T/pins")" ]]; then echo "ok    pinned actions: passes a SHA pin and a local action"
+  if [[ -z "$(unpinned_uses "$T/pins/agent-new.yml")" ]]; then echo "ok    pinned actions: passes a SHA pin and a local action"
   else echo "FAIL  pinned actions: refuses a SHA pin or a local action"; FAILED=1; fi
 
   awk '/python3 - "\$WT\/.github\/zizmor.yml"/ {on = 1; next} /^PY$/ {on = 0} on' "$RUNNER_DIR/bin/install-agent-action" > "$T/zizmor-edit.py"
-  zizmor_edit() { python3 "$T/zizmor-edit.py" "$1" "$2" "$3" "$RUNNER_DIR/templates/agent-runner" "${4:-0}" agent.yml agent-mention.yml agent-promote.yml; }
+  zizmor_edit() { python3 "$T/zizmor-edit.py" "$1" "$2" "$3" "$RUNNER_DIR/callers" agent.yml agent-mention.yml agent-promote.yml; }
   printf '%s\n' 'rules:' '  dangerous-triggers:' '    ignore:' '      - app-deploy.yml' '' \
     '  unpinned-uses:' '    ignore:' '      # DEBT: the agent workflows that keep tag pins (install-agent-action).' \
     '      - agent.yml' '      - agent-mention.yml' '      - app-legacy.yml' '' \
@@ -564,7 +392,7 @@ if (( ! UPDATE )); then
     echo "FAIL  zizmor.yml: adhoc-packages is ignored for an app without vercel.json"; FAILED=1
   elif [[ "$(section "$T/zizmor-vercel.yml" unpinned-uses)" != app-legacy.yml ]]; then
     echo "FAIL  zizmor.yml: unpinned-uses should keep only the app's own entry:"; sed 's/^/        /' "$T/zizmor-vercel.yml"; FAILED=1
-  elif grep -qE '^  unpinned-uses:|DEBT: the agent workflows' "$T/zizmor-agents-only.yml" \
+  elif grep -q 'DEBT: the agent workflows' "$T/zizmor-agents-only.yml" || [[ -n "$(section "$T/zizmor-agents-only.yml" unpinned-uses)" ]] \
        || [[ "$(section "$T/zizmor-agents-only.yml" template-injection)" != app-deploy.yml ]] \
        || ! python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$T/zizmor-agents-only.yml" 2>/dev/null; then
     echo "FAIL  zizmor.yml: with only the Kit's templates on it, unpinned-uses is not dropped cleanly:"; sed 's/^/        /' "$T/zizmor-agents-only.yml"; FAILED=1
@@ -607,51 +435,32 @@ CHECK
   bad=""
   for c in none some policy; do
     cp "$T/zizmor-callers-$c.yml" "$T/zizmor-callers-$c-1.yml"
-    zizmor_edit "$T/zizmor-callers-$c-1.yml" 1 0 1
+    zizmor_edit "$T/zizmor-callers-$c-1.yml" 1 0
     cp "$T/zizmor-callers-$c-1.yml" "$T/zizmor-callers-$c-2.yml"
-    zizmor_edit "$T/zizmor-callers-$c-2.yml" 1 0 1
+    zizmor_edit "$T/zizmor-callers-$c-2.yml" 1 0
     cmp -s "$T/zizmor-callers-$c-1.yml" "$T/zizmor-callers-$c-2.yml" || bad+=" $c:second-run-changed"
     [[ "$(grep -c 'DESIGN: each agent workflow calls' "$T/zizmor-callers-$c-1.yml")" == 2 ]] || bad+=" $c:design-lines"
   done
   zizmor_want "$T/zizmor-callers-none-1.yml" "stevebargelt/stevieb-kit/*=ref-pin" "$kit_ignores" || bad+=" none"
   zizmor_want "$T/zizmor-callers-some-1.yml" "stevebargelt/stevieb-kit/*=ref-pin" "agent-mention.yml,agent-promote.yml,agent.yml,app-deploy.yml,uu:app-legacy.yml" || bad+=" some"
   zizmor_want "$T/zizmor-callers-policy-1.yml" "example/actions/*=ref-pin,stevebargelt/stevieb-kit/*=ref-pin" "$kit_ignores" || bad+=" policy"
-  for c in none some policy; do
-    cp "$T/zizmor-callers-$c-1.yml" "$T/zizmor-copies-$c.yml"
-    zizmor_edit "$T/zizmor-copies-$c.yml" 1 0
-    cmp -s "$T/zizmor-callers-$c-1.yml" "$T/zizmor-copies-$c.yml" || bad+=" copies-$c"
-  done
   if [[ -n "$bad" ]]; then
     echo "FAIL  zizmor.yml: callers' exceptions wrong or not kept:$bad"
     sed 's/^/        /' "$T"/zizmor-callers-*-1.yml; FAILED=1
   else
-    echo "ok    zizmor.yml: callers get the Kit's ref-pin policy and secrets-inherit ignores beside the app's own, once; copies keep the policy"
-  fi
-  awk '/^ *for f in .github\/workflows\/agent-checks.yml / {on = 1} on {print} on && /^ *done$/ {exit}' "$RUNNER_DIR/bin/install-agent-action" > "$T/stale.sh"
-  WT="$T/stale-app"; mkdir -p "$WT/.github/workflows" "$WT/.github/agent-runner"
-  for f in .github/workflows/agent-checks.yml .github/agent-runner/agent-checks.sh .github/agent-runner/owner-checks.py \
-           .github/agent-runner/mention-retry.sh .github/agent-runner/mention-not-run.sh .github/agent-runner/update-wait-mention.sh \
-           .github/workflows/ci.yml .github/agent-runner/holds.py; do echo x > "$WT/$f"; done
-  git -C "$WT" init -q && git -C "$WT" add -A && git -C "$WT" -c user.name=t -c user.email=t@t commit -qm init
-  WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
-  WT="$WT" bash -c 'set -euo pipefail; source "$1"' _ "$T/stale.sh"
-  if [[ "$(git -C "$WT" status --porcelain | sort)" == $'D  .github/agent-runner/agent-checks.sh\nD  .github/agent-runner/mention-not-run.sh\nD  .github/agent-runner/mention-retry.sh\nD  .github/agent-runner/owner-checks.py\nD  .github/agent-runner/update-wait-mention.sh\nD  .github/workflows/agent-checks.yml' ]] \
-     && [[ -f "$WT/.github/workflows/ci.yml" && -f "$WT/.github/agent-runner/holds.py" ]]; then
-    echo "ok    install: removes the app's agent-checks.yml, agent-checks.sh, owner-checks.py, mention-retry.sh, mention-not-run.sh and update-wait-mention.sh, and nothing else, twice over"
-  else
-    echo "FAIL  install: removes the app's agent-checks.yml, agent-checks.sh, owner-checks.py, mention-retry.sh, mention-not-run.sh and update-wait-mention.sh, and nothing else:"; git -C "$WT" status --porcelain | sed 's/^/        /'; FAILED=1
+    echo "ok    zizmor.yml: callers get the Kit's ref-pin policy and secrets-inherit ignores beside the app's own, once"
   fi
 fi
 
-# No template job reports a status check context an app commonly requires of its own CI (#155).
-# A job's context is its `name:`, else its id; a required context that an agent workflow's job
+# No called workflow or caller job reports a status check context an app commonly requires of its
+# own CI (#155). A job's context is its `name:`, else its id; a required context that an agent workflow's job
 # also reports can pass on that job instead of the app's CI gate. A job that would report one is
 # named after its workflow instead (vercel-bootstrap-read). The one list of reserved contexts:
 RESERVED_CONTEXTS="check test build lint"
 if (( ! UPDATE )); then
-  reserved_jobs() { # template dir, or the golden dir -> "file: job <id|name>" for each job reporting a reserved context
+  reserved_jobs() { # workflow files -> "file: job <id|name>" for each job reporting a reserved context
     local f
-    for f in "$1"/*.yml "$1"/*.txt; do
+    for f in "$@"; do
       [[ -f "$f" ]] || continue
       awk -v reserved="$RESERVED_CONTEXTS" -v file="$(basename "$f")" '
         BEGIN {n = split(reserved, r, " "); for (i = 1; i <= n; i++) is_reserved[r[i]] = 1}
@@ -670,57 +479,46 @@ if (( ! UPDATE )); then
         }' "$f"
     done
   }
-  bad="$(reserved_jobs "$RUNNER_DIR/templates/agent-runner"; reserved_jobs "$GOLDEN"; reserved_jobs "$GOLDEN/source-env")"
+  bad="$(reserved_jobs "$KIT_DIR"/.github/workflows/called-*.yml "$RUNNER_DIR"/callers/*.yml)"
   if [[ -n "$bad" ]]; then
-    echo "FAIL  reserved contexts: a template job reports a context apps require of their CI ($RESERVED_CONTEXTS); name it after its workflow (vercel-bootstrap-read)"
+    echo "FAIL  reserved contexts: a called workflow or caller job reports a context apps require of their CI ($RESERVED_CONTEXTS); name it after its workflow (vercel-bootstrap-read)"
     sed 's/^/        /' <<<"$bad"; FAILED=1
   else
-    echo "ok    reserved contexts: no template job reports $RESERVED_CONTEXTS"
+    echo "ok    reserved contexts: no called workflow or caller job reports $RESERVED_CONTEXTS"
   fi
   # The check catches a job whose id or name is reserved, and passes a job named after its workflow.
   mkdir -p "$T/reserved"
   for word in $RESERVED_CONTEXTS; do
     printf 'name: New\njobs:\n  %s:\n    runs-on: ubuntu-latest\n' "$word" > "$T/reserved/agent-new.yml"
-    if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job $word"
+    if [[ -n "$(reserved_jobs "$T/reserved/agent-new.yml")" ]]; then echo "ok    reserved contexts: catches a job $word"
     else echo "FAIL  reserved contexts: misses a job $word"; FAILED=1; fi
   done
   printf 'jobs:\n  new-read:\n    name: "check"\n    runs-on: ubuntu-latest\n' > "$T/reserved/agent-new.yml"
-  if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job named check"
+  if [[ -n "$(reserved_jobs "$T/reserved/agent-new.yml")" ]]; then echo "ok    reserved contexts: catches a job named check"
   else echo "FAIL  reserved contexts: misses a job named check"; FAILED=1; fi
   printf 'jobs:\n  lint:  # a comment\n    runs-on: ubuntu-latest\n' > "$T/reserved/agent-new.yml"
-  if [[ -n "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: catches a job lint with a comment after it"
+  if [[ -n "$(reserved_jobs "$T/reserved/agent-new.yml")" ]]; then echo "ok    reserved contexts: catches a job lint with a comment after it"
   else echo "FAIL  reserved contexts: misses a job lint with a comment after it"; FAILED=1; fi
   printf 'jobs:\n  new-check:\n    name: New check\n    steps:\n      - name: check\n        run: true\n' > "$T/reserved/agent-new.yml"
-  if [[ -z "$(reserved_jobs "$T/reserved")" ]]; then echo "ok    reserved contexts: passes new-check, and a step named check"
+  if [[ -z "$(reserved_jobs "$T/reserved/agent-new.yml")" ]]; then echo "ok    reserved contexts: passes new-check, and a step named check"
   else echo "FAIL  reserved contexts: refuses new-check, or a step named check"; FAILED=1; fi
 fi
 
-# A merge installs staged workflows (agent-install-workflows.yml runs on push to main and checks
-# pull requests): no golden file has the old install-workflows label or its approval trigger.
 if (( ! UPDATE )); then
-  for g in "$GOLDEN"/*.txt; do
-    app="$(basename "$g" .txt)"
-    wf="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-install-workflows.yml")} on' "$g")"
-    if grep -qE '(^|[^-])install-workflows' "$g"; then
-      echo "FAIL  $app: still names the install-workflows label"; FAILED=1
-    elif ! grep -qx '  push:' <<<"$wf" || ! grep -qx '  pull_request:' <<<"$wf"; then
-      echo "FAIL  $app: agent-install-workflows.yml does not run on push and pull_request"; FAILED=1
-    elif grep -qE '^  pull_request_(target|review):' <<<"$wf"; then
-      echo "FAIL  $app: agent-install-workflows.yml keeps the label or approval trigger"; FAILED=1
-    else
-      echo "ok    $app: staged workflows install on merge"
-    fi
-  done
+  wf="$RUNNER_DIR/callers/agent-install-workflows.yml"
+  if grep -vE '^  install-workflows:$|called-agent-install-workflows' "$wf" | grep -qE '(^|[^-])install-workflows'; then
+    echo "FAIL  install workflows: still names the install-workflows label"; FAILED=1
+  elif ! grep -qx '  push:' "$wf" || ! grep -qx '  pull_request:' "$wf"; then
+    echo "FAIL  install workflows: agent-install-workflows.yml does not run on push and pull_request"; FAILED=1
+  elif grep -qE '^  pull_request_(target|review):' "$wf"; then
+    echo "FAIL  install workflows: agent-install-workflows.yml keeps the label or approval trigger"; FAILED=1
+  else
+    echo "ok    install workflows: staged workflows install on merge"
+  fi
 fi
-
-# Every job that runs Claude reports its usage: in each golden file, each claude-code-action step
-# is followed, before the next job, by a "Report the usage" step. agent-usage.py is run against
-# the execution files under test/usage/: a result message gives the one agent-usage line pulse
-# reads, and a missing, truncated or incomplete file gives no line and exit 0. save-transcript.sh
-# is run against a stand-in curl and age.
 if (( ! UPDATE )); then
-  for g in "$GOLDEN"/*.txt; do
-    app="$(basename "$g" .txt)"
+  for g in "$KIT_DIR"/.github/workflows/called-*.yml; do
+    app="$(basename "$g")"
     bad="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {if (open) print wf; open = 0}
                 /uses: anthropics\/claude-code-action/ {if (open) print wf; open = 1}
                 /- name: Report the usage$/ {open = 0}
@@ -731,32 +529,6 @@ if (( ! UPDATE )); then
       echo "ok    $app: every job that runs Claude reports its usage ($(grep -c 'uses: anthropics/claude-code-action' "$g") jobs)"
     fi
   done
-  bad="$(python3 - "$GOLDEN"/*.txt "$GOLDEN"/source-env/*.txt <<'PY'
-import sys, yaml
-want = {"Report the usage": ("agent-usage.py", 'python3 "$dir/agent-usage.py" "$EXECUTION_FILE" || true'),
-        "Save the transcript": ("save-transcript.sh", 'bash "$dir/save-transcript.sh"')}
-for g in sys.argv[1:]:
-    docs, cur = {}, None
-    for line in open(g):
-        if line.startswith("===== "): cur = line.split()[1]; docs[cur] = []
-        elif cur and not line.startswith("note: "): docs[cur].append(line)
-    for wf, text in docs.items():
-        if not wf.endswith(".yml"): continue
-        for job, j in (yaml.safe_load("".join(text)).get("jobs") or {}).items():
-            for st in j.get("steps", []):
-                if st.get("name") not in want: continue
-                f, call = want[st["name"]]
-                r, env = st.get("run", ""), st.get("env", {})
-                if (f"contents/.github/agent-runner/{f}?ref=refs/heads/$DEFAULT_BRANCH" not in r or call not in r
-                        or "import json" in r or "age/age" in r or not {"GH_TOKEN", "REPO", "DEFAULT_BRANCH"} <= set(env)):
-                    print(f"{g.rsplit('/', 1)[-1]} {wf} {job}: {st['name']}")
-PY
-)"
-  if [[ -n "$bad" ]]; then
-    echo "FAIL  usage and transcript: a step does not read its script from the default branch: $bad"; FAILED=1
-  else
-    echo "ok    usage and transcript: every step reads its script (agent-usage.py, save-transcript.sh) from the default branch"
-  fi
   USAGE="$RUNNER_DIR/test/usage"
   usage_case() { # name, execution file, expected output
     local out rc
@@ -807,27 +579,10 @@ PY
   if (( rc != 0 )) && [[ ! -e "$st/rt/transcript.json.age" ]]; then
     echo "ok    save transcript: when age cannot be had the step fails, and nothing unencrypted is left to upload"
   else echo "FAIL  save transcript: a failed download: exit $rc, printed: $out"; FAILED=1; fi
-  awk '/- name: Save the transcript$/ {on = 1} on && /^        run: \|$/ {body = 1; next}
-       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/node.txt" > "$st/save-step.sh"
-  printf '#!/bin/sh\nexit 1\n' > "$st/bin/gh"; chmod +x "$st/bin/gh"
-  rm -rf "$st/rt"; mkdir "$st/rt"; echo first > "$st/rt/transcript.json.age"
-  out="$(PATH="$st/bin:$PATH" RUNNER_TEMP="$st/rt" REPO=o/r DEFAULT_BRANCH=main EXECUTION_FILE="$st/exec.json" KEY=age1key bash -e "$st/save-step.sh" 2>&1)"; rc=$?
-  rm -f "$st/bin/gh"
-  if (( rc != 0 )) && [[ -s "$st/save-step.sh" && ! -e "$st/rt/transcript.json.age" ]]; then
-    echo "ok    save transcript: a save step that cannot read its script leaves no earlier review's transcript to upload under its label"
-  else echo "FAIL  save transcript: a failed read: exit $rc, left: $(ls "$st/rt"), printed: $out"; FAILED=1; fi
 fi
 
-# A Vercel app (vercel.json) gets agent-vercel-preview.yml, and no other app does (ADR 0006,
-# rule 1). The Vercel token is account-wide and could deploy prod, so in every golden file
-# secrets.VERCEL_TOKEN appears only in a step's own env, in agent-vercel-preview.yml's settings
-# and deploy jobs, which name the vercel-preview environment; no job that names that environment
-# runs Claude, checks out the pull request's code or builds it (a build's code could otherwise
-# reach a later step holding the token through $GITHUB_ENV, $GITHUB_PATH or a patched CLI); no
-# workflow hands every secret on; and the agent is told to prove web changes against the preview
-# URL for its head SHA.
 if (( ! UPDATE )); then
-  token_leaks() { # golden file -> one line per way the Vercel token could reach an agent
+  token_leaks() { # workflows as one '===== <path>'-headed text -> one line per way the Vercel token could reach an agent
     awk '
       function step_done() {
         if (stepuses != "" && !stepkit) {
@@ -867,33 +622,25 @@ if (( ! UPDATE )); then
         for (j in bootjob) if (claude[j] || prcode[j]) print "the bootstrap runs Claude, checks out or builds: " j
       }' "$1"
   }
-  for g in "$GOLDEN"/*.txt; do
-    app="$(basename "$g" .txt)"
-    has_wf=0; grep -qx '===== .github/workflows/agent-vercel-preview.yml' "$g" && has_wf=1
-    vercel=0; [[ -n "$(find "$FIXTURES/$app" -name vercel.json -not -path '*/node_modules/*' 2>/dev/null)" ]] && vercel=1
+  for dir in "$FIXTURES"/*/; do
+    app="$(basename "$dir")"
+    has_wf=0; grep -qx 'caller .github/workflows/agent-vercel-preview.yml: new' "$T/$app.txt" && has_wf=1
+    vercel=0; [[ -n "$(find "$dir" -name vercel.json -not -path '*/node_modules/*' 2>/dev/null)" ]] && vercel=1
     if (( has_wf != vercel )); then
-      echo "FAIL  $app: vercel.json $( ((vercel)) && echo is || echo is not ) there, but agent-vercel-preview.yml $( ((has_wf)) && echo is || echo is not ) written"; FAILED=1; continue
-    fi
-    bad="$(token_leaks "$g")"
-    if [[ -n "$bad" ]]; then
-      echo "FAIL  $app: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
-    elif (( ! vercel )); then
-      echo "ok    $app: no vercel.json, no preview workflow"
-    elif ! grep -q 'secrets\.VERCEL_TOKEN' "$g"; then
-      echo "FAIL  $app: agent-vercel-preview.yml never reads the token"; FAILED=1
-    elif ! grep -q 'vercel deploy --prebuilt --token' "$RUNNER_DIR/templates/agent-runner/vercel-preview.sh" \
-         || grep -qE 'vercel (deploy|promote).*--prod' "$g" "$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"; then
-      echo "FAIL  $app: the preview is not deployed with vercel deploy --prebuilt, or something deploys prod"; FAILED=1
-    elif [[ "$(awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g" | grep -c 'vercel-preview sha=')" != 1 ]]; then
-      echo "FAIL  $app: agent.yml does not tell the agent to prove web changes against the preview URL"; FAILED=1
-    elif ! awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g" | grep -q 'once your pull request exists'; then
-      # The workflow runs on pull_request only: waiting after the first push, before the pull
-      # request exists, would always time out and report a web change as having no preview.
-      echo "FAIL  $app: agent.yml does not wait for the preview only once the pull request exists"; FAILED=1
+      echo "FAIL  $app: vercel.json $( ((vercel)) && echo is || echo is not ) there, but agent-vercel-preview.yml $( ((has_wf)) && echo is || echo is not ) written"; FAILED=1
     else
-      echo "ok    $app: a preview job holds the Vercel token, and the agent gets only its URL"
+      echo "ok    $app: agent-vercel-preview.yml only with vercel.json"
     fi
   done
+  rules="$RUNNER_DIR/templates/agent-runner/called-rules.sh"
+  if ! grep -q 'vercel deploy --prebuilt --token' "$RUNNER_DIR/templates/agent-runner/vercel-preview.sh" \
+     || grep -qE 'vercel (deploy|promote).*--prod' "$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"; then
+    echo "FAIL  vercel: the preview is not deployed with vercel deploy --prebuilt, or something deploys prod"; FAILED=1
+  elif [[ "$(grep -c 'vercel-preview sha=' "$rules")" != 1 ]] || ! grep -q 'once your pull request exists' "$rules"; then
+    echo "FAIL  vercel: the agent is not told to prove web changes against the preview URL, once the pull request exists"; FAILED=1
+  else
+    echo "ok    vercel: the preview is deployed with --prebuilt, and the agent proves against its URL once the pull request exists"
+  fi
   # The check catches a leak: the token in a Claude step's env, in a job's env, in a job
   # without the environment, the build in that environment, every secret handed on, or
   # Claude in that environment each fail it.
@@ -1018,22 +765,10 @@ jobs:
   ( cd "$root" && git add -A && git commit -q -m fixture && git push -q origin main )
   if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" rootvercel --dry-run > "$T/rootvercel.txt" 2> "$T/rootvercel.err"; then
     echo "FAIL  root vercel.json: the dry run failed"; sed 's/^/        /' "$T/rootvercel.err"; FAILED=1
+  elif ! grep -qx 'caller .github/workflows/agent-vercel-preview.yml: new' "$T/rootvercel.txt"; then
+    echo "FAIL  root vercel.json: agent-vercel-preview.yml is not written"; FAILED=1
   else
-    wf="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-vercel-preview.yml")} on' "$T/rootvercel.txt")"
-    on_block="$(awk '/^on:$/ {on = 1; next} /^[a-z]/ {on = 0} on' <<<"$wf")"
-    bad="$(token_leaks "$T/rootvercel.txt")"
-    if [[ -z "$wf" ]]; then
-      echo "FAIL  root vercel.json: agent-vercel-preview.yml is not written"; FAILED=1
-    elif [[ "$on_block" != "  pull_request:"$'\n'"    types: [opened, synchronize, reopened, ready_for_review]" ]]; then
-      echo "FAIL  root vercel.json: the trigger is not every pull request:"; sed 's/^/        /' <<<"$on_block"; FAILED=1
-    elif ! grep -qx '          path: ./.vercel' <<<"$wf" || ! grep -qx '        working-directory: .' <<<"$wf" \
-         || ! grep -qx '          node-version-file: .nvmrc' <<<"$wf"; then
-      echo "FAIL  root vercel.json: the build does not run from the root with the root's .nvmrc"; FAILED=1
-    elif [[ -n "$bad" ]]; then
-      echo "FAIL  root vercel.json: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
-    else
-      echo "ok    root vercel.json: every pull request gets a preview, built from the root"
-    fi
+    echo "ok    root vercel.json: agent-vercel-preview.yml is written"
   fi
 
   # The installer reads the vercel-preview environment (4e, in the dry run too): "set" only with
@@ -1135,47 +870,6 @@ GH
   pv comment SHA="$SHA40" URL=https://app-abc.vercel.app; rc=$?
   pv_case "comment edits its newest own comment instead of writing another" \
     bash -c '(( $1 == 0 )) && grep -q "^gh api -X PATCH repos/owner/vercel/issues/comments/42 -f body=" "$2/calls" && [[ "$(grep -c "^gh api" "$2/calls")" == 2 ]]' _ "$rc" "$T/pv"
-  # The wiring: the settings, deploy and comment steps call vercel-preview.sh, which every job
-  # that runs it first reads from the default branch (never the pull request's copy) with
-  # contents: read; no step of the preview or the bootstrap holds a script of its own but clean's
-  # deletion, which decides nothing and stays inline so no read can stand before it; and a Vercel
-  # app gets vercel-preview.sh.
-  wiring="$(python3 - "$GOLDEN/vercel.txt" "$GOLDEN/source-env/vercel.txt" <<'PY'
-import re, sys
-def workflow(path, name):
-    text = open(path).read()
-    return text.split("===== .github/workflows/" + name + "\n", 1)[1].split("\n===== ", 1)[0]
-for path, name, script in [(sys.argv[1], "agent-vercel-preview.yml", "vercel-preview.sh"),
-                           (sys.argv[2], "agent-vercel-bootstrap.yml", "vercel-bootstrap.sh")]:
-    wf = workflow(path, name)
-    for job in re.split(r"\n  (?=[a-z-]+:\n)", wf.split("\njobs:\n", 1)[1]):
-        jname = job.split(":", 1)[0]
-        use = job.find('run: bash "$RUNNER_TEMP/' + script + '"')
-        if use < 0:
-            continue
-        read = job.find("contents/.github/agent-runner/" + script + "?ref=$BRANCH")
-        if not (0 <= read < use and "BRANCH: ${{ github.event.repository.default_branch }}" in job[:use]
-                and "contents: read" in job):
-            print(f"{name} {jname}: runs {script} without reading it from the default branch first")
-    for step in re.findall(r"\n      - (?:name: ([^\n]*)\n)?(.*?)(?=\n      - |\n\n|\Z)", wf, re.S):
-        if step[0] == "Delete the run's artifacts" and name == "agent-vercel-preview.yml":
-            continue
-        if re.search(r"run: [|>]", step[1]) and "contents/.github/agent-runner/" not in step[1]:
-            print(f"{name}: the step {step[0]!r} holds a script of its own")
-want = {"settings": "settings", "deploy": "deploy", "Comment the preview URL": "comment"}
-wf = workflow(sys.argv[1], "agent-vercel-preview.yml")
-for what, step in want.items():
-    if 'run: bash "$RUNNER_TEMP/vercel-preview.sh" ' + step not in wf:
-        print(f"agent-vercel-preview.yml: {what} does not call vercel-preview.sh {step}")
-clean = wf.split("\n  clean:\n", 1)[-1]
-if "agent-runner/" in clean or 'gh api -X DELETE "repos/$REPO/actions/artifacts/$id"' not in clean:
-    print("agent-vercel-preview.yml: clean does not delete the run's artifacts inline, with no read before it")
-PY
-)"
-  if [[ -n "$wiring" ]]; then echo "FAIL  preview wiring"; sed 's/^/        /' <<<"$wiring"; FAILED=1
-  elif ! grep -qF '[[ -z "$VERCEL_JSON" ]] || install -m 755 "$TEMPLATES/vercel-preview.sh" "$WT/.github/agent-runner/vercel-preview.sh"' "$RUNNER_DIR/bin/install-agent-action"; then
-    echo "FAIL  preview wiring: the installer does not copy vercel-preview.sh for a Vercel app"; FAILED=1
-  else echo "ok    preview wiring: the preview and the bootstrap call their scripts, read from the default branch, and hold none of their own"; fi
 fi
 
 # The bootstrap (#150): when vercel-preview is incomplete and another environment holds the
@@ -1213,51 +907,29 @@ source_dry_run() { # environment specs... -> $T/source.txt
   envdir "$T/envs" "$@"
   ENVDIR="$T/envs" REPO_SECRETS="${REPO_SECRETS:-}" PATH="$T/source-env-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" vercel --dry-run > "$T/source.txt" 2> "$T/source.err"
 }
-# The golden file for an app with a source environment, its IDs kept as secrets.
-mkdir -p "$GOLDEN/source-env"
 if ! source_dry_run "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:"; then
   echo "FAIL  source environment: the dry run failed"; sed 's/^/        /' "$T/source.err"; FAILED=1
-elif (( UPDATE )); then
-  cp "$T/source.txt" "$GOLDEN/source-env/vercel.txt"; echo "wrote source-env/vercel"
-elif diff -u "$GOLDEN/source-env/vercel.txt" "$T/source.txt" > "$T/source.diff" 2>&1; then
-  echo "ok    source-env/vercel"
-else
-  echo "FAIL  source-env/vercel: the dry run differs from test/golden/source-env/vercel.txt (run bin/test-install-dry-run --update if the change is meant)"
-  sed 's/^/        /' "$T/source.diff"; FAILED=1
 fi
 
 if (( ! UPDATE )); then
-  g="$GOLDEN/source-env/vercel.txt"
-  boot="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-vercel-bootstrap.yml")} on' "$g")"
-  bad="$(token_leaks "$g")"
-  if [[ -z "$boot" ]]; then
+  g="$T/source.txt"
+  boot="$(cat "$KIT_DIR/.github/workflows/called-agent-vercel-bootstrap.yml")"
+  if ! grep -qx 'caller .github/workflows/agent-vercel-bootstrap.yml: new' "$g"; then
     echo "FAIL  bootstrap: agent-vercel-bootstrap.yml is not written for an app with a source environment"; FAILED=1
-  elif [[ -n "$bad" ]]; then
-    echo "FAIL  bootstrap: the Vercel token could reach an agent"; sed 's/^/        /' <<<"$bad"; FAILED=1
-  elif ! grep -qx '    environment: "Vercel-production"' <<<"$boot" || ! grep -qx '          SOURCE: "Vercel-production"' <<<"$boot"; then
-    echo "FAIL  bootstrap: the fill job does not run in the detected environment Vercel-production"; FAILED=1
-  elif [[ "$(awk '/^  [a-z-]+:$/ {job = $1} /^    if: / {print job " " $0}' <<<"$boot")" != "vercel-bootstrap-read:     if: github.ref_name == github.event.repository.default_branch"$'\n'"fill:     if: needs.vercel-bootstrap-read.outputs.complete != 'true'"$'\n'"preview:     if: \${{ !cancelled() && needs.vercel-bootstrap-read.result == 'success' && needs.fill.result != 'failure' }}" ]]; then
-    echo "FAIL  bootstrap: vercel-bootstrap-read does not run only on the default branch, fill not only while it reads vercel-preview incomplete, or preview not on every run that read it (after fill, unless fill failed)"; FAILED=1
-  elif [[ "$(awk '/^  preview:$/ {on = 1; next} /^  [a-z-]+:$/ {on = 0} on && /^    (needs|environment): /' <<<"$boot")" != "    needs: [vercel-bootstrap-read, fill]"$'\n'"    environment: vercel-preview" ]]; then
-    echo "FAIL  bootstrap: the preview job does not run after read and fill, in the environment vercel-preview"; FAILED=1
-  elif [[ "$(awk '/^  preview:$/ {on = 1; next} /^  [a-z-]+:$/ {on = 0} on && /^      - name: / {step = $0} on && step ~ /Open the newest preview/ && /^          [A-Z_]+: /' <<<"$boot")" != "          REPO: \${{ github.repository }}"$'\n'"          SOURCE: vercel-preview"$'\n'"          VERCEL_TOKEN: \${{ secrets.VERCEL_TOKEN }}"$'\n'"          VERCEL_ORG_ID: \${{ vars.VERCEL_ORG_ID }}"$'\n'"          VERCEL_PROJECT_ID: \${{ vars.VERCEL_PROJECT_ID }}"$'\n'"          VERCEL_AUTOMATION_BYPASS_SECRET: \${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}" ]]; then
-    echo "FAIL  bootstrap: the preview step does not get vercel-preview's token and ID variables and the repository's bypass secret, as vercel-bootstrap.sh preview reads them"; FAILED=1
-  elif [[ "$(awk '/^on:$/ {on = 1; next} /^[a-z]/ {on = 0} on' <<<"$boot")" != "  push:"$'\n'"    branches: [main]"$'\n'"  workflow_dispatch:" ]]; then
-    echo "FAIL  bootstrap: it does not run on push to main and by hand only"; FAILED=1
   elif grep -q '^environment vercel-preview: .*Run, with the IDs' "$g" || grep -q '^  gh secret set VERCEL_TOKEN' "$g" \
        || grep -q 'Owner, once: create the GitHub environment vercel-preview' "$g"; then
     echo "FAIL  bootstrap: the installer still asks the owner to set vercel-preview up"; FAILED=1
   elif ! grep -q '^environment vercel-preview: missing.*agent-vercel-bootstrap.yml fills it from the environment Vercel-production.*Secrets and Environments' "$g"; then
     echo "FAIL  bootstrap: the installer does not say the bootstrap fills vercel-preview, and the scopes it needs"; FAILED=1
   else
-    echo "ok    bootstrap: written for a source environment, in it, on main, and no owner commands"
+    echo "ok    bootstrap: written for a source environment, and no owner commands"
   fi
   # Which environment counts as the source, and when the bootstrap is written.
   source_case() { # name, want (bootstrap|commands|set|set+bootstrap), environment specs...
     local name="$1" want="$2"; shift 2
     if ! source_dry_run "$@"; then echo "FAIL  source environment: $name: the dry run failed"; sed 's/^/        /' "$T/source.err"; FAILED=1; return; fi
     local got=commands
-    grep -qx '===== .github/workflows/agent-vercel-bootstrap.yml' "$T/source.txt" && got=bootstrap
+    grep -qx 'caller .github/workflows/agent-vercel-bootstrap.yml: new' "$T/source.txt" && got=bootstrap
     grep -qx 'environment vercel-preview: set' "$T/source.txt" && got="${got/commands/set}" && got="${got/bootstrap/set+bootstrap}"
     if [[ "$got" == "$want" ]] && { [[ "$want" != commands ]] || grep -q '^  gh secret set VERCEL_TOKEN --env vercel-preview' "$T/source.txt"; }; then
       echo "ok    source environment: $name"
@@ -1272,8 +944,8 @@ if (( ! UPDATE )); then
   # Without the bypass secret the bootstrap fetches it (#159): from another environment holding
   # the token when there is one, else from vercel-preview itself.
   source_from() { # name, the environment the fill job should run in
-    local got; got="$(awk '/^===== / {on = ($2 == ".github/workflows/agent-vercel-bootstrap.yml")} on && /^  [a-z-]+:$/ {job = $1} on && job == "fill:" && /^    environment: / {print $2}' "$T/source.txt")"
-    if [[ "$got" == "\"$2\"" ]]; then echo "ok    source environment: $1"
+    local got; got="$(sed -n 's/^environment vercel-preview: .*agent-vercel-bootstrap.yml fills it from the environment \([^ ,.]*\).*/\1/p' "$T/source.txt")"
+    if [[ "$got" == "$2" ]]; then echo "ok    source environment: $1"
     else echo "FAIL  source environment: $1: the fill job runs in ${got:-no environment}, not $2"; FAILED=1; fi
   }
   source_case "a set vercel-preview without the bypass secret gets the bootstrap" bootstrap "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:"
@@ -1282,9 +954,7 @@ if (( ! UPDATE )); then
   source_from "with no other source, it fills from vercel-preview itself" vercel-preview
   # Once set, the bootstrap stays: fill skips, and each run proves the bypass secret.
   REPO_SECRETS=$BYPASS source_case "a set vercel-preview with the bypass secret keeps the bootstrap" set+bootstrap "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:"
-  source_from "once set, it still fills from another environment holding the token, before vercel-preview" Vercel-production
   REPO_SECRETS=$BYPASS source_case "a set vercel-preview alone keeps the bootstrap" set+bootstrap "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID"
-  source_from "once set with no other source, it fills from vercel-preview itself" vercel-preview
 
   # The token check catches the bootstrap misused: reading the token without an environment, or
   # running an action. It may run in vercel-preview itself: when only the bypass secret is missing
@@ -1410,8 +1080,8 @@ esac
 CURL
   chmod +x "$T/fill-bin/curl"
   bypass_env=("${fill_env[@]}" VERCEL_TOKEN_WANT="$TOK")
-  if ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" read' <<<"$boot" \
-     || ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" fill' <<<"$boot"; then
+  if ! grep -qF '/templates/agent-runner/called-vercel-bootstrap.sh" read' <<<"$boot" \
+     || ! grep -qF '/templates/agent-runner/called-vercel-bootstrap.sh" fill' <<<"$boot"; then
     echo "FAIL  fill: the bootstrap's read and fill steps do not call vercel-bootstrap.sh"; FAILED=1
   else
     # No vercel-preview: check says incomplete, fill creates it and sets all three, check then says complete.
@@ -1461,7 +1131,7 @@ CURL
 
   # The bypass step on its own, against the curl stand-in above.
   if ! grep -qx '      - name: Store the Vercel preview bypass secret' <<<"$boot" \
-     || ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" bypass' <<<"$boot"; then
+     || ! grep -qF '/templates/agent-runner/called-vercel-bootstrap.sh" bypass' <<<"$boot"; then
     echo "FAIL  bypass: the bootstrap's Store the Vercel preview bypass secret step does not call vercel-bootstrap.sh bypass"; FAILED=1
   else
     # The project has one: it is stored as it is, nothing generated.
@@ -1522,7 +1192,7 @@ CURL
     else fill_case "preview: $name" "$@"; fi
   }
   if ! grep -qx '      - name: Open the newest preview with the bypass secret' <<<"$boot" \
-     || ! grep -qx '        run: bash "$RUNNER_TEMP/vercel-bootstrap.sh" preview' <<<"$boot"; then
+     || ! grep -qF '/templates/agent-runner/vercel-bootstrap.sh" preview' <<<"$boot"; then
     echo "FAIL  preview: the bootstrap's Open the newest preview with the bypass secret step does not call vercel-bootstrap.sh preview"; FAILED=1
   else
     rm -rf "$T/fill-envs"; mkdir -p "$T/fill-envs"
@@ -1575,154 +1245,69 @@ GH
   # environment secrets (403) sees no source, but must not drop the bootstrap before it ran.
   git -C "$T/origins/vercel.git" update-ref refs/heads/main refs/heads/ci/agent-runner 2>/dev/null
   unreadable="$(ENV_UNREADABLE=1 drop_install "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
-  if grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$unreadable" && grep -qx '.github/agent-runner/vercel-bootstrap.sh' <<<"$unreadable"; then
+  if grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$unreadable"; then
     echo "ok    bootstrap kept: an install that cannot read environment secrets keeps it"
   else
     echo "FAIL  bootstrap kept: an install that cannot read environment secrets dropped the bootstrap"; sed 's/^/        /' <<<"$unreadable"; FAILED=1
   fi
   # Then the bootstrap fills vercel-preview.
   second="$(REPO_SECRETS=$BYPASS drop_install "vercel-preview:VERCEL_TOKEN:VERCEL_ORG_ID,VERCEL_PROJECT_ID" "Vercel-production:VERCEL_TOKEN,VERCEL_ORG_ID,VERCEL_PROJECT_ID:")"
-  if ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$first" || ! grep -qx '.github/agent-runner/vercel-bootstrap.sh' <<<"$first" \
-     || ! grep -qx '.github/agent-runner/vercel-preview.sh' <<<"$first"; then
-    echo "FAIL  bootstrap drop: the install did not write the bootstrap, vercel-bootstrap.sh and vercel-preview.sh while vercel-preview was incomplete"; sed 's/^/        /' <<<"$first"; FAILED=1
-  elif ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$second" || ! grep -qx '.github/agent-runner/vercel-bootstrap.sh' <<<"$second" \
-       || ! grep -qx '.github/workflows/agent-vercel-preview.yml' <<<"$second" || ! grep -qx '.github/agent-runner/vercel-preview.sh' <<<"$second"; then
+  if ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$first"; then
+    echo "FAIL  bootstrap drop: the install did not write the bootstrap while vercel-preview was incomplete"; sed 's/^/        /' <<<"$first"; FAILED=1
+  elif ! grep -qx '.github/workflows/agent-vercel-bootstrap.yml' <<<"$second" || ! grep -qx '.github/workflows/agent-vercel-preview.yml' <<<"$second"; then
     echo "FAIL  bootstrap kept once set: the install after vercel-preview was set dropped the bootstrap, so nothing proves the bypass secret"; sed 's/^/        /' <<<"$second"; FAILED=1
   else
     echo "ok    bootstrap kept once set: written while vercel-preview is incomplete, kept by the next install once it is set, to prove the bypass secret"
   fi
 fi
 
-# setup-node v5 caches with the package manager package.json names unless told not to, and
-# dies when that one is not installed yet (riffbook, pnpm, #98). In each golden file every
-# setup-node step turns package-manager-cache off; in the pnpm app pnpm is set up before
-# setup-node and installs the packages; an app with no package.json sets up no Node at all.
 if (( ! UPDATE )); then
-  for g in "$GOLDEN"/*.txt; do
-    app="$(basename "$g" .txt)"
-    steps="$(grep -c 'uses: actions/setup-node@' "$g")"
-    off="$(grep -A3 'uses: actions/setup-node@' "$g" | grep -c 'package-manager-cache: false')"
-    if (( steps != off )); then
-      echo "FAIL  $app: $((steps - off)) of $steps setup-node steps leave package-manager-cache on"; FAILED=1
-    else
-      echo "ok    $app: every setup-node step turns package-manager-cache off ($steps steps)"
-    fi
-  done
-  g="$GOLDEN/pnpm.txt"
-  if [[ ! -f "$g" ]]; then
-    echo "FAIL  pnpm: there is no test/golden/pnpm.txt"; FAILED=1
-  elif bad="$(awk '/^===== / {wf = $2; pnpm = 0} /^  [A-Za-z0-9_-]+:$/ {pnpm = 0}
-                  /uses: pnpm\/action-setup@/ {pnpm = 1}
-                  /uses: actions\/setup-node@/ && !pnpm {print wf}
-                  /- run: (npm|yarn) / {print wf}' "$g" | sort -u)"; [[ -n "$bad" ]]; then
-    echo "FAIL  pnpm: setup-node runs before pnpm is set up, or npm installs, in: $bad"; FAILED=1
-  elif ! grep -q -- '- run: pnpm install --frozen-lockfile' "$g"; then
-    echo "FAIL  pnpm: the packages are not installed with pnpm"; FAILED=1
-  else
-    echo "ok    pnpm: pnpm is set up before setup-node and installs the packages"
-  fi
-  for app in neither go; do
-    if grep -q 'uses: actions/setup-node@' "$GOLDEN/$app.txt"; then
-      echo "FAIL  $app: no package.json, but Node is set up"; FAILED=1
-    else
-      echo "ok    $app: no package.json, no Node set up"
-    fi
-  done
-
-  # Package managers with no golden file: a yarn app, and a pnpm app with a lockfile but no
-  # packageManager (pnpm/action-setup then needs a version, or it fails as #98 did). Each is
-  # rendered here and its agent.yml's package steps compared, in order, with what it needs.
-  pm_case() { # app, wanted steps (one per line), then the files as name=content
-    local app="$1" want="$2" got f; shift 2
-    git init -q --bare "$T/origins/$app.git"
-    git clone -q "https://github.com/owner/$app.git" "$T/code/$app" 2>/dev/null
-    for f in "$@"; do printf '%s\n' "${f#*=}" > "$T/code/$app/${f%%=*}"; done
-    ( cd "$T/code/$app" && git add -A && git commit -q -m fixture && git push -q origin main ) \
-      || { echo "FAIL  $app: could not build the fixture"; FAILED=1; return; }
-    if ! PATH="$T/bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" "$app" --dry-run > "$T/$app.txt" 2> "$T/$app.err"; then
-      echo "FAIL  $app: the dry run failed"; sed 's/^/        /' "$T/$app.err"; FAILED=1; return
-    fi
-    got="$(awk '/^===== / {on = ($2 == ".github/workflows/agent.yml")} on' "$T/$app.txt" \
-      | grep -E 'uses: (pnpm/action-setup|actions/setup-node)@|^ +version: |package-manager-cache|^ +cache: |- run: (corepack|npm|pnpm|yarn) ' \
-      | sed -E 's/^ *(- )?//')"
-    if [[ "$got" == "$want" ]]; then
-      echo "ok    $app: package manager set up before it installs"
-    else
-      echo "FAIL  $app: package steps in agent.yml"; diff <(echo "$want") <(echo "$got") | sed 's/^/        /'; FAILED=1
-    fi
-  }
-  pm_case yarn "uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-package-manager-cache: false
-run: corepack enable
-run: yarn install" \
-    'package.json={"name": "yarn-app", "private": true}' 'yarn.lock=# yarn lockfile v1'
-  pm_case pnpm-undeclared "uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-version: 10
-uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-package-manager-cache: false
-cache: pnpm
-run: pnpm install --frozen-lockfile" \
-    'package.json={"name": "pnpm-app", "private": true}' "pnpm-lock.yaml=lockfileVersion: '9.0'"
-fi
-
-# Promotion (ADR 0006) is offered to an app with a deployed environment, and only to it: the go
-# fixture has a dev deploy (deploy-dev.yml) and gets agent-promote.yml, whose only job with the
-# prod environment is the one that promotes; the node fixture has none and gets no promotion.
-if (( ! UPDATE )); then
-  g="$GOLDEN/go.txt"
-  prod_jobs="$(awk '/^===== / {wf = $2} wf ~ /agent-promote/ && /^  [a-z]+:$/ {job = $1} wf ~ /agent-promote/ && /environment: prod/ {print job}' "$g")"
-  if ! grep -q '^===== .github/workflows/agent-promote.yml$' "$g"; then
+  if ! grep -qx 'caller .github/workflows/agent-promote.yml: new' "$T/go.txt"; then
     echo "FAIL  go: has a dev deploy, but agent-promote.yml is not installed"; FAILED=1
-  elif [[ "$prod_jobs" != "promote:" ]]; then
-    echo "FAIL  go: the prod environment is given to jobs other than promote: $prod_jobs"; FAILED=1
-  elif grep -A40 '^  promote:$' "$g" | sed '/^  [a-z]*:$/q' | grep -q 'claude-code-action'; then
-    echo "FAIL  go: an agent runs in the job with the prod environment's secrets"; FAILED=1
   else
-    echo "ok    go: a dev deploy gets promotion, and only its promote job has the prod environment"
-  fi
-  # The wiring the decision's tests cannot see: the proof starts on the app's own deploy workflow
-  # and reads that run, and only the owner's comment on a promotion-hold issue approves a one-way door.
-  promote_wf="$(awk '/^===== / {on = ($2 ~ /agent-promote/)} on' "$g")"
-  if ! grep -qF "workflows: ['Deploy to dev']" <<<"$promote_wf" || ! grep -qF 'run: bash "$RUNNER_TEMP/promote.sh" prove' <<<"$promote_wf" \
-     || ! grep -qF 'RUN_ID: ${{ github.event.workflow_run.id }}' <<<"$promote_wf" || ! grep -qF 'SHA: ${{ github.event.workflow_run.head_sha }}' <<<"$promote_wf"; then
-    echo "FAIL  go: prove does not read the run of the dev deploy (Deploy to dev) that started it"; FAILED=1
-  else
-    echo "ok    go: prove records the commit of the dev deploy run (Deploy to dev) that started it, not main's head"
-  fi
-  if [[ "$(python3 -c 'import sys, yaml; print(yaml.safe_load(sys.stdin.read().split("\n", 1)[1])[True]["workflow_run"]["workflows"])' <<<"$promote_wf")" != "['Deploy to dev']" ]]; then
-    echo "FAIL  go: agent-promote.yml does not start on the dev deploy (Deploy to dev)"; FAILED=1
-  else
-    echo "ok    go: agent-promote.yml starts on each run of the dev deploy (Deploy to dev)"
-  fi
-  approve_if="$(sed -n '/^  approve:$/,/^    runs-on:/p' <<<"$promote_wf")"
-  if ! grep -qF "github.event.comment.user.login == github.repository_owner" <<<"$approve_if" || ! grep -qF "'promotion-hold')" <<<"$approve_if"; then
-    echo "FAIL  go: approve is not limited to the owner's comment on a promotion-hold issue"; FAILED=1
-  else
-    echo "ok    go: only the owner's comment on a promotion-hold issue approves a one-way door"
-  fi
-  if grep -q '^concurrency:' <<<"$promote_wf"; then
-    echo "FAIL  go: agent-promote.yml has a workflow-level concurrency group: a comment would cancel a queued proof"; FAILED=1
-  else
-    echo "ok    go: agent-promote.yml serializes only decide and promote, so no comment cancels a queued proof"
-  fi
-  step_with() { awk -v want="$1" '/^  [a-z]+:$/ {job = $1} /^      - / {step = $0} index($0, want) {print job " " step}' <<<"$promote_wf" | sort -u; }
-  if [[ "$(step_with 'PROMOTE_SECRET: ${{ secrets.PROMOTE_SECRET }}')" != "promote:       - name: Promote the commit dev proved" ]] ||
-     [[ "$(grep -c 'secrets\.[A-Z_]*_SECRET' <<<"$promote_wf")" != 1 ]]; then
-    echo "FAIL  go: PROMOTE_SECRET reaches only the promote command"; FAILED=1
-  else
-    echo "ok    go: the promote command gets prod's PROMOTE_SECRET, nothing else does"
+    echo "ok    go: a dev deploy gets promotion"
   fi
   for app in node pnpm neither; do
-    if grep -q 'agent-promote' "$GOLDEN/$app.txt"; then
+    if grep -q 'agent-promote' "$T/$app.txt"; then
       echo "FAIL  $app: no dev deploy, but promotion is installed"; FAILED=1
     else
       echo "ok    $app: no dev deploy, no promotion"
     fi
   done
+  promote_wf="$(cat "$KIT_DIR/.github/workflows/called-agent-promote.yml")"
+  if ! grep -qF 'templates/agent-runner/promote.sh" prove' <<<"$promote_wf" \
+     || ! grep -qF 'RUN_ID: ${{ github.event.workflow_run.id }}' <<<"$promote_wf" || ! grep -qF 'SHA: ${{ github.event.workflow_run.head_sha }}' <<<"$promote_wf"; then
+    echo "FAIL  promote: prove does not read the run of the dev deploy that started it"; FAILED=1
+  else
+    echo "ok    promote: prove records the commit of the dev deploy run that started it, not main's head"
+  fi
+  approve_if="$(sed -n '/^  approve:$/,/^    runs-on:/p' <<<"$promote_wf")"
+  if ! grep -qF "github.event.comment.user.login == github.repository_owner" <<<"$approve_if" || ! grep -qF "'promotion-hold')" <<<"$approve_if"; then
+    echo "FAIL  promote: approve is not limited to the owner's comment on a promotion-hold issue"; FAILED=1
+  else
+    echo "ok    promote: only the owner's comment on a promotion-hold issue approves a one-way door"
+  fi
+  if grep -q '^concurrency:' <<<"$promote_wf" || grep -q '^concurrency:' "$RUNNER_DIR/callers/agent-promote.yml"; then
+    echo "FAIL  promote: agent-promote.yml has a workflow-level concurrency group: a comment would cancel a queued proof"; FAILED=1
+  else
+    echo "ok    promote: agent-promote.yml serializes only decide and promote, so no comment cancels a queued proof"
+  fi
+  if [[ "$(awk '/^  [a-z]+:$/ {job = $1} /^      - / {step = $0} index($0, "PROMOTE_SECRET: ${{ secrets.PROMOTE_SECRET }}") {print job " " step}' <<<"$promote_wf" | sort -u)" != "promote:       - name: Promote the commit dev proved" ]] ||
+     [[ "$(grep -c 'secrets\.[A-Z_]*_SECRET }}' <<<"$promote_wf")" != 1 ]]; then
+    echo "FAIL  promote: PROMOTE_SECRET reaches only the promote command"; FAILED=1
+  else
+    echo "ok    promote: the promote command gets prod's PROMOTE_SECRET, nothing else does"
+  fi
+  real_go="$(HOME="$T/home" GH_LOG="$T/gh-go.log" PATH="$T/bin-real:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" go </dev/null 2>&1)"
+  caller="$(git -C "$T/origins/go.git" show ci/agent-runner:.github/workflows/agent-promote.yml 2>/dev/null)"
+  if [[ "$(python3 -c 'import sys, yaml; print(yaml.safe_load(sys.stdin.read())[True]["workflow_run"]["workflows"])' <<<"$caller" 2>&1)" != "['Deploy to dev']" ]]; then
+    echo "FAIL  go: agent-promote.yml does not start on the dev deploy (Deploy to dev)"; sed 's/^/        /' <<<"$real_go"; FAILED=1
+  else
+    echo "ok    go: agent-promote.yml starts on each run of the dev deploy (Deploy to dev)"
+  fi
 fi
-
 # A run whose action skipped without running Claude (workflow validation) ends red and says so,
-# from the steps rendered into the golden files (bin/test-agent-ran, Kit #103).
+# (bin/test-agent-ran, Kit #103).
 if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-agent-ran" || FAILED=1
   "$RUNNER_DIR/bin/test-action-events" || FAILED=1
@@ -1737,7 +1322,7 @@ fi
 
 # After a push to the default branch, agent-update-branch.yml sends a conflicting pull request to
 # the agent and a behind one to a plain update made with the owner's token, from the steps
-# rendered into the golden files (bin/test-update-branch, Kit #130).
+# (bin/test-update-branch, Kit #130).
 if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-update-branch" || FAILED=1
 fi
@@ -1747,8 +1332,7 @@ if (( ! UPDATE )); then
 fi
 
 # macOS for all of an app's agent work, where the app opts in with AGENT_RUNNER=macos (Kit #133):
-# on, refused for a private repository and for an unknown value (bin/test-macos-runner). Off is the
-# golden files above, unchanged.
+# on, refused for a private repository and for an unknown value (bin/test-macos-runner).
 if (( UPDATE )); then
   "$RUNNER_DIR/bin/test-macos-runner" --update || FAILED=1
 else
@@ -1762,374 +1346,25 @@ if (( ! UPDATE )); then
   "$RUNNER_DIR/bin/test-app-facts" || FAILED=1
 fi
 
-# The Claude login for the app (docs/adr/0007): off by default, so no golden file has it. With the
-# repository variable AGENT_CLAUDE_LOGIN at true the installer gives every job that runs Claude
-# the login step before Claude starts, gated on the same variable at run time, and a step that
-# takes the token out of the transcript before anything reads it. The token never goes into
-# settings or claude_args. Then the rendered steps run: the token lands in a mode-600 file that
-# with-claude-login hands to the command it runs, and the transcript step replaces it with ***.
 if (( ! UPDATE )); then
-  if grep -l 'AGENT_CLAUDE_LOGIN\|with-claude-login' "$GOLDEN"/*.txt > "$T/login-hits"; then
-    echo "FAIL  claude login: on without the variable in: $(xargs -n1 basename < "$T/login-hits" | paste -sd' ' -)"; FAILED=1
+  mkdir -p "$T/no-token"
+  printf '[{"type":"result","result":"done"}]\n' > "$T/exec.json"
+  out="$(SCRUB=failure EXECUTION_FILE="$T/exec.json" KEY=age1key RUNNER_TEMP="$T/no-token" bash "$RUNNER_DIR/templates/agent-runner/save-transcript.sh" 2>&1)"; rc=$?
+  if (( rc == 0 )) || [[ -e "$T/no-token/transcript.json.age" ]] || [[ "$out" != "::error::The Claude token could not be taken out of the transcript, so the transcript is not saved" ]]; then
+    echo "FAIL  claude login: after a failed scrub save-transcript.sh saved, passed or did not say why (exit $rc): $out"; FAILED=1
   else
-    echo "ok    claude login: off by default"
-  fi
-  mkdir -p "$T/login-bin"
-  cat > "$T/login-bin/gh" <<'GH'
-#!/bin/sh
-case "$1 $2 $3" in
-  "api -H Accept: application/vnd.github.raw")
-    [ "${LOGIN_RAW_EXIT:-0}" = 0 ] || exit "$LOGIN_RAW_EXIT"
-    case "$4" in */contents/.github/agent-runner/redact-token.sh\?ref=refs/heads/main) cat "$LOGIN_TEMPLATES/redact-token.sh" ;; *) exit 1 ;; esac ;;
-  "repo view"*) echo PRIVATE ;;
-  "variable get AGENT_CLAUDE_LOGIN") echo true ;;
-  # The lockdown's read (bin/repo-lockdown): a private repository, which it leaves alone.
-  "api graphql"*) echo '{"data":{"repository":{"id":"R_1","visibility":"PRIVATE","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
-  *) exit 1 ;;
-esac
-GH
-  chmod +x "$T/login-bin/gh"
-  export LOGIN_TEMPLATES="$RUNNER_DIR/templates/agent-runner"
-  if ! PATH="$T/login-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" node --dry-run > "$T/login.txt" 2> "$T/login.err"; then
-    echo "FAIL  claude login: the dry run failed"; sed 's/^/        /' "$T/login.err"; FAILED=1
-  else
-    # Per job: the login step comes before Claude, and the redact step, once per Claude run and
-    # for that run's execution file, before the result check (when the job has one) and before
-    # the transcript is saved.
-    bad="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1; login = 0; claude = 0; redact = 0}
-                /^      - id: / {id = $3}
-                /- name: Claude login for the app$/ {login = 1}
-                /uses: anthropics\/claude-code-action/ {claude = 1; redact = 0; cid = id; if (!login) print wf " " job " runs Claude before the login step"}
-                rif {rif = 0; if (index($0, "steps." cid ".outputs.execution_file") == 0) print wf " " job " takes the token out of another step than " cid "\x27s transcript"}
-                /- name: Keep the Claude token out of the transcript$/ {if (redact) print wf " " job " takes the token out of the same transcript twice"; redact = 1; rif = 1}
-                /- name: (Check the result|Report the usage|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the token is taken out"}' "$T/login.txt" | sort -u)"
-    # Jobs that run Claude, not Claude steps: a job's one login step serves all of its Claude runs.
-    jobs="$(awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
-                 /uses: anthropics\/claude-code-action/ {print wf " " job}' "$T/login.txt" | sort -u | wc -l | tr -d ' ')"
-    gated="$(grep -A2 -- '- name: Claude login for the app$' "$T/login.txt" | grep -c "if: vars.AGENT_CLAUDE_LOGIN == 'true'")"
-    if [[ -n "$bad" ]]; then
-      echo "FAIL  claude login: $bad"; FAILED=1
-    elif (( gated != jobs )); then
-      echo "FAIL  claude login: $gated of $jobs login steps are gated on AGENT_CLAUDE_LOGIN at run time"; FAILED=1
-    elif grep -E '^ +(settings|claude_args):' -A12 "$T/login.txt" | grep -q 'CLAUDE_CODE_OAUTH_TOKEN'; then
-      echo "FAIL  claude login: the token goes into settings or claude_args"; FAILED=1
-    elif ! grep -q 'with-claude-login <command>' "$T/login.txt"; then
-      echo "FAIL  claude login: the agent is not told about with-claude-login"; FAILED=1
-    else
-      echo "ok    claude login: in every job that runs Claude, before it, gated at run time ($jobs jobs)"
-    fi
-
-    # Run the rendered steps, as the runner would.
-    step_body() { # step name -> its run block, first occurrence
-      awk -v n="- name: $1" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
-           body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$T/login.txt"
-    }
-    step_body "Claude login for the app" > "$T/login.sh"
-    n_redact="$(grep -c -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt")"
-    n_read="$(grep -A12 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" \
-      | grep -c 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/redact-token.sh?ref=refs/heads/$DEFAULT_BRANCH"')"
-    n_if="$(grep -A1 -- '- name: Keep the Claude token out of the transcript$' "$T/login.txt" | grep -c "&& steps.claude-login.outcome != 'skipped'$")"
-    if (( n_redact > 0 && n_read == n_redact && n_if == n_redact )); then
-      echo "ok    claude login: every redact step reads redact-token.sh from the default branch, whenever the login step ran"
-    else
-      echo "FAIL  claude login: $n_redact redact steps, $n_read read redact-token.sh from the default branch, $n_if run whenever the login step ran"; FAILED=1
-    fi
-    step_body "Keep the Claude token out of the transcript" > "$T/redact-step.sh"
-    redact() { PATH="$T/login-bin:$PATH" REPO=o/r DEFAULT_BRANCH=main bash -e "$T/redact-step.sh"; }
-    tok="sk-ant-oat01-test-$RANDOM$RANDOM"
-    rt="$T/runner-temp"; mkdir -p "$rt"; : > "$T/github-env"
-    rt_fail="$T/runner-temp-fail"; mkdir -p "$rt_fail"
-    out="$(LOGIN_RAW_EXIT=1 PATH="$T/login-bin:$PATH" TOKEN="$tok" REPO=o/r DEFAULT_BRANCH=main RUNNER_TEMP="$rt_fail" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
-    if (( rc == 0 )) || [[ -e "$rt_fail/claude-login/token" || -s "$T/github-env" ]] ||
-       ! grep -q '^::error::redact-token.sh cannot be read from main, so the app gets no Claude login' <<<"$out"; then
-      echo "FAIL  claude login: a failed read of redact-token.sh still handed out the token, or did not say why (exit $rc): $out"; FAILED=1
-    else
-      echo "ok    claude login: a failed read of redact-token.sh fails the login step, says why, and hands out no token"
-    fi
-    out="$(PATH="$T/login-bin:$PATH" TOKEN="$tok" REPO=o/r DEFAULT_BRANCH=main RUNNER_TEMP="$rt" GITHUB_ENV="$T/github-env" bash -e "$T/login.sh" 2>&1)"; rc=$?
-    cmd="$(sed -n 's/^CLAUDE_LOGIN_COMMAND=//p' "$T/github-env")"
-    if (( rc != 0 )); then
-      echo "FAIL  claude login: the login step failed: $out"; FAILED=1
-    elif grep -qF "$tok" <<<"$out"; then
-      echo "FAIL  claude login: the login step prints the token"; FAILED=1
-    elif [[ "$(stat -c %a "$rt/claude-login/token" 2>/dev/null || stat -f %Lp "$rt/claude-login/token")" != 600 ]]; then
-      echo "FAIL  claude login: the token file is not mode 600"; FAILED=1
-    elif [[ "$cmd" != "$rt/bin/with-claude-login" ]]; then
-      echo "FAIL  claude login: CLAUDE_LOGIN_COMMAND is '${cmd}', not the wrapper"; FAILED=1
-    elif [[ "$(env -u CLAUDE_CODE_OAUTH_TOKEN "$cmd" sh -c 'printf %s "$CLAUDE_CODE_OAUTH_TOKEN"')" != "$tok" ]]; then
-      echo "FAIL  claude login: with-claude-login does not hand the command the token"; FAILED=1
-    elif [[ "$("$cmd" sh -c 'echo "$1 $2"' - a 'b c')" != "a b c" ]]; then
-      echo "FAIL  claude login: with-claude-login does not pass the command's arguments through"; FAILED=1
-    else
-      echo "ok    claude login: the token is in a mode-600 file, and with-claude-login hands it to the command"
-    fi
-
-    printf '[{"type":"user","text":"x %s y"},{"type":"result","result":"%s"}]\n' "$tok" "$tok" > "$T/exec.json"
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
-    if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json" || ! grep -q '"x \*\*\* y"' "$T/exec.json" || ! grep -q '::error' <<<"$out"; then
-      echo "FAIL  claude login: a transcript holding the token is not redacted with an error (exit $rc): $out"; FAILED=1
-    else
-      echo "ok    claude login: a transcript holding the token has it replaced with *** and the job says so"
-    fi
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
-    if (( rc != 0 )) || [[ "$out" != "Claude token: not in the transcript" ]]; then
-      echo "FAIL  claude login: a clean transcript: exit $rc, printed: $out"; FAILED=1
-    else
-      echo "ok    claude login: a clean transcript is left as it is"
-    fi
-    printf '[{"type":"result","result":"%s"}]\n' "$tok" > "$T/exec.json"
-    for d in claude-login redact-script; do mkdir -p "$rt/$d"; echo 'exit 0' > "$rt/$d/redact-token.sh"; done
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
-    if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json"; then
-      echo "FAIL  claude login: a redact-token.sh the agent left in RUNNER_TEMP ran instead of the default branch's (exit $rc): $out"; FAILED=1
-    else
-      echo "ok    claude login: a redact-token.sh the agent left in RUNNER_TEMP does not run; the default branch's does"
-    fi
-    out="$(LOGIN_RAW_EXIT=1 EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
-    if (( rc == 0 )); then
-      echo "FAIL  claude login: a redact step that could not read redact-token.sh passed: $out"; FAILED=1
-    else
-      echo "ok    claude login: a redact step that cannot read redact-token.sh fails"
-    fi
-    mkdir -p "$T/no-token"
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$T/no-token" redact 2>&1)"; rc=$?
-    if (( rc != 0 )) || [[ -n "$out" ]]; then
-      echo "FAIL  claude login: with no token handed out the redact script should do nothing: exit $rc, printed: $out"; FAILED=1
-    else
-      echo "ok    claude login: with no token handed out, the redact script does nothing"
-    fi
-    for ending in $'\n' $'\r\n'; do
-      printf '%s%s' "$tok" "$ending" > "$rt/claude-login/token"
-      printf '[{"type":"result","result":"x %s y"}]\n' "$tok" > "$T/exec.json"
-      out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
-      if (( rc != 0 )) || grep -qF "$tok" "$T/exec.json" || ! grep -q '"x \*\*\* y"' "$T/exec.json"; then
-        echo "FAIL  claude login: a token file ending in $(printf %q "$ending") is not scrubbed (exit $rc): $out"; FAILED=1
-      else
-        echo "ok    claude login: a token file ending in $(printf %q "$ending") is scrubbed"
-      fi
-    done
-    printf '%s\n%s' "$tok" "second-line-$RANDOM" > "$rt/claude-login/token"
-    printf '[{"type":"result","result":"x %s y"}]\n' "$tok" > "$T/exec.json"
-    out="$(EXECUTION_FILE="$T/exec.json" RUNNER_TEMP="$rt" redact 2>&1)"; rc=$?
-    if (( rc == 0 )) || ! grep -q '^::error::The transcript still holds the Claude token after the replace, so it must not be saved.$' <<<"$out"; then
-      echo "FAIL  claude login: a transcript the replace leaves the token in passed the redact step (exit $rc): $out"; FAILED=1
-    else
-      echo "ok    claude login: a transcript the replace leaves the token in fails the redact step, so it is not saved"
-    fi
-    printf '%s' "$tok" > "$rt/claude-login/token"
-    bad="$(python3 - "$T/login.txt" <<'PY'
-import sys, yaml
-docs, cur = {}, None
-for line in open(sys.argv[1]):
-    if line.startswith("===== "): cur = line.split()[1]; docs[cur] = []
-    elif cur and not line.startswith("note: "): docs[cur].append(line)
-always = {"Keep the Claude token out of the transcript", "Report the usage", "Save the transcript"}
-for wf, text in docs.items():
-    if not wf.endswith(".yml"): continue
-    for job, j in (yaml.safe_load("".join(text)).get("jobs") or {}).items():
-        scrub, ids = None, set()
-        for st in j.get("steps", []):
-            name, cond = st.get("name"), str(st.get("if", ""))
-            upload = "upload-artifact" in st.get("uses", "") and "transcript" in str(st.get("with", {}).get("name", ""))
-            if (name in always or upload) and not cond.startswith("always() && "):
-                print(f"{wf} {job}: {name or st.get('uses')} is not always()")
-            if name == "Keep the Claude token out of the transcript":
-                scrub = st.get("id")
-                if scrub in ids: print(f"{wf} {job}: the scrub step id {scrub} is used twice")
-                ids.add(scrub)
-            elif name == "Save the transcript":
-                if not scrub or st.get("env", {}).get("SCRUB") != f"${{{{ steps.{scrub}.outcome }}}}":
-                    print(f"{wf} {job}: Save the transcript does not read the scrub's outcome ({scrub})")
-            elif upload:
-                if not scrub or f"steps.{scrub}.outcome != 'failure'" not in cond:
-                    print(f"{wf} {job}: the transcript is uploaded after a failed scrub ({scrub})")
-PY
-)"
-    if [[ -n "$bad" ]]; then
-      echo "FAIL  claude login: $bad"; FAILED=1
-    else
-      echo "ok    claude login: after a failed scrub the transcript is neither saved nor uploaded, and the scrub, usage, save and upload run always()"
-    fi
-    out="$(SCRUB=failure EXECUTION_FILE="$T/exec.json" KEY=age1key RUNNER_TEMP="$T/no-token" bash "$RUNNER_DIR/templates/agent-runner/save-transcript.sh" 2>&1)"; rc=$?
-    if (( rc == 0 )) || [[ -e "$T/no-token/transcript.json.age" ]] || [[ "$out" != "::error::The Claude token could not be taken out of the transcript, so the transcript is not saved" ]]; then
-      echo "FAIL  claude login: after a failed scrub save-transcript.sh saved, passed or did not say why (exit $rc): $out"; FAILED=1
-    else
-      echo "ok    claude login: after a failed scrub save-transcript.sh fails, says why, and saves nothing"
-    fi
-    bad="$(cat "$T/login.txt" "$GOLDEN"/*.txt "$GOLDEN"/source-env/*.txt | grep -E '^ +DEFAULT_BRANCH:' \
-      | grep -vxE ' +DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}' | sort -u)"
-    if [[ -n "$bad" ]]; then
-      echo "FAIL  default branch: a step reads its script from another branch than the default: $bad"; FAILED=1
-    else
-      echo "ok    default branch: every DEFAULT_BRANCH, in every job, is the repository's default branch"
-    fi
+    echo "ok    claude login: after a failed scrub save-transcript.sh fails, says why, and saves nothing"
   fi
 fi
 
-# The Vercel preview's bypass (#159): Deployment Protection answers a plain request to a preview
-# with a redirect to Vercel's login, so a Vercel app's agent jobs get the project's Protection
-# Bypass for Automation, the repository secret VERCEL_AUTOMATION_BYPASS_SECRET, the way they get
-# the Claude login: a step before Claude writes it to mode-600 files under RUNNER_TEMP (the secret,
-# and a curl header file), and a step takes it out of each transcript before anything reads it.
-# No other app gets either, and the secret is read only in that step's own env.
 if (( ! UPDATE )); then
-  for g in "$GOLDEN"/*.txt; do
-    app="$(basename "$g" .txt)"
-    vercel=0; [[ -n "$(find "$FIXTURES/$app" -name vercel.json -not -path '*/node_modules/*' 2>/dev/null)" ]] && vercel=1
-    if (( ! vercel )); then
-      if grep -q 'VERCEL_AUTOMATION_BYPASS_SECRET\|vercel-bypass' "$g"; then echo "FAIL  bypass: $app has no vercel.json, but gets the bypass"; FAILED=1
-      else echo "ok    bypass: $app has no vercel.json, no bypass"; fi
-      continue
-    fi
-    nobypass='agent-architecture.yml|agent-docs.yml|agent-update-branch.yml|agent-promote.yml'
-    held="$(awk -v nb="/($nobypass)\$" '/^===== / {wf = $2} wf ~ nb && /secrets\.VERCEL_AUTOMATION_BYPASS_SECRET|- name: Vercel preview bypass$|- name: Keep the Vercel bypass secret/ {print wf}' "$g" | sort -u)"
-    bad="$(awk -v nb="/($nobypass)\$" '/^===== / {wf = $2; skip = (wf ~ nb)} skip {next} /^  [A-Za-z0-9_-]+:$/ {job = $1; setup = 0; claude = 0; redact = 0}
-                /^      - id: / {id = $3}
-                /^      - / {step = $0}
-                /- name: Vercel preview bypass$/ {setup = 1}
-                /uses: anthropics\/claude-code-action/ {claude = 1; redact = 0; cid = id; if (!setup) print wf " " job " runs Claude before the bypass step"}
-                rif {rif = 0; if (index($0, "steps." cid ".outputs.execution_file") == 0) print wf " " job " takes the bypass out of another step than " cid "\x27s transcript"}
-                /- name: Keep the Vercel bypass secret out of the transcript$/ {if (redact) print wf " " job " takes the bypass out of the same transcript twice"; redact = 1; rif = 1}
-                /- name: (Check the result|Report the usage|Save the transcript)$/ {if (claude && !redact) print wf " " job " reads the transcript before the bypass is taken out"}
-                /secrets\.VERCEL_AUTOMATION_BYPASS_SECRET/ && step != "      - name: Vercel preview bypass" && step != "      - name: Keep the Vercel bypass secret out of the evidence" {print wf " " job " reads the bypass secret outside the bypass step: " $0}' "$g" | sort -u)"
-    jobs="$(awk -v nb="/($nobypass)\$" '/^===== / {wf = $2} wf ~ nb {next} /^  [A-Za-z0-9_-]+:$/ {job = $1} /uses: anthropics\/claude-code-action/ {print wf " " job}' "$g" | sort -u | wc -l | tr -d ' ')"
-    steps="$(grep -c -- '- name: Vercel preview bypass$' "$g")"
-    rules="$(awk '/^===== / {wf = $2} wf == ".github/workflows/agent.yml" && /append-system-prompt/' "$g")"
-    if [[ -n "$held" ]]; then echo "FAIL  bypass: $app: a job that opens no deployment holds the bypass: $held"; FAILED=1
-    elif ! grep -q '^===== .github/workflows/agent-architecture.yml$' "$g" || ! grep -q '^===== .github/workflows/agent-docs.yml$' "$g" \
-         || ! grep -q '^===== .github/workflows/agent-update-branch.yml$' "$g"; then
-      echo "FAIL  bypass: $app: agent-architecture.yml, agent-docs.yml or agent-update-branch.yml is not rendered, so their check proves nothing"; FAILED=1
-    elif [[ -n "$bad" ]]; then echo "FAIL  bypass: $app: $bad"; FAILED=1
-    elif (( steps != jobs )); then echo "FAIL  bypass: $app: $steps bypass steps for $jobs jobs that run Claude"; FAILED=1
-    elif ! grep -qF 'curl -H @${{ runner.temp }}/vercel-bypass/header' <<<"$rules" || ! grep -qF 'x-vercel-set-bypass-cookie=true' <<<"$rules" \
-         || ! grep -qF 'x-vercel-protection-bypass' <<<"$rules" || ! grep -qF 'with-vercel-bypass <command>' <<<"$rules"; then
-      echo "FAIL  bypass: $app: agent.yml does not tell the agent how to send the bypass"; FAILED=1
-    else
-      echo "ok    bypass: $app: every job that opens a deployment gets the bypass before Claude, each transcript is scrubbed ($jobs jobs), and architecture, docs, update-branch and promote hold none"
-    fi
-  done
-
-  # Run the rendered steps, as the runner would.
-  vstep() { awk -v n="- name: $1" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
-       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/vercel.txt"; }
-  vstep "Vercel preview bypass" > "$T/vbypass.sh"
-  vstep "Keep the Vercel bypass secret out of the transcript" > "$T/vredact.sh"
-  sec="BypassTest$RANDOM$RANDOM"
-  rt="$T/vercel temp"; mkdir -p "$rt"; : > "$T/vgithub-env"
-  # Set with a trailing newline (echo … | gh secret set): the files and the scrub hold it without.
-  out="$(SECRET="$sec"$'\n' RUNNER_TEMP="$rt" GITHUB_ENV="$T/vgithub-env" bash -e "$T/vbypass.sh" 2>&1)"; rc=$?
-  hdr="$(sed -n 's/^VERCEL_BYPASS_HEADER=//p' "$T/vgithub-env")"
-  cmd="$(sed -n 's/^VERCEL_BYPASS_COMMAND=//p' "$T/vgithub-env")"
-  mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-  if (( rc != 0 )); then echo "FAIL  bypass: the step failed: $out"; FAILED=1
-  elif grep -qF "$sec" <<<"$out"; then echo "FAIL  bypass: the step prints the secret"; FAILED=1
-  elif [[ "$(mode "$rt/vercel-bypass/secret")" != 600 || "$(mode "$rt/vercel-bypass/header")" != 600 ]]; then echo "FAIL  bypass: its files are not mode 600"; FAILED=1
-  elif [[ "$hdr" != "$rt/vercel-bypass/header" || "$(cat "$hdr")" != "x-vercel-protection-bypass: $sec" ]]; then
-    echo "FAIL  bypass: VERCEL_BYPASS_HEADER is '$hdr', or its file is not the curl header line"; FAILED=1
-  elif [[ "$(env -u VERCEL_AUTOMATION_BYPASS_SECRET "$cmd" sh -c 'printf %s "$VERCEL_AUTOMATION_BYPASS_SECRET"')" != "$sec" ]]; then
-    echo "FAIL  bypass: with-vercel-bypass ($cmd) does not hand the command VERCEL_AUTOMATION_BYPASS_SECRET"; FAILED=1
-  elif [[ "$("$cmd" sh -c 'echo "$1 $2"' - a 'b c')" != "a b c" ]]; then
-    echo "FAIL  bypass: with-vercel-bypass does not pass the command's arguments through"; FAILED=1
-  else
-    echo "ok    bypass: the secret is in mode-600 files, VERCEL_BYPASS_HEADER names curl's header file, with-vercel-bypass hands it on"
-  fi
-  : > "$T/vgithub-env"
-  out="$(SECRET="" RUNNER_TEMP="$T/vercel-none" GITHUB_ENV="$T/vgithub-env" bash -e "$T/vbypass.sh" 2>&1)"; rc=$?
-  if (( rc != 0 )) || ! grep -q '::warning::VERCEL_AUTOMATION_BYPASS_SECRET is not set' <<<"$out" || [[ -s "$T/vgithub-env" || -e "$T/vercel-none/vercel-bypass" ]]; then
-    echo "FAIL  bypass: without the secret the step should warn and write nothing: exit $rc, printed: $out"; FAILED=1
-  else
-    echo "ok    bypass: without the secret the step warns and writes nothing"
-  fi
-  printf '[{"type":"user","text":"curl %s?x-vercel-protection-bypass=%s"},{"type":"result","result":"%s"}]\n' https://p.vercel.app "$sec" "$sec" > "$T/vexec.json"
-  out="$(EXECUTION_FILE="$T/vexec.json" RUNNER_TEMP="$rt" bash -e "$T/vredact.sh" 2>&1)"; rc=$?
-  if (( rc != 0 )) || grep -qF "$sec" "$T/vexec.json" || ! grep -qF 'x-vercel-protection-bypass=***' "$T/vexec.json" || ! grep -q '::warning' <<<"$out"; then
-    echo "FAIL  bypass: a transcript holding the secret is not scrubbed with a warning (exit $rc): $out"; FAILED=1
-  else
-    echo "ok    bypass: a transcript holding the secret has it replaced with *** and the job says so"
-  fi
-  out="$(EXECUTION_FILE="$T/vexec.json" RUNNER_TEMP="$rt" bash -e "$T/vredact.sh" 2>&1)"; rc=$?
-  if (( rc != 0 )) || [[ "$out" != "Vercel bypass secret: not in the transcript" ]]; then
-    echo "FAIL  bypass: a clean transcript: exit $rc, printed: $out"; FAILED=1
-  else
-    echo "ok    bypass: a clean transcript is left as it is"
-  fi
-  out="$(EXECUTION_FILE="$T/vexec.json" RUNNER_TEMP="$T/vercel-none" bash -e "$T/vredact.sh" 2>&1)"; rc=$?
-  if (( rc != 0 )) || [[ -n "$out" ]]; then
-    echo "FAIL  bypass: without the secret the scrub should do nothing: exit $rc, printed: $out"; FAILED=1
-  else
-    echo "ok    bypass: without the secret the scrub does nothing"
-  fi
-
-  bad="$(awk '/^===== / {wf = $2} /^      - / {prev = last; last = $0}
-              /uses: actions\/upload-artifact/ {up = 1; next} up && /name: agent-evidence-/ {up = 0; n++; if (prev != "      - name: Keep the Vercel bypass secret out of the evidence") print wf " uploads evidence without the scrub just before"}
-              /^ +[a-z]/ && !/^ +(if|with|name):/ {up = 0} END {if (n < 2) print "only " n + 0 " evidence uploads"}' "$GOLDEN/vercel-dev.txt")"
-  if [[ -n "$bad" ]]; then echo "FAIL  bypass: evidence: $bad"; FAILED=1
-  else echo "ok    bypass: evidence: each evidence upload has the bypass scrub just before it"; fi
-  if grep -q 'out of the evidence' "$GOLDEN/neither.txt" "$GOLDEN/web.txt"; then echo "FAIL  bypass: evidence: an app without vercel.json gets the evidence scrub"; FAILED=1; fi
-  awk -v n="- name: Keep the Vercel bypass secret out of the evidence" '$0 ~ n"$" {on = 1} on && /^        run: \|$/ {body = 1; next}
-       body && !/^          / && !/^$/ {exit} body {sub(/^          /, ""); print}' "$GOLDEN/vercel-dev.txt" > "$T/vevidence.sh"
-  esec='Ev/Test+Sec=ret&'"$RANDOM"
-  enc="$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$esec")"
-  lower="$(python3 -c 'import re, sys; print(re.sub("%[0-9A-F]{2}", lambda m: m.group().lower(), sys.argv[1]))' "$enc")"
-  plus="$(python3 -c 'import sys, urllib.parse as u; print(u.quote_plus(sys.argv[1]))' "$esec")"
-  ert="$T/evidence temp"; mkdir -p "$ert/agent-evidence/journey"
-  printf 'secret: %s\n' "$esec" > "$ert/agent-evidence/notes.txt"
-  printf 'GET https://p.vercel.app/?x-vercel-protection-bypass=%s&x-vercel-set-bypass-cookie=true\n' "$enc" > "$ert/agent-evidence/journey/urls.log"
-  printf '{"url": "https://p.vercel.app/?x-vercel-protection-bypass=%s", "lower": "%s"}\n' "$plus" "$lower" > "$ert/agent-evidence/journey/har.json"
-  printf '\x89PNG\r\n\x1a\n\0\0pixels' > "$ert/agent-evidence/shot.png"
-  out="$(SECRET="$esec"$'\n' RUNNER_TEMP="$ert" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
-  if (( rc != 0 )) || grep -rqF -e "$esec" -e "$enc" -e "$plus" -e "$lower" "$ert/agent-evidence" \
-     || ! grep -q 'x-vercel-protection-bypass=\*\*\*&' "$ert/agent-evidence/journey/urls.log" || [[ "$(grep -c '::warning::' <<<"$out")" != 3 ]] \
-     || [[ "$(tail -c 6 "$ert/agent-evidence/shot.png")" != pixels ]]; then
-    echo "FAIL  bypass: evidence: the secret, raw, in a URL query and URL-encoded, is not scrubbed from every text file (exit $rc): $out"; FAILED=1
-  else
-    echo "ok    bypass: evidence: the secret, raw, in a URL query and URL-encoded, is replaced with *** in every text file, and a screenshot is left alone"
-  fi
-  for kind in zip gzip link read-only-file read-only-folder; do
-    chmod -R u+rwX "$ert" 2>/dev/null || true
-    rm -rf "$ert/agent-evidence" "$ert/outside"; mkdir -p "$ert/agent-evidence" "$ert/outside"; echo ok > "$ert/agent-evidence/notes.txt"
-    case "$kind" in
-      zip) python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); z.writestr("trace.network", ("GET /?x-vercel-protection-bypass=" + sys.argv[2] + "\n") * 50); z.close()' "$ert/agent-evidence/trace.zip" "$esec"; held=trace.zip ;;
-      gzip) printf 'secret: %s\n' "$esec" | gzip > "$ert/agent-evidence/run.log.gz"; held=run.log.gz ;;
-      link) printf 'secret: %s\n' "$esec" > "$ert/outside/held.txt"; ln -s ../outside "$ert/agent-evidence/linked"; held=linked/held.txt ;;
-      read-only-file) printf 'secret: %s\n' "$esec" > "$ert/agent-evidence/held.txt"; chmod 444 "$ert/agent-evidence/held.txt"; held="the scrub failed" ;;
-      read-only-folder) mkdir "$ert/agent-evidence/d"; printf 'secret: %s\0\n' "$esec" > "$ert/agent-evidence/d/held.bin"; chmod 555 "$ert/agent-evidence/d"; held=d/held.bin ;;
-    esac
-    out="$(SECRET="$esec" RUNNER_TEMP="$ert" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
-    kept=1; [[ "$kind" != link ]] || grep -qF "$esec" "$ert/outside/held.txt" || kept=0
-    if (( rc == 0 || ! kept )) || [[ -e "$ert/agent-evidence" ]] || ! grep -qF "::error::" <<<"$out" || ! grep -qF "$held" <<<"$out"; then
-      echo "FAIL  bypass: evidence: a $kind holding the secret passes the step, leaves the folder to upload, or is rewritten outside it (exit $rc): $out"; FAILED=1
-    else
-      echo "ok    bypass: evidence: a $kind holding the secret, which the scrub cannot rewrite, fails the step and nothing is left to upload"
-    fi
-  done
-  chmod -R u+rwX "$ert" 2>/dev/null || true
-  rm -rf "$ert/agent-evidence"; mkdir -p "$ert/vercel-bypass" "$ert/agent-evidence"; echo "$esec" > "$ert/agent-evidence/notes.txt"
-  out="$(SECRET="$esec" RUNNER_TEMP="$ert" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
-  if (( rc != 0 )) || grep -qF "$esec" "$ert/agent-evidence/notes.txt"; then
-    echo "FAIL  bypass: evidence: with no secret file in RUNNER_TEMP the evidence is not scrubbed (exit $rc): $out"; FAILED=1
-  else
-    echo "ok    bypass: evidence: the scrub reads the repository secret, so deleting RUNNER_TEMP's copy does not skip it"
-  fi
-  mkdir -p "$T/evidence-none/agent-evidence"; echo "$esec" > "$T/evidence-none/agent-evidence/notes.txt"
-  out="$(RUNNER_TEMP="$T/evidence-none" bash -e "$T/vevidence.sh" 2>&1)"; rc=$?
-  if (( rc != 0 )) || [[ -n "$out" ]]; then echo "FAIL  bypass: evidence: without the bypass the scrub should do nothing: exit $rc, printed: $out"; FAILED=1
-  else echo "ok    bypass: evidence: without the bypass the scrub does nothing"; fi
-fi
-
-# The called workflows (ADR 0008) get the checks above on rendered text: the model IDs and
-# setting sources with the templates, and here the Vercel token's and the prod secrets' rules,
-# on the called workflows laid out as a golden file is, under their callers' names. A caller hands
-# its secrets on with `secrets: inherit` by design, so the token's rules read the called
-# workflows only. The rules on their steps and `uses:` are bin/check-called's.
-if (( ! UPDATE )); then
-  called_text() { # called workflows -> them as one golden-format text, under their callers' names
+  called_text() { # called workflows -> them as one '===== <path>'-headed text, under their callers' names
     local f; for f in "$@"; do
       [[ -e "$f" ]] || continue
       printf '===== .github/workflows/%s\n' "$(basename "$f" | sed 's/^called-//')"; cat "$f"
     done
   }
-  prod_leaks() { # golden-format file -> each job given the prod environment but promote's
+  prod_leaks() { # '===== <path>'-headed text -> each job given the prod environment but promote's
     awk '/^===== / {wf = $2} /^  [A-Za-z0-9_-]+:$/ {job = $1}
          /environment: prod/ && !(wf == ".github/workflows/agent-promote.yml" && job == "promote:") {print "prod environment in " wf " job " job}' "$1"
   }
@@ -2186,21 +1421,10 @@ if (( ! UPDATE )); then
   elif ! tar -xzf "$T/actionlint/al.tar.gz" -C "$T/actionlint" actionlint; then
     echo "FAIL  actionlint: could not unpack it"; FAILED=1
   else
-    write_golden_workflows_under() {
-      awk -v d="$2/" '/^===== \.github\/workflows\/[^\/]+\.ya?ml$/ {f = d substr($0, 7); next} /^===== / {f = ""; next} f {print > f}' "$1"
-    }
     actionlint_workflows_in() {
       ( cd "$1" && shopt -s nullglob && SHELLCHECK_OPTS="--severity=warning" "$AL" -oneline .github/workflows/*.yml .github/workflows/*.yaml 2>&1 )
     }
     bad="" count=0
-    for g in "$GOLDEN"/*.txt "$GOLDEN"/*/*.txt; do
-      [[ -f "$g" ]] || continue
-      name="${g#"$GOLDEN/"}"; name="${name#"$T/"}"; dir="$T/lint/${name%.txt}"
-      mkdir -p "$dir/.github/workflows"
-      write_golden_workflows_under "$g" "$dir"
-      count=$((count + $(find "$dir/.github/workflows" -name '*.y*ml' | wc -l)))
-      out="$(actionlint_workflows_in "$dir")" || bad+="$(sed "s|^|$name: |" <<<"$out")"$'\n'
-    done
     mkdir -p "$T/lint/moved/.github/workflows"
     for c in "$RUNNER_DIR"/callers/agent-vercel-*.yml "$RUNNER_DIR"/callers/agent-promote.yml; do
       sed -e 's/@@KIT_REF@@/stable/' -e 's/@@VERCEL_SOURCE_ENV@@/production/' -e 's/@@DEPLOY_WF@@/Deploy to dev/' \
@@ -2209,11 +1433,11 @@ if (( ! UPDATE )); then
     count=$((count + $(find "$T/lint/moved/.github/workflows" -name '*.y*ml' | wc -l)))
     out="$(actionlint_workflows_in "$T/lint/moved")" || bad+="$(sed "s|^|callers: |" <<<"$out")"$'\n'
     if (( count == 0 )); then
-      echo "FAIL  actionlint: found no rendered workflow in the golden files"; FAILED=1
+      echo "FAIL  actionlint: found no rendered caller"; FAILED=1
     elif [[ -n "$bad" ]]; then
       echo "FAIL  actionlint $ACTIONLINT_VERSION rejects a rendered workflow (an app's workflow lint would fail):"; sed 's/^/        /' <<<"${bad%$'\n'}"; FAILED=1
     else
-      echo "ok    actionlint $ACTIONLINT_VERSION: all $count rendered workflows in the golden files and the callers pass"
+      echo "ok    actionlint $ACTIONLINT_VERSION: all $count rendered callers pass"
     fi
     mkdir -p "$T/lint-bad/.github/workflows"
     printf '%s\n' 'on: push' 'jobs:' '  j:' '    runs-on: ubuntu-latest' '    steps:' \

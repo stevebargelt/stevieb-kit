@@ -10,7 +10,6 @@
 #
 # Environment: REPO, ONE (empty on a push), DEFAULT_BRANCH, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, and
 # pick-runner.sh's. UPDATE_FIND_WAIT_SECONDS (default 15) is the wait between asks for the merge state.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

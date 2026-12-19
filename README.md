@@ -46,7 +46,7 @@ leaves Forge (`/stevieb-kit:leave-forge`): [docs/working-in-sessions.md](docs/wo
 
 ## Agent runner: GitHub Actions
 
-`runners/github-actions/` holds the runner's workflow templates, its installer and the baseline
-coding standards. `runners/github-actions/bin/install-agent-action <app> [--dry-run]` sets up the
+`runners/github-actions/` holds the callers each app holds, the scripts and prompts the called
+workflows (`.github/workflows/called-*.yml`) run, the installer and the baseline coding standards. `runners/github-actions/bin/install-agent-action <app> [--dry-run]` sets up the
 app cloned at `$AGENT_CLONE_ROOT/<app>` (default `~/code/<app>`). Setup:
 [runners/github-actions/docs/agent-runner-setup.md](runners/github-actions/docs/agent-runner-setup.md).

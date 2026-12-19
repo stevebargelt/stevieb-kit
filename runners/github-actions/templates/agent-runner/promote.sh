@@ -17,7 +17,6 @@
 #                      offending one) and decision= (the JSON) to GITHUB_OUTPUT
 #   promote.sh tell    files the decision's issue (promote.py tell DECISION) with GH_TOKEN, the
 #                      owner's WORKFLOW_INSTALL_TOKEN; fails when it is not set
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 set -euo pipefail
 
 p="$(dirname "$0")/promote.py"

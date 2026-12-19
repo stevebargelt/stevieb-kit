@@ -11,14 +11,11 @@
 # when none is given): rule.txt (the rule that decided), rule-hold.txt (that rule's hold, if any)
 # and every file it reads back (the diff, the staged and installed workflows, the plans).
 #
-# agent-review.yml runs the base branch's copy, which review-rules.sh puts in RUNNER_TEMP, so a
-# pull request cannot change the script that reviews it. The files it compares and the diff
+# The called review runs the Kit's copy, so a pull request cannot change the script that reviews it. The files it compares and the diff
 # come from GitHub's API, never from the checkout's git. What it still reads through git: the
 # published called workflows that holds.py compares with the Kit's sources (holds.py --base,
 # main's remote-tracking ref). What it still reads from the checkout: those called workflow
 # sources (a change to one holds anyway, as a change to the review's rules).
-# Installed beside the other runner scripts by the Kit's
-# runners/github-actions/bin/install-agent-action; change the template there.
 # Tested by the Kit's runners/github-actions/bin/test-holds.
 
 set -euo pipefail

@@ -8,7 +8,6 @@
 #   .github/agent-runner/agent-restart.sh
 #
 # Environment: REPO, PR, BODY (the merged pull request's body), DEFAULT_BRANCH, GITHUB_STEP_SUMMARY.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

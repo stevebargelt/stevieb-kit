@@ -210,19 +210,6 @@ def findings(name, text, events=None):
     return sorted(set(out))
 
 
-def golden_workflows(path):
-    cur, buf = None, []
-    for line in open(path):
-        if line.startswith("===== "):
-            if cur:
-                yield cur, "".join(buf)
-            cur, buf = line.split()[1], []
-        elif not line.startswith("note: "):
-            buf.append(line)
-    if cur:
-        yield cur, "".join(buf)
-
-
 fails = 0
 
 
@@ -238,11 +225,6 @@ def case(name, problems):
 
 
 docs = []
-goldens = sorted(glob.glob(os.path.join(runner_dir, "test/golden/**/*.txt"), recursive=True))
-for g in goldens:
-    for wf, text in golden_workflows(g):
-        if wf.startswith(".github/workflows/") and wf.endswith(".yml"):
-            docs.append((f"{os.path.relpath(g, runner_dir)} {wf}", text))
 def yml(folder):
     return [f for pattern in ("*.yml", "*.yaml") for f in glob.glob(os.path.join(folder, pattern))]
 
@@ -257,15 +239,7 @@ loader.exec_module(check_called)
 for f in sorted(yml(os.path.join(runner_dir, "callers"))):
     docs.append((os.path.relpath(f, kit_dir), check_called.rendered(open(f).read())))
 
-templates = sorted(glob.glob(os.path.join(runner_dir, "templates/agent-runner/*.yml")))
-rendered = {wf.rsplit("/", 1)[-1] for g in goldens for wf, _ in golden_workflows(g)}
-case("every template that runs the Claude action is rendered into a golden file",
-     [f"{os.path.basename(t)} is in no golden file" for t in templates
-      if ACTION in open(t).read() and os.path.basename(t) not in rendered])
-
 refs = set()
-for t in templates:
-    refs |= {(os.path.relpath(t, runner_dir), r) for r in re.findall(ACTION + r"@[^\s'\"]+", open(t).read())}
 for name, text in docs:
     refs |= {(name, r) for r in re.findall(ACTION + r"@[^\s'\"]+", text)}
 case("every use of the Claude action is a version claude-code-action.txt lists the events of",
@@ -302,14 +276,14 @@ want = "c: job docs runs anthropics/claude-code-action on push, which the action
 case("a called workflow whose caller runs on push is caught",
      [] if findings("c", CALLED_DOCS, got[".github/workflows/called-agent-docs.yml"]) == [want] else [f"got {got}"])
 
-node = dict(golden_workflows(os.path.join(runner_dir, "test/golden/node.txt")))
-doctor = yaml.safe_load(node[".github/workflows/agent-verify-doctor.yml"])
-case("the doctor rendered for an app runs the Claude action on no push",
+doctor = yaml.safe_load(open(os.path.join(kit_dir, ".github/workflows/called-agent-verify-doctor.yml")).read())
+case("the called doctor runs the Claude action on no push",
      [f"job {j}: if {job.get('if')!r} lets push through" for j, job in doctor["jobs"].items()
       if runs_action(job) and may_run(job.get("if"), "push")])
 
-doctor["jobs"]["doctor"]["if"] = "vars.AGENT_PAUSED != 'true'"
-got = findings("agent-verify-doctor.yml", yaml.safe_dump(doctor))
+for job in doctor["jobs"].values():
+    job["if"] = "vars.AGENT_PAUSED != 'true'"
+got = findings("agent-verify-doctor.yml", yaml.safe_dump(doctor), ["push", "workflow_dispatch"])
 want = "agent-verify-doctor.yml: job doctor runs anthropics/claude-code-action on push, which the action refuses"
 case("the agent step put back on push is caught, naming the workflow, the job and the event",
      [] if want in got else [f"got {got}"])

@@ -10,7 +10,6 @@
 #
 # Environment: REPO, ISSUE, RUN_URL, EXECUTION_FILE, CAUSE, WHY (from agent-ran.sh), DEFAULT_BRANCH,
 # GITHUB_RUN_ID, RUNNER_TEMP, GITHUB_STEP_SUMMARY.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

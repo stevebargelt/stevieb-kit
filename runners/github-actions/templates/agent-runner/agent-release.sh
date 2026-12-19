@@ -6,7 +6,6 @@
 #   .github/agent-runner/agent-release.sh
 #
 # Environment: REPO, CLOSED, DEFAULT_BRANCH, RUN_URL.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

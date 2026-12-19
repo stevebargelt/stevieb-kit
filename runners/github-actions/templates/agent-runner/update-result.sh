@@ -7,7 +7,6 @@
 #
 # Environment: REPO, PR, RUN_URL, GITHUB_STEP_SUMMARY. UPDATE_RESULT_WAIT_SECONDS (default 10) is
 # the wait between asks. Exits 0.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

@@ -14,7 +14,7 @@ job names of the app's .github/workflows/ci.yml), the runner's labels (promotion
 .github/workflows/agent-promote.yml), and the verify variables when the repository has them (AZURE_AGENT_VERIFY_CLIENT_ID wants its tenant and scope beside it).
 --vars-json is the repository's variables as a JSON object (a workflow's toJSON(vars)); without
 it they come from `gh variable list`. A setting the token cannot read is reported as unreadable,
-never as drift, and a run with an unreadable setting leaves an open drift issue open. Installed by the Kit's runners/github-actions/bin/install-agent-action.
+never as drift, and a run with an unreadable setting leaves an open drift issue open.
 """
 import argparse
 import json

@@ -13,7 +13,6 @@
 # Environment: GH_TOKEN, COMMENT_TOKEN, REPO, PR, DEFAULT_BRANCH, RUN_URL, RUNNER_TEMP, GENERATED_MERGE_FROM,
 # GITHUB_SERVER_URL, GITHUB_STEP_SUMMARY. Exits 0 when updated, left alone (no token, not open) or
 # merged without the refresh; 1 when GitHub refuses the update or the merge conflicts.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 

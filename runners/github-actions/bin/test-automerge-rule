@@ -90,14 +90,12 @@ fifty=$(for _ in $(seq 50); do printf '%s,' "$(run_failed 2026-12-11T09:00:00Z)"
 check "a pass older than the last 50 runs still switches the rule over" skill true \
   "[${fifty}$(run_ok 2026-12-11T00:00:00Z)]" "Verification setup" "did not pass \(failure\)"
 
-# install-agent-action copies it next to wait-checks.sh, and agent-review.yml's hold rules
-# (review-hold.sh) run the base branch's copy of that path, never the pull request's own.
+# The called review's hold rules (review-hold.sh) run the Kit's copy of the rule, beside them.
 HOLD="$RUNNER_DIR/templates/agent-runner/review-hold.sh"
-if grep -q 'install -m 755 "$TEMPLATES/automerge-rule.sh" "$WT/.github/agent-runner/automerge-rule.sh"' "$RUNNER_DIR/bin/install-agent-action" \
-  && grep -qF 'gh_file "$BASE" .github/agent-runner/automerge-rule.sh "$rule"' "$HOLD" \
-  && grep -qF 'decided=$(bash "$rule")' "$HOLD" \
-  && ! grep -q 'bash .github/agent-runner/automerge-rule.sh' "$HOLD" "$RUNNER_DIR/templates/agent-runner/agent-review.yml"; then
-  echo "ok    the installer copies the rule, and agent-review's hold rules run the base branch's copy"
-else echo "FAIL  the installer's copy of automerge-rule.sh and review-hold.sh's path disagree"; fails=$((fails + 1)); fi
+if sed -n '/- name: Enforce the holds/,/run:/p' "$RUNNER_DIR/../../.github/workflows/called-agent-review.yml" | grep -qx '          AUTOMERGE_RULE_FROM: kit' \
+  && grep -qF 'if [[ "${AUTOMERGE_RULE_FROM:-}" == kit ]]; then cp "$here/automerge-rule.sh" "$rule"' "$HOLD" \
+  && grep -qF 'decided=$(bash "$rule")' "$HOLD"; then
+  echo "ok    the called review's hold rules run the Kit's copy of the rule"
+else echo "FAIL  the called review does not run the Kit's automerge-rule.sh"; fails=$((fails + 1)); fi
 
 (( fails == 0 )) || { echo "$fails failed"; exit 1; }

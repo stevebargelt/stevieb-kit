@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-holds — the review's hold rules (templates/agent-runner/holds.py and agent-review.yml)
+# test-holds — the review's hold rules (templates/agent-runner/holds.py and the called review)
 # against the fixtures in test/holds/: a hold stays only where no machine can stand in for the
 # owner (the Kit's docs/adr/0006).
 #
@@ -13,8 +13,10 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
 HOLDS="$RUNNER_DIR/templates/agent-runner/holds.py"
-REVIEW="$RUNNER_DIR/templates/agent-runner/agent-review.yml"
-# The review's scripts, each run directly as agent-review.yml runs the base branch's copy.
+KIT_DIR="$(cd "$RUNNER_DIR/../.." && pwd)"
+REVIEW_WF="$KIT_DIR/.github/workflows/called-agent-review.yml"
+REVIEW_PROMPT="$RUNNER_DIR/templates/agent-runner/prompt-review.md"
+# The review's scripts, each run directly.
 TPL="$RUNNER_DIR/templates/agent-runner"
 FIX="$RUNNER_DIR/test/holds"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -377,11 +379,6 @@ CASE="a pull request that changes the app's CODING_STANDARDS.md, the rules the c
 out=$(holds coding-standards-edited.diff)
 [[ "$out" == "it changes the review's own rules (CODING_STANDARDS.md)" ]] && ok || no "$out"
 
-# --- The reviewer reads its rules from main ---
-
-CASE="a pull request that edits the review's rules is reviewed with main's rules"
-# review-rules.sh, run on a branch that changes holds.py, the coding standards and the review's
-# own hold script: every copy it puts in RUNNER_TEMP is main's.
 O="$T/origin.git"; W="$T/work"; git init -q --bare "$O"; git clone -q "$O" "$W" 2>/dev/null
 (cd "$W" && mkdir -p .github/agent-runner docs/agents \
   && printf 'main rules\n' > .github/agent-runner/holds.py && printf 'main standards\n' > docs/agents/coding-standards.md \
@@ -392,39 +389,8 @@ O="$T/origin.git"; W="$T/work"; git init -q --bare "$O"; git clone -q "$O" "$W" 
   && printf 'exit 0\n' > .github/agent-runner/review-hold.sh \
   && git add . && git commit -qm feat && git push -q origin feat)
 mkdir -p "$T/rt"
-(cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"
-got="$(cat "$T/rt/holds.py" 2>/dev/null)|$(cat "$T/rt/rules/coding-standards.md" 2>/dev/null)|$([[ -e "$T/rt/rules/CODING_STANDARDS.md" ]] && echo branch-copy)"
-scripts=$(cd "$TPL" && for f in review-*.sh; do [[ $f == review-rules.sh ]] || cmp -s "$f" "$T/rt/$f" || echo "$f"; done)
-[[ "$got" == "main rules|main standards|" && -z "$scripts" ]] && ok || no "read: '$got'; not main's copy: '$scripts' $(cat "$T/rules.log")"
 
-CASE="agent-review runs the base branch's review-rules.sh, read from GitHub's API, never the branch's"
-grep -A5 "name: Read the review's rules from the base branch" "$REVIEW" \
-  | grep -qF 'gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/.github/agent-runner/review-rules.sh?ref=$(jq -rn --arg r "refs/heads/$BASE" '"'"'$r | @uri'"'"')" > "$RUNNER_TEMP/review-rules.sh"' \
-  && ! grep -A5 "name: Read the review's rules from the base branch" "$REVIEW" | grep -qE '\bgit\b' \
-  && grep -A6 "name: Read the review's rules from the base branch" "$REVIEW" | grep -qF 'bash "$RUNNER_TEMP/review-rules.sh"' \
-  && ! grep -E 'git (show|cat-file|diff)' "$REVIEW" "$TPL"/review-*.sh | grep -qE '[" ]origin/\$' \
-  && ok || no "the step does not read review-rules.sh from refs/remotes/origin/\$BASE, or a read names origin/\$BASE"
-
-CASE="where the base branch has no holds.py, the branch's copy is not used in its place"
-(cd "$W" && git checkout -q main && git rm -q .github/agent-runner/holds.py && git commit -qm drop && git push -q origin main \
-  && git checkout -q feat)
-rm -rf "$T/rt"; mkdir -p "$T/rt"
-(cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"
-[[ ! -e "$T/rt/holds.py" ]] && ok || no "read: '$(cat "$T/rt/holds.py")'"
-
-CASE="when GitHub cannot serve the base's coding standards (a 500, not a 404), review-rules.sh fails rather than review without them"
-rm -rf "$T/rt"; mkdir -p "$T/rt"
-if (cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" API_FAILS_PATH=docs/agents/coding-standards.md REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"; then
-  no "review-rules.sh exited 0; standards: '$(cat "$T/rt/rules/coding-standards.md" 2>/dev/null)'"
-else grep -q 'could not read docs/agents/coding-standards.md' "$T/rules.log" && ok || no "$(cat "$T/rules.log")"; fi
-
-CASE="where the base branch lacks one of the review's scripts, review-rules.sh fails and nothing is reviewed"
-(cd "$W" && git checkout -q main && git rm -q .github/agent-runner/review-enforce.sh && git commit -qm drop && git push -q origin main \
-  && git checkout -q feat)
-rm -rf "$T/rt"; mkdir -p "$T/rt"
-if (cd "$W" && PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r BASE=main RUNNER_TEMP="$T/rt" bash "$TPL/review-rules.sh") 2>"$T/rules.log"; then no "review-rules.sh exited 0"; else ok; fi
-
-# docs_env <command>: run as agent-review.yml runs review-base-docs.sh, against the stand-in API
+# docs_env <command>: run as the called review runs review-base-docs.sh, against the stand-in API
 # serving the bare repository $O (pull request #7: main...feat).
 docs_env() { env PATH="$T/api:$PATH" GH_ORIGIN="$O" REPO=o/r PR=7 BASE=main RUNNER_TEMP="$T/rt" "$@"; }
 
@@ -488,14 +454,14 @@ back="$(cd "$W" && cat docs/agents/review.md .claude/rules/testing.md .claude/ru
   && ok || no "seen: '$seen' gone: '$gone' committed: '$committed' back: '$back' $(cat "$T/imp.log")"
 
 CASE="the review runs with main's instruction files, and the branch's copies come back after"
-use=$(grep -cE 'bash "\$RUNNER_TEMP/review-base-docs.sh" use' "$REVIEW")
-grep -B3 'bash "$RUNNER_TEMP/review-base-docs.sh" use' "$REVIEW" | grep -q 'id: base-docs' \
+use=$(grep -cF 'review-base-docs.sh" use' "$REVIEW_WF")
+awk '/^      - id: base-docs$/ {on = 1} on && /^      - / && !/base-docs/ {exit} on' "$REVIEW_WF" | grep -qF 'review-base-docs.sh" use' \
   && [[ "$use" == 1 ]] \
-  && [[ $(grep -c 'CLAUDE.local.md, `.claude/`, `.mcp.json`' "$REVIEW") == 1 ]] \
-  && grep -qF 'runner.temp }}/base-docs.list` (`tr' "$REVIEW" \
-  && grep -A2 "name: Put back the branch's instruction files" "$REVIEW" | grep -q 'if: always()$' \
-  && grep -A2 "name: Put back the branch's instruction files" "$REVIEW" | grep -qF 'run: bash "$RUNNER_TEMP/review-base-docs.sh" restore' \
-  && ok || no "agent-review.yml does not swap in main's instruction files before the review (uses: $use)"
+  && [[ $(grep -c 'CLAUDE.local.md, `.claude/`, `.mcp.json`' "$REVIEW_PROMPT") == 1 ]] \
+  && grep -qF 'runner.temp }}/base-docs.list` (`tr' "$REVIEW_PROMPT" \
+  && grep -A2 "name: Put back the branch's instruction files" "$REVIEW_WF" | grep -q 'if: always()$' \
+  && grep -A2 "name: Put back the branch's instruction files" "$REVIEW_WF" | grep -qF 'review-base-docs.sh" restore' \
+  && ok || no "the called review does not swap in main's instruction files before the review (uses: $use)"
 
 CASE="a root subprocess.py or json.py in the pull request is never run by the swap, and the review still gets main's instruction files"
 # review-base-docs.sh's Python runs with -I outside the checkout: Python would otherwise put the
@@ -539,8 +505,8 @@ rm -rf "$T/rt"; mkdir -p "$T/rt"; why='GitHub lists at most 3000 files of a pull
 
 CASE="the reviewer is told a removed threshold, in an inline object or a flag too, is a finding"
 # holds.py leaves these to the reviewer; the prompt is what catches them.
-grep -A1 'lowers or removes a coverage, mutation or other threshold (in an inline object or a$' "$REVIEW" \
-  | grep -q 'command-line flag too)' && ok || no "agent-review.yml's prompt does not name a removed threshold"
+grep -A1 'lowers or removes a coverage, mutation or other threshold (in an inline object or a$' "$REVIEW_PROMPT" \
+  | grep -q 'command-line flag too)' && ok || no "the review's prompt does not name a removed threshold"
 
 CASE="a submodule an instruction file names with @ is neither read nor swapped, and the review still runs"
 # git show cannot print a submodule (a gitlink, not a file), and a file written over its path
@@ -718,7 +684,7 @@ out=$(run_hold a.ts API_FAILS_PATH=.github/agent-runner/automerge-rule.sh)
   && "$(cat "$T/rt/hold/rule.txt")" == "unknown: main's .github/agent-runner/automerge-rule.sh could not be read" ]] && ok || no "printed: '$out'; rule: $(cat "$T/rt/hold/rule.txt")"
 
 CASE="the reviewer is told to read the coding standards from the base branch's copies"
-grep -q 'Read the standards from `${{ runner.temp }}/rules/`' "$REVIEW" && ok || no "the prompt does not point at runner.temp/rules"
+grep -q 'Read the standards from `${{ runner.temp }}/rules/`' "$REVIEW_PROMPT" && ok || no "the prompt does not point at runner.temp/rules"
 
 # --- hold.sh runs the staged-workflow policy against main's installed copy ---
 
@@ -783,34 +749,33 @@ cp "$FIX/code-change.diff" "$T/gh/diff"
 
 # --- Installed workflow changes stay held by path; staged ones, Terraform and migrations do not ---
 
-CASE="the installer holds installed workflows by path, and no longer staged ones, Terraform or migrations"
-hold=$(sed -nE "s/^HOLD='([^']*)'$/\1/p" "$RUNNER_DIR/bin/install-agent-action")
-! grep -qE '(migrations|supabase)/' <<<"$(grep -E "HOLD\+=" "$RUNNER_DIR/bin/install-agent-action")" \
-  && [[ "$hold" == '^\.github/workflows/' ]] && ok || no "HOLD: '$hold'"
+CASE="app facts hold installed workflows by path, and no longer staged ones, Terraform or migrations"
+hold=$(sed -nE 's/^ *hold = r"([^"]*)"$/\1/p' "$TPL/app-facts.py")
+! grep -qE '(migrations|supabase)/' <<<"$(grep -E "hold \+= " "$TPL/app-facts.py")" \
+  && [[ "$hold" == '^\.github/workflows/' ]] && ok || no "hold: '$hold'"
 
 # --- Merging is the workflow's, never the agent's (the Kit's issue #188, meatgeekv2 #961) ---
 
-# The scripts as review-rules.sh puts them: side by side, each running its siblings and holds.py.
+# The scripts side by side, each running its siblings and holds.py, as in the Kit's checkout.
 cp "$TPL/review-enforce.sh" "$TPL/review-hold.sh" "$T/rt/"
 cp "$TPL/review-merge.sh" "$T/merge.sh"
 CASE="the review's one agent step is never told to merge"
-actions=$(grep -c 'uses: anthropics/claude-code-action@' "$REVIEW")
-prompts=$(awk '/^ *prompt: \|$/ {on=1; next} on && /^      - / {on=0} on' "$REVIEW")
+actions=$(grep -c 'uses: anthropics/claude-code-action@' "$REVIEW_WF")
+prompts=$(cat "$REVIEW_PROMPT")
 merges=$(grep -cE 'gh pr merge [^ ]* *--auto|--auto --squash' <<<"$prompts" || true)
 [[ "$actions" == 1 && "$merges" == 0 ]] && ok || no "agent steps: $actions; prompts telling it to merge: $merges"
 
 CASE="the only auto-merge in agent-review is the workflow's own step, after the holds are enforced"
-auto=$(cat "$REVIEW" "$TPL"/review-*.sh | grep -E 'gh pr merge .*--auto( |$)' | grep -v -- '--disable-auto' || true)
+auto=$(cat "$REVIEW_WF" "$REVIEW_PROMPT" "$TPL"/review-*.sh | grep -E 'gh pr merge .*--auto( |$)' | grep -v -- '--disable-auto' || true)
 script_auto=$(grep -E 'gh pr merge .*--auto( |$)' "$TPL/review-merge.sh" | grep -v -- '--disable-auto' || true)
-enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW" | cut -d: -f1)
-merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW" | cut -d: -f1)
-merge_step=$(awk '/^      - name: Merge when nothing holds$/ {on=1; print; next} on && /^      - |^@@/ {exit} on' "$REVIEW")
+enforce_at=$(grep -n -- '- name: Enforce the holds' "$REVIEW_WF" | cut -d: -f1)
+merge_at=$(grep -n -- '- name: Merge when nothing holds' "$REVIEW_WF" | cut -d: -f1)
+merge_step=$(awk '/^      - name: Merge when nothing holds$/ {on=1; print; next} on && /^      - |^  [a-z]/ {exit} on' "$REVIEW_WF")
 [[ $(grep -c . <<<"$auto") == 1 && "$script_auto" == *'GH_TOKEN=$app gh pr merge "$PR" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"'* \
    && -n "$enforce_at" && -n "$merge_at" && merge_at -gt enforce_at ]] \
-  && grep -qF 'run: bash "${REVIEW_SCRIPTS:?}/review-merge.sh"' <<<"$merge_step" \
-  && grep -qF 'REVIEW_SCRIPTS: ${{ steps.scripts.outputs.dir }}' <<<"$merge_step" \
-  && grep -qF "if: \${{ !cancelled() && env.REVIEWER_OUTCOME == 'success' && steps.enforce.outputs.merge == 'true' }}" <<<"$merge_step" \
-  && grep -qw review-merge.sh "$TPL/review-rules.sh" && ok || no "auto-merge lines: $auto"$'\n'"step: $merge_step"
+  && grep -qF '/templates/agent-runner/review-merge.sh' <<<"$merge_step" \
+  && grep -qF "if: \${{ !cancelled() && needs.review.outputs.claude == 'success' && steps.enforce.outputs.merge == 'true' }}" <<<"$merge_step" \
+  && ok || no "auto-merge lines: $auto"$'\n'"step: $merge_step"
 
 # A pull request in memory: gh stub over $M (state, draft, reviews, what was posted).
 # Its contents API is the stand-in above with no origin: every base file is a 404 (the old rule).
@@ -907,8 +872,8 @@ rm -rf "${M:?}"/*; echo OPEN > "$M/state"; rm -f "$T/rt/first-review-clean"; : >
 [[ $rc == 1 && "$(cat "$M/state")" == OPEN ]] && ! grep -q 'pr merge' "$M/log" 2>/dev/null && ok || no "exit $rc: $(cat "$T/replay.log")"
 
 CASE="the first review is told to write its clean file only when clean, and the hold step clears it before the review"
-grep -q 'echo clean > ${{ runner.temp }}/first-review-clean' "$REVIEW" \
-  && grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' <<<"$(awk '/^      - id: hold$/ {on=1; next} on && /^      - / {exit} on' "$REVIEW")" \
+grep -q 'echo clean > ${{ runner.temp }}/first-review-clean' "$REVIEW_PROMPT" \
+  && grep -qF '/templates/agent-runner/review-start.sh' <<<"$(awk '/^      - id: hold$/ {on=1; next} on && /^      - / {exit} on' "$REVIEW_WF")" \
   && grep -qF 'rm -f "$RUNNER_TEMP/first-review-clean"' "$TPL/review-start.sh" \
   && ok || no "the prompt or the hold step is missing the first review's clean file"
 
@@ -933,9 +898,9 @@ d=$(enforce_only false REVIEW_RESULT=); d_out=$(cat "$T/out")
 [[ "$d" == "Auto-merge after review: the"* && -z "$d_out" ]] && ok || no "no REVIEW_RESULT: $d [$d_out]"
 
 CASE="the review turns off an earlier run's auto-merge before the agent starts"
-hold_run=$(awk '/^      - id: hold$/ {on=1; next} on && /^      - / {exit} on' "$REVIEW")
-grep -qF 'run: bash "$RUNNER_TEMP/review-start.sh"' <<<"$hold_run" && hold_run=$(cat "$TPL/review-start.sh")
-claude_at=$(grep -n -- '- id: claude$' "$REVIEW" | cut -d: -f1); hold_at=$(grep -n -- '- id: hold$' "$REVIEW" | cut -d: -f1)
+hold_run=$(awk '/^      - id: hold$/ {on=1; next} on && /^      - / {exit} on' "$REVIEW_WF")
+grep -qF '/templates/agent-runner/review-start.sh' <<<"$hold_run" && hold_run=$(cat "$TPL/review-start.sh")
+claude_at=$(grep -n -- '- id: claude$' "$REVIEW_WF" | cut -d: -f1); hold_at=$(grep -n -- '- id: hold$' "$REVIEW_WF" | cut -d: -f1)
 grep -qF 'gh pr merge "$PR" --repo "$REPO" --disable-auto' <<<"$hold_run" && (( hold_at < claude_at )) \
   && ok || no "hold step: $hold_run"
 

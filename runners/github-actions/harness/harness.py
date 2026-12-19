@@ -190,7 +190,7 @@ INSTALL_ON = {"pull_request": {"stale": "success", "install": "skipped"},
 
 
 def install_args(sha):
-    return [str(KIT / "runners/github-actions/bin/install-agent-action"), repo().split("/")[1], "--callers", "--ref", full_sha(sha)]
+    return [str(KIT / "runners/github-actions/bin/install-agent-action"), repo().split("/")[1], "--ref", full_sha(sha)]
 
 
 def not_called_at(workflows, sha):

@@ -1,37 +1,20 @@
 #!/usr/bin/env bash
-# test-update-branch — agent-update-branch.yml brings the agent's open pull requests up to date
-# after a push to the default branch (Kit #130). This runs its steps from test/golden/node.txt,
-# the way GitHub runs them (bash -eo pipefail, the step's env, $GITHUB_OUTPUT), against a stand-in
-# `gh`, and checks that:
-#   - find, on a push, sends a CONFLICTING pull request to the conflict agent and a BEHIND one to
-#     the plain update, and leaves a CLEAN one alone;
-#   - the plain update merges the default branch in with `gh pr update-branch`, as the owner
-#     (WORKFLOW_INSTALL_TOKEN, whose push starts the pull request's checks), and touches no label;
-#   - the refresh (Kit #136), replayed on throwaway repositories: a branch from before a merge that
-#     added a golden file comes out green, main merged in and its golden files refreshed in one
-#     push; a refresh with lines from neither side is left out, the merge pushed plain (red) and a
-#     comment lists those lines; a patch touching .github/ (however it spells the path) or writing
-#     a symlink is refused; a hook that fails gives the plain update and a comment in the update's
-#     own words; when main moves on in between, the update merges the commit the refresh ran
-#     against; a refresh naming a commit not on main is left out; without
-#     .github/agent-runner/refresh-generated the update is plain;
-#   - the wiring: the conflict agent never runs for an update, the update job takes the pull
-#     request's lock, the refresh job holds no secret, comments go out with the built-in token, and
-#     the Kit's generated-merge.py is the template's.
+# test-update-branch: the scripts that bring the agent's open pull requests up to date after a
+# push to the default branch (Kit #130), run as GitHub runs a step (bash -eo pipefail, $GITHUB_OUTPUT)
+# against a stand-in `gh`, and the called workflow's wiring of them.
 #
 #   test-update-branch        prints one line per case; exits 1 if any case fails
 #
 # Nothing leaves this machine. The stand-in `gh` answers `pr list` with $PR_LIST and `pr view`
-# with $PR_STATE ($PR_BRANCH), keeps the last comment's body in $T/gh.log.comment, fails `pr update-branch` when UPDATE_EXIT is set, and logs every call, with the
-# token it was given, to $T/gh.log.
-# Run by test-install-dry-run, which CI runs, after the golden files are checked.
+# with $PR_STATE ($PR_BRANCH), keeps the last comment's body in $T/gh.log.comment, fails `pr
+# update-branch` when UPDATE_EXIT is set, and logs every call, with the token it was given, to $T/gh.log.
 
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-GOLDEN="$RUNNER_DIR/test/golden/node.txt"
 WF=agent-update-branch.yml
+CALLED="$(cd "$RUNNER_DIR/../.." && pwd)/.github/workflows/called-agent-update-branch.yml"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/bin"
@@ -58,18 +41,12 @@ fails=0
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
 
-# wf <path...>: prints the value at that path in the rendered workflow (a step by its id or name).
+# wf <path...>: prints the value at that path in the called workflow (a step by its id or name).
 wf() {
-  python3 - "$GOLDEN" "$WF" "$@" <<'PY'
+  python3 - "$CALLED" "$@" <<'PY'
 import json, sys, yaml
-golden, wf, *path = sys.argv[1:]
-text, on = [], False
-for line in open(golden):
-    if line.startswith("===== "):
-        on = line.split()[1] == f".github/workflows/{wf}"
-    elif on and not line.startswith("note: "):
-        text.append(line)
-v = yaml.safe_load("".join(text))
+wf, *path = sys.argv[1:]
+v = yaml.safe_load(open(wf))
 for p in path:
     if isinstance(v, list):
         v = next((s for s in v if p in (s.get("id"), s.get("name"))), None)
@@ -79,9 +56,14 @@ print(v if isinstance(v, str) else json.dumps(v) if v is not None else "")
 PY
 }
 
-# runstep <job> <step>: runs it as GitHub does, in env set by the caller; sets $code.
+# runstep <job> <step>: runs the step's script as GitHub does, in env set by the caller; sets $code.
 runstep() {
-  wf jobs "$1" steps "$2" run > "$T/step.sh"
+  case "$1|$2" in
+    "find|find") echo '.github/agent-runner/update-find.sh' ;;
+    "update|Merge the default branch in") echo '.github/agent-runner/update-merge.sh' ;;
+    "refresh|Merge the default branch in and refresh the generated files") echo 'bash "$RUNNER_TEMP/agent-runner/update-refresh.sh"' ;;
+    "resolve|Check the result") echo 'bash "${AFTER_AGENT:?}/update-result.sh"' ;;
+  esac > "$T/step.sh"
   [[ -s "$T/step.sh" ]] || { code=99; echo "no step $2 in job $1" >> "$GH_LOG"; return; }
   bash --noprofile --norc -eo pipefail "$T/step.sh" >> "$T/out.log" 2>&1; code=$?
 }
@@ -331,7 +313,7 @@ rjob=$(wf jobs refresh)
 
 case="wiring: the update waits for the refresh but runs when it fails, and reads generated-merge.py from the default branch"
 needs=$(wf jobs update needs); uif=$(wf jobs update if); urun=$(wf jobs update steps "Merge the default branch in" run)
-[[ "$needs" == *refresh* && "$uif" == *'!cancelled()'* && "$urun" == .github/agent-runner/update-merge.sh ]] \
+[[ "$needs" == *refresh* && "$uif" == *'!cancelled()'* && "$urun" == *templates/agent-runner/called-update-merge.sh* ]] \
   && grep -qF 'git show "origin/$DEFAULT_BRANCH:.github/agent-runner/generated-merge.py"' "$RUNNER_DIR/templates/agent-runner/update-merge.sh" \
   && pass "$case" || fail "$case" "needs: $needs"$'\n'"if: $uif"
 
@@ -347,56 +329,15 @@ case="result: a pull request that merges now gets no comment"
 [[ $code -eq 0 ]] && ! grep -q '^gh pr comment' "$GH_LOG" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
 
 # --- the wiring ---------------------------------------------------------------------------
-case="wiring: every step runs a script from the default branch's .github/agent-runner, none holds a decision"
-got=$(python3 - "$GOLDEN" "$WF" <<'PY2'
-import sys, yaml
-golden, wf = sys.argv[1:]
-text, on = [], False
-for line in open(golden):
-    if line.startswith("===== "): on = line.split()[1] == f".github/workflows/{wf}"
-    elif on and not line.startswith("note: "): text.append(line)
-jobs = yaml.safe_load("".join(text))["jobs"]
-bad = []
-def ids(steps): return [s.get("id") or s.get("name") or s.get("uses") for s in steps]
-def sparse_before(job, step):
-    steps = jobs[job]["steps"]; i = ids(steps).index(step)
-    if not any(s.get("with", {}).get("sparse-checkout") == ".github/agent-runner" and s["with"].get("ref") == "${{ github.event.repository.default_branch }}"
-               and s["with"].get("persist-credentials") is False for s in steps[:i]):
-        bad.append(f"{job}: no sparse checkout of the default branch's .github/agent-runner before {step}")
-def copied_before(job, step):
-    steps = jobs[job]["steps"]; n = ids(steps)
-    if "The runner's scripts" not in n or n.index("The runner's scripts") > n.index(step) \
-       or 'git archive "refs/remotes/origin/$DEFAULT_BRANCH" .github/agent-runner' not in steps[n.index("The runner's scripts")]["run"]:
-        bad.append(f"{job}: the scripts are not copied from the default branch before {step}")
-def read_after(job, step):
-    steps = jobs[job]["steps"]; n = ids(steps); a = "after-agent"
-    if a not in n or not n.index("claude") < n.index(a) < n.index(step) or steps[n.index(a)].get("if") != "always()" \
-       or "The runner's scripts" in n:
-        bad.append(f"{job}: the script for {step} is not read from the default branch after the agent, and only then")
-want = {("find", "find"): ".github/agent-runner/update-find.sh",
-        ("refresh", "Merge the default branch in and refresh the generated files"): 'bash "$RUNNER_TEMP/agent-runner/update-refresh.sh"',
-        ("update", "Merge the default branch in"): ".github/agent-runner/update-merge.sh",
-        ("resolve", "Check the result"): 'bash "${AFTER_AGENT:?}/update-result.sh"'}
-for (job, step), run in want.items():
-    s = [x for x in jobs[job]["steps"] if step in (x.get("id"), x.get("name"))]
-    if not s or s[0].get("run") != run: bad.append(f"{job}: {step} runs {s[0].get('run') if s else None!r}")
-sparse_before("find", "find"); sparse_before("update", "Merge the default branch in")
-copied_before("refresh", "Merge the default branch in and refresh the generated files"); read_after("resolve", "Check the result")
-if "MACOS_ALWAYS" not in jobs["find"]["env"]: bad.append("find: no MACOS_ALWAYS")
-print("\n".join(bad))
-PY2
-)
-[[ -z "$got" ]] && pass "$case" || fail "$case" "$got"
-
 case="wiring: the update's only step with the owner's token is the merge, and the job holds the pull request's lock"
-tok=$(wf jobs update steps "Merge the default branch in" env GH_TOKEN); grp=$(wf jobs update concurrency group)
+tok=$(wf jobs update steps "Merge the default branch in" env INSTALL_TOKEN); grp=$(wf jobs update concurrency group)
 jobtok=$(wf jobs update env GH_TOKEN)
-[[ "$tok" == '${{ secrets.WORKFLOW_INSTALL_TOKEN }}' && "$grp" == 'agent-pr-${{ github.event.inputs.pr }}' && "$jobtok" != *WORKFLOW_INSTALL_TOKEN* ]] \
+[[ "$tok" == '${{ secrets.WORKFLOW_INSTALL_TOKEN }}' && "$grp" == 'agent-pr-${{ inputs.pr }}' && "$jobtok" != *WORKFLOW_INSTALL_TOKEN* ]] \
   && pass "$case" || fail "$case" "step token: $tok"$'\n'"group: $grp"$'\n'"job token: $jobtok"
 
 case="wiring: the conflict agent never runs for an update, and the update runs only for one"
-r=$(wf jobs resolve if); u=$(wf jobs update if); d=$(wf on workflow_dispatch inputs update default)
-[[ "$r" == *"github.event.inputs.update != 'true'"* && "$u" == *"github.event.inputs.update == 'true'"* \
+r=$(wf jobs resolve if); u=$(wf jobs update if); d=$(wf on workflow_call inputs update default)
+[[ "$r" == *"inputs.update != 'true'"* && "$u" == *"inputs.update == 'true'"* \
    && "$u" == *"needs.find.outputs.prs != '[]'"* && "$d" == false ]] \
   && pass "$case" || fail "$case" "resolve: $r"$'\n'"update: $u"$'\n'"default: $d"
 
@@ -408,4 +349,4 @@ case="wiring: the update posts its comments with the built-in token, whose comme
 case="wiring: the update runs no agent"
 [[ "$(wf jobs update steps)" != *claude-code-action* ]] && pass "$case" || fail "$case" "$(wf jobs update steps)"
 
-exit $(( fails > 0 ))
+(( fails == 0 )) || { echo "$fails failed"; exit 1; }

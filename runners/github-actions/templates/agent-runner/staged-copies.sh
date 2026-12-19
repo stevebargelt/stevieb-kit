@@ -14,7 +14,6 @@
 # ask) or main (install), never the pull request's: an agent may change this file, and the ask and
 # the install are given the owner's token. The install checks commits out as it goes, so it must
 # not run from the working tree it changes.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change the template there.
 set -euo pipefail
 
 # What a staged copy replaces: a workflow file, or a skill's whole folder.

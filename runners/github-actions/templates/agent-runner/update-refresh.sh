@@ -10,7 +10,6 @@
 #   bash "$RUNNER_TEMP/agent-runner/update-refresh.sh"     (from the default branch, not the checkout)
 #
 # Environment: PR, DEFAULT_BRANCH, HOOK, RUNNER_TEMP, GITHUB_STEP_SUMMARY. Exits 0 in every case above.
-# Installed by the Kit's runners/github-actions/bin/install-agent-action; change it there.
 
 set -euo pipefail
 
