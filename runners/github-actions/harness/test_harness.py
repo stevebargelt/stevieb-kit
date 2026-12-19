@@ -125,7 +125,7 @@ class CallerText:
     SHA = "0123456789abcdef0123456789abcdef01234567"
     LEVEL = {"none": 0, "read": 1, "write": 2}
     SAMPLES = {"@@VERCEL_PATHS@@\n": "    paths:\n      - 'web/**'\n", "@@VERCEL_SOURCE_ENV@@": "production",
-               "@@DEPLOY_WF@@": "Deploy to dev"}
+               "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "CI"}
 
     def load(self, text):
         data = yaml.safe_load(text)
@@ -268,6 +268,13 @@ class PromoteCaller(Caller, unittest.TestCase):
 
     def test_runs_after_the_dev_deploy_the_installer_found(self):
         self.assertEqual(self.written()["on"]["workflow_run"]["workflows"], ["Deploy to dev"])
+
+
+class FixCaller(Caller, unittest.TestCase):
+    NAME, JOB = "agent-fix.yml", "fix"
+
+    def test_runs_after_the_ci_workflow_the_installer_found(self):
+        self.assertEqual(self.written()["on"], {"workflow_run": {"workflows": ["CI"], "types": ["completed"]}})
 
 
 class Callers(unittest.TestCase):

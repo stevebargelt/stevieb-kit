@@ -15,9 +15,8 @@ name: CI
 #     test (runners/github-actions/bin/test-install-workflows);
 #   - the runner's verify upkeep plan skips and runs when it should, on the right runner
 #     (runners/github-actions/bin/test-verify-upkeep);
-#   - the runner's wait-checks.sh, against a stand-in `gh`, waits on `check` when branch
-#     protection can't be read, still uses the required checks it can read
-#     (runners/github-actions/bin/test-wait-checks);
+#   - the runner's fix-pick.sh, against a stand-in `gh`, starts a fix run only for a red run at the head
+#     of an agent pull request, at most twice, then holds it for the owner (runners/github-actions/bin/test-fix-pick);
 #   - the review's hold rules (holds.py) hold only where no machine can stand in for the owner:
 #     a 60-line reviewer fix gets a second review, not a hold; a Terraform plan holds only when it
 #     destroys or replaces a stateful resource; a migration only when destructive; a deleted or
@@ -129,8 +128,8 @@ jobs:
           sys.exit(bool(bad))
       - name: Verify upkeep plan test
         run: runners/github-actions/bin/test-verify-upkeep
-      - name: wait-checks test
-        run: runners/github-actions/bin/test-wait-checks
+      - name: fix-pick test
+        run: runners/github-actions/bin/test-fix-pick
       - name: hold rules test
         run: runners/github-actions/bin/test-holds
       - name: Called workflows' policy against main

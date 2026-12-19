@@ -31,6 +31,7 @@ done
 grep -qF 'verify-doctor.sh' "$RUNNER_DIR/bin/test-verify-upkeep" && TESTED+=(verify-doctor.sh)
 grep -qF 'staged-copies.sh' "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=(staged-copies.sh)
 TESTED+=(called-vercel-preview.sh called-vercel-bootstrap.sh called-promote.sh)
+grep -qF 'templates/agent-runner/fix-pick.sh' "$RUNNER_DIR/bin/test-fix-pick" && TESTED+=(fix-pick.sh)
 grep -qF 'PREVIEW_SH="$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-preview.sh)
 grep -qF 'vercel-bootstrap.sh" preview' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-bootstrap.sh)
 for s in prove approve prod promoted next; do
@@ -167,7 +168,7 @@ review_prompt; p="$(cat "$T/out")"
 [[ "$p" == *"You are reviewing pull request #7 in o/r,"* && "$p" == *"for issue #42."* \
    && "$p" == *"the diff against \`origin/main\`"* && "$p" == *"Read the standards from \`$T/rules/\`"* \
    && "$p" == *"Then the mutation findings."* && "$p" == *"gh run list --repo o/r --workflow mutation.yml"* \
-   && "$p" == *"auto-merge rule, which says \`allowed\`"* && "$p" == *"\`$T/kit/runners/github-actions/templates/agent-runner/wait-checks.sh 7\`"* \
+   && "$p" == *"auto-merge rule, which says \`allowed\`"* && "$p" == *"Never wait for the pull request's checks"* && "$p" != *"wait-checks"* \
    && "$p" == *"This repository has no verify skill"* \
    && "$p" != *'${{'* && "$p" != *"@@"* ]] && ok || no "$p"
 
@@ -363,7 +364,7 @@ nothing="$(cd "$T/nothing-staged" && INSTALL_TOKEN="" GITHUB_OUTPUT="$T/out" REP
 [[ "$handed" == "install token=owner-token" && $rc == 0 && "$nothing" == "nothing staged on main: nothing to install" ]] \
   && ok || no "handed: $handed; nothing staged: $rc $nothing"
 
-CASE="the called scheduled and upkeep workflows run their jobs with the Kit's scripts, and read nothing from the app's .github/agent-runner/"
+CASE="the called scheduled and upkeep workflows run their jobs with the Kit's scripts, and read nothing from the app's .github/agent-runner/; no called workflow, prompt or script waits on a pull request's checks"
 got="$(python3 -I - "$KIT_DIR/.github/workflows" <<'PY'
 import glob, os, re, sys
 import yaml
@@ -409,14 +410,21 @@ for name, jobs_want in want.items():
     if ".github/agent-runner/" in text:
         problems.append(f"{name}: a step reads a script from the app's .github/agent-runner/")
 
+WAITS = re.compile(r"wait-checks|gh pr checks[^\n]*--watch")
+
 for path in sorted(glob.glob(os.path.join(called, "called-*.yml"))):
     text = open(path).read()
     if ".github/agent-runner/" in text.replace("HOOK: .github/agent-runner/refresh-generated", ""):
         problems.append(f"{os.path.basename(path)}: names the app's .github/agent-runner/, not the Kit's checkout")
     for n, line in enumerate(text.split("\n"), 1):
-        if "--append-system-prompt" in line and "wait-checks.sh" in line \
-                and "${{ runner.temp }}/kit/runners/github-actions/templates/agent-runner/wait-checks.sh <n>" not in line:
-            problems.append(f"{os.path.basename(path)}:{n}: the rules name a wait-checks.sh that is not the Kit's checkout's")
+        if "--append-system-prompt" in line and "Never wait for a pull request's checks: push and end." not in line:
+            problems.append(f"{os.path.basename(path)}:{n}: the agent's rules do not say never to wait for checks")
+    if WAITS.search(text):
+        problems.append(f"{os.path.basename(path)}: waits on checks ({WAITS.search(text).group(0)})")
+
+for path in sorted(glob.glob(os.path.join(called, "..", "..", "runners", "github-actions", "templates", "agent-runner", "*"))):
+    if os.path.isfile(path) and WAITS.search(open(path, errors="replace").read()):
+        problems.append(f"{os.path.basename(path)}: waits on checks ({WAITS.search(open(path, errors='replace').read()).group(0)})")
 
 upkeep = yaml.safe_load(open(os.path.join(called, "called-agent-verify-upkeep.yml")))
 if upkeep.get("concurrency") != {"group": "agent-verify-upkeep", "cancel-in-progress": False}:
@@ -765,8 +773,8 @@ for path in sorted(glob.glob(os.path.join(sys.argv[1], "called-*.yml"))):
             problems.append(f"{name} {j}: sets up {[k for _, k in found]}")
         elif [i for i, _ in found] != list(range(at + 1, at + 5)) or found[-1][0] >= claude:
             problems.append(f"{name} {j}: the setup steps are at {[i for i, _ in found]}, not right after step {at} and before Claude at {claude}")
-if jobs != 8:
-    problems.append(f"{jobs} jobs set up the toolchain, not 8")
+if jobs != 9:
+    problems.append(f"{jobs} jobs set up the toolchain, not 9")
 print("\n".join(problems) or "ok")
 PY2
 )"
@@ -857,7 +865,7 @@ import re, sys
 import yaml
 called_dir, tsv = sys.argv[1:]
 CLAUDE_JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
-               "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep"}
+               "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep", "agent-fix.yml": "fix"}
 MARKS = {"macos": " This runner is macOS (AGENT_RUNNER=macos) when", "azure": " Read Azure (logs, Application Insights, metrics, resource settings) with RT/bin/azread",
          "verify": " You can drive the real app against dev as your own test user: VERIFY_TOKEN_COMMAND (RT/bin/agent-verify-token)",
          "vercel": " Web changes are proven on a Vercel preview, never on prod", "login": " The app may call Claude, and you can run it end to end: run the app, its tests, or any command that needs a Claude login (claude itself, the app's dev server, a prototype's scripts) as RT/bin/with-claude-login <command>",
@@ -930,7 +938,7 @@ import os, re, subprocess, sys
 import yaml
 called_dir, toolchain_out, xc = sys.argv[1:]
 JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
-        "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep"}
+        "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep", "agent-fix.yml": "fix"}
 NAMES = ["Select Xcode", "Resolve Swift packages", "Build for testing"]
 ON = "runner.os == 'macOS' && steps.toolchain.outputs.xcode_project != ''"
 IFS = {"Select Xcode": ON + " && steps.toolchain.outputs.xcode_app != ''", "Resolve Swift packages": ON, "Build for testing": ON}
@@ -976,8 +984,8 @@ for name, job in JOBS.items():
         lines = log.splitlines()
         if rc != 0 or len(lines) != len(RUNS[st["name"]]) or not all(l.startswith(w) for l, w in zip(lines, RUNS[st["name"]])):
             problems.append(f"{name} {job} {st['name']}: ran {rc} {lines}")
-if ran != 8 * 3:
-    problems.append(f"{ran} steps were run, not 24")
+if ran != 9 * 3:
+    problems.append(f"{ran} steps were run, not 27")
 prove = yaml.safe_load(open(f"{called_dir}/called-agent-promote.yml"))["jobs"]["prove"]
 if "xcode.sh" in yaml.safe_dump(prove) or prove.get("runs-on") != "ubuntu-latest":
     problems.append("promotion's prove runs Xcode, or is not a Linux job")
@@ -1000,7 +1008,7 @@ sys.path.insert(0, tc)
 import toolchain_steps as ts
 JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
         "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep",
-        "agent-promote.yml": "prove"}
+        "agent-fix.yml": "fix", "agent-promote.yml": "prove"}
 CASES = {"off": ("pnpm", {}), "mac": ("pnpm", {"AGENT_RUNNER": "macos"}), "login": ("pnpm", {"AGENT_CLAUDE_LOGIN": "true"}),
          "both": ("pnpm", {"AGENT_RUNNER": "macos", "AGENT_CLAUDE_LOGIN": "true"}), "privmac": ("pnpm", {"AGENT_RUNNER": "macos"}),
          "devlogin": ("node-dev", {"AGENT_CLAUDE_LOGIN": "true"})}
@@ -1093,8 +1101,8 @@ for case, (app, vars_) in CASES.items():
             problems.append(f"{where}: the redaction is {rd}")
         if got["save"] != ["${{ steps.scrub-claude.outcome }}"] or got["upload"] != [UPLOAD + " && steps.scrub-claude.outcome != 'failure'"]:
             problems.append(f"{where}: the save reads {got['save']}, the upload runs if {got['upload']}")
-if n != 6 * 9:
-    problems.append(f"{n} jobs were checked, not 54")
+if n != 6 * 10:
+    problems.append(f"{n} jobs were checked, not 60")
 print("\n".join(problems) or "ok")
 PY
 )"
@@ -1124,8 +1132,8 @@ for p in sorted(glob.glob(os.path.join(sys.argv[1], "called-*.yml"))):
         for want in ("redact-token.sh", "save-transcript.sh"):
             if not any(f'/kit-after/runners/github-actions/templates/agent-runner/{want}"' in str(s.get("run", "")) for s in steps):
                 problems.append(f"{os.path.basename(p)} {j}: no {want} from kit-after")
-if jobs_seen != 8:
-    problems.append(f"{jobs_seen} Claude jobs, not 8")
+if jobs_seen != 9:
+    problems.append(f"{jobs_seen} Claude jobs, not 9")
 print("\n".join(problems) or "ok")
 PY
 )"
@@ -1253,7 +1261,7 @@ import sys
 import yaml
 called_dir = sys.argv[1]
 JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-update-branch.yml": "resolve", "agent-mention.yml": "respond",
-        "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep"}
+        "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-verify-doctor.yml": "doctor", "agent-verify-upkeep.yml": "upkeep", "agent-fix.yml": "fix"}
 STEPS = {"Read-only Azure for the agent": ("AZURE_READER_CLIENT_ID", "azure-reader.sh"),
          "Agent verify identity": ("AZURE_AGENT_VERIFY_CLIENT_ID", "agent-verify.sh")}
 ENV = {"Read-only Azure for the agent": {"CLIENT_ID": "${{ vars.AZURE_READER_CLIENT_ID }}", "TENANT_ID": "${{ vars.AZURE_READER_TENANT_ID }}"},
@@ -1370,7 +1378,7 @@ import glob, os, sys
 import yaml
 called_dir = sys.argv[1]
 JOBS = {"agent.yml": "implement", "agent-review.yml": "review", "agent-mention.yml": "respond", "agent-verify-doctor.yml": "doctor",
-        "agent-verify-upkeep.yml": "upkeep"}
+        "agent-verify-upkeep.yml": "upkeep", "agent-fix.yml": "fix"}
 NONE = {"agent-update-branch.yml": "resolve", "agent-architecture.yml": "review", "agent-docs.yml": "docs", "agent-promote.yml": "prove"}
 EVIDENCE = ("agent.yml", "agent-review.yml")
 SETUP, TRANSCRIPT, EV = "Vercel preview bypass", "Keep the Vercel bypass secret out of the transcript", "Keep the Vercel bypass secret out of the evidence"

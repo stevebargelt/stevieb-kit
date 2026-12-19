@@ -90,10 +90,12 @@ SECRET_JOBS = {
     "AGENT_VERIFY_KIT": {"called-agent.yml": ("implement",), "called-agent-review.yml": ("review",),
                          "called-agent-update-branch.yml": ("resolve",), "called-agent-mention.yml": ("respond",),
                          "called-agent-architecture.yml": ("review",), "called-agent-docs.yml": ("docs",),
-                         "called-agent-verify-doctor.yml": ("doctor",), "called-agent-verify-upkeep.yml": ("upkeep",)},
+                         "called-agent-verify-doctor.yml": ("doctor",), "called-agent-verify-upkeep.yml": ("upkeep",),
+                         "called-agent-fix.yml": ("fix",)},
     "VERCEL_AUTOMATION_BYPASS_SECRET": {"called-agent.yml": ("implement",), "called-agent-review.yml": ("review",),
                                         "called-agent-mention.yml": ("respond",), "called-agent-verify-doctor.yml": ("doctor",),
-                                        "called-agent-verify-upkeep.yml": ("upkeep",), "called-agent-vercel-bootstrap.yml": ("preview",)},
+                                        "called-agent-verify-upkeep.yml": ("upkeep",), "called-agent-vercel-bootstrap.yml": ("preview",),
+                                        "called-agent-fix.yml": ("fix",)},
 }
 KIT_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN")
 NEVER_WITH = ("script", "run", "entrypoint")
@@ -667,7 +669,7 @@ def check_all_called(folder):
 
 
 SAMPLES = {"@@KIT_REF@@": "main", "@@VERCEL_PATHS@@\n": "    paths:\n      - 'web/**'\n",
-           "@@VERCEL_SOURCE_ENV@@": "production", "@@DEPLOY_WF@@": "Deploy to dev"}
+           "@@VERCEL_SOURCE_ENV@@": "production", "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "CI"}
 PLACEHOLDER = re.compile(r"@@[A-Z_]+@@")
 
 

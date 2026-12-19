@@ -6,6 +6,7 @@ rules:
       - called-agent-review.yml
       - called-agent-mention.yml
       - called-agent-update-branch.yml
+      - called-agent-fix.yml
   adhoc-packages:
     ignore:
       # DESIGN: the check job installs the Claude Code CLI to validate the plugin; no lockfile covers a global CLI.

@@ -9,6 +9,7 @@ caller .github/workflows/agent-docs.yml: new
 caller .github/workflows/agent-verify-doctor.yml: new
 caller .github/workflows/agent-settings-check.yml: new
 caller .github/workflows/agent-verify-upkeep.yml: new
+caller .github/workflows/agent-fix.yml: new
 ===== settings
 {
   "allow_auto_merge": true,

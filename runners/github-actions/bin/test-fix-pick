@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+HOME_REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$HOME_REPO/templates/agent-runner/fix-pick.sh"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+H=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+O=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+P=cccccccccccccccccccccccccccccccccccccccc
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+q=""; args=()
+while (( $# )); do
+  case "$1" in --jq) q="$2"; shift 2 ;; --paginate) shift ;; *) args+=("$1"); shift ;; esac
+done
+case "${args[0]} ${args[1]}" in
+  "api "*/pulls) jq -r "$q" "$T/pulls.json" ;;
+  "api "*/comments*) jq -r "$q" "$T/comments.json" ;;
+  "pr edit") echo "edit ${args[*]:2}" >> "$T/calls" ;;
+  "pr comment") echo "comment ${args[*]:2}" >> "$T/calls" ;;
+  *) echo "unexpected gh call: ${args[*]}" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+export PATH="$T/bin:$PATH" T REPO=o/app WORKFLOW=CI RUN_URL=https://example/run/1
+
+fails=0
+pr_json() { printf '[{"number":7,"state":"open","user":{"login":"%s"},"head":{"sha":"%s"}}]' "$1" "$2" > "$T/pulls.json"; }
+markers() { local b="[" s; for s in "$@"; do b+="{\"body\":\"<!-- agent-fix: $s -->\\nFix run\"},"; done; printf '%s{"body":"a review"}]' "$b" > "$T/comments.json"; }
+run() { : > "$T/out"; : > "$T/calls"; GITHUB_OUTPUT="$T/out" CONCLUSION="$1" HEAD_SHA="$H" bash "$SCRIPT" > /dev/null 2>"$T/err"; }
+check() {
+  local name="$1" want="$2" calls="$3"
+  local got; got="$(grep '^action=' "$T/out" | cut -d= -f2)"
+  if [[ "$got" == "$want" ]] && { [[ -z "$calls" && ! -s "$T/calls" ]] || { [[ -n "$calls" ]] && grep -qE "$calls" "$T/calls"; }; }; then echo "ok    $name"
+  else echo "FAIL  $name: action=$got"; sed 's/^/        /' "$T/calls" "$T/err"; fails=$((fails + 1)); fi
+}
+
+pr_json 'claude[bot]' "$H"; markers
+run success; check "a green run starts nothing" none ''
+
+pr_json 'claude[bot]' "$O"; markers
+run failure; check "a red run whose head is no longer the pull request's starts nothing" none ''
+
+pr_json 'someone' "$H"; markers
+run failure; check "a red run on a pull request not by claude[bot] starts nothing" none ''
+
+pr_json 'claude[bot]' "$H"; markers
+run failure; check "the first red run posts marker 1 of 2 and starts a fix" fix "^comment 7 .*<!-- agent-fix: $H -->"
+grep -q "^pr=7$" "$T/out" && echo "ok    it names the pull request" || { echo "FAIL  no pr= output"; fails=$((fails + 1)); }
+
+pr_json 'claude[bot]' "$H"; markers "$O"
+run failure; check "under the cap, the second red run starts fix 2 of 2" fix "Fix run 2 of 2"
+
+pr_json 'claude[bot]' "$H"; markers "$O" "$P"
+run failure; check "at the cap, a red run adds needs-owner, names the check and starts no fix" hold "^edit 7 .*--add-label needs-owner"
+grep -q "CI failed again at $H" "$T/calls" && ! grep -q "agent-fix" "$T/calls" \
+  && echo "ok    the hold comment names the failing check and posts no marker" || { echo "FAIL  hold comment"; cat "$T/calls"; fails=$((fails + 1)); }
+
+pr_json 'claude[bot]' "$H"; markers "$H"
+run failure; check "a second red run at a head already fixed once starts nothing" none ''
+
+exit $(( fails > 0 ))
