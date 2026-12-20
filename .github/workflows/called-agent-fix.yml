@@ -207,6 +207,7 @@ jobs:
           CHECKS_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: "claude,claude[bot],github-actions,github-actions[bot]"
           prompt: ${{ steps.prompt.outputs.text }}
           restrict_untrusted_prs: "false"
           plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
