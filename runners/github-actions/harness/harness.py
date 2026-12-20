@@ -117,6 +117,19 @@ def still_held(pr):
     return problems
 
 
+def fix_proof(pull, comments, fix_runs, head):
+    problems = []
+    if not pull.get("merged"):
+        problems.append(f"PR #{pull['number']} is {pull['state']}, not merged")
+    if not any(f"<!-- agent-fix: {head} -->" in c["body"] for c in comments):
+        problems.append(f"no agent-fix marker for {head}")
+    fixed = [run for run, jobs in fix_runs
+             if any(j["name"].split(" / ")[-1] == "fix" and j.get("conclusion") == "success" for j in jobs)]
+    if not fixed:
+        problems.append("no agent-fix.yml run whose fix job succeeded")
+    return problems
+
+
 def usage_totals(annotations):
     total = {"input": 0, "output": 0, "costUsd": 0.0, "runs": 0}
     for a in annotations:
@@ -319,6 +332,46 @@ def journey_conflict(tmp, issue, pr, timeout):
     print(f"conflict: PR #{pr} resolved by {dispatched[0]['html_url']}, head moved and mergeable")
 
 
+def journey_fix(tmp, timeout):
+    issue, pr = build("fix", "append fixed", "Append one line `fixed` to the end of file.txt.", timeout)
+    n, branch = pr["number"], pr["head"]["ref"]
+    sh("gh", "pr", "edit", str(n), "-R", repo(), "--add-label", "needs-owner")
+
+    def reviewed():
+        runs = runs_of(api(f"repos/{repo()}/actions/runs?event=pull_request&branch={branch}&per_page=50")["workflow_runs"],
+                       "agent-review.yml", pr["created_at"])
+        return runs if settled(runs) else None
+
+    wait_for(reviewed, timeout)
+    pull = api(f"repos/{repo()}/pulls/{n}")
+    if pull["merged"] or pull["state"] != "open":
+        close(issue, n)
+        raise AssertionError(f"fix: PR #{n} was {'merged' if pull['merged'] else pull['state']} before the red check was planted")
+    sh("gh", "pr", "edit", str(n), "-R", repo(), "--remove-label", "needs-owner")
+    work = clone(tmp / "fix")
+    sh("git", "-C", str(work), "checkout", "-q", "-b", branch, f"origin/{branch}")
+    lines = (work / "file.txt").read_text().splitlines()
+    (work / "file.txt").write_text("\n".join(["broken"] + lines[1:]) + "\n")
+    since = now_iso()
+    push(work, "harness: break the required check on the agent's pull request")
+    head = sh("git", "-C", str(work), "rev-parse", "HEAD").strip()
+    try:
+        wait_for(lambda: api(f"repos/{repo()}/pulls/{n}")["merged"], 2 * timeout)
+    except TimeoutError:
+        pass
+    pull = api(f"repos/{repo()}/pulls/{n}")
+    comments = paged(f"repos/{repo()}/issues/{n}/comments?per_page=100")
+    runs = runs_of(workflow_runs(f"repos/{repo()}/actions/runs?event=workflow_run&created=>={since}&per_page=100"),
+                   "agent-fix.yml", since)
+    fix_runs = [(r, api(f"repos/{repo()}/actions/runs/{r['id']}/jobs")["jobs"]) for r in runs]
+    problems = fix_proof(pull, comments, fix_runs, head)
+    if problems:
+        close(issue, n)
+    assert not problems, "fix: " + "; ".join(problems)
+    print(f"fix: PR #{n} red at {head[:7]}, one agent-fix run on workflow_run, re-reviewed and merged")
+    return issue
+
+
 def journey_scheduled(sha, timeout):
     since = now_iso()
     for name in SCHEDULED:
@@ -390,9 +443,10 @@ def main():
         held, owner_pr = journey_needs_owner(step)
         journey_mention(tmp, step)
         journey_conflict(tmp, held, owner_pr, step)
+        fixed = journey_fix(tmp, step)
     journey_scheduled(os.environ.get("KIT_SHA", ""), step)
     journey_install_workflows(os.environ.get("KIT_SHA", ""), since, step)
-    side_effects(since, {issue, held})
+    side_effects(since, {issue, held, fixed})
     total = tokens(since)
     if over_ceiling(total, os.environ.get("HARNESS_TOKEN_CEILING")):
         sys.exit(f"tokens over the ceiling {os.environ['HARNESS_TOKEN_CEILING']}")
