@@ -76,7 +76,7 @@ jobs:
 
   resolve:
     needs: pick
-    if: needs.pick.outputs.run == 'true' && vars.LIVE_PROOF_RESOLVE != ''
+    if: vars.AGENT_PAUSED != 'true' && needs.pick.outputs.run == 'true' && vars.LIVE_PROOF_RESOLVE != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: ${{ inputs.trusted-env }}
@@ -114,7 +114,7 @@ jobs:
   prove:
     needs: [pick, resolve]
     if: >-
-      !cancelled() && needs.pick.outputs.run == 'true' &&
+      vars.AGENT_PAUSED != 'true' && !cancelled() && needs.pick.outputs.run == 'true' &&
       (needs.resolve.result == 'success' || needs.resolve.result == 'skipped')
     runs-on: ${{ needs.pick.outputs.runner }}
     timeout-minutes: 60
@@ -194,7 +194,7 @@ jobs:
 
   report:
     needs: [pick, resolve, prove]
-    if: always() && needs.pick.outputs.run == 'true'
+    if: always() && vars.AGENT_PAUSED != 'true' && needs.pick.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

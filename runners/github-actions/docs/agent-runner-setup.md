@@ -65,13 +65,13 @@ An app with a deployed environment (a workflow whose name says deploy and dev) g
 
 ## iOS live proof: the app in the simulator against dev
 
-An iOS app with a macOS runner and a dev deploy gets `ios-live-proof.yml` once it sets `LIVE_PROOF_PROVE` ([#313](https://github.com/stevebargelt/stevieb-kit/issues/313), [ADR 0011](../../../docs/adr/0011-runner-threat-model.md)). It proves each iOS pull request (dispatched from main, reported as the status `ios-live-proof`), each dev deploy that succeeds, and a dispatch. A red proof on main files one `ready-for-agent` issue. Owner, once per app:
+An iOS app with a macOS runner and a dev deploy gets `ios-live-proof.yml` once it sets `LIVE_PROOF_PROVE` ([#313](https://github.com/stevebargelt/stevieb-kit/issues/313), [ADR 0011](../../../docs/adr/0011-runner-threat-model.md)). It proves each iOS pull request (dispatched from main, reported as the commit status `ios-live-proof`), each dev deploy that succeeds, and a dispatch. A red proof on main files one `ready-for-agent` issue. Owner, once per app:
 
 1. **The scripts.** `LIVE_PROOF_PROVE` (repository variable): the path of the app's prove script. It runs at the commit under proof on the macOS runner, with `LIVE_PROOF_ACCOUNT` and `LIVE_PROOF_RESOLVED` (files of `KEY=value` lines), `LIVE_PROOF_EVIDENCE` (a folder the run uploads: put only what is safe to publish there, never an xcresult), `LIVE_PROOF_SHA` and `LIVE_PROOF_PR`. Optional `LIVE_PROOF_RESOLVE`: the path of a script run from the default branch that prints `KEY=value` lines on stdout, never a secret.
 2. **The trusted environment**, only with `LIVE_PROOF_RESOLVE`: `LIVE_PROOF_TRUSTED_ENV` names an environment that admits only the default branch. The resolve job signs in to Azure over OIDC when it holds `LIVE_PROOF_AZURE_CLIENT_ID`, `LIVE_PROOF_AZURE_TENANT_ID` and `LIVE_PROOF_AZURE_SUBSCRIPTION_ID`.
 3. **The test account.** Create the environment `live-proof` (any branch) with one secret, `LIVE_PROOF_ENV`: the dev test account as `KEY=value` lines. Nothing else goes in it: it runs the pull request's code.
 4. **Sharing the account.** `LIVE_PROOF_GROUP` (default `ios-live-proof`) is the proof's concurrency group: the same name as the web proof's when they share a TOTP user.
-5. **Rerun the installer**, merge its pull request, and make `ios-live-proof` a required check.
+5. **Rerun the installer** and merge its pull request. Nothing makes `ios-live-proof` a required check: it becomes required once the app's proof has a clean week.
 
 ## Options and owner steps
 
