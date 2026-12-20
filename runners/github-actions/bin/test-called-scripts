@@ -471,6 +471,7 @@ echo "gh $*" >> "$T/gh.log"
 case "$*" in
   "pr diff"*) printf '%s\n' ${FILES:-README.md} ;;
   "pr list"*) printf '%s\n' "$PR_LIST" ;;
+  "pr view"*"--json state"*) printf '%s\n' "${PR_STATE:-OPEN}" ;;
   "pr view"*) printf '%s\n' "$PR_VIEW" ;;
   "pr comment"*) while [ $# -gt 0 ]; do [ "$1" != --body ] || printf '%s\n' "$2" > "$T/comment"; shift; done ;;
   *) : ;;
