@@ -31,6 +31,15 @@ if [[ "$1 $2" == "pr list" ]]; then
   while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; [[ "$1" == --state ]] && state="$2"; shift; done
   if [[ "$state" == open ]]; then jq -r "$jqf" <<<"${OPEN_PRS:-[]}"; else jq -r "$jqf" <<<"${PRS:-[]}"; fi
 fi
+if [[ "$1 $2" == "run list" ]]; then
+  [[ -n "${RUNS_FAIL:-}" ]] && exit 1
+  jqf=""; while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; shift; done
+  jq -r "$jqf" <<<"${RUNS:-[]}"; exit 0
+fi
+if [[ "$1 $2" == "run view" ]]; then
+  jqf=""; while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; shift; done
+  jq -r "$jqf" <<<"${RUN_JOBS:-{\"jobs\":[]}}"; exit 0
+fi
 [[ "$1 $2" == "workflow run" ]] && exit "${DISPATCH_EXIT:-0}"
 if [[ "$1" == api ]]; then
   [[ -n "${API_FAILS:-}" ]] && exit 1
@@ -63,6 +72,7 @@ plan() {
   : > "$T/out"; : > "$T/summary"
   ( cd "$R" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/out" GITHUB_STEP_SUMMARY="$T/summary" \
       REPO=o/r BRANCH=main MACOS_RUNNER="${MACOS_RUNNER-}" PRS="${PRS:-[]}" OPEN_PRS="${OPEN_PRS:-[]}" GH_FAILS="${GH_FAILS:-}" \
+      RUNS="${RUNS:-[]}" RUN_JOBS="${RUN_JOBS:-}" RUNS_FAIL="${RUNS_FAIL:-}" \
       bash "$SCRIPTS/verify-upkeep.sh" plan ) > "$T/step.log" 2>&1
   RC=$?
 }
@@ -103,6 +113,25 @@ world; commit src/app.ts; commit .claude/skills/verify-app/SKILL.md; plan; skips
 CASE="a pull request merged since without map drift: skips"
 world; PRS='[{"number":5,"body":"## Evidence\n- verify: proved, sign-in"},{"number":6,"body":null}]' plan
 skips "nothing a user touches changed"
+
+CASE="an upkeep that succeeded with no drift counts as the last upkeep: a later plan with nothing new skips"
+world; commit src/app.ts; head=$(git -C "$R" rev-parse HEAD)
+RUNS="[{\"databaseId\":41,\"headSha\":\"$head\"}]" RUN_JOBS='{"jobs":[{"name":"verify-upkeep / plan","conclusion":"success"},{"name":"verify-upkeep / upkeep","conclusion":"success"}]}' plan
+skips "nothing a user touches changed"
+
+CASE="a run whose upkeep job was skipped is no upkeep: changes since the skill still run it"
+world; commit src/app.ts; head=$(git -C "$R" rev-parse HEAD)
+RUNS="[{\"databaseId\":42,\"headSha\":\"$head\"}]" RUN_JOBS='{"jobs":[{"name":"verify-upkeep / plan","conclusion":"success"},{"name":"verify-upkeep / upkeep","conclusion":"skipped"}]}' plan
+runs ubuntu-latest
+
+CASE="a change after the last no-drift upkeep runs it"
+world; commit src/app.ts; head=$(git -C "$R" rev-parse HEAD); commit src/other.ts
+RUNS="[{\"databaseId\":43,\"headSha\":\"$head\"}]" RUN_JOBS='{"jobs":[{"name":"verify-upkeep / upkeep","conclusion":"success"}]}' plan
+runs ubuntu-latest
+
+CASE="the upkeep's runs cannot be listed: fails, never skips on a guess"
+world; commit src/app.ts; RUNS_FAIL=1 plan
+[[ $RC -ne 0 ]] && grep -q "could not list the upkeep's runs" "$T/step.log" && ok || no "exit $RC"
 
 CASE="the last upkeep's pull request is still open: skips, and names it"
 world; commit src/app.ts

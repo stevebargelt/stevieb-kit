@@ -28,9 +28,21 @@ plan() {
   open=$(paste -sd' ' - <<<"$open" | sed 's/^ *//')
   [[ -z "$open" ]] || skip "the last upkeep's pull request is still open ($open)."
 
-  # The last upkeep: the newest commit touching a verify skill (its install, or the
-  # commit that wrote it).
   last=$(git log -1 --format=%H -- ':(glob).claude/skills/verify-*/**')
+  if ! runs=$(gh run list --repo "$REPO" --workflow agent-verify-upkeep.yml --branch "$BRANCH" --status success \
+      --limit 20 --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"'); then
+    echo "::error::could not list the upkeep's runs"; exit 1
+  fi
+  while read -r id sha; do
+    [[ -n "$id" ]] || continue
+    if ! upkept=$(gh run view "$id" --repo "$REPO" --json jobs \
+        --jq '[.jobs[] | select(.name | test("(^|/ )upkeep$")) | .conclusion] | index("success") != null'); then
+      echo "::error::could not read the jobs of upkeep run $id"; exit 1
+    fi
+    [[ "$upkept" == true ]] || continue
+    if git cat-file -e "$sha^{commit}" 2>/dev/null && git merge-base --is-ancestor "$last" "$sha"; then last=$sha; fi
+    break
+  done <<<"$runs"
   since=$(git log -1 --format=%cI "$last")
   # What a user touches: every path but the agent's and the docs', and tests.
   changed=$(git log --format='%h %s' "$last..HEAD" -- . \
