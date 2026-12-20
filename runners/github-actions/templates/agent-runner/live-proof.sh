@@ -99,7 +99,20 @@ prove() {
   jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"${RESOLVED:-"{}"}" > "$d/resolved.env"
   export LIVE_PROOF_ACCOUNT="$d/account.env" LIVE_PROOF_RESOLVED="$d/resolved.env" \
     LIVE_PROOF_EVIDENCE="$RUNNER_TEMP/live-proof-evidence" LIVE_PROOF_SHA="$SHA" LIVE_PROOF_PR="${PR:-}"
+  out "started=$(date -u +%s)"
   "./$PROVE"
+  out "finished=$(date -u +%s)"
+}
+
+verify() {
+  app_script "$VERIFY" LIVE_PROOF_VERIFY
+  signin
+  local d="$RUNNER_TEMP/live-proof"
+  mkdir -p "$d"
+  jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"${RESOLVED:-"{}"}" > "$d/resolved.env"
+  export LIVE_PROOF_RESOLVED="$d/resolved.env" LIVE_PROOF_SHA="$SHA" \
+    LIVE_PROOF_STARTED="${STARTED:-}" LIVE_PROOF_FINISHED="${FINISHED:-}"
+  "./$VERIFY"
 }
 
 requeue() {
@@ -119,6 +132,7 @@ requeue() {
 
 report() {
   local state description
+  [[ "$RESULT" != success || "${VERIFY_RESULT:-skipped}" =~ ^(success|skipped)$ ]] || RESULT="$VERIFY_RESULT"
   case "$RESULT" in
     success) state=success description="Passed" ;;
     cancelled) state=error description="Cancelled in the queue: proved again when a proof finishes" ;;
@@ -153,6 +167,7 @@ case "${1:-}" in
   pick) pick ;;
   resolve) resolve ;;
   prove) prove ;;
+  verify) verify ;;
   report) report ;;
-  *) echo "usage: live-proof.sh pick|resolve|prove|report" >&2; exit 2 ;;
+  *) echo "usage: live-proof.sh pick|resolve|prove|verify|report" >&2; exit 2 ;;
 esac

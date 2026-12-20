@@ -145,6 +145,7 @@ ci_wf="$(REQUIRED="$REQUIRED" "$RUNNER_DIR/bin/ci-workflows" "$CLONE" "$BASE")"
 
 LIVE_PROOF_PROVE="$(gh variable get LIVE_PROOF_PROVE -R "$REPO" 2>/dev/null || true)"
 LIVE_PROOF_RESOLVE="$(gh variable get LIVE_PROOF_RESOLVE -R "$REPO" 2>/dev/null || true)"
+LIVE_PROOF_VERIFY="$(gh variable get LIVE_PROOF_VERIFY -R "$REPO" 2>/dev/null || true)"
 LIVE_PROOF_TRUSTED_ENV="$(gh variable get LIVE_PROOF_TRUSTED_ENV -R "$REPO" 2>/dev/null || true)"
 LIVE_PROOF_GROUP="$(gh variable get LIVE_PROOF_GROUP -R "$REPO" 2>/dev/null || true)"
 LIVE_PROOF_GROUP="${LIVE_PROOF_GROUP:-ios-live-proof}"
@@ -154,13 +155,13 @@ if [[ -n "$LIVE_PROOF_PROVE" ]]; then
     NOTES+=("LIVE_PROOF_PROVE is set but the app has no macOS runner (an Xcode project in a public repository): no iOS live proof.")
   elif [[ -z "$deploy_wf" ]]; then
     NOTES+=("LIVE_PROOF_PROVE is set but the app has no dev deploy workflow: no iOS live proof.")
-  elif [[ -n "$LIVE_PROOF_RESOLVE" && ! "$LIVE_PROOF_TRUSTED_ENV" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    NOTES+=("LIVE_PROOF_RESOLVE is set but LIVE_PROOF_TRUSTED_ENV does not name an environment: no iOS live proof.")
+  elif [[ -n "$LIVE_PROOF_RESOLVE$LIVE_PROOF_VERIFY" && ! "$LIVE_PROOF_TRUSTED_ENV" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    NOTES+=("LIVE_PROOF_RESOLVE or LIVE_PROOF_VERIFY is set but LIVE_PROOF_TRUSTED_ENV does not name an environment: no iOS live proof.")
   elif [[ ! "$LIVE_PROOF_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     NOTES+=("LIVE_PROOF_GROUP '$LIVE_PROOF_GROUP' is not a concurrency group name: no iOS live proof.")
   else
     LIVE_PROOF=1
-    NOTES+=("iOS live proof: ios-live-proof.yml proves each iOS pull request and each dev deploy in the simulator. Owner, once: create the environment live-proof (any branch) holding only the secret LIVE_PROOF_ENV, the test account as KEY=value lines$([[ -z "$LIVE_PROOF_RESOLVE" ]] || echo ", keep $LIVE_PROOF_TRUSTED_ENV to the default branch"). The installer makes the status ios-live-proof a required check.")
+    NOTES+=("iOS live proof: ios-live-proof.yml proves each iOS pull request and each dev deploy in the simulator. Owner, once: create the environment live-proof (any branch) holding only the secret LIVE_PROOF_ENV, the test account as KEY=value lines$([[ -z "$LIVE_PROOF_RESOLVE$LIVE_PROOF_VERIFY" ]] || echo ", keep $LIVE_PROOF_TRUSTED_ENV to the default branch"). The installer makes the status ios-live-proof a required check.")
   fi
 fi
 

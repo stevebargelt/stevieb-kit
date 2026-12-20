@@ -258,8 +258,9 @@ case "$1 $2" in
     [ -n "${LP_UNSET:-}" ] && exit 1
     case "$3" in
       LIVE_PROOF_PROVE) echo scripts/prove ;;
-      LIVE_PROOF_RESOLVE) echo scripts/resolve ;;
-      LIVE_PROOF_TRUSTED_ENV) echo development ;;
+      LIVE_PROOF_RESOLVE) [ -z "${LP_NO_ENV:-}" ] || exit 1; echo scripts/resolve ;;
+      LIVE_PROOF_VERIFY) [ -n "${LP_VERIFY:-}" ] || exit 1; echo scripts/verify ;;
+      LIVE_PROOF_TRUSTED_ENV) [ -z "${LP_NO_ENV:-}" ] || exit 1; echo development ;;
       LIVE_PROOF_GROUP) echo acceptance-user ;;
       *) exit 1 ;;
     esac ;;
@@ -294,6 +295,13 @@ if (( ! UPDATE )); then
     echo "ok    live proof: without LIVE_PROOF_PROVE, or without a macOS runner, the installer leaves the app's own ios-live-proof.yml alone"
   else
     echo "FAIL  live proof: written without LIVE_PROOF_PROVE or a macOS runner"; sed 's/^/        /' <<<"$unset_dry"$'\n=====\n'"$private_dry"; FAILED=1
+  fi
+  verify_dry="$(LP_NO_ENV=1 LP_VERIFY=1 prove_dry)"
+  if ! grep -q '^caller .github/workflows/ios-live-proof.yml' <<<"$verify_dry" \
+     && grep -qxF 'note: LIVE_PROOF_RESOLVE or LIVE_PROOF_VERIFY is set but LIVE_PROOF_TRUSTED_ENV does not name an environment: no iOS live proof.' <<<"$verify_dry"; then
+    echo "ok    live proof: LIVE_PROOF_VERIFY without a trusted environment writes no live proof and says why"
+  else
+    echo "FAIL  live proof: LIVE_PROOF_VERIFY without a trusted environment"; sed 's/^/        /' <<<"$verify_dry"; FAILED=1
   fi
 fi
 

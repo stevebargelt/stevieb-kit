@@ -18,7 +18,7 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     Kit's called workflows by path (./.github/workflows/called-<name>.yml);
   - a job in the live-proof environment, which runs a pull request's code with the app's test
     account, holds only contents: read; a job in the trusted environment checks the app out only at
-    the default branch;
+    the default branch, and in the live proof only a job there holds id-token;
   - a job of steps starts with the Kit's checkout: actions/checkout of job.workflow_repository at
     job.workflow_sha into kit, then the one step `mv kit "$RUNNER_TEMP/kit"`; a job that runs Claude
     checks the Kit out again right after the agent, always(), the same way into kit-after, then the
@@ -295,6 +295,8 @@ def rule_live_proof(c):
         env = job.get("environment")
         if env == TEST_ACCOUNT_ENV and holds.permissions(job.get("permissions")) != TEST_ACCOUNT_PERMISSIONS:
             out.append(f"job {job_id} runs the pull request's code with the test account ({TEST_ACCOUNT_ENV}); its permissions are only contents: read, never id-token")
+        if c.name == "called-ios-live-proof.yml" and (holds.permissions(job.get("permissions")) or {}).get("id-token") and env != TRUSTED_ENV:
+            out.append(f"job {job_id} holds id-token outside the trusted environment; in the live proof only resolve and verify do, in {TRUSTED_ENV}")
         if env == TRUSTED_ENV:
             for n, step in enumerate(job.get("steps") if isinstance(job.get("steps"), list) else [], 1):
                 if isinstance(step, dict) and action_of(step.get("uses", "")) == "actions/checkout":

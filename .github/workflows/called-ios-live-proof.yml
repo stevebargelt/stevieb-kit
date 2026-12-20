@@ -124,6 +124,9 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+    outputs:
+      started: ${{ steps.prove.outputs.started }}
+      finished: ${{ steps.prove.outputs.finished }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -176,6 +179,7 @@ jobs:
           cache: false
 
       - name: Run the app's live proof
+        id: prove
         env:
           PROVE: ${{ vars.LIVE_PROOF_PROVE }}
           RESOLVED: ${{ needs.resolve.outputs.values }}
@@ -192,8 +196,44 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-  report:
+  verify:
     needs: [pick, resolve, prove]
+    if: >-
+      vars.AGENT_PAUSED != 'true' && !cancelled() && needs.prove.result == 'success' &&
+      vars.LIVE_PROOF_VERIFY != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.trusted-env }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - env:
+          VERIFY: ${{ vars.LIVE_PROOF_VERIFY }}
+          CLIENT_ID: ${{ vars.LIVE_PROOF_AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ vars.LIVE_PROOF_AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ vars.LIVE_PROOF_AZURE_SUBSCRIPTION_ID }}
+          RESOLVED: ${{ needs.resolve.outputs.values }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          STARTED: ${{ needs.prove.outputs.started }}
+          FINISHED: ${{ needs.prove.outputs.finished }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/live-proof.sh" verify'
+
+  report:
+    needs: [pick, resolve, prove, verify]
     if: always() && vars.AGENT_PAUSED != 'true' && needs.pick.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -217,6 +257,7 @@ jobs:
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RESULT: ${{ needs.prove.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
           SHA: ${{ needs.pick.outputs.sha }}
           PR: ${{ needs.pick.outputs.pr }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}

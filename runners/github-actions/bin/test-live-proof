@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-live-proof: live-proof.sh, the iOS live proof's pick, resolve, prove and report, run as GitHub
+# test-live-proof: live-proof.sh, the iOS live proof's pick, resolve, prove, verify and report, run as GitHub
 # runs a step against a stand-in `gh`, and the called workflow's wiring of the test account.
 #
 #   test-live-proof        prints one line per case; exits 1 if any case fails
@@ -52,7 +52,13 @@ cat > "$T/ios/scripts/prove" <<'SH'
 : > "$LIVE_PROOF_EVIDENCE/screenshot.png"
 exit "${PROVE_EXIT:-0}"
 SH
-chmod +x "$T/ios/scripts/resolve" "$T/ios/scripts/prove"
+cat > "$T/ios/scripts/verify" <<'SH'
+#!/usr/bin/env bash
+{ cat "$LIVE_PROOF_RESOLVED"; echo "sha=$LIVE_PROOF_SHA started=$LIVE_PROOF_STARTED finished=$LIVE_PROOF_FINISHED"
+  echo "account=${LIVE_PROOF_ACCOUNT:-none} ${TEST_ACCOUNT:-none}"; } > "$VERIFY_OUT"
+exit "${VERIFY_EXIT:-0}"
+SH
+chmod +x "$T/ios/scripts/resolve" "$T/ios/scripts/prove" "$T/ios/scripts/verify"
 
 fails=0
 pass() { echo "ok    $1"; }
@@ -154,6 +160,7 @@ case="prove: the app's prove script reads the test account and the resolved valu
   && grep -qx "sha=$HEAD pr=7" "$T/prove.out" && grep -qx 600 "$T/prove.out" && grep -qx 'account-in-env=none' "$T/prove.out" \
   && grep -qx '::add-mask::hunter2' "$T/out.log" && grep -qx '::add-mask::JBSWY3DP' "$T/out.log" \
   && [[ -f "$T/temp/live-proof-evidence/screenshot.png" ]] \
+  && [[ "$(out started)" =~ ^[0-9]+$ && "$(out finished)" =~ ^[0-9]+$ && "$(out finished)" -ge "$(out started)" ]] \
   && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/prove.out" "$T/out.log" 2>&1)"
 
 step env PROVE=scripts/prove PROVE_OUT="$T/prove.out" PROVE_EXIT=3 TEST_ACCOUNT="$account" SHA=$HEAD PR= \
@@ -161,11 +168,37 @@ step env PROVE=scripts/prove PROVE_OUT="$T/prove.out" PROVE_EXIT=3 TEST_ACCOUNT=
 case="prove: a failing proof fails the step"
 [[ $code -ne 0 ]] && pass "$case" || fail "$case" "exit $code"
 
+step env VERIFY=scripts/verify VERIFY_OUT="$T/verify.out" RESOLVED='{"HUB":"hub.example.invalid"}' SHA=$HEAD STARTED=100 FINISHED=200 \
+  bash --noprofile --norc -eo pipefail "$SCRIPT" verify
+case="verify: the app's verify script reads the resolved values, the proven SHA and the proof's start and end, and no test account"
+[[ $code -eq 0 ]] && grep -qx 'HUB=hub.example.invalid' "$T/verify.out" \
+  && grep -qx "sha=$HEAD started=100 finished=200" "$T/verify.out" && grep -qx 'account=none none' "$T/verify.out" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/verify.out" "$T/out.log" 2>&1)"
+
+step env VERIFY=scripts/verify VERIFY_OUT="$T/verify.out" VERIFY_EXIT=4 SHA=$HEAD bash --noprofile --norc -eo pipefail "$SCRIPT" verify
+case="verify: a failing check fails the step"
+[[ $code -ne 0 ]] && pass "$case" || fail "$case" "exit $code"
+
+step env VERIFY=../etc/x SHA=$HEAD bash --noprofile --norc -eo pipefail "$SCRIPT" verify
+case="verify: a script path outside the checkout is refused"
+[[ $code -ne 0 ]] && grep -q 'LIVE_PROOF_VERIFY' "$T/out.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/out.log")"
+
 report RESULT=success SHA=$HEAD PR=7
 case="report: a passing proof sets ios-live-proof to success on the commit it proved, and files and dispatches nothing"
 [[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=success -f context=ios-live-proof" "$T/gh.log" \
   && ! grep -q '^gh workflow run' "$T/gh.log" \
   && ! grep -qE '^gh issue' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=success VERIFY_RESULT=failure SHA=$HEAD PR=7
+case="report: a proof that passed but whose verify failed sets ios-live-proof to failure and dispatches agent-fix"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=failure" "$T/gh.log" \
+  && grep -qx "gh workflow run agent-fix.yml --repo o/r --ref main -f sha=$HEAD -f status=ios-live-proof" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=success VERIFY_RESULT=skipped SHA=$HEAD PR=7
+case="report: a verify skipped because the app sets none leaves a passing proof at success"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=success" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
 
 report RESULT=failure SHA=$HEAD PR=7
 case="report: a red proof of a pull request sets ios-live-proof to failure, dispatches agent-fix for its head and files nothing"
@@ -248,19 +281,28 @@ if holders != ["prove"]:
     bad.append(f"secrets read in {holders}")
 if "secrets.LIVE_PROOF_ENV" not in text["prove"] or text["prove"].count("secrets.") != 1:
     bad.append("prove reads a secret but LIVE_PROOF_ENV")
-if jobs["resolve"].get("environment") != "${{ inputs.trusted-env }}":
-    bad.append("resolve is not in the trusted environment")
-if any(j.get("environment") == "${{ inputs.trusted-env }}" for n, j in jobs.items() if n != "resolve"):
+trusted = ("resolve", "verify")
+for n in trusted:
+    if jobs[n].get("environment") != "${{ inputs.trusted-env }}":
+        bad.append(f"{n} is not in the trusted environment")
+    app = [s for s in jobs[n]["steps"] if "checkout" in str(s.get("uses", "")) and s.get("with", {}).get("path") != "kit"]
+    if [s["with"].get("ref") for s in app] != ["${{ github.event.repository.default_branch }}"]:
+        bad.append(f"{n} checks out something other than the default branch")
+    if "sha" in str([s.get("with") for s in app]):
+        bad.append(f"{n} checks out the proven commit")
+if any(j.get("environment") == "${{ inputs.trusted-env }}" for n, j in jobs.items() if n not in trusted):
     bad.append("another job is in the trusted environment")
-if any("id-token" in (j.get("permissions") or {}) for n, j in jobs.items() if n != "resolve"):
-    bad.append("a job but resolve holds id-token")
-app = [s for s in jobs["resolve"]["steps"] if "checkout" in str(s.get("uses", "")) and s.get("with", {}).get("path") != "kit"]
-if [s["with"].get("ref") for s in app] != ["${{ github.event.repository.default_branch }}"]:
-    bad.append("resolve checks out something other than the default branch")
+if any("id-token" in (j.get("permissions") or {}) for n, j in jobs.items() if n not in trusted):
+    bad.append("a job but resolve and verify holds id-token")
+v = jobs["verify"]
+if "vars.LIVE_PROOF_VERIFY != ''" not in v.get("if", "") or "needs.prove.result == 'success'" not in v.get("if", ""):
+    bad.append("verify does not wait for a passing proof and a set LIVE_PROOF_VERIFY")
+if "verify" not in jobs["report"]["needs"] or "needs.verify.result" not in text["report"]:
+    bad.append("report does not read verify's result")
 print("; ".join(bad))
 PY
 )"
-case="wiring: only prove reads a secret, LIVE_PROOF_ENV alone, in live-proof with contents: read; only resolve holds id-token, in the trusted environment, on the default branch"
+case="wiring: only prove reads a secret, LIVE_PROOF_ENV alone, in live-proof with contents: read; only resolve and verify hold id-token, in the trusted environment, on the default branch; verify runs only after a pass when set, and report reads it"
 [[ -z "$wiring" ]] && pass "$case" || fail "$case" "$wiring"
 
 (( fails == 0 ))
