@@ -98,6 +98,26 @@ class Usage(unittest.TestCase):
         self.assertTrue(h.over_ceiling(total, "164"))
 
 
+class FixProof(unittest.TestCase):
+    head = "a" * 40
+    merged = {"number": 9, "state": "closed", "merged": True}
+    marker = [{"body": "<!-- agent-fix: " + "a" * 40 + " -->\nFix run 1 of 2"}]
+    ran = [({"id": 1}, [{"name": "pick", "conclusion": "success"}, {"name": "fix / fix", "conclusion": "success"}])]
+
+    def test_merged_with_a_marker_at_the_red_head_and_a_fix_job_that_succeeded(self):
+        self.assertEqual(h.fix_proof(self.merged, self.marker, self.ran, self.head), [])
+
+    def test_agent_fix_never_started(self):
+        open_pr = {"number": 9, "state": "open", "merged": False}
+        self.assertEqual(len(h.fix_proof(open_pr, [], [], self.head)), 3)
+
+    def test_a_marker_for_another_head_or_a_skipped_fix_job_is_not_proof(self):
+        other = [{"body": "<!-- agent-fix: " + "b" * 40 + " -->"}]
+        skipped = [({"id": 1}, [{"name": "pick", "conclusion": "success"}, {"name": "fix", "conclusion": "skipped"}])]
+        self.assertEqual(h.fix_proof(self.merged, other, skipped, self.head),
+                         [f"no agent-fix marker for {self.head}", "no agent-fix.yml run whose fix job succeeded"])
+
+
 class Stray(unittest.TestCase):
     def test_bot_issues_and_bot_mentions_since_start(self):
         issues = [{"number": 1, "user": {"login": "claude[bot]"}, "created_at": "2026-12-15T02:00:00Z"},
