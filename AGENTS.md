@@ -36,6 +36,7 @@ baseline coding standards, as one Claude Code plugin. Terms: [GLOSSARY.md](GLOSS
 | [docs/adr/0008-apps-call-the-kits-workflows.md](docs/adr/0008-apps-call-the-kits-workflows.md) | ADR 0008: each app calls the Kit's agent runner workflows at `main`; a merge that changes a called workflow changes every app's runner with no pull request in the app |
 | [docs/adr/0009-no-prose-that-can-disagree-with-the-code.md](docs/adr/0009-no-prose-that-can-disagree-with-the-code.md) | ADR 0009: code carries no prose comments, and a doc that describes the system is checked or deleted |
 | [docs/adr/0010-findings-become-kit-checks.md](docs/adr/0010-findings-become-kit-checks.md) | ADR 0010: review findings become checks, and the review is lightened only on evidence |
+| [docs/adr/0011-runner-threat-model.md](docs/adr/0011-runner-threat-model.md) | ADR 0011: the runner defends against a pull request, not against its own reviewer |
 
 ## Conventions
 

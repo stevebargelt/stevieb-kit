@@ -28,3 +28,10 @@ Now each app holds one **caller** per runner workflow: a small file, the same in
 - `claude-code-action` gets its Claude App token from a called workflow in another repository of the same account (<https://github.com/anthropics/claude-code-action/issues/443>). Not yet proven, and settled by a live spike before anything is built: `secrets: inherit` on a personal account (GitHub documents it for organizations), an environment's secret inside a called workflow, that a called job can read the Kit commit it runs at (`job.workflow_repository`, `job.workflow_sha`) to fetch the scripts and baseline, which file the action compares with the default branch, and a private app calling the public Kit.
 - Apps move one at a time, the Kit first and the busiest last, each after one issue in the one before has gone from `ready-for-agent` to merged on callers. Copy-install leaves the installer after the last one. The installer keeps its one-time setup: callers, labels, branch rules, the secrets check, the lockdown.
 - [ADR 0004](0004-merge-installs-staged-workflows.md) still installs the workflows an app's agents stage for the app's own CI.
+
+## Amended 2026-12-19
+
+- **The Kit runs no agent runner of its own.** Kit changes are built in a session and merged when `ci.yml` and the harness are green. The bullet above on the Kit as its own first app no longer holds.
+- **A canary stands between `main` and the apps.** After each merge to `main`, the Kit harness drives the runner on `stevebargelt/kit-harness`; when it passes, a job fast-forwards the `stable` ref. pocket calls `@main`, every other app calls `@stable`. This is the promoted ref the considered options set aside, taken up with the harness as what promotes it.
+- **The pin exception names both refs**: the Kit's called workflows at `@main` and at `@stable`.
+- **Copy-install is gone** ([#181](https://github.com/stevebargelt/stevieb-kit/issues/181)): the installer writes callers only.
