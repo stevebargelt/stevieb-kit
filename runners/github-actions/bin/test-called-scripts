@@ -1612,4 +1612,25 @@ printf 'jobs:\n  c:\n    if: vars.AGENT_PAUSED != %s || true\n  d:\n    if: vars
 got="$(running_while_paused "$T/unpaused.yml" "$T/orpaused.yml" 2>&1)"
 [[ "$got" == $'unpaused.yml: a\nunpaused.yml: b\norpaused.yml: c\norpaused.yml: d' ]] && ok || no "$got"
 
+CASE="a Claude step a bot can start (the Doctor's dispatch, the fix run's workflow_run) allows the bots, and a mention a bot sent starts nothing"
+got="$(python3 - "$KIT_DIR/.github/workflows" <<'PY2'
+import sys, yaml
+d = sys.argv[1]
+bad = []
+for f, job in (("called-agent-verify-doctor.yml", "doctor"), ("called-agent-fix.yml", "fix")):
+    wf = yaml.safe_load(open(f"{d}/{f}"))
+    for name, j in wf["jobs"].items():
+        for st in j.get("steps", []):
+            if str(st.get("uses", "")).startswith("anthropics/claude-code-action@"):
+                bots = set(str(st.get("with", {}).get("allowed_bots", "")).split(","))
+                if not {"claude[bot]", "github-actions[bot]"} <= bots:
+                    bad.append(f"{f}: {name} allows {sorted(bots - {''})}")
+pick = yaml.safe_load(open(f"{d}/called-agent-mention.yml"))["jobs"]["pick"]["if"]
+if "github.event.sender.type != 'Bot'" not in pick:
+    bad.append("called-agent-mention.yml: pick runs for a bot's mention")
+print("\n".join(bad))
+PY2
+)"
+[[ -z "$got" ]] && ok || no "$got"
+
 exit $(( fails > 0 ))
