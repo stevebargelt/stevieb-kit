@@ -2,6 +2,15 @@ name: Agent fix
 
 on:
   workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: false
+        default: ''
+      status:
+        type: string
+        required: false
+        default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: false
@@ -15,9 +24,11 @@ permissions: {}
 jobs:
   pick:
     if: >-
-      vars.AGENT_PAUSED != 'true' && github.event.workflow_run.conclusion == 'failure' &&
+      vars.AGENT_PAUSED != 'true' && (
+      (github.event_name == 'workflow_dispatch' && inputs.status == 'ios-live-proof') ||
+      (github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -27,6 +38,9 @@ jobs:
     outputs:
       action: ${{ steps.fix.outputs.action }}
       pr: ${{ steps.fix.outputs.pr }}
+      branch: ${{ steps.fix.outputs.branch }}
+      workflow: ${{ steps.fix.outputs.workflow }}
+      failed_run: ${{ steps.fix.outputs.failed_run }}
       runner: ${{ steps.pick.outputs.runner }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -42,7 +56,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha }}
+          STATUS_CONTEXT: ${{ inputs.status }}
           WORKFLOW: ${{ github.event.workflow_run.name }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/fix-pick.sh"'
@@ -95,7 +110,7 @@ jobs:
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.workflow_run.head_branch }}
+          ref: ${{ needs.pick.outputs.branch || github.event.workflow_run.head_branch }}
           fetch-depth: 0
 
       - id: toolchain
@@ -189,8 +204,8 @@ jobs:
       - id: prompt
         env:
           PR: ${{ needs.pick.outputs.pr }}
-          WORKFLOW: ${{ github.event.workflow_run.name }}
-          FAILED_RUN: ${{ github.event.workflow_run.id }}
+          WORKFLOW: ${{ needs.pick.outputs.workflow || github.event.workflow_run.name }}
+          FAILED_RUN: ${{ needs.pick.outputs.failed_run || github.event.workflow_run.id }}
         run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/agent-prompt.sh" --fix'
 
       - id: rules

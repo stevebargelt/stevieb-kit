@@ -213,7 +213,7 @@ if (( ! UPDATE )); then
   done
   for c in "$RUNNER_DIR"/callers/*.yml; do
     name="$(basename "$c")"
-    case "$name" in agent-vercel-*|agent-promote.yml|agent-fix.yml) continue ;; esac
+    case "$name" in agent-vercel-*|agent-promote.yml|agent-fix.yml|ios-live-proof.yml) continue ;; esac
     got="$(git -C "$T/origins/moving.git" show "ci/agent-runner:.github/workflows/$name" 2>/dev/null)"
     [[ "$got" == "$(sed 's/@@KIT_REF@@/stable/' "$c")" ]] || missed+=" [$name is not the caller at stable]"
   done
@@ -244,6 +244,64 @@ if (( ! UPDATE )); then
     echo "ok    callers: on an app whose callers differ, the dry run names each difference"
   else
     echo "FAIL  callers: $differs callers differ at main, want 11 with their diffs"; sed 's/^/        /' <<<"$dry"; FAILED=1
+  fi
+fi
+
+mkdir -p "$T/live-bin"
+cat > "$T/live-bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2" in
+  "repo view") echo "${LP_VISIBILITY:-PUBLIC}" ;;
+  "api graphql") case "$4" in query=mutation*) exit 1 ;; esac
+                 echo '{"data":{"repository":{"id":"R_1","visibility":"PUBLIC","issueCreationPolicy":"ALL","pullRequestCreationPolicy":"ALL","interactionAbility":null}}}' ;;
+  "variable get")
+    [ -n "${LP_UNSET:-}" ] && exit 1
+    case "$3" in
+      LIVE_PROOF_PROVE) echo scripts/prove ;;
+      LIVE_PROOF_RESOLVE) [ -z "${LP_NO_ENV:-}" ] || exit 1; echo scripts/resolve ;;
+      LIVE_PROOF_VERIFY) [ -n "${LP_VERIFY:-}" ] || exit 1; echo scripts/verify ;;
+      LIVE_PROOF_TRUSTED_ENV) [ -z "${LP_NO_ENV:-}" ] || exit 1; echo development ;;
+      LIVE_PROOF_GROUP) echo acceptance-user ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/live-bin/gh"
+if (( ! UPDATE )); then
+  git init -q --bare "$T/origins/proving.git"
+  git clone -q https://github.com/owner/proving.git "$T/code/proving" 2>/dev/null
+  ( cd "$T/code/proving" && mkdir -p App.xcodeproj App .github/workflows && : > App.xcodeproj/project.pbxproj && : > App/Main.swift \
+    && printf 'name: Deploy Dev App\non: push\njobs:\n  d:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n' > .github/workflows/deploy.yml \
+    && printf 'name: the app own live proof\n' > .github/workflows/ios-live-proof.yml \
+    && git add -A && git commit -q -m fixture && git push -q origin main )
+  prove_dry() { PATH="$T/live-bin:$PATH" AGENT_CLONE_ROOT="$T/code" "$RUNNER_DIR/bin/install-agent-action" proving --dry-run 2>&1; }
+  dry="$(prove_dry)"
+  missed=""
+  for want in "caller .github/workflows/ios-live-proof.yml: differs" \
+              "  +    workflows: ['Deploy Dev App']" \
+              "  +    uses: stevebargelt/stevieb-kit/.github/workflows/called-ios-live-proof.yml@stable" \
+              "  +      trusted-env: 'development'" \
+              "  +      concurrency-group: 'acceptance-user'"; do
+    grep -qxF -- "$want" <<<"$dry" || missed+=" [$want]"
+  done
+  grep -qE '^ *"ios-live-proof"' <<<"$dry" || missed+=" [ios-live-proof is not a wanted required check]"
+  grep -q '^note: iOS live proof: ios-live-proof.yml proves each iOS pull request.*live-proof (any branch) holding only the secret LIVE_PROOF_ENV.*keep development to the default branch.*makes the status ios-live-proof a required check' <<<"$dry" || missed+=" [the owner's note]"
+  if [[ -z "$missed" ]]; then echo "ok    live proof: an iOS app with a dev deploy and LIVE_PROOF_PROVE gets ios-live-proof.yml in place of its own, with its trusted environment and concurrency group, and the owner's steps"
+  else echo "FAIL  live proof:$missed"; sed 's/^/        /' <<<"$dry"; FAILED=1; fi
+  unset_dry="$(LP_UNSET=1 prove_dry)"; private_dry="$(LP_VISIBILITY=PRIVATE prove_dry)"
+  if ! grep -q 'ios-live-proof' <<<"$unset_dry" && ! grep -q '^caller .github/workflows/ios-live-proof.yml' <<<"$private_dry" \
+     && grep -qxF 'note: LIVE_PROOF_PROVE is set but the app has no macOS runner (an Xcode project in a public repository): no iOS live proof.' <<<"$private_dry"; then
+    echo "ok    live proof: without LIVE_PROOF_PROVE, or without a macOS runner, the installer leaves the app's own ios-live-proof.yml alone"
+  else
+    echo "FAIL  live proof: written without LIVE_PROOF_PROVE or a macOS runner"; sed 's/^/        /' <<<"$unset_dry"$'\n=====\n'"$private_dry"; FAILED=1
+  fi
+  verify_dry="$(LP_NO_ENV=1 LP_VERIFY=1 prove_dry)"
+  if ! grep -q '^caller .github/workflows/ios-live-proof.yml' <<<"$verify_dry" \
+     && grep -qxF 'note: LIVE_PROOF_RESOLVE or LIVE_PROOF_VERIFY is set but LIVE_PROOF_TRUSTED_ENV does not name an environment: no iOS live proof.' <<<"$verify_dry"; then
+    echo "ok    live proof: LIVE_PROOF_VERIFY without a trusted environment writes no live proof and says why"
+  else
+    echo "FAIL  live proof: LIVE_PROOF_VERIFY without a trusted environment"; sed 's/^/        /' <<<"$verify_dry"; FAILED=1
   fi
 fi
 

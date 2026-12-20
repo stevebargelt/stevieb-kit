@@ -160,6 +160,33 @@ def environment_input(value, declared=True):
     return dump(data)
 
 
+def live_proof_job(job_name="prove", environment="live-proof", permissions=None):
+    data = good_data()
+    data["on"]["workflow_call"]["secrets"]["LIVE_PROOF_ENV"] = {"required": False}
+    job = data["jobs"].pop("docs")
+    job["environment"] = environment
+    if permissions is not None:
+        job["permissions"] = permissions
+    job["steps"].insert(claude_at(job["steps"]), run_step(SCRIPT, {"T": "${{ secrets.LIVE_PROOF_ENV }}"}))
+    data["jobs"][job_name] = job
+    return dump(data), "called-ios-live-proof.yml"
+
+
+def trusted_job(ref, declared=True):
+    data = good_data()
+    if declared:
+        data["on"]["workflow_call"]["inputs"]["trusted-env"] = {"type": "string", "required": True}
+    data["jobs"]["docs"]["environment"] = "${{ inputs.trusted-env }}"
+    app = data["jobs"]["docs"]["steps"][2]["with"]
+    if ref is None:
+        app.pop("ref", None)
+    else:
+        app["ref"] = ref
+    return dump(data)
+
+
+DEFAULT_REF = "${{ github.event.repository.default_branch }}"
+
 BYPASS_JOBS = [("called-agent.yml", "implement"), ("called-agent-review.yml", "review"), ("called-agent-mention.yml", "respond"),
                ("called-agent-verify-doctor.yml", "doctor"), ("called-agent-verify-upkeep.yml", "upkeep"), ("called-agent-vercel-bootstrap.yml", "preview")]
 VERIFY_KIT_JOBS = [("called-agent.yml", "implement"), ("called-agent-review.yml", "review"), ("called-agent-update-branch.yml", "resolve"),
@@ -177,6 +204,9 @@ ALLOWED = [
     *[(f"AGENT_VERIFY_KIT in {w}'s {j} job", secret_in(j, "AGENT_VERIFY_KIT", w)) for w, j in VERIFY_KIT_JOBS],
     *[(f"VERCEL_AUTOMATION_BYPASS_SECRET in {w}'s {j} job", secret_in(j, "VERCEL_AUTOMATION_BYPASS_SECRET", w)) for w, j in BYPASS_JOBS],
     ("the bootstrap's source environment from its declared input", environment_input("${{ inputs.vercel-source-env }}")),
+    ("LIVE_PROOF_ENV in the live proof's prove job, in live-proof with contents: read alone", live_proof_job()),
+    ("the live proof's trusted environment from its declared input, checking the app out at the default branch", trusted_job(DEFAULT_REF)),
+    ("upload-artifact of what the live proof keeps", with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "e", "path": "${{ runner.temp }}/live-proof-evidence/"}})),
     ("setup-node with package-manager-cache", with_step({"uses": f"actions/setup-node@{SHA}", "with": {"node-version": 24, "package-manager-cache": False}})),
     ("pnpm/action-setup with the version", with_step({"uses": f"pnpm/action-setup@{SHA}", "with": {"version": "${{ steps.toolchain.outputs.pnpm_version }}"}})),
     ("upload-artifact of the Vercel preview's settings", with_step({"uses": f"actions/upload-artifact@{SHA}", "with": {"name": "s", "path": "${{ runner.temp }}/settings/.vercel/"}})),
@@ -242,6 +272,15 @@ REFUSED = [
      secret_in("vercel-preview-build", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-vercel-preview.yml")),
     ("secret-jobs", "VERCEL_AUTOMATION_BYPASS_SECRET in a job named implement of another workflow", secret_in("implement", "VERCEL_AUTOMATION_BYPASS_SECRET", "called-agent-docs.yml")),
     ("environment", "an environment from another input", environment_input("${{ inputs.other }}")),
+    ("environment", "the trusted environment input not declared", trusted_job(DEFAULT_REF, declared=False)),
+    ("secret-jobs", "LIVE_PROOF_ENV in the live proof's resolve job", live_proof_job("resolve")),
+    ("secret-jobs", "LIVE_PROOF_ENV in the live proof's pick job", live_proof_job("pick")),
+    ("live-proof", "the live-proof job holding id-token", live_proof_job(permissions={"contents": "read", "id-token": "write"})),
+    ("live-proof", "the live-proof job writing contents", live_proof_job(permissions={"contents": "write"})),
+    ("live-proof", "the trusted environment checking the app out at the event's ref", trusted_job(None)),
+    ("live-proof", "a live proof job holding id-token outside the trusted environment",
+     (source(jobs__docs__permissions={"contents": "read", "id-token": "write"}, permissions={}), "called-ios-live-proof.yml")),
+    ("live-proof", "the trusted environment checking out the pull request's head", trusted_job("${{ needs.pick.outputs.sha }}")),
     ("environment", "the source environment input not declared", environment_input("${{ inputs.vercel-source-env }}", declared=False)),
     ("environment", "an environment from a job's output", environment_input("${{ needs.read.outputs.source }}")),
     ("environment", "an environment from a variable", environment_input("${{ vars.VERCEL_SOURCE_ENV }}")),

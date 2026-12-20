@@ -60,6 +60,15 @@ if grep -q "gh label create promotion-hold --repo o/app" <<<"$out" && grep -q "g
   ok "promotion's labels: missing ones are drift with --promote, and not wanted without it"
 else fail "promotion's labels" "$out"; fi
 
+out=$(check --have "$F/in-step.json" --live-proof)
+want=$(python3 -I "$SCRIPT" want --repo o/app --ci "$F/ci.yml" --live-proof)
+if [[ "$(jq -c .required_checks <<<"$want")" == '["check","ios-live-proof"]' ]] \
+  && grep -q -- "- main does not require the check ios-live-proof" <<<"$out" \
+  && grep -q "required_status_checks/contexts -f 'contexts\[\]=ios-live-proof'" <<<"$out" \
+  && ! grep -q "ios-live-proof" <<<"$(check --have "$F/in-step.json")"; then
+  ok "the live proof: ios-live-proof is a required check with --live-proof, and not wanted without it"
+else fail "the live proof's required check" "$want"$'\n'"$out"; fi
+
 # Each other drifted setting, with the command that fixes it.
 jq '.labels |= map(select(.name != "needs-owner"))' "$F/in-step.json" > "$T/label.json"
 out=$(check --have "$T/label.json")

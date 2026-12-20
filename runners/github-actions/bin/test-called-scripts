@@ -32,6 +32,7 @@ grep -qF 'verify-doctor.sh' "$RUNNER_DIR/bin/test-verify-upkeep" && TESTED+=(ver
 grep -qF 'staged-copies.sh' "$RUNNER_DIR/bin/test-install-workflows" && TESTED+=(staged-copies.sh)
 TESTED+=(called-vercel-preview.sh called-vercel-bootstrap.sh called-promote.sh)
 grep -qF 'templates/agent-runner/fix-pick.sh' "$RUNNER_DIR/bin/test-fix-pick" && TESTED+=(fix-pick.sh)
+grep -qF 'templates/agent-runner/live-proof.sh' "$RUNNER_DIR/bin/test-live-proof" && TESTED+=(live-proof.sh)
 grep -qF 'PREVIEW_SH="$RUNNER_DIR/templates/agent-runner/vercel-preview.sh"' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-preview.sh)
 grep -qF 'vercel-bootstrap.sh" preview' "$RUNNER_DIR/bin/test-install-dry-run" && TESTED+=(vercel-bootstrap.sh)
 for s in prove approve prod promoted next; do
@@ -774,8 +775,8 @@ for path in sorted(glob.glob(os.path.join(sys.argv[1], "called-*.yml"))):
             problems.append(f"{name} {j}: sets up {[k for _, k in found]}")
         elif [i for i, _ in found] != list(range(at + 1, at + 5)) or found[-1][0] >= claude:
             problems.append(f"{name} {j}: the setup steps are at {[i for i, _ in found]}, not right after step {at} and before Claude at {claude}")
-if jobs != 9:
-    problems.append(f"{jobs} jobs set up the toolchain, not 9")
+if jobs != 10:
+    problems.append(f"{jobs} jobs set up the toolchain, not 10")
 print("\n".join(problems) or "ok")
 PY2
 )"

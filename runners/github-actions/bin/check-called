@@ -12,9 +12,13 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     (required, never write-all), concurrency, jobs;
   - a job: name, runs-on, needs, if, permissions (within the workflow's, or any scopes when the
     workflow's are {}), timeout-minutes,
-    concurrency, environment (one of ENVIRONMENTS, or ENVIRONMENT_INPUT where the workflow declares
-    that input: the Vercel bootstrap's source environment, written in its caller at install), outputs, steps; or a call of another of the
+    concurrency, environment (one of ENVIRONMENTS, or one of ENVIRONMENT_INPUTS where the workflow
+    declares that input: the Vercel bootstrap's source environment and the live proof's trusted
+    environment, written in their callers at install), outputs, steps; or a call of another of the
     Kit's called workflows by path (./.github/workflows/called-<name>.yml);
+  - a job in the live-proof environment, which runs a pull request's code with the app's test
+    account, holds only contents: read; a job in the trusted environment checks the app out only at
+    the default branch, and in the live proof only a job there holds id-token;
   - a job of steps starts with the Kit's checkout: actions/checkout of job.workflow_repository at
     job.workflow_sha into kit, then the one step `mv kit "$RUNNER_TEMP/kit"`; a job that runs Claude
     checks the Kit out again right after the agent, always(), the same way into kit-after, then the
@@ -29,7 +33,7 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     the verify skill's evidence, ${{ runner.temp }}/plans/*.json, the review's Terraform plans,
     ${{ runner.temp }}/refresh.patch, .main and .failed, the branch update's refresh, or
     ${{ runner.temp }}/settings/.vercel/ and ${{ runner.temp }}/vercel-build/, the Vercel preview's
-    settings and build, and download-artifact's ${{ runner.temp }}/plan-job, ${{ runner.temp }}/refresh
+    settings and build, or ${{ runner.temp }}/live-proof-evidence/, what the app's live proof keeps, and download-artifact's ${{ runner.temp }}/plan-job, ${{ runner.temp }}/refresh
     or ${{ runner.temp }}/vercel-settings, where the jobs after them read them), or a run: step of one line,
     "$RUNNER_TEMP/kit[-after]/runners/github-actions/templates/agent-runner/<name>.sh" with arguments
     that are plain words or "$NAME", <name>.sh a script the Kit ships; with name, id, if, env,
@@ -39,7 +43,7 @@ are the grammar, one named rule each, and bin/test-called-grammar removes each i
     KIT_SECRETS; a secret in SECRET_JOBS only in the jobs it names (the Vercel token only in the
     jobs that call Vercel, prod's promote secret only in promote, the verify kit only in
     the 8 jobs that run Claude, the Vercel bypass secret only in the 5 Claude jobs that open a preview and the
-    bootstrap's preview); the Claude
+    bootstrap's preview, the live proof's test account only in its prove job); the Claude
     token only as claude-code-action's claude_code_oauth_token and as TOKEN for claude-login.sh;
   - it is a file named called-<name>.yml, not a symlink.
 
@@ -79,14 +83,19 @@ STEP_KEYS = ("name", "id", "if", "env", "timeout-minutes", "continue-on-error")
 USES_STEP_KEYS = STEP_KEYS + ("uses", "with")
 RUN_STEP_KEYS = STEP_KEYS + ("run",)
 
-ENVIRONMENTS = ("dev", "prod", "vercel-preview")
-ENVIRONMENT_INPUT = "${{ inputs.vercel-source-env }}"
+ENVIRONMENTS = ("dev", "prod", "vercel-preview", "live-proof")
+ENVIRONMENT_INPUTS = {"${{ inputs.vercel-source-env }}": "vercel-source-env", "${{ inputs.trusted-env }}": "trusted-env"}
+TEST_ACCOUNT_ENV = "live-proof"
+TEST_ACCOUNT_PERMISSIONS = {"contents": holds.LEVEL["read"]}
+TRUSTED_ENV = "${{ inputs.trusted-env }}"
+DEFAULT_BRANCH_REF = "${{ github.event.repository.default_branch }}"
 SECRET_JOBS = {
     "VERCEL_TOKEN": {"called-agent-vercel-preview.yml": ("settings", "deploy"),
                      "called-agent-vercel-bootstrap.yml": ("fill", "preview")},
     "VERCEL_ORG_ID": {"called-agent-vercel-bootstrap.yml": ("fill",)},
     "VERCEL_PROJECT_ID": {"called-agent-vercel-bootstrap.yml": ("fill",)},
     "PROMOTE_SECRET": {"called-agent-promote.yml": ("promote",)},
+    "LIVE_PROOF_ENV": {"called-ios-live-proof.yml": ("prove",)},
     "AGENT_VERIFY_KIT": {"called-agent.yml": ("implement",), "called-agent-review.yml": ("review",),
                          "called-agent-update-branch.yml": ("resolve",), "called-agent-mention.yml": ("respond",),
                          "called-agent-architecture.yml": ("review",), "called-agent-docs.yml": ("docs",),
@@ -136,7 +145,7 @@ CLAUDE_TOKEN = "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
 GH_TOKEN_VALUE = "${{ github.token }}"
 RUNNER_TEMP_FILE = re.compile(
     r"\$\{\{ runner\.temp \}\}/(transcript\.json\.age|agent-evidence/|plans/\*\.json|refresh\.(patch|main|failed)"
-    r"|settings/\.vercel/|vercel-build/)")
+    r"|settings/\.vercel/|vercel-build/|live-proof-evidence/)")
 RUNNER_TEMP_DOWNLOAD = re.compile(r"\$\{\{ runner\.temp \}\}/(plan-job|refresh|vercel-settings)")
 CLAUDE_ARGS_FLAGS = ("--model", "--fallback-model", "--max-turns", "--allowedTools", "--allowed-tools",
                      "--disallowedTools", "--disallowed-tools", "--permission-mode", "--verbose",
@@ -275,8 +284,25 @@ def rule_environment(c):
     out = []
     for job_id, job in jobs(c.data):
         env = job.get("environment")
-        if "environment" in job and env not in ENVIRONMENTS and not (env == ENVIRONMENT_INPUT and declared_input(c.data, "vercel-source-env")):
-            out.append(f"job {job_id} runs in environment {env!r}; only {', '.join(ENVIRONMENTS)}, or {ENVIRONMENT_INPUT} when the workflow declares that input")
+        if "environment" in job and env not in ENVIRONMENTS and not (env in ENVIRONMENT_INPUTS and declared_input(c.data, ENVIRONMENT_INPUTS[env])):
+            out.append(f"job {job_id} runs in environment {env!r}; only {', '.join(ENVIRONMENTS)}, or {' or '.join(ENVIRONMENT_INPUTS)} when the workflow declares that input")
+    return out
+
+
+def rule_live_proof(c):
+    out = []
+    for job_id, job in jobs(c.data):
+        env = job.get("environment")
+        if env == TEST_ACCOUNT_ENV and holds.permissions(job.get("permissions")) != TEST_ACCOUNT_PERMISSIONS:
+            out.append(f"job {job_id} runs the pull request's code with the test account ({TEST_ACCOUNT_ENV}); its permissions are only contents: read, never id-token")
+        if c.name == "called-ios-live-proof.yml" and (holds.permissions(job.get("permissions")) or {}).get("id-token") and env != TRUSTED_ENV:
+            out.append(f"job {job_id} holds id-token outside the trusted environment; in the live proof only resolve and verify do, in {TRUSTED_ENV}")
+        if env == TRUSTED_ENV:
+            for n, step in enumerate(job.get("steps") if isinstance(job.get("steps"), list) else [], 1):
+                if isinstance(step, dict) and action_of(step.get("uses", "")) == "actions/checkout":
+                    w = step.get("with") if isinstance(step.get("with"), dict) else {}
+                    if w.get("repository") != KIT_CHECKOUT_WITH["repository"] and w.get("ref") != DEFAULT_BRANCH_REF:
+                        out.append(f"job {job_id} step {n} checks out {w.get('ref', 'the event ref')!r} in the trusted environment; only the default branch, {DEFAULT_BRANCH_REF}")
     return out
 
 
@@ -616,6 +642,7 @@ RULES = {
     "job-shape": rule_job_shape,
     "job-call": rule_job_call,
     "environment": rule_environment,
+    "live-proof": rule_live_proof,
     "step-keys": rule_step_keys,
     "action-listed": rule_action_listed,
     "action-pinned": rule_action_pinned,
@@ -669,7 +696,8 @@ def check_all_called(folder):
 
 
 SAMPLES = {"@@KIT_REF@@": "main", "@@VERCEL_PATHS@@\n": "    paths:\n      - 'web/**'\n",
-           "@@VERCEL_SOURCE_ENV@@": "production", "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "['CI']"}
+           "@@VERCEL_SOURCE_ENV@@": "production", "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "['CI']",
+           "@@LIVE_PROOF_TRUSTED_ENV@@": "development", "@@LIVE_PROOF_GROUP@@": "acceptance-user"}
 PLACEHOLDER = re.compile(r"@@[A-Z_]+@@")
 
 

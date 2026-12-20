@@ -23,3 +23,7 @@ An out-of-scope threat is a line on #233 and is never built. Code that exists on
 
 - The review is one agent run, and a failure in it shows as a red run, not as a retry.
 - A threat that moves into scope needs a new decision before any code.
+
+## Amended 2026-12-20
+
+- **A pull request's code may hold an app's dev test account, and nothing else** ([#313](https://github.com/stevebargelt/stevieb-kit/issues/313)). The account signs in to dev only and is rotated by replacing one secret. The iOS live proof runs a pull request's code in the `live-proof` environment, whose only secret is that account, with `contents: read` and no `id-token`. Anything that needs an Azure or deploy identity runs main's code in the app's trusted environment, which admits only the default branch, and hands on values that are not secrets.

@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+# test-live-proof: live-proof.sh, the iOS live proof's pick, resolve, prove, verify and report, run as GitHub
+# runs a step against a stand-in `gh`, and the called workflow's wiring of the test account.
+#
+#   test-live-proof        prints one line per case; exits 1 if any case fails
+#
+# Nothing leaves this machine. The stand-in `gh` answers `pr diff` with $FILES, `issue list` with
+# $ISSUES and `api repos/.../commits/...` with $MAIN_SHA, and logs every call to $T/gh.log.
+
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$RUNNER_DIR/templates/agent-runner/live-proof.sh"
+CALLED="$(cd "$RUNNER_DIR/../.." && pwd)/.github/workflows/called-ios-live-proof.yml"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+HEAD=1111111111111111111111111111111111111111
+MAIN=2222222222222222222222222222222222222222
+
+mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "gh $*" >> "$GH_LOG"
+case "$1 $2" in
+  "pr diff") printf '%s\n' ${FILES:-README.md} ;;
+  "issue list") jqf=""; while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; shift; done; jq -r "$jqf" <<<"${ISSUES:-[]}" ;;
+  "issue create") echo "https://github.com/o/r/issues/9" ;;
+  "api repos/o/r/commits/main") echo "$MAIN_SHA" ;;
+  "pr list") jqf=""; while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; shift; done; jq -r "$jqf" <<<"${PRS:-[]}" ;;
+  "api repos/o/r/commits/"*/status)
+    sha="${2#repos/o/r/commits/}"; sha="${sha%/status}"
+    state="$(tr ' ' '\n' <<<"${STATES:-}" | sed -n "s/^$sha://p")"
+    jq -r "$4" <<<"{\"statuses\":[{\"context\":\"other\",\"state\":\"error\"}${state:+,{\"context\":\"ios-live-proof\",\"state\":\"$state\"\}}]}" ;;
+esac
+exit 0
+GH
+chmod +x "$T/bin/gh"
+
+mkdir -p "$T/ios/App.xcodeproj" "$T/ios/App" "$T/ios/scripts"
+: > "$T/ios/App.xcodeproj/project.pbxproj"; : > "$T/ios/App/Main.swift"
+cat > "$T/ios/scripts/resolve" <<'SH'
+#!/usr/bin/env bash
+echo "resolving" >&2
+echo "HUB=hub.example.invalid"
+echo "DEVICE_ID=sim-1"
+SH
+cat > "$T/ios/scripts/prove" <<'SH'
+#!/usr/bin/env bash
+{ cat "$LIVE_PROOF_ACCOUNT"; cat "$LIVE_PROOF_RESOLVED"; echo "sha=$LIVE_PROOF_SHA pr=$LIVE_PROOF_PR"
+  stat -f %Lp "$LIVE_PROOF_ACCOUNT" 2>/dev/null || stat -c %a "$LIVE_PROOF_ACCOUNT"
+  echo "account-in-env=${TEST_ACCOUNT:-none}"; } > "$PROVE_OUT"
+: > "$LIVE_PROOF_EVIDENCE/screenshot.png"
+exit "${PROVE_EXIT:-0}"
+SH
+cat > "$T/ios/scripts/verify" <<'SH'
+#!/usr/bin/env bash
+{ cat "$LIVE_PROOF_RESOLVED"; echo "sha=$LIVE_PROOF_SHA started=$LIVE_PROOF_STARTED finished=$LIVE_PROOF_FINISHED"
+  echo "account=${LIVE_PROOF_ACCOUNT:-none} ${TEST_ACCOUNT:-none}"; } > "$VERIFY_OUT"
+exit "${VERIFY_EXIT:-0}"
+SH
+chmod +x "$T/ios/scripts/resolve" "$T/ios/scripts/prove" "$T/ios/scripts/verify"
+
+fails=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; echo "$2" | sed 's/^/        /'; fails=$((fails + 1)); }
+out() { sed -n "s/^$1=//p" "$T/output"; }
+
+step() {
+  : > "$T/gh.log"; : > "$T/output"; : > "$T/summary"; : > "$T/out.log"; rm -rf "$T/temp"; mkdir -p "$T/temp"
+  ( cd "$T/ios" && PATH="$T/bin:$PATH" GH_LOG="$T/gh.log" GITHUB_OUTPUT="$T/output" GITHUB_STEP_SUMMARY="$T/summary" \
+      RUNNER_TEMP="$T/temp" REPO=o/r DEFAULT_BRANCH=main VISIBILITY=public VARS='{}' MAIN_SHA="$MAIN" \
+      RUN_URL=https://example.invalid/run GH_TOKEN=builtin "$@" ) >> "$T/out.log" 2>&1; code=$?
+}
+pick() { step env "$@" bash --noprofile --norc -eo pipefail "$SCRIPT" pick; }
+report() { step env "$@" bash --noprofile --norc -eo pipefail "$SCRIPT" report; }
+PR_EVENT=(EVENT=pull_request PR=7 "HEAD_SHA=$HEAD" HEAD_REPO=o/r DRAFT=false)
+
+pick "${PR_EVENT[@]}" HEAD_REPO=fork/r FILES=App/Main.swift
+case="pick: a fork's pull request gets no status, no dispatch and no proof"
+[[ $code -eq 0 && "$(out run)" == false ]] && ! grep -qE '^gh (api -X POST|workflow run)' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+pick "${PR_EVENT[@]}" FILES=README.md
+case="pick: a pull request with no iOS change sets ios-live-proof to success and dispatches nothing"
+[[ $code -eq 0 && "$(out run)" == false ]] \
+  && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=success -f context=ios-live-proof" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+pick "${PR_EVENT[@]}" FILES=App/Main.swift
+case="pick: an iOS pull request sets ios-live-proof pending and dispatches the proof of its head from main"
+[[ $code -eq 0 && "$(out run)" == false ]] \
+  && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=pending -f context=ios-live-proof" "$T/gh.log" \
+  && grep -qx "gh workflow run ios-live-proof.yml --repo o/r --ref main -f sha=$HEAD -f pr=7" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+pick "${PR_EVENT[@]}" DRAFT=true FILES=App/Main.swift
+case="pick: a draft gets no status and no dispatch until it is ready for review"
+[[ $code -eq 0 && "$(out run)" == false ]] && ! grep -qE '^gh (api -X POST|workflow run)' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+pick EVENT=workflow_run WR_CONCLUSION=success WR_BRANCH=main WR_EVENT=push WR_SHA=$MAIN
+case="pick: a dev deploy that succeeded on main proves its head on the macOS runner"
+[[ $code -eq 0 && "$(out run)" == true && "$(out sha)" == "$MAIN" && -z "$(out pr)" && "$(out runner)" == macos-26 ]] \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/output" "$T/out.log")"
+
+for wr in "WR_CONCLUSION=failure WR_BRANCH=main WR_EVENT=push" "WR_CONCLUSION=success WR_BRANCH=feature WR_EVENT=push" \
+          "WR_CONCLUSION=success WR_BRANCH=main WR_EVENT=pull_request"; do
+  read -ra a <<<"$wr"
+  pick EVENT=workflow_run "${a[@]}" WR_SHA=$MAIN
+  case="pick: a deploy run that is not a success on main proves nothing ($wr)"
+  [[ $code -eq 0 && "$(out run)" == false ]] && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/output" "$T/out.log")"
+done
+
+pick EVENT=workflow_dispatch REF=refs/heads/main IN_SHA=$HEAD IN_PR=7
+case="pick: a dispatch from main proves the commit it names, for its pull request, and marks it pending"
+[[ $code -eq 0 && "$(out run)" == true && "$(out sha)" == "$HEAD" && "$(out pr)" == 7 ]] \
+  && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=pending" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+pick EVENT=workflow_dispatch REF=refs/heads/main IN_SHA= IN_PR=
+case="pick: a dispatch from main naming no commit proves main's head"
+[[ $code -eq 0 && "$(out run)" == true && "$(out sha)" == "$MAIN" && -z "$(out pr)" ]] \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+pick EVENT=workflow_dispatch REF=refs/heads/feature IN_SHA=$HEAD IN_PR=7
+case="pick: a dispatch from any ref but the default branch is refused, and proves nothing"
+[[ $code -ne 0 && "$(out run)" != true ]] && grep -q 'dispatched from main only' "$T/out.log" \
+  && ! grep -q '^gh api -X POST' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+for bad in "IN_SHA=abc IN_PR=" "IN_SHA=$HEAD IN_PR=7;id"; do
+  read -ra a <<<"$bad"
+  pick EVENT=workflow_dispatch REF=refs/heads/main "${a[@]}"
+  case="pick: a dispatch whose inputs are not a full SHA and a number is refused ($bad)"
+  [[ $code -ne 0 && "$(out run)" != true ]] && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/out.log")"
+done
+
+step env RESOLVE=scripts/resolve bash --noprofile --norc -eo pipefail "$SCRIPT" resolve
+case="resolve: the app's resolve script's KEY=value lines become one JSON output; its stderr is its log"
+[[ $code -eq 0 && "$(out values)" == '{"HUB":"hub.example.invalid","DEVICE_ID":"sim-1"}' ]] \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/output" "$T/out.log")"
+
+printf '#!/usr/bin/env bash\necho "not a pair"\n' > "$T/ios/scripts/bad"; chmod +x "$T/ios/scripts/bad"
+step env RESOLVE=scripts/bad bash --noprofile --norc -eo pipefail "$SCRIPT" resolve
+case="resolve: a line on stdout that is not KEY=value fails the resolve"
+[[ $code -ne 0 && -z "$(out values)" ]] && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/out.log")"
+
+for p in ../etc/x /bin/sh scripts/missing; do
+  step env RESOLVE="$p" bash --noprofile --norc -eo pipefail "$SCRIPT" resolve
+  case="resolve: a script path outside the checkout or missing is refused ($p)"
+  [[ $code -ne 0 ]] && grep -q 'LIVE_PROOF_RESOLVE' "$T/out.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/out.log")"
+done
+
+account=$'USER=proof@example.invalid\nPASSWORD=hunter2\nTOTP_SECRET=JBSWY3DP'
+step env PROVE=scripts/prove PROVE_OUT="$T/prove.out" TEST_ACCOUNT="$account" RESOLVED='{"HUB":"hub.example.invalid"}' SHA=$HEAD PR=7 \
+  bash --noprofile --norc -eo pipefail "$SCRIPT" prove
+case="prove: the app's prove script reads the test account and the resolved values from files, the account file 600 and not in its env, each secret value masked"
+[[ $code -eq 0 ]] && grep -qx 'PASSWORD=hunter2' "$T/prove.out" && grep -qx 'HUB=hub.example.invalid' "$T/prove.out" \
+  && grep -qx "sha=$HEAD pr=7" "$T/prove.out" && grep -qx 600 "$T/prove.out" && grep -qx 'account-in-env=none' "$T/prove.out" \
+  && grep -qx '::add-mask::hunter2' "$T/out.log" && grep -qx '::add-mask::JBSWY3DP' "$T/out.log" \
+  && [[ -f "$T/temp/live-proof-evidence/screenshot.png" ]] \
+  && [[ "$(out started)" =~ ^[0-9]+$ && "$(out finished)" =~ ^[0-9]+$ && "$(out finished)" -ge "$(out started)" ]] \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/prove.out" "$T/out.log" 2>&1)"
+
+step env PROVE=scripts/prove PROVE_OUT="$T/prove.out" PROVE_EXIT=3 TEST_ACCOUNT="$account" SHA=$HEAD PR= \
+  bash --noprofile --norc -eo pipefail "$SCRIPT" prove
+case="prove: a failing proof fails the step"
+[[ $code -ne 0 ]] && pass "$case" || fail "$case" "exit $code"
+
+step env VERIFY=scripts/verify VERIFY_OUT="$T/verify.out" RESOLVED='{"HUB":"hub.example.invalid"}' SHA=$HEAD STARTED=100 FINISHED=200 \
+  bash --noprofile --norc -eo pipefail "$SCRIPT" verify
+case="verify: the app's verify script reads the resolved values, the proven SHA and the proof's start and end, and no test account"
+[[ $code -eq 0 ]] && grep -qx 'HUB=hub.example.invalid' "$T/verify.out" \
+  && grep -qx "sha=$HEAD started=100 finished=200" "$T/verify.out" && grep -qx 'account=none none' "$T/verify.out" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/verify.out" "$T/out.log" 2>&1)"
+
+step env VERIFY=scripts/verify VERIFY_OUT="$T/verify.out" VERIFY_EXIT=4 SHA=$HEAD bash --noprofile --norc -eo pipefail "$SCRIPT" verify
+case="verify: a failing check fails the step"
+[[ $code -ne 0 ]] && pass "$case" || fail "$case" "exit $code"
+
+step env VERIFY=../etc/x SHA=$HEAD bash --noprofile --norc -eo pipefail "$SCRIPT" verify
+case="verify: a script path outside the checkout is refused"
+[[ $code -ne 0 ]] && grep -q 'LIVE_PROOF_VERIFY' "$T/out.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/out.log")"
+
+report RESULT=success SHA=$HEAD PR=7
+case="report: a passing proof sets ios-live-proof to success on the commit it proved, and files and dispatches nothing"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=success -f context=ios-live-proof" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" \
+  && ! grep -qE '^gh issue' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=success VERIFY_RESULT=failure SHA=$HEAD PR=7
+case="report: a proof that passed but whose verify failed sets ios-live-proof to failure and dispatches agent-fix"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=failure" "$T/gh.log" \
+  && grep -qx "gh workflow run agent-fix.yml --repo o/r --ref main -f sha=$HEAD -f status=ios-live-proof" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=success VERIFY_RESULT=skipped SHA=$HEAD PR=7
+case="report: a verify skipped because the app sets none leaves a passing proof at success"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=success" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=failure SHA=$HEAD PR=7
+case="report: a red proof of a pull request sets ios-live-proof to failure, dispatches agent-fix for its head and files nothing"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=failure" "$T/gh.log" \
+  && grep -qx "gh workflow run agent-fix.yml --repo o/r --ref main -f sha=$HEAD -f status=ios-live-proof" "$T/gh.log" \
+  && [[ "$(grep -n '' "$T/gh.log" | grep -E 'statuses|agent-fix' | cut -d: -f1 | tr '\n' ' ')" == "1 2 " ]] \
+  && ! grep -qE '^gh issue' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=failure SHA=$MAIN PR=
+case="report: a red proof on main files one ready-for-agent issue naming the run, and dispatches no fix"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$MAIN -f state=failure" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" \
+  && [[ "$(grep -c '^gh issue create' "$T/gh.log")" == 1 ]] \
+  && grep -q '^gh issue create --repo o/r --title ios-live-proof: the live iOS proof failed on main --label ready-for-agent --body .*https://example.invalid/run' "$T/gh.log" \
+  && ! grep -q '^gh issue comment' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=skipped SHA=$MAIN PR= ISSUES='[{"number":4,"title":"ios-live-proof: the live iOS proof failed on main"},{"number":5,"title":"other"}]'
+case="report: a red proof on main while that issue is open comments on it and files no second one"
+[[ $code -eq 0 ]] && grep -q '^gh issue comment 4 --repo o/r --body .*https://example.invalid/run' "$T/gh.log" \
+  && ! grep -q '^gh issue create' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=cancelled SHA=$HEAD PR=7
+case="report: a proof cancelled before it finished leaves ios-live-proof at error, never pending, and starts no fix"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=error" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+C=cccccccccccccccccccccccccccccccccccccccc
+D=dddddddddddddddddddddddddddddddddddddddd
+QUEUE="[{\"number\":5,\"headRefOid\":\"$B\",\"createdAt\":\"2026-12-02T00:00:00Z\",\"isDraft\":false},
+{\"number\":6,\"headRefOid\":\"$D\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"isDraft\":true},
+{\"number\":3,\"headRefOid\":\"$A\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"isDraft\":false},
+{\"number\":4,\"headRefOid\":\"$C\",\"createdAt\":\"2026-11-30T00:00:00Z\",\"isDraft\":false}]"
+
+report RESULT=success SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:error $B:error $C:success $D:error"
+case="report: a finished proof dispatches the oldest pull request whose head's proof was cancelled in the queue, and only that one"
+[[ $code -eq 0 ]] && [[ "$(grep -c '^gh workflow run ios-live-proof.yml' "$T/gh.log")" == 1 ]] \
+  && grep -qx "gh workflow run ios-live-proof.yml --repo o/r --ref main -f sha=$A -f pr=3" "$T/gh.log" \
+  && grep -q "^gh api -X POST repos/o/r/statuses/$A -f state=pending -f context=ios-live-proof" "$T/gh.log" \
+  && ! grep -qE "statuses/($B|$D) -f state=pending" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=failure SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:success $B:error $C:success $D:error"
+case="report: a pull request whose head moved on from the cancelled commit is skipped, and the next cancelled one goes"
+[[ $code -eq 0 ]] && [[ "$(grep -c '^gh workflow run ios-live-proof.yml' "$T/gh.log")" == 1 ]] \
+  && grep -qx "gh workflow run ios-live-proof.yml --repo o/r --ref main -f sha=$B -f pr=5" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=success SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:success $B:pending $C:failure"
+case="report: with no proof cancelled in the queue, a finished proof dispatches nothing"
+[[ $code -eq 0 ]] && ! grep -q '^gh workflow run' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=cancelled SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:error $B:error"
+case="report: a proof that was itself cancelled frees no slot, so it dispatches nothing"
+[[ $code -eq 0 ]] && ! grep -q '^gh workflow run' "$T/gh.log" && ! grep -q '^gh pr list' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=cancelled SHA=$MAIN PR=
+case="report: a proof on main cancelled in the queue sets error and files no issue and comments on none"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$MAIN -f state=error" "$T/gh.log" \
+  && ! grep -qE '^gh issue' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+wiring="$(python3 - "$CALLED" <<'PY'
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+jobs = w["jobs"]
+bad = []
+prove = jobs["prove"]
+if prove.get("environment") != "live-proof":
+    bad.append("prove is not in live-proof")
+if prove.get("permissions") != {"contents": "read"}:
+    bad.append(f"prove holds {prove.get('permissions')}")
+text = {j: yaml.safe_dump(job) for j, job in jobs.items()}
+holders = sorted(j for j, t in text.items() if "secrets." in t)
+if holders != ["prove"]:
+    bad.append(f"secrets read in {holders}")
+if "secrets.LIVE_PROOF_ENV" not in text["prove"] or text["prove"].count("secrets.") != 1:
+    bad.append("prove reads a secret but LIVE_PROOF_ENV")
+trusted = ("resolve", "verify")
+for n in trusted:
+    if jobs[n].get("environment") != "${{ inputs.trusted-env }}":
+        bad.append(f"{n} is not in the trusted environment")
+    app = [s for s in jobs[n]["steps"] if "checkout" in str(s.get("uses", "")) and s.get("with", {}).get("path") != "kit"]
+    if [s["with"].get("ref") for s in app] != ["${{ github.event.repository.default_branch }}"]:
+        bad.append(f"{n} checks out something other than the default branch")
+    if "sha" in str([s.get("with") for s in app]):
+        bad.append(f"{n} checks out the proven commit")
+if any(j.get("environment") == "${{ inputs.trusted-env }}" for n, j in jobs.items() if n not in trusted):
+    bad.append("another job is in the trusted environment")
+if any("id-token" in (j.get("permissions") or {}) for n, j in jobs.items() if n not in trusted):
+    bad.append("a job but resolve and verify holds id-token")
+v = jobs["verify"]
+if "vars.LIVE_PROOF_VERIFY != ''" not in v.get("if", "") or "needs.prove.result == 'success'" not in v.get("if", ""):
+    bad.append("verify does not wait for a passing proof and a set LIVE_PROOF_VERIFY")
+if "verify" not in jobs["report"]["needs"] or "needs.verify.result" not in text["report"]:
+    bad.append("report does not read verify's result")
+print("; ".join(bad))
+PY
+)"
+case="wiring: only prove reads a secret, LIVE_PROOF_ENV alone, in live-proof with contents: read; only resolve and verify hold id-token, in the trusted environment, on the default branch; verify runs only after a pass when set, and report reads it"
+[[ -z "$wiring" ]] && pass "$case" || fail "$case" "$wiring"
+
+(( fails == 0 ))

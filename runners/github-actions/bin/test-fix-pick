@@ -17,6 +17,8 @@ while (( $# )); do
 done
 case "${args[0]} ${args[1]}" in
   "api "*/pulls) jq -r "$q" "$T/pulls.json" ;;
+  "api "*/status) jq -r "$q" "$T/status.json" ;;
+  "api repos/o/app/pulls/7") echo feat/x ;;
   "api "*/comments*) jq -r "$q" "$T/comments.json" ;;
   "pr edit") echo "edit ${args[*]:2}" >> "$T/calls" ;;
   "pr comment") echo "comment ${args[*]:2}" >> "$T/calls" ;;
@@ -60,5 +62,31 @@ grep -q "CI failed again at $H" "$T/calls" && ! grep -q "agent-fix" "$T/calls" \
 
 pr_json 'claude[bot]' "$H"; markers "$H"
 run failure; check "a second red run at a head already fixed once starts nothing" none ''
+
+status_json() { printf '{"statuses":[{"context":"ios-live-proof","state":"%s","target_url":"https://github.com/o/app/actions/runs/99"},{"context":"other","state":"failure"}]}' "$1" > "$T/status.json"; }
+srun() { : > "$T/out"; : > "$T/calls"; GITHUB_OUTPUT="$T/out" CONCLUSION="" HEAD_SHA="$H" STATUS_CONTEXT=ios-live-proof WORKFLOW="" RUN_URL="" bash "$SCRIPT" > /dev/null 2>"$T/err"; }
+
+pr_json 'claude[bot]' "$H"; markers; status_json success
+srun; check "ios-live-proof dispatched while its status is success starts nothing" none ''
+
+pr_json 'claude[bot]' "$H"; markers; printf '{"statuses":[]}' > "$T/status.json"
+srun; check "ios-live-proof dispatched with no such status on the commit starts nothing" none ''
+
+pr_json 'claude[bot]' "$H"; markers; status_json failure
+srun; check "a red ios-live-proof on the agent's pull request posts marker 1 of 2 and starts a fix" fix "^comment 7 .*<!-- agent-fix: $H -->"
+grep -qF "ios-live-proof failed at $H (https://github.com/o/app/actions/runs/99)" "$T/calls" \
+  && echo "ok    the marker comment names ios-live-proof and the proof's run" || { echo "FAIL  marker comment"; cat "$T/calls"; fails=$((fails + 1)); }
+grep -qx "branch=feat/x" "$T/out" && grep -qx "workflow=ios-live-proof" "$T/out" && grep -qx "failed_run=99" "$T/out" \
+  && echo "ok    it hands the fix the pull request's branch, the status as the workflow and the proof's run" \
+  || { echo "FAIL  status outputs"; cat "$T/out"; fails=$((fails + 1)); }
+
+pr_json 'someone' "$H"; markers; status_json failure
+srun; check "a red ios-live-proof on a pull request not by claude[bot] starts nothing" none ''
+
+pr_json 'claude[bot]' "$H"; markers "$O" "$P"; status_json failure
+srun; check "a red ios-live-proof at the cap adds needs-owner and starts no fix, the cap shared with CI's fix runs" hold "^edit 7 .*--add-label needs-owner"
+
+pr_json 'claude[bot]' "$H"; markers "$H"; status_json failure
+srun; check "a red ios-live-proof at a head already fixed once starts nothing" none ''
 
 exit $(( fails > 0 ))

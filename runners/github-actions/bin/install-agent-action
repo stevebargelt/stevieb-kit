@@ -143,9 +143,32 @@ REQUIRED="$( { gh api "repos/$REPO/branches/$DEFAULT_BRANCH/protection/required_
                gh api "repos/$REPO/rules/branches/$DEFAULT_BRANCH" -q '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>/dev/null; } || true)"
 ci_wf="$(REQUIRED="$REQUIRED" "$RUNNER_DIR/bin/ci-workflows" "$CLONE" "$BASE")"
 
+LIVE_PROOF_PROVE="$(gh variable get LIVE_PROOF_PROVE -R "$REPO" 2>/dev/null || true)"
+LIVE_PROOF_RESOLVE="$(gh variable get LIVE_PROOF_RESOLVE -R "$REPO" 2>/dev/null || true)"
+LIVE_PROOF_VERIFY="$(gh variable get LIVE_PROOF_VERIFY -R "$REPO" 2>/dev/null || true)"
+LIVE_PROOF_TRUSTED_ENV="$(gh variable get LIVE_PROOF_TRUSTED_ENV -R "$REPO" 2>/dev/null || true)"
+LIVE_PROOF_GROUP="$(gh variable get LIVE_PROOF_GROUP -R "$REPO" 2>/dev/null || true)"
+LIVE_PROOF_GROUP="${LIVE_PROOF_GROUP:-ios-live-proof}"
+LIVE_PROOF=0
+if [[ -n "$LIVE_PROOF_PROVE" ]]; then
+  if ! has '\.xcodeproj/' || [[ "$VISIBILITY" != PUBLIC ]]; then
+    NOTES+=("LIVE_PROOF_PROVE is set but the app has no macOS runner (an Xcode project in a public repository): no iOS live proof.")
+  elif [[ -z "$deploy_wf" ]]; then
+    NOTES+=("LIVE_PROOF_PROVE is set but the app has no dev deploy workflow: no iOS live proof.")
+  elif [[ -n "$LIVE_PROOF_RESOLVE$LIVE_PROOF_VERIFY" && ! "$LIVE_PROOF_TRUSTED_ENV" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    NOTES+=("LIVE_PROOF_RESOLVE or LIVE_PROOF_VERIFY is set but LIVE_PROOF_TRUSTED_ENV does not name an environment: no iOS live proof.")
+  elif [[ ! "$LIVE_PROOF_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    NOTES+=("LIVE_PROOF_GROUP '$LIVE_PROOF_GROUP' is not a concurrency group name: no iOS live proof.")
+  else
+    LIVE_PROOF=1
+    NOTES+=("iOS live proof: ios-live-proof.yml proves each iOS pull request and each dev deploy in the simulator. Owner, once: create the environment live-proof (any branch) holding only the secret LIVE_PROOF_ENV, the test account as KEY=value lines$([[ -z "$LIVE_PROOF_RESOLVE$LIVE_PROOF_VERIFY" ]] || echo ", keep $LIVE_PROOF_TRUSTED_ENV to the default branch"). The installer makes the status ios-live-proof a required check.")
+  fi
+fi
+
 render() {
   CIWF_V="$ci_wf" KITREF_V="$KIT_REF" DEPLOYWF_V="$deploy_wf" VPATHS_V="$VERCEL_PATHS" VSOURCE_V="$VERCEL_SOURCE" \
-    perl -pe 's/\@\@CI_WF\@\@/$ENV{CIWF_V}/g; s/\@\@KIT_REF\@\@/$ENV{KITREF_V}/g; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/' "$1"
+    LPENV_V="$LIVE_PROOF_TRUSTED_ENV" LPGROUP_V="$LIVE_PROOF_GROUP" \
+    perl -pe 's/\@\@CI_WF\@\@/$ENV{CIWF_V}/g; s/\@\@KIT_REF\@\@/$ENV{KITREF_V}/g; s/\@\@DEPLOY_WF\@\@/$ENV{DEPLOYWF_V}/g; s/\@\@VERCEL_SOURCE_ENV\@\@/$ENV{VSOURCE_V}/g; s/\@\@LIVE_PROOF_TRUSTED_ENV\@\@/$ENV{LPENV_V}/g; s/\@\@LIVE_PROOF_GROUP\@\@/$ENV{LPGROUP_V}/g; s/^\@\@VERCEL_PATHS\@\@\n/$ENV{VPATHS_V}/' "$1"
 }
 workflow() { render "$CALLERS_DIR/$1"; }
 removed_paths() {
@@ -186,6 +209,7 @@ if [[ -n "$deploy_wf" ]]; then
   PROMOTE=1
   AGENT_WORKFLOWS+=(agent-promote.yml)
 fi
+(( ! LIVE_PROOF )) || AGENT_WORKFLOWS+=(ios-live-proof.yml)
 
 # --- 4e. Vercel preview environment: what was read above, and what happens next ----------
 vercel_env_check() {
@@ -209,6 +233,7 @@ vercel_env_check() {
 CI_FILE="$(mktemp)"; trap 'rm -f "$CI_FILE"' EXIT
 printf '%s\n' "$CI" > "$CI_FILE"
 PROMOTE_FLAG=(); (( PROMOTE )) && PROMOTE_FLAG=(--promote)
+(( ! LIVE_PROOF )) || PROMOTE_FLAG+=(--live-proof)
 settings() { python3 -I "$TEMPLATES/agent-settings.py" "$@" --repo "$REPO" --ci "$CI_FILE" ${PROMOTE_FLAG[@]+"${PROMOTE_FLAG[@]}"}; }
 
 # The app's verification skill (pstack's /create-verification-skill), read from main. A runner
@@ -350,6 +375,10 @@ if promote:
     ignore("dangerous-triggers", ["agent-promote.yml"],
            ["      # DESIGN: agent-promote.yml runs main's copy after the dev deploy (workflow_run) and",
             "      # acts on issue comments only from the repository owner (install-agent-action)."])
+if "ios-live-proof.yml" in written:
+    ignore("dangerous-triggers", ["ios-live-proof.yml"],
+           ["      # DESIGN: ios-live-proof.yml runs main's copy after the dev deploy (workflow_run), and runs a",
+            "      # pull request's code only with the test account (install-agent-action)."])
 if "agent-fix.yml" in written:
     ignore("dangerous-triggers", ["agent-fix.yml"],
            ["      # DESIGN: agent-fix.yml runs main's copy after CI (workflow_run) and acts only on the agent's",

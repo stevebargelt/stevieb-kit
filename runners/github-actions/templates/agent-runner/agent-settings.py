@@ -86,9 +86,9 @@ def ci_checks(path):
     return [name for name in jobs.values() if name]
 
 
-def want(ci, variables, promote=False):
+def want(ci, variables, promote=False, live_proof=False):
     w = {"allow_auto_merge": True, "branch_protected": True,
-         "required_checks": sorted(ci_checks(ci)),
+         "required_checks": sorted(ci_checks(ci) + (["ios-live-proof"] if live_proof else [])),
          "labels": [name for name, _, _ in LABELS + (PROMOTE_LABELS if promote else [])],
          "variables": []}
     for var, beside in VERIFY_VARS.items():
@@ -257,8 +257,11 @@ def main():
     ap.add_argument("--have")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--promote", action="store_true", help="the app has promotion (agent-promote.yml): want its labels")
+    ap.add_argument("--live-proof", action="store_true", help="the app has the Kit's iOS live proof: require ios-live-proof")
     a = ap.parse_args()
     promote = a.promote or os.path.isfile(".github/workflows/agent-promote.yml")
+    caller = ".github/workflows/ios-live-proof.yml"
+    live_proof = a.live_proof or (os.path.isfile(caller) and "called-ios-live-proof.yml" in open(caller, encoding="utf-8").read())
     variables = json.loads(a.vars_json) if a.vars_json else None
     if a.have:
         desc = json.load(open(a.have))
@@ -266,7 +269,7 @@ def main():
         desc = {"variables": variables}
     else:
         desc = describe(a.repo, variables)
-    w = want(a.ci, desc.get("variables"), promote)
+    w = want(a.ci, desc.get("variables"), promote, live_proof)
     if a.command == "want":
         print(json.dumps(w, indent=2))
         return 0
