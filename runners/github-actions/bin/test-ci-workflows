@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+export GIT_CONFIG_GLOBAL="$t/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name test; git config --global user.email test@example.invalid; git config --global init.defaultBranch main
+fail=0
+
+repo() {
+  rm -rf "$t/r"; mkdir -p "$t/r/.github/workflows"; git -C "$t/r" init -q
+  while (( $# )); do printf '%b' "$2" > "$t/r/.github/workflows/$1"; shift 2; done
+  touch "$t/r/README"; git -C "$t/r" add -A; git -C "$t/r" commit -q -m fixture
+}
+check() {
+  local want="$1" required="$2" desc="$3" got
+  got="$(REQUIRED="$required" "$here/ci-workflows" "$t/r" main)"
+  if [[ "$got" == "$want" ]]; then echo "ok: $desc"; else echo "FAIL: $desc: got [$got], want [$want]"; fail=1; fi
+}
+
+repo tests.yml 'name: Tests\non:\n  push:\n    branches: [main]\n  pull_request:\njobs:\n  check:\n    runs-on: ubuntu-latest\n'
+check "['Tests']" "" "a CI named tests.yml, with no required checks readable, is watched"
+
+repo ci.yml 'name: CI\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n' \
+     ios.yml "name: 'iOS'\non:\n  pull_request:\n    paths: ['ios/**']\njobs:\n  ios:\n    runs-on: macos-26\n" \
+     lint.yml 'name: Lint\non: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n'
+check "['CI', 'iOS']" $'check\nios' "two CI workflows producing required checks are watched, and one producing none is not"
+check "['CI', 'iOS', 'Lint']" "" "with no required checks readable, every pull_request workflow is watched"
+
+repo ci.yml 'name: CI\non: pull_request\njobs:\n  test:\n    name: Unit tests\n    strategy:\n      matrix:\n        py: ["3.11"]\n    runs-on: ubuntu-latest\n' \
+     other.yml 'name: Other\non: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n'
+check "['CI']" "Unit tests (3.11)" "a required matrix check maps to its job's name"
+
+repo deploy.yml 'name: Deploy\non:\n  push:\n    branches: [main]\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo pull_request\n' \
+     target.yml 'name: Target\non: pull_request_target\njobs:\n  t:\n    runs-on: ubuntu-latest\n' \
+     agent-review.yml 'name: Agent review\non: pull_request\njobs:\n  review:\n    runs-on: ubuntu-latest\n'
+check "" "" "no CI workflow: push-only, pull_request_target and agent workflows are not watched"
+
+repo noname.yml 'on: pull_request\njobs:\n  check:\n    runs-on: ubuntu-latest\n'
+check "['.github/workflows/noname.yml']" "check" "a workflow with no name is watched by its path"
+
+exit "$fail"

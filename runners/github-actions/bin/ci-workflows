@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+clone="$1" base="$2"
+{ git -C "$clone" ls-tree -r --name-only "$base" | grep -E '^\.github/workflows/[^/]+\.ya?ml$' || true; } | { grep -vE '/agent[^/]*\.ya?ml$' || true; } \
+  | while read -r f; do printf '%s\0' "$f"; git -C "$clone" show "$base:$f" | tr '\0' ' '; printf '\0'; done \
+  | REQUIRED="${REQUIRED:-}" python3 -I -c '
+import os, re, sys
+parts = sys.stdin.buffer.read().decode().split("\0")
+required = {c for c in os.environ["REQUIRED"].splitlines() if c}
+def unquote(v):
+    v = v.split(" #")[0].strip()
+    return v[1:-1] if len(v) > 1 and v[0] == v[-1] and v[0] in "\x27\"" else v
+pr, produces = [], []
+for path, text in zip(parts[0::2], parts[1::2]):
+    lines = text.splitlines()
+    name = next((unquote(l[5:]) for l in lines if l.startswith("name:")), "") or path
+    on = []
+    for i, l in enumerate(lines):
+        if re.match(r"(on|\x27on\x27|\"on\"):", l):
+            on = [l]
+            for x in lines[i + 1:]:
+                if x and x[0] not in " #":
+                    break
+                on.append(x)
+            break
+    if not any(re.search(r"\bpull_request\b(?!_)", x) for x in on):
+        continue
+    pr.append(name)
+    jobs, inside, job = [], False, None
+    for l in lines:
+        if re.match(r"jobs:\s*$", l):
+            inside = True
+            continue
+        if inside and l and l[0] not in " #":
+            break
+        m = inside and re.match(r"  ([A-Za-z0-9_-]+):\s*$", l)
+        if m:
+            job = m.group(1)
+            jobs.append(job)
+        n = inside and job and re.match(r"    name:\s*(.+)$", l)
+        if n:
+            jobs[-1] = unquote(n.group(1))
+    if any(c == j or c.startswith(j + " (") for c in required for j in jobs):
+        produces.append(name)
+names = produces or pr
+if names:
+    print("[" + ", ".join("\x27" + n.replace("\x27", "\x27\x27") + "\x27" for n in names) + "]")
+'

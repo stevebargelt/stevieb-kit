@@ -125,7 +125,7 @@ class CallerText:
     SHA = "0123456789abcdef0123456789abcdef01234567"
     LEVEL = {"none": 0, "read": 1, "write": 2}
     SAMPLES = {"@@VERCEL_PATHS@@\n": "    paths:\n      - 'web/**'\n", "@@VERCEL_SOURCE_ENV@@": "production",
-               "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "CI"}
+               "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "['CI']"}
 
     def load(self, text):
         data = yaml.safe_load(text)
