@@ -1,0 +1,36 @@
+name: iOS live proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ['@@DEPLOY_WF@@']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      sha:
+        type: string
+        required: false
+        default: ''
+      pr:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+  statuses: write
+  issues: write
+  id-token: write
+
+jobs:
+  proof:
+    uses: stevebargelt/stevieb-kit/.github/workflows/called-ios-live-proof.yml@@@KIT_REF@@
+    with:
+      sha: ${{ inputs.sha }}
+      pr: ${{ inputs.pr }}
+      trusted-env: '@@LIVE_PROOF_TRUSTED_ENV@@'
+      concurrency-group: '@@LIVE_PROOF_GROUP@@'
+    secrets: inherit

@@ -1,0 +1,221 @@
+name: iOS live proof
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: false
+        default: ''
+      pr:
+        type: string
+        required: false
+        default: ''
+      trusted-env:
+        type: string
+        required: true
+      concurrency-group:
+        type: string
+        required: true
+    secrets:
+      LIVE_PROOF_ENV:
+        required: false
+
+permissions: {}
+
+jobs:
+  pick:
+    if: vars.AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+      statuses: write
+    outputs:
+      run: ${{ steps.pick.outputs.run }}
+      sha: ${{ steps.pick.outputs.sha }}
+      pr: ${{ steps.pick.outputs.pr }}
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          VARS: ${{ toJSON(vars) }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          WR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_SHA: ${{ github.event.workflow_run.head_sha }}
+          IN_SHA: ${{ inputs.sha }}
+          IN_PR: ${{ inputs.pr }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/live-proof.sh" pick'
+
+  resolve:
+    needs: pick
+    if: needs.pick.outputs.run == 'true' && vars.LIVE_PROOF_RESOLVE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.trusted-env }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      values: ${{ steps.resolve.outputs.values }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - id: resolve
+        env:
+          RESOLVE: ${{ vars.LIVE_PROOF_RESOLVE }}
+          CLIENT_ID: ${{ vars.LIVE_PROOF_AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ vars.LIVE_PROOF_AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ vars.LIVE_PROOF_AZURE_SUBSCRIPTION_ID }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/live-proof.sh" resolve'
+
+  prove:
+    needs: [pick, resolve]
+    if: >-
+      !cancelled() && needs.pick.outputs.run == 'true' &&
+      (needs.resolve.result == 'success' || needs.resolve.result == 'skipped')
+    runs-on: ${{ needs.pick.outputs.runner }}
+    timeout-minutes: 60
+    environment: live-proof
+    concurrency:
+      group: ${{ inputs.concurrency-group }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.pick.outputs.sha }}
+          persist-credentials: false
+
+      - id: toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/toolchain.sh"'
+
+      - name: Select Xcode
+        if: steps.toolchain.outputs.xcode_app != ''
+        env:
+          XCODE_APP: ${{ steps.toolchain.outputs.xcode_app }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/xcode.sh" select'
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        if: steps.toolchain.outputs.package_manager == 'pnpm'
+        with:
+          version: ${{ steps.toolchain.outputs.pnpm_version }}
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: steps.toolchain.outputs.node_version_file != '' || steps.toolchain.outputs.node_version != ''
+        with:
+          node-version-file: ${{ steps.toolchain.outputs.node_version_file }}
+          node-version: ${{ steps.toolchain.outputs.node_version }}
+          package-manager-cache: false
+          cache: ${{ steps.toolchain.outputs.node_cache }}
+
+      - if: steps.toolchain.outputs.node_install != ''
+        env:
+          INSTALL: ${{ steps.toolchain.outputs.node_install }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/package-install.sh"'
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: steps.toolchain.outputs.go_version_file != ''
+        with:
+          go-version-file: ${{ steps.toolchain.outputs.go_version_file }}
+          cache: false
+
+      - name: Run the app's live proof
+        env:
+          PROVE: ${{ vars.LIVE_PROOF_PROVE }}
+          RESOLVED: ${{ needs.resolve.outputs.values }}
+          TEST_ACCOUNT: ${{ secrets.LIVE_PROOF_ENV }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          PR: ${{ needs.pick.outputs.pr }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/live-proof.sh" prove'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: ios-live-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/live-proof-evidence/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  report:
+    needs: [pick, resolve, prove]
+    if: always() && needs.pick.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: kit
+          persist-credentials: false
+      - run: mv kit "$RUNNER_TEMP/kit"
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RESULT: ${{ needs.prove.result }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          PR: ${{ needs.pick.outputs.pr }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+        run: '"$RUNNER_TEMP/kit/runners/github-actions/templates/agent-runner/live-proof.sh" report'
