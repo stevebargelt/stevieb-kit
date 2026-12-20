@@ -157,18 +157,22 @@ case="prove: a failing proof fails the step"
 [[ $code -ne 0 ]] && pass "$case" || fail "$case" "exit $code"
 
 report RESULT=success SHA=$HEAD PR=7
-case="report: a passing proof sets ios-live-proof to success on the commit it proved, and files nothing"
+case="report: a passing proof sets ios-live-proof to success on the commit it proved, and files and dispatches nothing"
 [[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=success -f context=ios-live-proof" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" \
   && ! grep -qE '^gh issue' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
 
 report RESULT=failure SHA=$HEAD PR=7
-case="report: a red proof of a pull request sets ios-live-proof to failure and files nothing: the pull request shows it"
+case="report: a red proof of a pull request sets ios-live-proof to failure, dispatches agent-fix for its head and files nothing"
 [[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=failure" "$T/gh.log" \
+  && grep -qx "gh workflow run agent-fix.yml --repo o/r --ref main -f sha=$HEAD -f status=ios-live-proof" "$T/gh.log" \
+  && [[ "$(grep -n '' "$T/gh.log" | grep -E 'statuses|agent-fix' | cut -d: -f1 | tr '\n' ' ')" == "1 2 " ]] \
   && ! grep -qE '^gh issue' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
 
 report RESULT=failure SHA=$MAIN PR=
-case="report: a red proof on main files one ready-for-agent issue naming the run"
+case="report: a red proof on main files one ready-for-agent issue naming the run, and dispatches no fix"
 [[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$MAIN -f state=failure" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" \
   && [[ "$(grep -c '^gh issue create' "$T/gh.log")" == 1 ]] \
   && grep -q '^gh issue create --repo o/r --title ios-live-proof: the live iOS proof failed on main --label ready-for-agent --body .*https://example.invalid/run' "$T/gh.log" \
   && ! grep -q '^gh issue comment' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
@@ -179,8 +183,9 @@ case="report: a red proof on main while that issue is open comments on it and fi
   && ! grep -q '^gh issue create' "$T/gh.log" && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
 
 report RESULT=cancelled SHA=$HEAD PR=7
-case="report: a proof cancelled before it finished leaves ios-live-proof at error, never pending"
+case="report: a proof cancelled before it finished leaves ios-live-proof at error, never pending, and starts no fix"
 [[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=error" "$T/gh.log" \
+  && ! grep -q '^gh workflow run' "$T/gh.log" \
   && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
 
 wiring="$(python3 - "$CALLED" <<'PY'

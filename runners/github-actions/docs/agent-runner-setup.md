@@ -71,7 +71,7 @@ An iOS app with a macOS runner and a dev deploy gets `ios-live-proof.yml` once i
 2. **The trusted environment**, only with `LIVE_PROOF_RESOLVE`: `LIVE_PROOF_TRUSTED_ENV` names an environment that admits only the default branch. The resolve job signs in to Azure over OIDC when it holds `LIVE_PROOF_AZURE_CLIENT_ID`, `LIVE_PROOF_AZURE_TENANT_ID` and `LIVE_PROOF_AZURE_SUBSCRIPTION_ID`.
 3. **The test account.** Create the environment `live-proof` (any branch) with one secret, `LIVE_PROOF_ENV`: the dev test account as `KEY=value` lines. Nothing else goes in it: it runs the pull request's code.
 4. **Sharing the account.** `LIVE_PROOF_GROUP` (default `ios-live-proof`) is the proof's concurrency group: the same name as the web proof's when they share a TOTP user.
-5. **Rerun the installer** and merge its pull request. Nothing makes `ios-live-proof` a required check: it becomes required once the app's proof has a clean week.
+5. **Rerun the installer** and merge its pull request. The installer makes `ios-live-proof` a required check on the default branch, as it does the CI jobs. A red proof on an open `claude[bot]` pull request starts `agent-fix.yml`, with the same cap of two fix runs.
 
 ## Options and owner steps
 

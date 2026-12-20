@@ -284,11 +284,12 @@ if (( ! UPDATE )); then
               "  +      concurrency-group: 'acceptance-user'"; do
     grep -qxF -- "$want" <<<"$dry" || missed+=" [$want]"
   done
-  grep -q '^note: iOS live proof: ios-live-proof.yml proves each iOS pull request.*live-proof (any branch) holding only the secret LIVE_PROOF_ENV.*keep development to the default branch.*ios-live-proof is not a required check until the app.s proof has a clean week' <<<"$dry" || missed+=" [the owner's note]"
+  grep -qE '^ *"ios-live-proof"' <<<"$dry" || missed+=" [ios-live-proof is not a wanted required check]"
+  grep -q '^note: iOS live proof: ios-live-proof.yml proves each iOS pull request.*live-proof (any branch) holding only the secret LIVE_PROOF_ENV.*keep development to the default branch.*makes the status ios-live-proof a required check' <<<"$dry" || missed+=" [the owner's note]"
   if [[ -z "$missed" ]]; then echo "ok    live proof: an iOS app with a dev deploy and LIVE_PROOF_PROVE gets ios-live-proof.yml in place of its own, with its trusted environment and concurrency group, and the owner's steps"
   else echo "FAIL  live proof:$missed"; sed 's/^/        /' <<<"$dry"; FAILED=1; fi
   unset_dry="$(LP_UNSET=1 prove_dry)"; private_dry="$(LP_VISIBILITY=PRIVATE prove_dry)"
-  if ! grep -q 'ios-live-proof.yml' <<<"$unset_dry" && ! grep -q '^caller .github/workflows/ios-live-proof.yml' <<<"$private_dry" \
+  if ! grep -q 'ios-live-proof' <<<"$unset_dry" && ! grep -q '^caller .github/workflows/ios-live-proof.yml' <<<"$private_dry" \
      && grep -qxF 'note: LIVE_PROOF_PROVE is set but the app has no macOS runner (an Xcode project in a public repository): no iOS live proof.' <<<"$private_dry"; then
     echo "ok    live proof: without LIVE_PROOF_PROVE, or without a macOS runner, the installer leaves the app's own ios-live-proof.yml alone"
   else

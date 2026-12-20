@@ -160,7 +160,7 @@ if [[ -n "$LIVE_PROOF_PROVE" ]]; then
     NOTES+=("LIVE_PROOF_GROUP '$LIVE_PROOF_GROUP' is not a concurrency group name: no iOS live proof.")
   else
     LIVE_PROOF=1
-    NOTES+=("iOS live proof: ios-live-proof.yml proves each iOS pull request and each dev deploy in the simulator. Owner, once: create the environment live-proof (any branch) holding only the secret LIVE_PROOF_ENV, the test account as KEY=value lines$([[ -z "$LIVE_PROOF_RESOLVE" ]] || echo ", keep $LIVE_PROOF_TRUSTED_ENV to the default branch"). The status ios-live-proof is not a required check until the app's proof has a clean week.")
+    NOTES+=("iOS live proof: ios-live-proof.yml proves each iOS pull request and each dev deploy in the simulator. Owner, once: create the environment live-proof (any branch) holding only the secret LIVE_PROOF_ENV, the test account as KEY=value lines$([[ -z "$LIVE_PROOF_RESOLVE" ]] || echo ", keep $LIVE_PROOF_TRUSTED_ENV to the default branch"). The installer makes the status ios-live-proof a required check.")
   fi
 fi
 
@@ -232,6 +232,7 @@ vercel_env_check() {
 CI_FILE="$(mktemp)"; trap 'rm -f "$CI_FILE"' EXIT
 printf '%s\n' "$CI" > "$CI_FILE"
 PROMOTE_FLAG=(); (( PROMOTE )) && PROMOTE_FLAG=(--promote)
+(( ! LIVE_PROOF )) || PROMOTE_FLAG+=(--live-proof)
 settings() { python3 -I "$TEMPLATES/agent-settings.py" "$@" --repo "$REPO" --ci "$CI_FILE" ${PROMOTE_FLAG[@]+"${PROMOTE_FLAG[@]}"}; }
 
 # The app's verification skill (pstack's /create-verification-skill), read from main. A runner

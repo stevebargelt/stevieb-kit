@@ -112,6 +112,13 @@ report() {
   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit to report on"; exit 1; }
   status "$SHA" "$state" "$description"
   say "$CONTEXT on ${SHA:0:7}: $state."
+  if [[ "$state" == failure && -n "${PR:-}" ]]; then
+    if gh workflow run agent-fix.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f sha="$SHA" -f status="$CONTEXT"; then
+      say "Dispatched agent-fix for #$PR."
+    else
+      echo "::warning::could not dispatch agent-fix.yml for #$PR"
+    fi
+  fi
   [[ "$state" != success && -z "${PR:-}" ]] || return 0
   local title="ios-live-proof: the live iOS proof failed on $DEFAULT_BRANCH"
   local body="The live iOS proof of \`${SHA:0:7}\` on $DEFAULT_BRANCH failed: $RUN_URL"
