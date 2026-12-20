@@ -26,6 +26,11 @@ case "$1 $2" in
   "issue list") jqf=""; while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; shift; done; jq -r "$jqf" <<<"${ISSUES:-[]}" ;;
   "issue create") echo "https://github.com/o/r/issues/9" ;;
   "api repos/o/r/commits/main") echo "$MAIN_SHA" ;;
+  "pr list") jqf=""; while (( $# )); do [[ "$1" == --jq ]] && jqf="$2"; shift; done; jq -r "$jqf" <<<"${PRS:-[]}" ;;
+  "api repos/o/r/commits/"*/status)
+    sha="${2#repos/o/r/commits/}"; sha="${sha%/status}"
+    state="$(tr ' ' '\n' <<<"${STATES:-}" | sed -n "s/^$sha://p")"
+    jq -r "$4" <<<"{\"statuses\":[{\"context\":\"other\",\"state\":\"error\"}${state:+,{\"context\":\"ios-live-proof\",\"state\":\"$state\"\}}]}" ;;
 esac
 exit 0
 GH
@@ -186,6 +191,45 @@ report RESULT=cancelled SHA=$HEAD PR=7
 case="report: a proof cancelled before it finished leaves ios-live-proof at error, never pending, and starts no fix"
 [[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$HEAD -f state=error" "$T/gh.log" \
   && ! grep -q '^gh workflow run' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+C=cccccccccccccccccccccccccccccccccccccccc
+D=dddddddddddddddddddddddddddddddddddddddd
+QUEUE="[{\"number\":5,\"headRefOid\":\"$B\",\"createdAt\":\"2026-12-02T00:00:00Z\",\"isDraft\":false},
+{\"number\":6,\"headRefOid\":\"$D\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"isDraft\":true},
+{\"number\":3,\"headRefOid\":\"$A\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"isDraft\":false},
+{\"number\":4,\"headRefOid\":\"$C\",\"createdAt\":\"2026-11-30T00:00:00Z\",\"isDraft\":false}]"
+
+report RESULT=success SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:error $B:error $C:success $D:error"
+case="report: a finished proof dispatches the oldest pull request whose head's proof was cancelled in the queue, and only that one"
+[[ $code -eq 0 ]] && [[ "$(grep -c '^gh workflow run ios-live-proof.yml' "$T/gh.log")" == 1 ]] \
+  && grep -qx "gh workflow run ios-live-proof.yml --repo o/r --ref main -f sha=$A -f pr=3" "$T/gh.log" \
+  && grep -q "^gh api -X POST repos/o/r/statuses/$A -f state=pending -f context=ios-live-proof" "$T/gh.log" \
+  && ! grep -qE "statuses/($B|$D) -f state=pending" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=failure SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:success $B:error $C:success $D:error"
+case="report: a pull request whose head moved on from the cancelled commit is skipped, and the next cancelled one goes"
+[[ $code -eq 0 ]] && [[ "$(grep -c '^gh workflow run ios-live-proof.yml' "$T/gh.log")" == 1 ]] \
+  && grep -qx "gh workflow run ios-live-proof.yml --repo o/r --ref main -f sha=$B -f pr=5" "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=success SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:success $B:pending $C:failure"
+case="report: with no proof cancelled in the queue, a finished proof dispatches nothing"
+[[ $code -eq 0 ]] && ! grep -q '^gh workflow run' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=cancelled SHA=$HEAD PR=7 PRS="$QUEUE" STATES="$A:error $B:error"
+case="report: a proof that was itself cancelled frees no slot, so it dispatches nothing"
+[[ $code -eq 0 ]] && ! grep -q '^gh workflow run' "$T/gh.log" && ! grep -q '^gh pr list' "$T/gh.log" \
+  && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
+
+report RESULT=cancelled SHA=$MAIN PR=
+case="report: a proof on main cancelled in the queue sets error and files no issue and comments on none"
+[[ $code -eq 0 ]] && grep -q "^gh api -X POST repos/o/r/statuses/$MAIN -f state=error" "$T/gh.log" \
+  && ! grep -qE '^gh issue' "$T/gh.log" \
   && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$T/gh.log" "$T/out.log")"
 
 wiring="$(python3 - "$CALLED" <<'PY'

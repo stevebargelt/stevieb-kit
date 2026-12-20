@@ -102,11 +102,26 @@ prove() {
   "./$PROVE"
 }
 
+requeue() {
+  local n sha state
+  while read -r n sha; do
+    [[ "$n" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+    state="$(gh api "repos/$REPO/commits/$sha/status" --jq \
+      "[.statuses[] | select(.context == \"$CONTEXT\")][0].state // \"none\"")"
+    [[ "$state" == error ]] || continue
+    status "$sha" pending "Proving again from $DEFAULT_BRANCH"
+    gh workflow run ios-live-proof.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f sha="$sha" -f pr="$n"
+    say "#$n: its proof of ${sha:0:7} was cancelled in the queue; dispatched it again."
+    return 0
+  done < <(gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefOid,createdAt,isDraft \
+    --jq 'map(select(.isDraft | not)) | sort_by(.createdAt) | .[] | "\(.number) \(.headRefOid)"')
+}
+
 report() {
   local state description
   case "$RESULT" in
     success) state=success description="Passed" ;;
-    cancelled) state=error description="Cancelled before it finished: dispatch it again" ;;
+    cancelled) state=error description="Cancelled in the queue: proved again when a proof finishes" ;;
     *) state=failure description="Failed" ;;
   esac
   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit to report on"; exit 1; }
@@ -119,7 +134,8 @@ report() {
       echo "::warning::could not dispatch agent-fix.yml for #$PR"
     fi
   fi
-  [[ "$state" != success && -z "${PR:-}" ]] || return 0
+  [[ "$state" == error ]] || requeue
+  [[ "$state" == failure && -z "${PR:-}" ]] || return 0
   local title="ios-live-proof: the live iOS proof failed on $DEFAULT_BRANCH"
   local body="The live iOS proof of \`${SHA:0:7}\` on $DEFAULT_BRANCH failed: $RUN_URL"
   local open
