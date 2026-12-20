@@ -145,7 +145,8 @@ class CallerText:
     SHA = "0123456789abcdef0123456789abcdef01234567"
     LEVEL = {"none": 0, "read": 1, "write": 2}
     SAMPLES = {"@@VERCEL_PATHS@@\n": "    paths:\n      - 'web/**'\n", "@@VERCEL_SOURCE_ENV@@": "production",
-               "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "['CI']"}
+               "@@DEPLOY_WF@@": "Deploy to dev", "@@CI_WF@@": "['CI']",
+               "@@LIVE_PROOF_TRUSTED_ENV@@": "development", "@@LIVE_PROOF_GROUP@@": "acceptance-user"}
 
     def load(self, text):
         data = yaml.safe_load(text)
@@ -293,8 +294,25 @@ class PromoteCaller(Caller, unittest.TestCase):
 class FixCaller(Caller, unittest.TestCase):
     NAME, JOB = "agent-fix.yml", "fix"
 
-    def test_runs_after_the_ci_workflow_the_installer_found(self):
-        self.assertEqual(self.written()["on"], {"workflow_run": {"workflows": ["CI"], "types": ["completed"]}})
+    def test_runs_after_the_ci_workflow_the_installer_found_and_on_a_dispatch_for_a_red_status(self):
+        on = self.written()["on"]
+        self.assertEqual(on["workflow_run"], {"workflows": ["CI"], "types": ["completed"]})
+        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"sha", "status"})
+        self.assertEqual(self.job()["with"], {"sha": "${{ inputs.sha }}", "status": "${{ inputs.status }}"})
+
+
+class IosLiveProofCaller(Caller, unittest.TestCase):
+    NAME, JOB = "ios-live-proof.yml", "proof"
+
+    def test_triggers_on_a_pull_request_the_dev_deploy_and_a_dispatch(self):
+        on = self.written()["on"]
+        self.assertEqual(on["pull_request"]["types"], ["opened", "synchronize", "reopened", "ready_for_review"])
+        self.assertEqual(on["workflow_run"], {"workflows": ["Deploy to dev"], "types": ["completed"]})
+        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"sha", "pr"})
+
+    def test_hands_on_the_trusted_environment_and_group_the_installer_found(self):
+        w = self.job()["with"]
+        self.assertEqual((w["trusted-env"], w["concurrency-group"]), ("development", "acceptance-user"))
 
 
 class Callers(unittest.TestCase):
