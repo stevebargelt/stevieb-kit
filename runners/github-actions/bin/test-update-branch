@@ -116,6 +116,14 @@ case="find: a dispatched run hands its one pull request on, and dispatches nothi
 [[ $code -eq 0 ]] && grep -qx 'prs=\[2\]' "$T/output" && ! grep -q '^gh workflow run' "$GH_LOG" \
   && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log")"
 
+for st in MERGED CLOSED; do
+  reset; export ONE=2 PR_STATE=$st
+  runstep find find
+  case="find: a dispatched run for a $st pull request hands on nothing, so resolve and update skip instead of failing at the checkout"
+  [[ $code -eq 0 ]] && grep -qx 'prs=\[\]' "$T/output" && ! grep -q '^runner=' "$T/output" && ! grep -q '^gh workflow run' "$GH_LOG" \
+    && pass "$case" || fail "$case" "exit $code"$'\n'"$(cat "$GH_LOG" "$T/out.log" "$T/output")"
+done
+
 # --- the plain update ---------------------------------------------------------------------
 reset; export PR=2 GH_TOKEN=owner
 runstep update "Merge the default branch in"

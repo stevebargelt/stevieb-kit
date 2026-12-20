@@ -15,6 +15,12 @@ set -euo pipefail
 
 if [[ -n "${ONE:-}" ]]; then
   [[ "$ONE" =~ ^[0-9]+$ ]] || { echo "::error::pr must be a number"; exit 1; }
+  state=$(gh pr view "$ONE" --repo "$REPO" --json state -q .state)
+  if [[ "$state" != OPEN ]]; then
+    echo "#$ONE is $state: nothing to update" | tee -a "$GITHUB_STEP_SUMMARY"
+    echo "prs=[]" >> "$GITHUB_OUTPUT"
+    exit 0
+  fi
   echo "prs=[$ONE]" >> "$GITHUB_OUTPUT"
   runner=$("$(dirname "$0")/pick-runner.sh" pr "$ONE")
   echo "runner=$runner" >> "$GITHUB_OUTPUT"
